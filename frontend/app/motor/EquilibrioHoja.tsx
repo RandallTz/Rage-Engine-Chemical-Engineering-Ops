@@ -12,6 +12,7 @@ import GraficaCorteEquilibrio from './GraficaCorteEquilibrio';
 import CoberturaGruposPaquete from './CoberturaGruposPaquete';
 import MulticomponentEquilibrium from './MulticomponentEquilibrium';
 import EosDiagramView from './EosDiagramView';
+import LvBranchView from './LvBranchView';
 import styles from './equilibrioMotor.module.css';
 
 type Tipo='Txy'|'Pxy';
@@ -90,6 +91,7 @@ export default function EquilibrioHoja({h,r,guardar}:{h:HojaMotor;r:ResultadoMot
         </article>;
       })}</div>
     </>}
+    <LvBranchView muestra={muestra}/>
     <EosDiagramView muestra={muestra}/>
   </section>;
 }
