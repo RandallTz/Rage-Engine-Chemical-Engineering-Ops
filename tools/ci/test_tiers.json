@@ -154,6 +154,7 @@
       "test_water_saturation_near_critical.py"
     ],
     "group-11": [
+      "test_reverse_rate.py",
       "test_cubic_eos_reliability.py",
       "test_demo02_column.py",
       "test_derived_package_reactor.py",
@@ -225,6 +226,7 @@
     }
   },
   "pytest_measured_seconds": {
+    "test_reverse_rate.py": 1100.0,
     "test_assessment_roundtrip.py": 9.59,
     "test_run_timeline_results.py": 2.5,
     "test_boundary_conditions.py": 36.34,
