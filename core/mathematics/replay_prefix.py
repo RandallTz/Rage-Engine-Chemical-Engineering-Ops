@@ -1,7 +1,7 @@
 """Reuse of an already replayed history prefix (F9, authoring speed).
 
 A replay is a pure function of its source graph, declared units, unit resolver,
-assumption context and ordered operations. When a complete replay succeeds, its
+SymPy context (assumptions and evaluation flags) and ordered operations. When a complete replay succeeds, its
 final state is kept in bounded memory. A later replay of the same source whose
 history starts with exactly those operations continues from that state, so an
 appended operation is the only one executed. Every operation, including the
@@ -16,14 +16,13 @@ continued ones, still runs the same code with the same checks.
   uncached verification stays a full replay from the source.
 """
 from collections import OrderedDict
-import copy
 from dataclasses import fields
 import inspect
 from itertools import count
 from threading import RLock
 import sympy as sp
 from .graph import EquationGraph,EquationNode
-from .preparation import enabled
+from .preparation import enabled,independent_graph,symbolic_context
 
 LIMIT=16
 _NODE_FIELDS=tuple(field.name for field in fields(EquationNode))
@@ -64,10 +63,7 @@ def _same_graph(a,b):
 
 def _copy(state):
     graph,final,locations,units,introduced,blocking,receipts=state
-    graph=copy.deepcopy(graph)
-    for node in graph.nodes.values():
-        if node.source is not None:node.source=copy.deepcopy(node.source)
-    return graph,list(final),dict(locations),dict(units),dict(introduced),blocking,list(receipts)
+    return independent_graph(graph),list(final),dict(locations),dict(units),dict(introduced),blocking,list(receipts)
 
 
 class Prefix:
@@ -80,7 +76,7 @@ class Prefix:
         if not self.active:return
         self.source=source
         self.inputs=(list(selected),dict(owners),dict(declared_units))
-        self.context=(bool(require_same_family),frozenset(sp.assumptions.global_assumptions))
+        self.context=(bool(require_same_family),symbolic_context())
         self.resolver=unit_resolver
         # repr keeps key order and separates 1, 1.0 and True, unlike equality.
         self.operations=tuple(map(repr,operations))
@@ -98,7 +94,7 @@ class Prefix:
                     _counts['hits']+=1;_counts['reusedOperations']+=done;_counts['replayedOperations']+=len(self.operations)-done
                     return done,_copy(entry['state'])
             _counts['misses']+=1;_counts['replayedOperations']+=len(self.operations)
-        self.source=copy.deepcopy(self.source)
+        self.source=independent_graph(self.source)
         return 0,None
 
     def finish(self,done,state):

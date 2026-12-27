@@ -9,9 +9,8 @@ import copy
 from dataclasses import replace
 import hashlib
 import json
-import sympy as sp
 from threading import RLock
-from core.mathematics.preparation import enabled, preparation_policy
+from core.mathematics.preparation import enabled, independent_graph, preparation_policy, symbolic_context
 
 _builds = OrderedDict()
 _sources = OrderedDict()
@@ -38,7 +37,7 @@ def evidence():
 def _clone(result):
     # Receipts and SymPy expressions are immutable; MappingProxyType receipts
     # deliberately cannot be deep-copied. The graph has its own safe copier.
-    return replace(result, graph=copy.deepcopy(result.graph),selected=list(result.selected),
+    return replace(result, graph=independent_graph(result.graph),selected=list(result.selected),
                    owners=dict(result.owners),units=dict(result.units),
                    definition=copy.deepcopy(result.definition),introduced=dict(result.introduced))
 
@@ -48,7 +47,7 @@ def _key(model, definition, unbound, revision):
                 'streams':[s['id'] for s in model.get('corrientes',[])]}
     recipe = hashlib.sha256(json.dumps([revision,model,definition,unbound],
         sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
-    return (recipe,json.dumps(identity,sort_keys=True),frozenset(sp.assumptions.global_assumptions))
+    return (recipe,json.dumps(identity,sort_keys=True),symbolic_context())
 
 
 def source_graph(model, unbound, build):
@@ -57,14 +56,15 @@ def source_graph(model, unbound, build):
     `build` receives the model without its workbench history, so the source
     cannot depend on it. The match is the exact text of everything else.
     """
-    engines = {k:v for k,v in model['motores'].items() if k!='equationWorkbench'}
-    source = {**model,'motores':engines}
+    source = dict(model)
+    if 'motores' in model:
+        source['motores'] = {k:v for k,v in model['motores'].items() if k!='equationWorkbench'}
     if not enabled():
         return build(source)
-    key = (repr(source),bool(unbound),frozenset(sp.assumptions.global_assumptions))
+    key = (repr(source),bool(unbound),symbolic_context())
     def clone(value):
         graph,final,locations,units = value
-        return copy.deepcopy(graph),list(final),dict(locations),dict(units)
+        return independent_graph(graph),list(final),dict(locations),dict(units)
     with _lock:
         if key in _sources:
             _sources.move_to_end(key)

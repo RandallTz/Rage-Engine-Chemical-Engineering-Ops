@@ -239,6 +239,63 @@ def test_a_changed_source_never_continues_an_old_prefix():
             assert warm == fingerprint(replay_operations(*source, _history(SCALE)))
 
 
+def test_a_source_record_changed_in_place_never_matches():
+    replay_prefix.clear()
+    source = _small()
+    source[0].nodes['law'].source = {'citation': {'title': 'A'}}
+    replay_operations(*source, _history(SCALE))
+    source[0].nodes['law'].source['citation']['title'] = 'B'
+    warm = replay_operations(*source, _history(SCALE))
+    assert replay_prefix.evidence()['hits'] == 0
+    assert warm.graph.nodes['law'].source == {'citation': {'title': 'B'}}
+
+
+def test_the_source_graph_cache_owns_its_source_records():
+    preparation_cache.clear()
+
+    def build(_):
+        graph, selected, owners, units = _small()
+        graph.nodes['law'].source = {'citation': 'A'}
+        return graph, selected, owners, units
+    model = {'id': 'm', 'motores': {}}
+    for _ in range(3):
+        graph = preparation_cache.source_graph(model, False, build)[0]
+        assert graph.nodes['law'].source == {'citation': 'A'}
+        graph.nodes['law'].source['citation'] = 'changed by the caller'
+
+
+def test_a_model_without_volumes_or_engines_has_an_empty_source_graph():
+    model = {'id': 'm', 'componentes': [], 'corrientes': [], 'volumenes': []}
+    for _ in range(2):
+        graph, selected, owners, units = workbench._source_graph(model)
+        assert not graph.nodes and not selected and not owners and not units
+    with preparation_policy(cached=False):
+        assert not workbench._source_graph(model)[0].nodes
+    assert 'motores' not in model
+
+
+@pytest.mark.parametrize('flag', ['evaluate', 'distribute', 'exp_is_pow'])
+def test_the_symbolic_evaluation_flags_are_part_of_the_match(flag):
+    from sympy.core.parameters import _exp_is_pow, distribute, evaluate
+    change = {'evaluate': evaluate(False), 'distribute': distribute(False), 'exp_is_pow': _exp_is_pow(True)}[flag]
+    replay_prefix.clear(); preparation_cache.clear()
+    built = []
+
+    def build(_):
+        built.append(1)
+        return tuple(_small())
+    replay_operations(*_small(), _history(SCALE))
+    preparation_cache.source_graph({'id': 'm'}, False, build)
+    call = lambda definition: replay_operations(*_small(), definition)
+    with change:
+        warm = outcome(call, _history(SCALE))
+        assert replay_prefix.evidence()['hits'] == 0
+        preparation_cache.source_graph({'id': 'm'}, False, build)
+        with preparation_policy(cached=False):
+            assert warm == outcome(call, _history(SCALE))
+    assert len(built) == 2
+
+
 def test_context_is_part_of_the_match():
     replay_prefix.clear()
     replay_operations(*_small(), _history(SCALE))
