@@ -43,10 +43,10 @@ def extend_transport(graph,state):
         for axis,b in zip('xyz',body):
             value=(-sp.Symbol('g',real=True) if axis=='z' else sp.S.Zero) if state['verticalGravity'] else sp.Symbol('b_'+axis,real=True)
             premise('transport.gravity-'+axis,b,value,'Declare the uniform body acceleration')
-    def integrate(key,source,density,convective,traction,volume_force,inventory):
+    def integrate(key,source,density,convective,traction,volume_force,inventory,family='momentum'):
         compact=add(key+'.conservative',sp.Derivative(density,t,evaluate=False)+sum(sp.Derivative(f,x,evaluate=False) for f,x in zip(convective,xyz)),
                     sum(sp.Derivative(f,x,evaluate=False) for f,x in zip(traction,xyz))+volume_force,
-                    'Collect conservative derivatives using the product rule','collect_derivatives',(source,),kind='balance')
+                    'Collect conservative derivatives using the product rule','collect_derivatives',(source,),kind='balance',family=family)
         original=graph.nodes[source].equation;collected=graph.nodes[compact].equation
         if sp.simplify((original.lhs-original.rhs)-(collected.lhs-collected.rhs).doit())!=0:
             raise JournalError('The conservative transport rewrite does not match its Cauchy inputs.')
@@ -62,17 +62,21 @@ def extend_transport(graph,state):
         replacements={VI(sp.Derivative(f,x,evaluate=False)):BF(f*e) for f,x,e in zip(convective,xyz,basis)}
         replacements.update({VI(sp.Derivative(f,x,evaluate=False)):BF(f*e) for f,x,e in zip(traction,xyz,basis)})
         graph.substitute(key+'.gauss',key+'.volume',replacements,'Apply Gauss to each conservative derivative',('Regular fields and outward boundary orientation',))
-        add(key+'.inventory',inventory,VI(density),'Define the momentum inventory')
+        add(key+'.inventory',inventory,VI(density),'Define the momentum inventory' if family=='momentum' else 'Define the integrated inventory',family=family)
         moving=sum(BF(density*b*e) for b,e in zip(boundary,basis))
         add(key+'.reynolds',sp.Derivative(inventory,t,evaluate=False),VI(sp.Derivative(density,t,evaluate=False))+moving,
-            'Reynolds transport identity for the momentum inventory','transport_theorem',(key+'.inventory',),('Regular moving control boundary',))
+            'Reynolds transport identity for the momentum inventory' if family=='momentum' else 'Reynolds transport identity for the integrated inventory','transport_theorem',(key+'.inventory',),('Regular moving control boundary',),family=family)
         graph.substitute(key+'.transport',key+'.gauss',{VI(sp.Derivative(density,t,evaluate=False)):sp.Derivative(inventory,t,evaluate=False)-moving},
                          'Substitute Reynolds transport',inputs=(key+'.reynolds',))
         eq=graph.nodes[key+'.transport'].equation;rate=sp.Derivative(inventory,t,evaluate=False)
-        current=add(key+'.rate',rate,sp.expand(eq.rhs+rate-eq.lhs),'Collect inventory accumulation','add_to_both_sides',(key+'.transport',),kind='balance')
+        current=add(key+'.rate',rate,sp.expand(eq.rhs+rate-eq.lhs),'Collect inventory accumulation','add_to_both_sides',(key+'.transport',),kind='balance',family=family)
         if state['fixedBoundary']:
             boundary_premises=[add(key+'.fixed-'+a,b,0,'Declare a fixed boundary component','assumption',assumptions=('Fixed control envelope',),kind='constraint') for a,b in zip('xyz',boundary)]
             graph.substitute(key+'.fixed',current,{b:0 for b in boundary},'Apply fixed-boundary conditions',inputs=tuple(boundary_premises));current=key+'.fixed'
+        if state['materialBoundary']:
+            boundary_premises=[add(key+'.material-'+a,b,w,'Declare that the boundary moves with the material','assumption',assumptions=('Closed body: no mass crosses its surface',),kind='constraint',family=family) for a,b,w in zip('xyz',boundary,v)]
+            eq=graph.nodes[current].equation;moving_with=dict(zip(boundary,v))
+            current=add(key+'.material',eq.lhs,sp.expand(eq.rhs.xreplace(moving_with)),'Apply the material-boundary condition','substitution',(current,*boundary_premises),kind='balance',family=family)
         return current
     for i,axis in enumerate('xyz'):
         density=rho*v[i];flux=[density*velocity for velocity in v];inventory=sp.Function('I_'+axis)(t)
@@ -98,6 +102,9 @@ def extend_transport(graph,state):
         final.append(current)
         if state['zeroTotalAccumulation']:
             final.append(add(key+'.zero-rate',sp.diff(inventory,t),0,'Declare zero integrated momentum accumulation','assumption',(current,),kind='constraint'))
+    if state['axialMoment']:
+        from .rotor_reductions import extend_rotor
+        return extend_rotor(graph,state,add=add,integrate=integrate,stress=stress,body=body,velocity=v,density=rho,substitutions=substitutions,final=final)
     if state['angularMomentum']:
         x,y,_=xyz
         graph.combine('angular.moment',['local.y','local.x'],'Take the axial moment of Cauchy components',[x,-y])

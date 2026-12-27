@@ -54,7 +54,8 @@ BASE_FLAGS = ("pressureStress", "newtonian", "massContinuity", "constantViscosit
 FIELD_FLAGS = ("expandCartesian", "invariantX", "invariantY", "invariantZ", "velocityInvariantX", "velocityInvariantY", "velocityInvariantZ", "zeroVelocityX", "zeroVelocityY", "zeroVelocityZ",
                "zeroLocalAccumulation", "negligibleConvection", "negligibleViscousStress", "negligibleBodyForce")
 from .momentum_reductions import WALL_FLAGS,STORAGE_FLAGS
-FLAGS = BASE_FLAGS + FIELD_FLAGS + ("zeroTotalAccumulation", "laminarCircular") + WALL_FLAGS + STORAGE_FLAGS
+from .rotor_reductions import RIGID_FLAGS,RIGID_LABELS,check as check_rigid_rotation,journal_rows as rigid_rows,rigid_nodes
+FLAGS = BASE_FLAGS + FIELD_FLAGS + ("zeroTotalAccumulation", "laminarCircular") + WALL_FLAGS + STORAGE_FLAGS + RIGID_FLAGS
 
 
 def fundamental():
@@ -132,6 +133,7 @@ def normalize(value):
         require(state["radialOutlet"], "Ideal blade guidance requires the declared radial exit geometry.")
     if state["losslessPassage"]:
         require(euler_compatible(state) and state["rotorActuator"] and state["referenceDensity"] and state["adiabaticPassage"] and state["zeroPassageEnergyAccumulation"], "The pressure-rise reduction requires Euler passage compatibility, rotor work, reference density, adiabatic passage and explicit zero passage energy accumulation.")
+    check_rigid_rotation(state, require)
     return state
 
 
@@ -254,6 +256,7 @@ CONTROL_LABELS = {
     "zeroInletSwirl": ("Geometry and energy closures", "No inlet swirl"),
     "radialOutlet": ("Geometry and energy closures", "Full-annulus radial outlet"),
     "idealBladeGuidance": ("Geometry and energy closures", "Ideal blade guidance without slip"),
+    **RIGID_LABELS,
     "adiabaticPassage": ("Geometry and energy closures", "Adiabatic passage"),
     "zeroPassageEnergyAccumulation": ("Geometry and energy closures", "No passage energy accumulation"),
     "losslessPassage": ("Geometry and energy closures", "Lossless mechanical-head approximation"),
@@ -367,6 +370,8 @@ def equation(state):
             return component_latex(state)
         return local_lhs + "=" + (r"\nabla\!\cdot\boldsymbol\sigma+\rho\mathbf b" if not state["pressureStress"] else "-\\nabla p+" + viscous + r"+\rho\mathbf b")
     if state["form"] == "integral":
+        if state["materialBoundary"]:
+            return r"\frac{d}{dt}\int_{V(t)}\rho\mathbf v\,dV=\oint_{\partial V(t)}(" + stress + r")\mathbf n\,dA+\int_{V(t)}\rho\mathbf b\,dV"
         relative = r"\mathbf v" if state["fixedBoundary"] else r"\mathbf v-\mathbf v_b"
         return r"\frac{d}{dt}\int_{V(t)}\rho\mathbf v\,dV+\oint_{\partial V(t)}\rho\mathbf v[(" + relative + r")\!\cdot\mathbf n]dA=\oint_{\partial V(t)}(" + stress + r")\mathbf n\,dA+\int_{V(t)}\rho\mathbf b\,dV"
     if state["form"] == "ports":
@@ -380,7 +385,7 @@ def describe_volume(journal, owner, model=None):
     if entry is None:
         raise JournalError("Start an explicit momentum derivation for this volume.")
     states = replay(entry, fundamental, normalize)
-    steps, coupling = [], []
+    steps, coupling, rigid_coupling = [], [], {}
     from .momentum_reductions import reduction_graphs,canonical_path_graph
     symbols,_,symbol_names=reduced_relations()
     algebra_ids={};algebra_values={}
@@ -484,6 +489,9 @@ def describe_volume(journal, owner, model=None):
             row(coupling, id_ + ".adiabatic", "Explicitly adiabatic passage", r"\dot Q_{\mathrm{heat}}=0", "energy")
         if changed.get("zeroPassageEnergyAccumulation"):
             row(coupling, id_ + ".passage-energy", "Retain passage total energy; add its zero-accumulation constraint", r"E_f=U_f+K_f+\int_V\rho gz\,dV,\quad\frac{dE_f}{dt}=\dot m_1(h_1+c_1^2/2+gz_1)-\dot m_2(h_2+c_2^2/2+gz_2)+\dot Q_{\mathrm{heat}}+\dot W_{s\to f},\quad\frac{dE_f}{dt}=0", "energy")
+        for item in rigid_rows(previous, state):
+            if item['family']=='momentum':steps.append({**item,'id':id_+'.'+item['id']})
+            else:rigid_coupling[item['id']]={**item,'id':id_+'.'+item['id']}
         row(steps, id_, operation["title"], equation(state))
         wall,_,storage,_=reduction_graphs(state)
         graphs=([canonical_path_graph()] if state['form']=='hydraulic' else [])+[wall,storage]
@@ -513,7 +521,7 @@ def describe_volume(journal, owner, model=None):
         suffix = item['id'].rsplit('.', 1)[-1]
         if effective_couplings[suffix]:
             unique_couplings[suffix] = item
-    coupling = list(unique_couplings.values())
+    coupling = list(unique_couplings.values()) + [item for key, item in rigid_coupling.items() if key in rigid_nodes(state)]
     final_steps = [{"id": "final.linear", "title": "Retained linear momentum balance", "latex": equation(state), "family": "momentum"}]
     if state['zeroLocalAccumulation']:
         row(final_steps, 'final.local-constraint', 'Local momentum constraint; other physical inventories remain dynamic', r'\partial_t(\rho\mathbf v)=\mathbf0')
@@ -526,6 +534,7 @@ def describe_volume(journal, owner, model=None):
             row(final_steps, 'final.hydraulic-compatibility', 'Zero rate requires force compatibility, not equality of arbitrary prescribed data', sp.latex(sp.Eq(0, relations['inertance'][1], evaluate=False), symbol_names=names))
     if state['angularMomentum']:
         row(final_steps, 'final.angular', 'Retained angular momentum balance', r'\frac{dL_f}{dt}=\tau_f+\tau_{\mathrm{other}}+\dot m_1r_1c_{\theta1}-\dot m_2r_2c_{\theta2}')
+    final_steps.extend({**{k: v for k, v in item.items() if k != 'final'}, 'id': 'final.' + key} for key, item in rigid_nodes(state).items() if item['final'] and item['family'] == 'momentum')
     if state['zeroAngularAccumulation']:
         row(final_steps, 'final.angular-constraint', 'Fixed passage angular momentum', r'\frac{dL_f}{dt}=0')
     if state['shaftDynamics']:
