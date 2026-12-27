@@ -37,6 +37,36 @@ residual that is not round-off always admits a sufficient-decrease trial along
 the Newton direction, so (2) is the evidence that (1) is reached at round-off.
 The tolerances are unchanged; the step is the root's position uncertainty and is
 used as its floor in the probe comparison.
+
+Regularity at the root's own round-off (F3-V1, 27 December 2026). The gates on
+eps / sigma_min and cond_inf hold at the computed point only. Close to a double
+root (x - a)^2 the evaluated residual is already zero or round-off at a distance
+d ~ sqrt(eps), where sigma_min = 2 d still passes them. The accepted iterate must
+therefore also satisfy the Newton-Kantorovich condition with the residual known
+only to its evaluation error:
+
+- rho_i bounds the scaled residual that may really be present in row i at z: the
+  evaluated |r_i|, one rounding of the declared row scale and of each coordinate,
+  eps (1 + sum_j |J_ij| |z_j| / x_j), and twice the measured evaluation error
+  (see ``evaluation_error``);
+- eta = |J^-1| rho is the displacement of the root that this error permits. The
+  theorem places the root in the ball of radius 2 eta, and its condition
+  2 beta K eta < 1 says that the Jacobian changes over that ball by less than what
+  makes it singular;
+- the condition is evaluated, not bounded: E = J(z)^-1 (J(z + d) - J(z)) for
+  displacements d of that radius. J + t (J(z + d) - J(z)) is singular for some
+  |t| <= 1 only if E has an eigenvalue of modulus >= 1, so the root is accepted
+  when the spectral radius of E is below 1. This number is unchanged by any row
+  or variable scaling, and it is 0 for a linear system.
+
+For an exact root of multiplicity m >= 2 the condition fails at every distance:
+f = (x - a)^2 gives E = 1 with rho = |r| alone. Two simple roots a gap g apart are
+separated from a double root when g exceeds about 2 sqrt(rho), which is when the
+evaluated residual can tell them apart. No tolerance enters the test. Two
+displacements are examined, each in both directions: along the weakest singular
+vector, and the sum over all of them, so that a singular direction hidden behind
+a weaker linear row is also seen. This is numerical evidence and not an interval
+proof: rho is measured and the displacements are samples.
 """
 import numpy as np
 
@@ -47,6 +77,7 @@ class NonlinearError(Exception):
     def __init__(self, code, message, **evidence):
         super().__init__(message)
         self.code = code
+        self.variable = None  # position of the unknown that locates the failure, when one does
         self.diagnostic = {'code': code, 'message': message, 'terminationReason': code,
                            'iterations': 0, 'evaluations': 0, 'backtracks': 0,
                            'residualNorm': None, 'stepNorm': None, 'conditionInfinity': None,
@@ -61,6 +92,34 @@ def roundoff_step(n, residual_norm, smallest_singular_value):
     if not smallest_singular_value > 0:
         return np.inf
     return 2 * np.sqrt(n) * residual_norm / smallest_singular_value
+
+
+# Irregular fractions of the sampling interval, so that the samples do not repeat one rounding pattern.
+SAMPLES = np.array([.0713, .1429, .2237, .3011, .3819, .4603, .5387, .6197, .6971, .7793, .8609, 1.])
+
+
+def evaluation_error(evaluate, z, span, bounds):
+    """Spread of the rounding error of ``evaluate`` near z, per row, or None when it cannot be sampled.
+
+    The rows are sampled on a segment of length ``span`` that starts at z and points into the box. A cubic fit
+    removes the smooth part; what is left is evaluation error. With span = eps^(1/3) |z| the fourth-order
+    remainder is of order eps^(4/3), below one rounding, while the quadratic part spans many units in the last
+    place, so that rounding is exercised. ``evaluate`` returns None outside its domain; the segment is then halved.
+    """
+    span = np.where(z + span > bounds[:, 1], -span, span)
+    basis, _ = np.linalg.qr(np.vander(np.concatenate(([0.], SAMPLES)), 4))
+    for _ in range(20):
+        rows = []
+        for fraction in (0., *SAMPLES):
+            row = evaluate(z + fraction * span)
+            if row is None:
+                break
+            rows.append(row)
+        else:
+            rows = np.array(rows)
+            return np.ptp(rows - basis @ (basis.T @ rows), axis=0)
+        span = span / 2
+    return None
 
 
 def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
@@ -200,7 +259,84 @@ def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
                 fail(last_failure, 'No admissible sufficient-decrease Newton step within the backtracking budget.')
         raise AssertionError('Unreachable Newton termination')
 
+    def certify(z, evidence):
+        """Newton-Kantorovich regularity of an accepted iterate at its own round-off (module docstring)."""
+        eps = np.finfo(float).eps
+
+        def reject(message, variable=None):
+            error = NonlinearError('nonlinear_ill_conditioned', message, **evidence)
+            error.variable = variable
+            raise error
+
+        def scaled_residual(point):
+            if not inside(point):
+                return None
+            evidence['evaluations'] += 1
+            try:
+                with np.errstate(over='raise', invalid='raise', divide='raise'):
+                    value = np.asarray(residual(point), dtype=float) / rs
+            except (ArithmeticError, ValueError):
+                return None
+            return value if value.shape == (n,) and np.all(np.isfinite(value)) else None
+
+        def scaled_jacobian(point):
+            matrix = jacobian(point)
+            matrix = matrix.toarray() if hasattr(matrix, 'toarray') else np.asarray(matrix, dtype=float)
+            matrix = matrix * xs[None, :] / rs[:, None]
+            if not np.all(np.isfinite(matrix)):
+                raise ValueError('Nonfinite Jacobian.')
+            return matrix
+
+        def relative_change(displacement):
+            """Spectral radius of J^-1 (J(z + d) - J(z)), the larger of both directions; None when unevaluable."""
+            values = []
+            for d in (displacement, -displacement):
+                if inside(z + d):
+                    try:
+                        change = scaled_jacobian(z + d) - j
+                        values.append(float(np.max(np.abs(np.linalg.eigvals(np.linalg.solve(j, change))))))
+                    except (ArithmeticError, ValueError, np.linalg.LinAlgError):
+                        pass
+            if values:
+                return max(values)
+            # Active bounds on both sides: move each coordinate inward and combine the two parts, because the
+            # change is linear in d at this radius.
+            forward = np.where((z + displacement <= bounds[:, 1]) & (z + displacement >= bounds[:, 0]), displacement, 0.)
+            backward = displacement - forward
+            if not inside(z + forward) or not inside(z - backward):
+                return None
+            try:
+                change = scaled_jacobian(z + forward) - scaled_jacobian(z - backward)
+                return float(np.max(np.abs(np.linalg.eigvals(np.linalg.solve(j, change)))))
+            except (ArithmeticError, ValueError, np.linalg.LinAlgError):
+                return None
+
+        j = scaled_jacobian(z)
+        left, sigma, right = np.linalg.svd(j)
+        def amplitudes(rho):
+            # Largest displacement along each right singular vector for |r_i| <= rho_i.
+            return np.abs(left).T @ rho / sigma
+        base = np.abs(scaled_residual(z)) + eps * (1 + np.abs(j) @ (np.abs(z) / xs))
+        span = np.maximum(np.cbrt(eps) * np.abs(z), xs * (np.abs(right).T @ amplitudes(base)))
+        spread = evaluation_error(scaled_residual, z, span, bounds)
+        if spread is None:
+            reject('The evaluation error of the residual cannot be sampled inside the admitted domain, so the regularity of this root is not established.')
+        radii = 2 * amplitudes(base + 2 * spread)
+        displacements = [radii[-1] * right[-1]] + ([right.T @ radii] if n > 1 else [])
+        for d in displacements:
+            change = relative_change(xs * d)
+            variable = int(np.argmax(np.abs(d)))
+            if change is None:
+                reject(f'The Jacobian cannot be evaluated within the round-off displacement of this root (unknown {variable + 1} of {n}), '
+                       'so its regularity is not established.', variable)
+            if not change < 1:
+                reject(f'The root is not regular at its own round-off: the residual evaluation error (at most {float(np.max(base + 2 * spread)):.3g} scaled) '
+                       f'moves unknown {variable + 1} of {n} by up to {float(np.abs(d[variable])):.3g} scaled, and over that displacement the scaled Jacobian '
+                       f'(sigma_min={float(sigma[-1]):.3g}) changes by {change:.3g} times what makes it singular. A double root, or two roots that '
+                       'binary64 cannot separate, is not excluded.', variable)
+
     root, evidence, root_floor = iterate(seed)
+    certify(root, evidence)
     midpoint = (bounds[:, 0] + bounds[:, 1]) / 2
     probes = [midpoint, bounds[:, 0], bounds[:, 1]]
     for k in range(n):
