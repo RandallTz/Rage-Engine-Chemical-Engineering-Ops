@@ -66,6 +66,14 @@ def ternary_liquid_liquid_diagram(body: Any = Body(...)):
     return ternary_liquid_liquid(body)
 
 
+@router.post("/motor/termodinamica/diagramas/ternary-three-liquid",
+          summary="Ternary diagram with its certified three-liquid triangles at fixed T and P; no side effects")
+def ternary_three_liquid_diagram(body: Any = Body(...)):
+    """Every known rejection is a protocol response with diagnostics and a path, not a 422."""
+    from backend.three_liquid_diagrams import compute
+    return compute(body)
+
+
 @router.post("/motor/termodinamica/diagramas/composition-line",
           summary="Equilibrium along a composition line at fixed T and P, every species kept; no side effects")
 def composition_line_diagram(body: Any = Body(...)):

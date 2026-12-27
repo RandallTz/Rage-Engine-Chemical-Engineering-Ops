@@ -22,9 +22,11 @@ from core import composition_slices as cs
 from core import diagramas_equilibrio as dg
 from core import mezclas as mz
 from core import ternary_liquid_liquid as tl
+from core.termodinamica import three_liquid
 
 REVISION = 1
 OPERATIONS = {"ternary_liquid_liquid": {"tracer": tl.TRAZADOR, "components": (3, 3)},
+              "ternary_three_liquid": {"tracer": three_liquid.TRACER, "components": (3, 3)},
               "composition_line": {"tracer": cs.TRAZADOR, "components": (2, None)}}
 FIELDS = {"revision", "requestId", "components", "model", "expectedModelFingerprint", "condition", "resolution",
           "pureData"}
@@ -56,13 +58,17 @@ def capabilities():
          "components": {"min": 3, "max": 3}, "tracer": dict(tl.TRAZADOR),
          "publishes": ["tie lines with certificates", "binodal branches (liquid-a and liquid-b sides)",
                        "plait point", "binary-edge pair", "liquid-liquid-vapor triangle"]},
+        {"id": "ternary_three_liquid", "route": "/motor/termodinamica/diagramas/ternary-three-liquid",
+         "components": {"min": 3, "max": 3}, "tracer": dict(three_liquid.TRACER),
+         "publishes": ["the ternary liquid-liquid diagram", "liquid-liquid-liquid triangles with certificates",
+                       "the triangle side each two-liquid branch stops on"]},
         {"id": "composition_line", "route": "/motor/termodinamica/diagramas/composition-line",
          "components": {"min": 2, "max": None}, "tracer": dict(cs.TRAZADOR),
          "publishes": ["certified equilibrium rows along the line", "phase-set boundaries located by bisection"]}],
         "profiles": profiles, "packages": packages,
         "unsupported": [
-            {"element": "three-liquid regions of a ternary diagram", "reason": "not traced; a composition-line slice "
-             "does detect them"},
+            {"element": "three-liquid regions in ternary-liquid-liquid", "reason": "that operation stops a branch where "
+             "a third liquid appears; /motor/termodinamica/diagramas/ternary-three-liquid solves the region"},
             {"element": "solid phases and SLE regions", "reason": "the mixture packages have no solid phase"},
             {"element": "agua-iapws95 and agua-iapws95-hielo-ih", "reason": "single component: their diagram is P-T"},
             {"element": "critical region and vapor above 5 bar", "reason": "excluded by the packages' domain"}]}

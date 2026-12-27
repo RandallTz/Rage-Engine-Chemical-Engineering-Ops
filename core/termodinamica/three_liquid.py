@@ -37,6 +37,7 @@ from core import ternary_liquid_liquid as tll
 IDX = tll.IDX
 DUPLICATE = 1e-6                  # max vertex distance at which two triangles are the same
 LATTICE = 8
+TRACER = {"id": "ternary-three-liquid", "version": "1"}
 MERGE_GAP = 0.02                  # last-triangle gap below which a lost family is a critical end point
 
 
@@ -72,12 +73,17 @@ def _same(t1, t2):
     return max(float(np.max(np.abs(a - b))) for a, b in zip(t1["liquids"], t2["liquids"])) < DUPLICATE
 
 
-def region(sis, T, P, lattice=LATTICE, profile="exploratoria", branches=None):
-    """Every certified three-liquid triangle at (T, P), with the two-liquid branches that end on its sides."""
+def region(sis, T, P, lattice=LATTICE, profile="exploratoria", branches=None, spend=lambda n=1: None,
+           exhausted=lambda: False):
+    """Every certified three-liquid triangle at (T, P), with the two-liquid branches that end on its sides. The seed
+    search spends the caller's work budget and stops when it is exhausted."""
     sis.dominio(T, P)
     seeds = []
     for i in range(lattice + 1):
         for j in range(lattice + 1 - i):
+            if exhausted():
+                break
+            spend(20)
             z = 0.02 / 3 + 0.98 * np.array([i, j, lattice - i - j], dtype=float) / lattice
             try:
                 e = sis.equilibrio_TP(T, P, z)
