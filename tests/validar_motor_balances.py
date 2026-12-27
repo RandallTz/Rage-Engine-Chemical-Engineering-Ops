@@ -271,7 +271,7 @@ try:
     resolver(M.m)
     check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", False)
 except NoSoportado as e:
-    check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", str(e).startswith("motor de balances:"), str(e))
+    check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", str(e).startswith("Balance engine: ") and "generacion.1" in str(e) and "no tiene dato" in str(e), str(e))
 
 # Sin sesgo
 PROHIBIDAS = re.compile(r"\b(tanque|columna|reactor|destilaci|evaporador|caldera|intercambiador|decantador|condensador|hervidor|"
