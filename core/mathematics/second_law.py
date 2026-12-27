@@ -360,7 +360,10 @@ def equilibrium_condition(graph, key, source, direction, domain_ids, reason, fam
     rates = list(dict.fromkeys(graph.domains[d].quantity for d in domain_ids if graph.domains[d].quantity != production))
     if direction not in rates:
         reject(key, 'process_direction', 'Record the domain of the process rate ' + str(direction) + ' and select it: the premise that both signs are admissible must be explicit.')
+    state = [n.equation for n in graph.nodes.values() if n.rule == 'declared_law' and n.equation.has(StateDifferential)]
     for rate in rates:
+        if any(relation.has(rate) for relation in state):
+            reject(key, 'process_direction', str(rate) + ' describes the state in the fundamental thermodynamic relation; it is not the rate of a process.')
         if not _two_sided(graph, rate):
             reject(key, 'one_sided_direction', str(rate) + ' may take one sign only. The second law then gives an inequality for its coefficient, not an equality.')
     expression = sp.expand(equation.rhs)

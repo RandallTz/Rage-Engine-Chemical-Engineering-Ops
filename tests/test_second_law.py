@@ -269,6 +269,13 @@ class RejectedSteps(unittest.TestCase):
         declared = e.thermo('declare_domain', self.out['production'], symbol=e.q(f('entropy_production_rate__region')), domain='nonnegative', reason='Declared by hand')
         self.rejected('production_inequality', lambda: author.equilibrium(e, self.out, 0, [declared, *self.out['directions']]))
 
+    def test_a_state_quantity_is_not_a_process_rate(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        potential = f('mu_1__region')
+        free = e.thermo('declare_domain', self.out['production'], symbol=e.q(potential), domain='real', reason='Test premise')
+        self.rejected('process_direction', lambda: e.thermo('equilibrium_condition', self.out['production'], symbol=e.q(potential),
+                                                          domains=[self.out['sign'], free], reason='Test'))
+
     def test_an_inequality_is_not_an_equation(self):
         e = fork(self.d, number(self.out['directions'][0]))
         for key in (self.out['inequality'], self.out['sign'], self.out['law'] + '.second-law'):
