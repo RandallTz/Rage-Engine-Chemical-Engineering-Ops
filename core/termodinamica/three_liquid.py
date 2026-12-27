@@ -26,6 +26,7 @@ package's chemical potentials are the only condition.
   (bisected; a fold or a collapse of the family) or the package domain.
 """
 
+from itertools import permutations
 import math
 
 import numpy as np
@@ -70,7 +71,9 @@ def phase_amounts(tri, z):
 
 
 def _same(t1, t2):
-    return max(float(np.max(np.abs(a - b))) for a, b in zip(t1["liquids"], t2["liquids"])) < DUPLICATE
+    """Same three liquids in any order: a tie between two species makes the vertex order depend on round-off."""
+    return any(max(float(np.max(np.abs(a - b))) for a, b in zip(t1["liquids"], p)) < DUPLICATE
+               for p in permutations(t2["liquids"]))
 
 
 def region(sis, T, P, lattice=LATTICE, profile="exploratoria", branches=None, spend=lambda n=1: None,
