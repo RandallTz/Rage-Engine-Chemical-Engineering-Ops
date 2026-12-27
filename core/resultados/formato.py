@@ -197,13 +197,13 @@ def _feed_initialization_evidence(provenance):
     number = lambda v: type(v) in (int, float) and math.isfinite(v)
     fields = {'volumeId', 'temperatureDataId', 'feedTemperatureSI', 'pressureSI', 'referenceInventory',
               'energyQuantityId', 'initialEnergySI', 'premise'}
-    if (not isinstance(feeds, dict) or not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) != fields for row in rows)
+    if (not isinstance(feeds, dict) or not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) - {'rigidVolumeSI'} != fields for row in rows)
             or len(rows) != len(feeds) or {row['volumeId'] for row in rows if text(row['volumeId'])} != set(feeds)):
         _fallo(path, 'Expected one feed initialization record per declared feed temperature.')
     for row in rows:
         inventory = row['referenceInventory']
         if (row['temperatureDataId'] != feeds[row['volumeId']] or not text(row['energyQuantityId']) or not text(row['premise'])
-                or not all(number(row[k]) and row[k] > 0 for k in ('feedTemperatureSI', 'pressureSI')) or not number(row['initialEnergySI'])
+                or not all(number(row[k]) and row[k] > 0 for k in ('feedTemperatureSI', 'pressureSI', *(('rigidVolumeSI',) if 'rigidVolumeSI' in row else ()))) or not number(row['initialEnergySI'])
                 or not isinstance(inventory, list) or not inventory
                 or any(not isinstance(item, dict) or set(item) != {'quantityId', 'species', 'amountSI'} or not text(item['quantityId'])
                        or not text(item['species']) or not number(item['amountSI']) or item['amountSI'] < 0 for item in inventory)):

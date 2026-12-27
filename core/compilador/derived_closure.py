@@ -405,6 +405,78 @@ class PackageClosure:
                 'source': 'core.termodinamica.derived_bridge'}
 
 
+class _PressureAsOutput:
+    """The compiled system as PackageClosure admits it, with the pressure counted as bound:
+    a rigid single-phase vapour obtains it from the volume instead of a datum."""
+
+    def __init__(self, system, pressure):
+        self._system = system
+        self.parameter_symbols = {**system.parameter_symbols, pressure: None}
+
+    def __getattr__(self, name):
+        return getattr(self._system, name)
+
+
+class RigidVapourClosure(PackageClosure):
+    """Single-phase vapour at fixed volume for a coupled equilibrium region (F5 item 4).
+
+    Inputs U, V and the amounts; outputs T from U = sum_i n_i u_i(T) and P = n R T/V, the
+    solution of the recorded volume property V = dG_pkg/dP for the ideal-gas potential.
+    A separate class: PackageClosure keeps its own admission, where P is a datum."""
+
+    @staticmethod
+    def applies(system, volume):
+        q = lambda name: sp.Function(name + '__' + volume['id'])(system.time)
+        policy = volume['termodinamica'].get('politica') or {}
+        return (policy.get('cantidad') == 'monofasico' and q('V') in system.parameter_symbols
+                and q('P') not in system.parameter_symbols)
+
+    def __init__(self, system, volume):
+        super().__init__(_PressureAsOutput(system, sp.Function('P__' + volume['id'])(system.time)), volume)
+        self.system = system
+        self.mechanical = self.V
+        self.output_map.insert(1, (self.P, ('P',)))
+        self.outputs = [quantity for quantity, _ in self.output_map]
+
+    def _state(self, n, energy, volume, stage, check_stability):
+        return self._call(bridge.vapour_at_volume, self.package, self.species, list(n), volume, energy, anchor=self.anchor,
+                          check_stability=check_stability, stage=stage)
+
+    def temperature_at(self, n, energy, volume, stage):
+        key = (tuple(float(v) for v in n), float(energy), float(volume), stage == 'runtime')
+        cached = self.point_cache.get(key)
+        if cached is None:
+            cached = self._state(n, energy, volume, stage, False)
+            if len(self.point_cache) > 4096:
+                self.point_cache.clear()
+            self.point_cache[key] = cached
+        return cached
+
+    def _single(self, n, energy, volume, stage):
+        r = self._state(n, energy, volume, stage, True)
+        if not r['single_phase_stable']:
+            message = ('Volume ' + self.owner + ': the declared single vapour phase is not stable at T = %.6g K and P = %.6g Pa (minimum tm %.3g); '
+                       'the policy no longer holds.' % (r['T'], r['P'], r['stability']['min_tm']))
+            if stage == 'runtime':
+                raise Detencion('politica_incumplida', message)
+            raise LoweringError('invalid_initial_domain', message)
+        return self._single_row(r, n, energy)
+
+    def _single_row(self, r, n, energy):
+        row, values = super()._single_row(r, n, energy)
+        values['P'] = row[1] = float(r['P'])
+        return row, values
+
+    def _vector(self, values, N, n):
+        return super()._vector({'P': math.nan, **values}, N, n)   # _single_row writes P
+
+    def initial_energy(self, n, volume, temperature):
+        """U(T, V, n): the package caloric state at the pressure n R T/V."""
+        pressure = float(sum(n)) * bridge.R * temperature / volume
+        return self._call(bridge.phase_caloric, self.package, self.species, temperature, pressure, list(n), phase='vapor',
+                          anchor=self.anchor, stage='initialization')['U']
+
+
 class ClosureRuntime:
     """The existing AST evaluator over states, budgets and closure outputs."""
 

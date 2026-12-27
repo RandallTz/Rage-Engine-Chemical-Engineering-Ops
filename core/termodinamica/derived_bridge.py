@@ -339,6 +339,28 @@ def phase_temperature(package, species, n, P, target, *, quantity="U", phase="li
     return out
 
 
+def vapour_at_volume(package, species, n, V, target, *, anchor=None, formation_source=None, check_stability=True):
+    """T and P of one ideal-gas vapour with U(T, n) = target [J] in the fixed volume V [m3] (F5 item 4).
+
+    U of the package ideal gas does not depend on P, so T is the `phase_temperature` root at a reference pressure
+    and P = n R T / V closes the state; the caloric state, the package pressure range and the optional stability
+    test are then those of (T, P). Cubic EOS packages have U(T, V) and are refused: they need their own inversion."""
+    s = _system(package, species)
+    n = _amounts(s, n)
+    if isinstance(s, EOSSystem):
+        raise DerivedThermoError("UNSUPPORTED_STATE", f"{s.paquete.id} is not an ideal-gas vapour; its state at fixed volume "
+                                 "needs an equation-of-state inversion.", native_reason="no_soportado")
+    if not (math.isfinite(V) and V > 0):
+        raise DerivedThermoError("INVALID_INPUT", "The volume must be finite and positive.")
+    options = dict(quantity="U", phase="vapor", anchor=anchor, formation_source=formation_source)
+    total = R * float(n.sum())
+    T = phase_temperature(package, species, n, mz.P0, target, check_stability=False, **options)["T"]
+    out = phase_temperature(package, species, n, total * T / V, target, check_stability=check_stability, **options)
+    out["P"], out["V"] = total * out["T"] / V, float(V)
+    out["H"] = out["U"] + out["P"] * out["V"]
+    return out
+
+
 def reaction_enthalpy(package, species, nu, T, P, *, phase="liquid", n=None, anchor="gas", liquid_only=False,
                       formation_source=None, check_elements=True):
     """Delta_r H_j = sum_i nu_ij h_i and Delta_r U_j = sum_i nu_ij u_i [J/mol of extent], formation anchored

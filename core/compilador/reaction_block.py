@@ -39,9 +39,11 @@ class ReactionBlock(NonlinearBlock):
                    'volumenes.'+self.owner+'.termodinamica' if caloric else 'motores.equilibriumReactions')
         if self.closure is not None:
             self._thermal_preconditions(system,volume,entry)
-            self.caloric_limitation=('Thermal coupling: T = T(H, P, n(xi)) from the package closure of '+self.owner+' (specification '
+            rigid=self.closure.spec=='UV'
+            self.caloric_limitation=('Thermal coupling: T = '+('T(U, V, n(xi)) and P = n R T / V' if rigid else 'T(H, P, n(xi))')
+                +' from the package closure of '+self.owner+' (specification '
                 +self.closure.spec+', formation anchor '+str(self.closure.anchor)+'), the same provider as the reaction potentials; '
-                'the formation-referenced enthalpy carries the reaction heat once and the energy balance has no volumetric source.')
+                'the formation-referenced '+('internal energy' if rigid else 'enthalpy')+' carries the reaction heat once and the energy balance has no volumetric source.')
         else:
             self.caloric_limitation=('Caloric limitation: the recorded volume caloric assumption '+repr(caloric)+' is unused here '
                 '(prescribed T and P, inactive energy balance) and is not the provider caloric potential; thermal coupling needs '
@@ -67,6 +69,9 @@ class ReactionBlock(NonlinearBlock):
             reject('reaction_partition_invalid','Select only independent extents in the declared reaction order.', 'motores.derivedExecution.algebraic')
         self.temperature,self.pressure=[si_magnitude(system._expand(system._quantity(entry[f]))).subs(system.parameter_values) for f in ('temperatureId','pressureId')]
         self.T_local={}
+        # F5 item 4: in a rigid region V is the mechanical datum and P = n R T/V is a closure output.
+        self.rigid=self.closure is not None and self.closure.spec=='UV'
+        self.mechanical=None
         if self.closure is not None:
             # T is the closure output; the symbolic checks below use a positive
             # placeholder and every evaluation uses T(H, P, n(xi)).
@@ -74,8 +79,23 @@ class ReactionBlock(NonlinearBlock):
                 reject('reaction_coordinate_mismatch','Select the closure temperature of the reaction region.','motores.equilibriumReactions.volumes.'+self.owner+'.temperatureId')
             self.temperature=sp.Symbol('closure_temperature',positive=True)
             self.T_local={self.closure.T:self.temperature}
-            if not (self.pressure.is_number and float(self.pressure)>0):
+            if self.rigid:
+                if system._quantity(entry['pressureId'])!=self.closure.P:
+                    reject('reaction_coordinate_mismatch','Select the closure pressure of the reaction region.','motores.equilibriumReactions.volumes.'+self.owner+'.pressureId')
+                self.pressure=sp.Symbol('closure_pressure',positive=True)
+                self.T_local[self.closure.P]=self.pressure
+                volume_value=si_magnitude(system._expand(self.closure.V)).subs(system.parameter_values)
+                if not (volume_value.is_number and float(volume_value)>0):
+                    reject('reaction_thermal_coupling_unsupported','The rigid coupled region needs its positive volume datum.','volumenes.'+self.owner+'.frontera')
+                self.mechanical=float(volume_value)
+                declared=float(system._datum(volume['frontera']['datoId'],{'L':3}))
+                if not math.isclose(self.mechanical,declared,rel_tol=1e-12):
+                    reject('inconsistent_physical_binding','The volume bound in the selection, '+repr(self.mechanical)+' m3, is not the rigid volume '
+                           'of the boundary, '+repr(declared)+' m3.','volumenes.'+self.owner+'.frontera')
+            elif not (self.pressure.is_number and float(self.pressure)>0):
                 reject('reaction_thermal_coupling_unsupported','The coupled region needs its prescribed pressure datum.','motores.equilibriumReactions.volumes.'+self.owner+'.pressureId')
+            else:
+                self.mechanical=float(self.pressure)
         elif not all(v.is_number and float(v)>0 for v in (self.temperature,self.pressure)):
             reject('reaction_thermal_coupling_unsupported','T and P must be prescribed, or T must be the output of the region package closure (thermal coupling).', 'motores.equilibriumReactions')
         self.references=[si_magnitude(system._expand(system._quantity(q))).subs(system.parameter_values) for q in entry['referenceIds']]
@@ -153,9 +173,18 @@ class ReactionBlock(NonlinearBlock):
 
     def _jacobian(self, *args):
         """dg/dxi = (dg/dn) N, plus at fixed H and P the temperature path
-        (dg/dT)(dT/dxi) = Delta_r h Delta_r h^T / (R T^2 C_p) (Gibbs-Helmholtz)."""
+        (dg/dT)(dT/dxi) = Delta_r h Delta_r h^T / (R T^2 C_p) (Gibbs-Helmholtz).
+        At fixed U and V (rigid ideal-gas vapour, F5 item 4) dg_a/dn_i|_{T,V} is
+        exactly nu_ai/n_i, the form that the certificate encloses, and the temperature
+        path is Delta_r u Delta_r u^T / (R T^2 C_v)."""
         state=self.state(args);T=float(state['T'])
         rows=np.asarray(self.nu[self.independent,:],dtype=float)
+        if self.rigid:
+            closure=state['closure'];n=np.asarray(state['n'],dtype=float)
+            partial=np.divide(rows,n,out=np.zeros_like(rows),where=rows!=0)
+            inner=rows@np.asarray(closure['u_partial'])
+            return (partial@np.asarray(self.N,dtype=float)
+                    +np.outer(inner,inner)/(chemistry.R*T*T*float(closure['dU_dT'])))
         J=rows@np.asarray(state['dmu_dn'])@np.asarray(self.N,dtype=float)/(chemistry.R*T)
         if self.closure is not None:
             enthalpy=rows@np.asarray(state['h_partial'])
@@ -167,7 +196,8 @@ class ReactionBlock(NonlinearBlock):
 
         Each precondition is a located rejection: same package, same formation
         anchor (None would lose the reaction heat), a single phase of the declared
-        kind, a prescribed pressure (PH: a rigid incompressible liquid with
+        kind, a prescribed pressure (PH) or, for a vapour, a rigid volume whose
+        pressure is a closure output (UV; a rigid incompressible liquid with
         Delta_r v != 0 does not determine P), an active energy balance with no
         volumetric source (a source equal to the reaction heat would count it twice)."""
         owner=self.owner;closure=self.closure
@@ -186,12 +216,21 @@ class ReactionBlock(NonlinearBlock):
             reject('reaction_phase_policy_unsupported','A coupled reaction region is one phase of the declared kind: record the single-phase '
                    +str(kind)+' policy.','volumenes.'+owner+'.termodinamica.politica')
         if closure.spec!='PH':
+            from core.termodinamica import derived_bridge as bridge
+            if bridge.PACKAGE_ALIASES.get(closure.package,closure.package) in bridge.EOS_PAQUETES:
+                # The shared layer closes these phases at fixed U and V, but has no certified reaction bounds for them.
+                reject('PROVIDER_UNSUPPORTED','The equation-of-state package '+repr(closure.package)+' has no certified reaction bounds, so its rigid '
+                       'coupled region is not admitted.','motores.equilibriumReactions.volumes.'+owner+'.packageId')
             if kind=='liquid':
                 reject('reaction_rigid_liquid_ill_posed','A rigid incompressible liquid region with Delta_r v != 0 does not determine its pressure, '
                        'and the single-phase UV closure keeps P a datum (dropping P Delta_r v work). Use the prescribed-pressure (PH) region.',
                        'volumenes.'+owner+'.frontera')
-            reject('reaction_rigid_volume_unsupported','The single-phase UV closure keeps P a datum; a rigid coupled vapour region needs a '
-                   'pressure-from-volume closure. Use the prescribed-pressure (PH) region.','volumenes.'+owner+'.frontera')
+            if closure.mechanical!=closure.V:
+                reject('reaction_rigid_volume_unsupported','A rigid coupled vapour region determines its pressure from its volume, P = n R T / V: '
+                       'remove the numerical datum of the pressure, or use the prescribed-pressure (PH) region.','volumenes.'+owner+'.frontera')
+            if volume['frontera'].get('tipo')!='rigida':
+                reject('reaction_rigid_boundary_required','The volume of the coupled region is a datum, but its boundary is not recorded as rigid.',
+                       'volumenes.'+owner+'.frontera')
         if not volume['balances']['energia']:
             reject('reaction_energy_balance_required','The coupled region integrates its energy inventory.','volumenes.'+owner+'.balances.energia')
         from core.balances import energy_derivation as energy
@@ -234,7 +273,7 @@ class ReactionBlock(NonlinearBlock):
         closures={}
         pressure=system._quantity(self.declaration['pressureId'])
         x=[sp.Symbol('amount_'+str(i),positive=True) for i in range(len(amounts))];p=sp.Symbol('pressure',positive=True)
-        local={**{a:s for a,s in zip(amounts,x)},pressure:p,**self.T_local}
+        local={**{a:s for a,s in zip(amounts,x)},**self.T_local,pressure:p}
         data={q:system.parameter_values[s] for q,s in system.parameter_symbols.items() if q!=pressure}
         R=sp.Rational(str(chemistry.R));P0=sp.Rational(str(chemistry.P0));T=self.temperature
         for key in sorted(visited):
@@ -567,8 +606,8 @@ class ReactionBlock(NonlinearBlock):
         nonpositive amount (reaction_domain), the certified extent box has
         strictly positive amount bounds, and the package evaluates gamma_i as
         exp(ln gamma_i). Admitted only when the premise is exactly a product of
-        positive constants, matched activity coefficients, species amounts and
-        their total; anything else stays an ordinary margin. Returns the
+        positive constants, matched activity coefficients, rational multiples of
+        species amounts and of their total; anything else stays an ordinary margin. Returns the
         relation row that introduced the coefficient, or None.
         """
         if self.activity!='activity' or not isinstance(predicate,(sp.StrictGreaterThan,sp.StrictLessThan)):
@@ -596,7 +635,9 @@ class ReactionBlock(NonlinearBlock):
                     continue
                 if base in gammas:
                     continue
-                match=[s for s in (1,-1) for a in [*self.amounts,total] if sp.expand(base-s*a)==0]
+                # `together` clears the denominators of rational data: 10 xi + 1 is
+                # 10 (xi + 1/10), an exact rational multiple of an amount.
+                match=[r for r in (sp.cancel(base/a) for a in [*self.amounts,total] if a!=0) if r.is_Rational and r!=0]
                 if not match:
                     return None
                 sign*=1 if match[0]>0 or exponent%2==0 else -1
@@ -612,7 +653,8 @@ class ReactionBlock(NonlinearBlock):
                 raise NonlinearError('reaction_domain','An amount is zero or negative: ln a_i is not finite; nothing is clipped.')
             closure=self._closure_state(args,n)
             T=float(closure['T'])
-        state=chemistry.evaluate_reactions(self.provider,np.asarray(self.nu,dtype=float),T=T,P=float(self.pressure),n=n,phase_id=self.declaration['phaseId'],standard_state=self.declaration['standardState'])
+        P=float(closure['P'] if self.rigid else self.pressure)
+        state=chemistry.evaluate_reactions(self.provider,np.asarray(self.nu,dtype=float),T=T,P=P,n=n,phase_id=self.declaration['phaseId'],standard_state=self.declaration['standardState'])
         if not state['valid']:
             raise NonlinearError('reaction_domain',state['validity']['message'])
         if closure is not None:
@@ -620,11 +662,11 @@ class ReactionBlock(NonlinearBlock):
         return state
 
     def _closure_state(self,args,n):
-        """T(H, P, n(xi)) of the region's package closure; a failure at a trial point is
+        """T(H, P, n(xi)), or T(U, V, n(xi)) and P, of the region's package closure; a failure at a trial point is
         an inadmissible evaluation for the shared Newton (ValueError), never clipped."""
         from core.solvers import Detencion
         try:
-            return self.closure.temperature_at(n,float(self.energy_function(*args)),float(self.pressure),self.stage)
+            return self.closure.temperature_at(n,float(self.energy_function(*args)),self.mechanical,self.stage)
         except (Detencion,LoweringError) as error:
             raise ValueError('Package closure of '+self.owner+': '+str(error)) from error
 
@@ -632,7 +674,7 @@ class ReactionBlock(NonlinearBlock):
         from core.solvers import Detencion
         n=self.n_function(*args)
         try:
-            return self.closure.outputs_at(n,float(self.energy_function(*args)),float(self.pressure),self.stage)
+            return self.closure.outputs_at(n,float(self.energy_function(*args)),self.mechanical,self.stage)
         except (Detencion,LoweringError) as error:
             raise ValueError('Package closure of '+self.owner+': '+str(error)) from error
 
@@ -716,16 +758,18 @@ class ReactionBlock(NonlinearBlock):
         temperature=self.temperature_box() if thermal else [float(self.temperature)]*2
         try:
             proof=certify_extent(self.provider,self.nu.tolist(),reference,[bounds[q] for q in self.unknowns],
-                temperature,[float(self.pressure)]*2,phase_id=self.declaration['phaseId'],standard_state=self.declaration['standardState'],
-                thermal=thermal)
+                temperature,None if self.rigid else [float(self.pressure)]*2,phase_id=self.declaration['phaseId'],
+                standard_state=self.declaration['standardState'],thermal=thermal,volume=[self.mechanical]*2 if self.rigid else None)
         except LoweringError as error:
             for diagnostic in error.diagnostics:
                 suffix=diagnostic.get('path','equilibriumReactions').removeprefix('equilibriumReactions').lstrip('.')
                 diagnostic['path']='motores.equilibriumReactions.volumes.'+self.owner+('.'+suffix if suffix else '')
             raise
         self.extent_proof=proof
-        return {'index':1,'determinant':'det((dg/dn) N + R T^2 (dg/dT)(dg/dT)^T / C_p)' if thermal else 'det((dg/dn) N)',
+        return {'index':1,'determinant':'det((dg/dn|_{T,V}) N + R T^2 (dg/dT|_V)(dg/dT|_V)^T / C_v)' if self.rigid else
+                    'det((dg/dn) N + R T^2 (dg/dT)(dg/dT)^T / C_p)' if thermal else 'det((dg/dn) N)',
                 **({'temperatureBox':proof['temperatureBox'],'heatCapacityBounds':proof['heatCapacityBounds']} if thermal else {}),
+                **({'pressureBox':proof['pressureBox']} if self.rigid else {}),
                 'determinantBounds':[str(v) for v in proof['determinantBounds']],
                 'proof':proof['method']+' Chemical-potential relations: '+str([self.potential_rows[i] for i in sorted(self.potential_rows)])
                     +(' with standard potentials deduced from cp in '+str([self.deduced_standard[i] for i in sorted(self.deduced_standard)])
