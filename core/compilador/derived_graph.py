@@ -62,6 +62,16 @@ class DerivedGraph:
         except (ValueError, units.ErrorUnidad) as error:
             raise LoweringError('invalid_data', key + ': ' + str(error)) from error
 
+    def _record_signs(self):
+        """Read |q| as q or -q where a recorded domain fixes the sign of q.
+
+        Every recorded domain of the graph is also a runtime condition of the
+        run, so the magnitude is never replaced outside its premise. Only the
+        rational solvers need it; the recorded equations keep their magnitude.
+        """
+        from core.mathematics.domains import recorded_signs
+        self.replacements.update({target: value for target, (value, _) in recorded_signs(self.graph.domains.values()).items()})
+
     def _expand(self, expression, replacements=None):
         replacements = self.replacements if replacements is None else replacements
         previous = expression

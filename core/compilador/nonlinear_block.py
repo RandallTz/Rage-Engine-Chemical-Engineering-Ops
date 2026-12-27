@@ -8,7 +8,12 @@ import sympy as sp
 from core.mathematics.constants import si_magnitude, UnitBasis
 from core.solvers.nonlinear import solve, NonlinearError
 from .compilador import temporal_method
+from .constraint_diagnostics import explain_singular
 from .explicito import SistemaExplicito
+
+
+# Enough for the published samples of one run, which are read once per observable.
+SOLVED_POINTS = 512
 
 
 class NonlinearBlock:
@@ -37,10 +42,11 @@ class NonlinearBlock:
         for expression in expressions:
             self.validate(expression)
         self.residual = sp.lambdify(self.arguments, expressions, modules='math', cse=True)
-        jacobian = sp.Matrix(expressions).jacobian(self.unknowns)
+        jacobian = self.jacobian_expression = sp.Matrix(expressions).jacobian(self.unknowns)
         self.jacobian = sp.lambdify(self.arguments, list(jacobian), modules='math', cse=True)
         self.conditions = []
         self.last = None
+        self.solved = {}
         self.calls = 0
         # Polynomial ideal reduction checks consequences of the retained rows;
         # it never supplies a root or an executable RHS.
@@ -82,6 +88,12 @@ class NonlinearBlock:
 
     def evaluate(self, t, state, stage='runtime'):
         args = [float(t), *map(float, state[:len(self.system.states)])]
+        # Every margin, rate and observable at one point asks for the same root, and the
+        # solve is a pure function of (t, state): its seed, bounds and tolerances are fixed.
+        point = tuple(args)
+        if stage == 'runtime' and point in self.solved:
+            z, norm = self.solved[point]
+            return z.copy(), norm
         def admissible(z):
             for function, strict, _ in self.conditions:
                 value = float(function(*args, *z))
@@ -103,10 +115,19 @@ class NonlinearBlock:
                 error = NonlinearError('nonlinear_domain', 'The current state is outside the admitted nonlinear domain.',
                                        **{k:v for k,v in error.diagnostic.items() if k not in ('code','message','terminationReason')})
             error.diagnostic.update(self.location(t, stage))
+            # A subclass that evaluates its own residual has no Jacobian expression to explain.
+            if stage == 'initialization' and error.code == 'nonlinear_singular_jacobian' and type(self) is NonlinearBlock:
+                rows = self.system.algebraic_rows
+                explain_singular(error.diagnostic, self.jacobian_expression.subs(dict(zip(self.arguments, args))), self.unknowns, self.seed,
+                                 self.bounds, [r['equationId'] for r in rows], [r['quantityId'] for r in rows], self.unknowns)
             error.diagnostics = [error.diagnostic]
             raise error
         self.calls += 1
         self.last = {**detail, **self.location(t, stage)}
+        if stage == 'runtime':
+            if len(self.solved) >= SOLVED_POINTS:
+                self.solved.pop(next(iter(self.solved)))
+            self.solved[point] = (z.copy(), detail['residualNorm'])
         return z, detail['residualNorm']
 
     def location(self, t, stage):

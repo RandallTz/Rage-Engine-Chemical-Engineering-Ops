@@ -44,7 +44,16 @@ def certify_index(residuals, unknowns, bounds):
         raise NonlinearError('dae_implicit_unsupported','Algebraic rows contain derivatives. '+FUTURE)
     determinant=sp.factor(sp.Matrix(residuals).jacobian(unknowns).det())
     if determinant==0:
-        raise NonlinearError('dae_index_unsupported','The algebraic Jacobian is identically singular; index one is not established. '+FUTURE)
+        from .constraint_diagnostics import null_directions
+        error=NonlinearError('dae_index_unsupported','The algebraic Jacobian is identically singular; index one is not established. '+FUTURE)
+        # A generic interior point of the box: the null spaces name the rows and unknowns involved.
+        point={q:lo+(hi-lo)*sp.Rational(sp.prime(i+5)%97+1,101) for i,(q,(lo,hi)) in enumerate(bounds.items())}
+        try:
+            rows,columns=null_directions(sp.Matrix(residuals).jacobian(unknowns).subs(point),(),())
+        except (ArithmeticError,ValueError,TypeError):
+            raise error
+        error.dependent=(rows,columns)
+        raise error
     try:
         lo,hi=interval(determinant,bounds)
     except (ValueError,TypeError) as error:
