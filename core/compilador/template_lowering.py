@@ -19,6 +19,7 @@ import numpy as np
 import sympy as sp
 
 from core.mathematics.preparation import enabled
+from core.modelo.template_replay import rename_structure
 from .derived import DerivedSystem
 
 _plans = OrderedDict()
@@ -86,9 +87,7 @@ class IdentityBinding:
             args = tuple(a.xreplace({**symbols, **functions}) for a in q.args)
             functions[q] = (sp.Function(name, **q.func._kwargs) if name != q.func.__name__ else q.func)(*args)
         mapping = {**symbols, **functions, **getattr(self,'parameters',{})}
-        if isinstance(value, sp.Equality):
-            return sp.Eq(value.lhs.xreplace(mapping), value.rhs.xreplace(mapping), evaluate=False)
-        return value.xreplace(mapping)
+        return rename_structure(value, mapping)
 
     def bind(self, value):
         if isinstance(value, sp.Basic):
@@ -157,12 +156,12 @@ def bind_stage(source, instance):
     stage.lowered['nombre'] = stage.model['nombre']
     stage.lowered['datos'].update(copy.deepcopy(stage.model['datos']))
     stage.selection = stage.model['motores']['derivedExecution']
-    from core.modelo.template_replay import bind_replay
+    from core.modelo.template_replay import bind_replay, source_labels
     from core.modelo.equation_workbench import _known_unit
     mapping = instance['provenance']['identityMap']
     stage.replayed = bind_replay(source.replayed, stage.model['motores']['equationWorkbench'],
         binder.expression, lambda key: mapping['equations'].get(key,key),
-        mapping['quantities'], binder.owners, _known_unit)
+        mapping['quantities'], binder.owners, _known_unit, source_labels(stage.model))
     stage.graph = stage.replayed.graph
     expected = binder.bind(source.selection)
     expected['sourceSignature'] = stage.selection['sourceSignature']

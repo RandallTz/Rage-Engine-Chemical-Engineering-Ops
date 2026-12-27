@@ -53,6 +53,10 @@ _F0, _F1, _F2 = 1 / 1.0016e-3, 1 / .6527e-3, 1 / .4660e-3
 VISCOSITY = {'mu0': 1.0016e-3, 'T0': 293.15, 'b': (4 * _F1 - _F2 - 3 * _F0) / (40 * _F0), 'c': (_F2 - 2 * _F1 + _F0) / (800 * _F0)}
 VISCOSITY_SOURCE = {'kind': 'three-point fit', 'citation': 'Quadratic fluidity through the IAPWS viscosity of liquid water at 293.15, 313.15 and 333.15 K (0.1 MPa)',
                     'validRange': '293-333 K'}
+# Exponential law through the 293.15 K and 333.15 K viscosities (b = ln(mu0/mu2)/40 K); 2 % off at 313.15 K.
+EXPONENTIAL = {'b': math.log(1.0016 / .4660) / 40}
+EXPONENTIAL_SOURCE = {'kind': 'two-point fit', 'citation': 'Exponential viscosity through the IAPWS viscosity of liquid water at 293.15 and 333.15 K (0.1 MPa)',
+                      'validRange': '293-333 K'}
 # Motor: 0.1 kg/s over 0.35 MPa is 35 W of ideal hydraulic power, more than the shaft takes (the package admits P <= 0.5 MPa).
 MOTOR_DATA = dict(Pj=101325., Pin=4.5e5, Tin=300., Tj0=300., mj0=2., coolantFlow=.1, W=-10., tf=3000.)
 # Brake: tip speed 5 m/s, gap 0.1 mm, Re = rho v delta/mu about 500-800, Taylor number (delta/R) Re^2 about 500-1300 < 1708: laminar.
@@ -153,7 +157,8 @@ def author_motor(data=None):
                    'hydraulic-motor', 'Hydraulic motor with a prescribed shaft power (test)', 'outlet')
 
 
-def author_brake(data=None):
+def author_brake(data=None, exponential=False):
+    """The brake; `exponential` records mu0*exp(-b*(T-T0)) and a temperature premise instead of the quadratic fluidity (W-1, W-3)."""
     data = dict(BRAKE_DATA) if data is None else data
     author = SharedAuthor(source(BRAKE, data))
     out = _through_flow(author, BRAKE)
@@ -162,11 +167,16 @@ def author_brake(data=None):
     symbols = {'referenceViscosity': ('brake.mu0', data['mu0'], 'Pa*s'), 'fluiditySlope': ('brake.b', data['b'], '1/K'), 'fluidityCurvature': ('brake.c', data['c'], '1/K^2'),
                'referenceTemperature': ('brake.T0', data['T0'], 'K'), 'rotorSpeed': ('brake.omega', data['omega'], '1/s'),
                'rotorRadius': ('brake.R', data['R'], 'm'), 'gapWidth': ('brake.delta', data['delta'], 'm'), 'wettedArea': ('brake.area', data['area'], 'm2')}
+    if exponential:
+        symbols.pop('fluidityCurvature')
     for name, (_, _, unit) in symbols.items():
         add('declare_symbol', 'energy', name=name, unit=unit)
     for name, unit in [('liquidViscosity', 'Pa*s'), ('wallShearStress', 'Pa')]:
         add('declare_function', 'energy', name=name, unit=unit, dependencies=[q(T)])
-    viscosity = add('declare_relation', 'energy', left='liquidViscosity', relationKind='constitutive', source=VISCOSITY_SOURCE,
+    viscosity = add('declare_relation', 'energy', left='liquidViscosity', relationKind='constitutive', source=EXPONENTIAL_SOURCE,
+                    right=f'referenceViscosity*exp(-fluiditySlope*({q(temperature)}-referenceTemperature))',
+                    reason='Viscosity of the liquid, exponential in temperature, at the uniform temperature of the volume') if exponential else \
+                add('declare_relation', 'energy', left='liquidViscosity', relationKind='constitutive', source=VISCOSITY_SOURCE,
                     right=f'referenceViscosity/(1+fluiditySlope*({q(temperature)}-referenceTemperature)+fluidityCurvature*({q(temperature)}-referenceTemperature)^2)',
                     reason='Viscosity of the liquid, with fluidity quadratic in temperature, at the uniform temperature of the volume')
     stress = author.relation('wallShearStress', 'liquidViscosity*rotorSpeed*rotorRadius/gapWidth',
@@ -178,6 +188,10 @@ def author_brake(data=None):
     out['work'] = author.substitute(work, stress, sp.Function('wallShearStress')(T), 'energy')
     out['energy'] = author.substitute(out['open'], out['work'], shaft, 'energy')
     add('declare_domain', 'energy', sources=[out['energy']], symbol='gapWidth', domain='positive', reason='Positive gap')
+    if exponential:   # a premise on a quantity whose name carries the volume identity
+        add('declare_domain', 'energy', sources=[viscosity], symbol=q(temperature), domain='interval', lower='273', upper='373',
+            lowerOpen=False, upperOpen=False, reason='Fitted range of the exponential viscosity law, extended to the liquid range')
+        add('declare_domain', sources=[out['return']], symbol=q(sp.Function(f'q__{COOLANT_OUT}__1')(T)), domain='positive', reason='The outlet flow leaves the volume')
     return _finish(author, out, BRAKE, data, symbols, 'liquid-brake', 'Laminar liquid brake at a governed speed (test)', 'inlet')
 
 
@@ -197,6 +211,11 @@ def _cached(name, factory):
 def authored():
     """(motor, brake) recorded documents, authored once per input revision."""
     return _cached('motor', author_motor), _cached('brake', author_brake)
+
+
+def authored_exponential():
+    """The brake with the exponential viscosity law (test source of findings W-1 and W-3)."""
+    return _cached('brake-exponential', lambda: author_brake({**BRAKE_DATA, **EXPONENTIAL}, exponential=True))
 
 
 def work_flowsheet(motor, brake, tf=3000., samples=61, law='to'):

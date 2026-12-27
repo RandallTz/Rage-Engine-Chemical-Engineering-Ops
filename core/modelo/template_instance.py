@@ -10,6 +10,7 @@ from uuid import uuid4
 import sympy as sp
 from core.modelo.lector import leer_modelo_comun, ErrorModelo
 from core.modelo.equation_workbench import build, _known_unit
+from core.modelo.template_replay import rename_structure
 from core.mathematics.dimensions import catalog
 from core.mathematics.provenance import equation_signature
 from core.compilador.derived_graph import source_signature
@@ -147,9 +148,7 @@ def _instantiate(source, *, identity_namespace=None):
             args=tuple(a.xreplace({**symbols,**functions}) for a in q.args)
             functions[q]=(sp.Function(name, **q.func._kwargs) if name!=q.func.__name__ else q.func)(*args)
         replacements={**symbols,**functions}
-        if isinstance(value,sp.Equality):
-            return sp.Eq(value.lhs.xreplace(replacements),value.rhs.xreplace(replacements),evaluate=False)
-        return value.xreplace(replacements)
+        return rename_structure(value,replacements)
 
     def equation_id(key):
         for old,new in owners.items():
@@ -211,16 +210,16 @@ def _instantiate(source, *, identity_namespace=None):
     target['motores']['equationWorkbench']=remapped
     from .preparation_cache import enabled, remember_verified_instance
     from .equation_workbench import SOURCE_REVISION
-    from .template_replay import bind_replay
+    from .template_replay import bind_replay, rename_node, source_labels
     from core.mathematics.preparation import preparation_policy
+    target_names=source_labels(target)
     try:
-        rebuilt = (bind_replay(replayed,remapped,expression,equation_id,qmap,owners,_known_unit)
+        rebuilt = (bind_replay(replayed,remapped,expression,equation_id,qmap,owners,_known_unit,target_names)
                    if enabled() else build(target,remapped))
     except ValueError as error: raise TemplateInstanceError('motores.equationWorkbench',str(error)) from error
     expected=deepcopy(replayed.graph)
-    expected.nodes={equation_id(key):replace(node,equation=expression(node.equation),
-        inputs=tuple(equation_id(i) for i in node.inputs),predicates=tuple(expression(p) for p in node.predicates),
-        branches=tuple((expression(eq),admitted) for eq,admitted in node.branches)) for key,node in replayed.graph.nodes.items()}
+    expected.nodes={equation_id(key):rename_node(node,expression,equation_id,replayed.graph.names,target_names)
+        for key,node in replayed.graph.nodes.items()}
     units={expression(q):unit for q,unit in replayed.units.items()}
     def certify(candidate):
         if set(expected.nodes)!=set(candidate.graph.nodes):
@@ -241,7 +240,7 @@ def _instantiate(source, *, identity_namespace=None):
     remapped['cursor']=definition['cursor']
     target['motores']['equationWorkbench']=remapped
     if enabled():
-        verified=bind_replay(active,remapped,expression,equation_id,qmap,owners,_known_unit)
+        verified=bind_replay(active,remapped,expression,equation_id,qmap,owners,_known_unit,target_names)
     else:
         verified=build(target)
     # RI-1: the rebinding is checked above against the same renaming that
