@@ -227,6 +227,87 @@ class IndicatorsAndDraws(unittest.TestCase):
         self.assertAlmostEqual(out['enthalpy_flow'], 2.0 * e.fases[1].h, delta=1e-5)
 
 
+class ReviewedStates(unittest.TestCase):
+    """States of the independent review (27 December 2026) that the first version rejected although they are valid."""
+
+    # Peng-Robinson two-phase states whose bracketed PH flash meets cold trial points where a phase amount underflows
+    AQUEOUS = [((ME, TO, WA), 346.955622253684, 58869.29077069031, (0.10109231890687127, 0.2223843009740043, 0.6765233801191244)),
+               ((BZ, WA), 364.0851682130175, 90159.82582304522, (0.19149888257019523, 0.8085011174298048)),
+               # was rejected with the false cause liquid_liquid_split
+               ((BZ, WA), 300.26337232247084, 15459.735647672069, (0.05597701768388959, 0.9440229823161104))]
+
+    def test_aqueous_ph_states(self):
+        for species, T, P, n in self.AQUEOUS:
+            with self.subTest(species=species, T=T):
+                pk, n = EOSSystem(PR, species).package, np.array(n)
+                e = pk.estado('TP', T, P, n)
+                self.assertEqual(len(e.fases), 2)
+                st = b.close_state(PR, species, n, 'PH', P, e.H)
+                self.assertTrue(st.certificate['certified'])
+                self.assertLess(abs(st.T - T), 1e-9)
+                self.assertEqual(st.phase_set, tuple(sorted(f.id for f in e.fases)))
+
+    def test_no_raw_numerical_error_leaves_the_bridge(self):
+        species, _, P, n = self.AQUEOUS[1]
+        H = EOSSystem(PR, species).energy('H', 'liquido', 150.0, P, np.array(n))
+        with self.assertRaises(b.DerivedThermoError) as caught:
+            b.close_state(PR, species, n, 'PH', P, H)
+        self.assertIn('cause', caught.exception.detail)
+
+    def test_pure_plateau_in_a_rigid_volume(self):
+        # 300 K: the saturation solve of the package alone does not reach its step tolerance at every low temperature
+        for package, cas, T in ((PR, TO, 380.0), (PR, TO, 300.0), (PR, WA, 330.0), (PSRK, ME, 350.0)):
+            system = EOSSystem(package, (cas,))
+            eos, reference = system.package._eos((0,)), Reference(system.package) if package == PR else None    # the PSRK reference is binary
+            for q in (1e-9, 0.3, 0.9, 1 - 1e-7):
+                with self.subTest(package=package, T=T, q=q):
+                    record = system._saturated(eos, T, 1.0, 1.0)
+                    vapour, liquid = record['phases']
+                    u, v, h = (2 * (q * vapour[k] + (1 - q) * liquid[k]) for k in ('u', 'v', 'h'))
+                    states = [b.close_state(package, (cas,), (2.0,), 'UV', u, v),
+                              b.close_state(package, (cas,), (2.0,), 'PH', record['P'], h),
+                              b.state_at_temperature(package, (cas,), (2.0,), 'UV', v, T)]
+                    for st in states:
+                        self.assertTrue(st.certificate['certified'])
+                        self.assertLess(abs(st.T - T), 1e-9)
+                        self.assertAlmostEqual(st.phases[0].beta, q, delta=1e-9)
+                    if reference is None:
+                        continue
+                    exact = reference.solve('UV', u, v, (2.0,), states[0].native)
+                    self.assertLess(abs(float(states[0].T / exact['T'] - 1)), 1e-11)
+                    self.assertLess(abs(float(states[0].P / exact['P'] - 1)), 1e-9)
+                    self.assertLess(abs(states[0].liquid_amount - float(exact['amounts'][1])), 1e-8)
+
+    def test_nearly_pure_mixtures(self):
+        from core.termodinamica import cubic_flash
+        system, T = EOSSystem(PR, (BZ, TO)), 380.0
+        eos = system.package._eos((0, 1))
+        for trace in (1e-4, 1e-6, 1e-8, 1e-10):
+            z = np.array([trace, 1.0]) / (1 + trace)
+            bubble = cubic_flash.saturation(eos, z, T=T, kind='bubble')
+            P, liquid, vapour = bubble['P'], 0.6 * z, 0.4 * bubble['w']
+            phases = [system.phase('vapor', T, P, vapour), system.phase('liquido', T, P, liquid)]
+            H, V = sum(p['H'] for p in phases), sum(p['V'] for p in phases)
+            for spec, a, c in (('UV', H - P * V, V), ('PH', P, H)):
+                with self.subTest(trace=trace, spec=spec), mock.patch.object(PaqueteEOS, 'estado', only_tp):
+                    st = b.close_state(PR, (BZ, TO), liquid + vapour, spec, a, c)
+                    self.assertLess(abs(st.T - T), 1e-9)
+                    self.assertAlmostEqual(st.phases[0].beta, 0.4, delta=1e-6)
+
+    def test_state_at_a_temperature(self):
+        for package, species, T, amounts in ((PR, (BZ, TO), 372.0, (1.0, 2.0)), (PR, (BZ, WA), 346.0, (0.81, 0.19)),
+                                             (PSRK, (ME, TO), 480.0, (1.0, 1.0))):
+            n = np.array(amounts)
+            for spec, mech in (('PH', 101325.0), ('UV', 0.02)):
+                with self.subTest(package=package, T=T, spec=spec):
+                    st = b.state_at_temperature(package, species, n, spec, mech, T)
+                    self.assertTrue(st.certificate['certified'])
+                    self.assertEqual(st.T, T)
+                    self.assertLess(abs((st.P if spec == 'PH' else st.V) / mech - 1), 1e-9)
+                    back = b.close_state(package, species, n, spec, *((mech, st.H) if spec == 'PH' else (st.U, mech)), seed=st)
+                    self.assertLess(abs(back.T - T), 1e-8)
+
+
 class LocatedRejections(unittest.TestCase):
     def rejected(self, code, cause, call):
         with self.assertRaises(b.DerivedThermoError) as caught:

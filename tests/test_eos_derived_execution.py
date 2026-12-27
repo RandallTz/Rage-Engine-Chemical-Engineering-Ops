@@ -96,9 +96,9 @@ class PSRKVessel(HeatedVessel, unittest.TestCase):
     package, species, method, tf = PSRK, (ME, TO), 'bdf', 90.0
 
 
-def reference_drum(package_id, species, data, times, rtol):
-    """DOP853 over the 40-digit two-phase equations; the donors, level and energy flows are written out here."""
-    from scipy.integrate import solve_ivp
+def drum_equations(package_id, species, data):
+    """(rates(y), closure(y), start) of the drum over the high-precision two-phase equations; the donors, level and
+    energy flows are written out here."""
     package = EOSSystem(package_id, species).package
     reference, M = Reference(package, digits=25), np.asarray(package.M)
     z = np.asarray(data['zF'])
@@ -127,6 +127,13 @@ def reference_drum(package_id, species, data, times, rtol):
         dm = data['feed'] * w_feed - vent * x * M - drain * xL * M
         return [*dm, data['feed'] * h_feed - vent * h - drain * hL + data['Q']]
 
+    return rhs, closure, start
+
+
+def reference_drum(package_id, species, data, times, rtol):
+    """DOP853 over `drum_equations`."""
+    from scipy.integrate import solve_ivp
+    rhs, closure, start = drum_equations(package_id, species, data)
     sol = solve_ivp(rhs, (0, times[-1]), [*data['m0'], start.H], method='DOP853', rtol=rtol, first_step=0.5, atol=[1e-9, 1e-9, 1e-2], t_eval=times)
     return sol.y, np.array([closure(y)[0] for y in sol.y.T])
 
@@ -162,7 +169,67 @@ class PSRKDrum(OpenDrum, unittest.TestCase):
     package, species, data = PSRK, (ME, TO), {'T0': 337.8, 'TF': 320.0, 'tf': 5.0}
 
 
+class PureVessel(unittest.TestCase):
+    """The rigid heated vessel holding one species only: its saturation plateau and the end of its liquid."""
+
+    def test_pure_toluene_boils_dry(self):
+        data = dict(VESSEL, m0=(0.0, 1.0), tf=30.0)
+        model = select('vessel', author('vessel', PR, (BZ, TO), data), data, 'rk45')
+        system = DerivedSystem(model)
+        result = resolve_system(system)
+        self.assertEqual(result['estado'], 'resuelto')
+        package = EOSSystem(PR, (TO,)).package
+        reference, n = Reference(package), np.array([1.0]) / package.M
+        ids = [row['quantityId'] for row in model['motores']['derivedExecution']['states']]
+        U = series(result)['campo.' + ids[2]]
+        T, nL = closure_row(system, result, ('T',)), closure_row(system, result, ('amount', 'L'))
+        for t, u, liquid in zip(T, U, nL):
+            start = bridge.close_state(PR, (TO,), n, 'UV', u, data['V'])
+            exact = reference.solve('UV', u, data['V'], n, start.native)
+            self.assertLess(abs(t / float(exact['T']) - 1), 1e-10)
+            self.assertLess(abs(liquid - (float(exact['amounts'][1]) if exact['nL'] else 0.0)), 1e-8 * n[0])
+        self.assertGreater(nL[0], 0)
+        self.assertEqual(nL[-1], 0)
+        self.assertEqual([e['codigo'] for e in result['eventos']].count('desaparicion_fase'), 1)
+
+
+class SteadyDrum(unittest.TestCase):
+    """The same deduced drum rows at zero rate (steady Transform) with an EOS package."""
+
+    def test_steady_root_has_zero_reference_rates(self):
+        from core.compilador.steady import SteadySystem
+        from test_steady_package_closure import steady_selection
+        dynamic = select('drum', author('drum', PR, (BZ, TO), DRUM), DRUM, 'rk45')
+        ids = [row['quantityId'] for row in dynamic['motores']['derivedExecution']['states']]
+        seeds = {ids[0]: (5.0, 0.0, 200.0, 10.0, 'kg'), ids[1]: (15.0, 0.1, 2000.0, 10.0, 'kg'), ids[2]: (-6e6, -5e9, 5e8, 1e7, 'J')}
+        system = SteadySystem(steady_selection(dynamic, seeds, [(0.01, 'kg/s'), (0.01, 'kg/s'), (1000.0, 'W')]))
+        result = system.solve()
+        self.assertEqual(result['estado'], 'resuelto')
+        values = {row['id']: row['valores'] for row in result['series']}
+        root = np.array([float(values['steady.' + qid]) for qid in ids])
+        rates, closure, _ = drum_equations(PR, (BZ, TO), DRUM)
+        error = np.abs(rates(0.0, root))
+        self.assertLess(max(error[:2]), 1e-9)                       # feed 0.5 kg/s
+        self.assertLess(error[2], 1e-3)                             # duty 2e5 W
+        q = system.closures.closures[0].T
+        temperature = values['closure.' + next(k for k, v in system.quantities.items() if v == q)]
+        self.assertAlmostEqual(float(temperature), closure(root)[0], delta=1e-7)
+
+
 class PolicyAndRejections(unittest.TestCase):
+    def test_partially_miscible_initial_states(self):
+        """The initial energy comes from the certified flash at the datum, not from the metastable liquid."""
+        data = dict(DRUM, T0=346.0, TF=300.0, zF=(1.0, 0.0), m0=(95.0, 5.0))
+        system = DerivedSystem(select('drum', author('drum', PR, (BZ, WA), data), data, 'rk45'))
+        closure = system.closures[0]
+        self.assertEqual(sorted(closure.initial_signature), ['liquido-1', 'vapor-1'])
+        self.assertAlmostEqual(closure.seed.T, 346.0, delta=1e-8)
+        # All vapour at 350 K: the closure admits it (this drum itself needs a liquid level)
+        n = np.array(data['m0']) / np.array(closure.molar_masses)
+        energy = closure.initial_energy(n, data['P'], 350.0)
+        self.assertEqual(closure.seed.phase_set, ('vapor-1',))
+        self.assertAlmostEqual(bridge.close_state(PR, (BZ, WA), n, 'PH', data['P'], energy).T, 350.0, delta=1e-8)
+
     def test_single_liquid_policy_stops_when_vapour_would_form(self):
         policy = {'cantidad': 'monofasico', 'cambioInterno': 'prohibido', 'evaluacion': 'equilibrio_estable', 'tiposPermitidos': ['liquido']}
         data = dict(DRUM, T0=355.0, Q=4e5, tf=120.0)
@@ -216,6 +283,8 @@ class PolicyAndRejections(unittest.TestCase):
             self.assertEqual(len(cubic), 1)
             self.assertIn(name, cubic[0]['title'])
             self.assertFalse(any(s['id'].endswith('.activity-potential') for s in steps))
+            endings = {s['id'].rsplit('.', 1)[-1] for s in steps}
+            self.assertLessEqual({'pure-attraction', 'binary-interaction' if package == PR else 'excess-gibbs'}, endings)
 
 
 if __name__ == '__main__':

@@ -258,7 +258,7 @@
     "test_dynamic_definition.py": 9.6,
     "test_energy_derivation.py": 19.65,
     "test_equation_manipulation.py": 8.78,
-    "test_eos_derived_bridge.py": 80.75,
+    "test_eos_derived_bridge.py": 100.72,
     "test_eos_derived_execution.py": 833,
     "test_eos_dynamic_volume.py": 7500,
     "test_eos_work_term.py": 122.37,
