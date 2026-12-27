@@ -56,6 +56,12 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
     d=>d.feedInitialization[0].referenceInventory=[],d=>d.feedInitialization[0].referenceInventory[0].amountSI=-1,d=>delete d.selection.feedTemperatures,
     d=>delete d.dae.temperatureBox,d=>d.dae.heatCapacityBounds=[0,1],d=>d.dae.temperatureBox=[2,1],d=>d.dae.extra=1]){
     const bad=structuredClone(report);mutate(bad.derivedExecution);assert.throws(()=>readCompilationReport(bad));checks++;}}
+// The feed premise is visible in the existing summary, not inside its closed provenance section.
+{const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-feed-temperature-result.json'),'utf8')),React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+  const Summary=load(path.join(here,'app/models/CompilationSummary')).default,html=renderToStaticMarkup(React.createElement(Summary,{report:run.procedencia.compilation}));
+  const at=html.indexOf('taken as the actual feed'),before=html.slice(0,at);
+  assert.ok(at>0&&before.split('<details').length===before.split('</details>').length);checks++;
+  assert.ok(html.includes('64-19-7: 1 mol'));checks++;}
 // Solve panel: leaving version 4 drops the keys that only version 4 admits.
 {const {readDerivedExecution}=load(path.join(here,'motores/modelo/derivedExecution')),text=fs.readFileSync(path.join(here,'app/models/DerivedExecution.tsx'),'utf8');
   const body=/aria-label="Algebraic method" value=\{draft\.version\} onChange=\{event=>\{const version=[^;]*;(.*?)setDraft\(next\);/.exec(text)[1];
