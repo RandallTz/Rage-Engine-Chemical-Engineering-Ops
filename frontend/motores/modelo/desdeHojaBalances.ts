@@ -49,6 +49,8 @@ export function modeloBalancesDesdeHoja(h: HojaMotor): ModeloComun {
       declaracion: { texto: d.texto, unidad: d.unidad }, origen: { propietarioId: "hoja", ruta: RUTA + k } };
   }
   datos["estudio.tf"] = { magnitud: "tiempo", funcion: "estudio", declaracion: { texto: cfg.tiempo.texto, unidad: cfg.tiempo.unidad }, origen: { propietarioId: "estudio", ruta: "config.tiempo" } };
+  // Model is authored before Solve supplies data. A datum that does not exist yet is
+  // omitted, never referenced: an unknown reference rejects the whole equation graph.
   const hay = (k: string) => k in datos;
   let componentes: Componente[], volumenes: Volumen[], corrientes: Corriente[];
   const motivo = "el motor de balances no evalúa el estado termodinámico; lo declara como supuesto";
@@ -62,7 +64,7 @@ export function modeloBalancesDesdeHoja(h: HojaMotor): ModeloComun {
       return {
         id: v.id, componenteIds: ids, balances: v.balances??{ materia: b.materia!==false, energia: false, momento: !!b.momento },
         supuestos: { materia: sinCF(f), energia: null }, frontera: { tipo: "sin_relacion" },
-        inicial: { cantidades: { base: "masica", datoIds: Object.fromEntries(ids.map(c => [String(c), claveVolumen(v.id, `inicial_${c}`)])) } },
+        inicial: { cantidades: { base: "masica", datoIds: Object.fromEntries(ids.filter(c => hay(claveVolumen(v.id, `inicial_${c}`))).map(c => [String(c), claveVolumen(v.id, `inicial_${c}`)])) } },
         termodinamica: { tipo: "supuesto", supuesto: "fase_no_evaluada", motivo },
         ...(Object.keys(terminos).length ? { terminos } : {}),
         ...(hay(claveVolumen(v.id, "volumen")) ? { volumenDatoId: claveVolumen(v.id, "volumen") } : {}),
@@ -89,11 +91,11 @@ export function modeloBalancesDesdeHoja(h: HojaMotor): ModeloComun {
       id: V, componenteIds: ids, balances: { materia: b.materia !== false, energia, momento: !!b.momento },
       supuestos: { materia: sinCF(f), energia: fe },
       frontera: fe && ctx && tienePresionPrescrita(fe, ctx) && hay("energia_p") ? { tipo: "presion_prescrita", presionId: "energia_p" } : { tipo: "sin_relacion" },
-      inicial: { cantidades: { base: "masica", datoIds: Object.fromEntries(ids.map(c => [String(c), `inicial_${c}`])) },
-        ...(energia ? { energia: h.energia?.inicial === "U" ? { tipo: "U" as const, datoId: "energia_U0" } : { tipo: "T" as const, datoId: "energia_T0" } } : {}) },
+      inicial: { cantidades: { base: "masica", datoIds: Object.fromEntries(ids.filter(c => hay(`inicial_${c}`)).map(c => [String(c), `inicial_${c}`])) },
+        ...(energia && hay(h.energia?.inicial === "U" ? "energia_U0" : "energia_T0") ? { energia: h.energia?.inicial === "U" ? { tipo: "U" as const, datoId: "energia_U0" } : { tipo: "T" as const, datoId: "energia_T0" } } : {}) },
       termodinamica: energia
         ? { tipo: "supuesto", supuesto: "u_lineal", motivo: "u(T) lineal declarada por el usuario, válida en [T_min, T_max]",
-            parametros: { cId: "energia_c", uRefId: "energia_u_ref", TRefId: "energia_T_ref", TMinId: "energia_T_min", TMaxId: "energia_T_max", ...(hay("energia_rho") ? { rhoId: "energia_rho" } : {}) } }
+            ...(["energia_c", "energia_u_ref", "energia_T_ref", "energia_T_min", "energia_T_max"].every(hay) ? { parametros: { cId: "energia_c", uRefId: "energia_u_ref", TRefId: "energia_T_ref", TMinId: "energia_T_min", TMaxId: "energia_T_max", ...(hay("energia_rho") ? { rhoId: "energia_rho" } : {}) } } : {}) }
         : { tipo: "supuesto", supuesto: "fase_no_evaluada", motivo },
       ...(Object.keys(terminos).length ? { terminos } : {}),
       ...(volumenDatoId ? { volumenDatoId } : {}),
