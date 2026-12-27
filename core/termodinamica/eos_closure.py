@@ -1,0 +1,546 @@
+"""Seeded closures and analytic sensitivities of the cubic EOS packages for derived execution (F8b, Claude).
+
+`derived_bridge` lowers the Thermodynamics nodes of a deduced model. For `peng-robinson-vdw1f` and `psrk-unifac` it
+uses `EOSSystem`, which wraps `eos_package.PaqueteEOS`: the potentials, the certified flashes, the domain and the
+fingerprint are the package's own. This module adds what an integrator needs and the package did not have:
+
+1. The linearization of a state of fixed phase set. With F = A^r/RT(T, V, n) of each phase, the package gives
+   (`PaqueteEOS._phase_derivatives`) V_T, V_P, vbar_i, c = (dH/dT)_P, d = (dH/dP)_T, hbar_i and
+   G_ij = (d ln f_i/dn_j)_TP. The unknowns of a state are (T, P) and, with two phases, the liquid amounts n^L
+   (n^V = n - n^L). Their equations and exact differentials are
+
+       ln f_i^V = ln f_i^L:   -(G^V + G^L) dn^L + G^V dn - (hbar_i^V - hbar_i^L)/RT^2 dT + (vbar_i^V - vbar_i^L)/RT dP = 0
+       H = sum_k H^k:         c dT + d dP + hbar^V.dn + (hbar^L - hbar^V).dn^L = dH
+       V = sum_k V^k:         V_T dT + V_P dP + vbar^V.dn + (vbar^L - vbar^V).dn^L = dV
+       U = H - P V:           dH - P dV - V dP = dU.
+
+   (d ln f_i/dT)_P = -(hbar_i - h_i^ig)/RT^2 and (d ln f_i/dP)_T = vbar_i/RT. The ideal-gas term cancels.
+2. A Newton closure on those equations. For the UV, PH specifications of a stable system the equilibrium state is
+   unique (S is maximal at given U, V, n and at given H, P, n), so any state that meets the specification and passes the
+   certificate is the state the package's bracketed flash finds. The iteration only locates it. What is published
+   is a fresh `flash_TP` (one phase) or `certify_state` (two phases: equal fugacities and a new tangent-plane search);
+   a one-phase root that its own flash splits restarts with that split, and a phase whose amount vanishes is removed.
+   Without a certified result the package's bracketed flash runs, unchanged.
+3. The start of an unseeded closure: Wilson K values, Rachford-Rice and one root in T (and in P for UV). It is an
+   estimate and is never published. A UV closure also tries the homogeneous phase that fills the volume.
+
+Rejections are located (`mezclas.FueraDeAlcance` with `cause`): a liquid-liquid split, a state outside the
+temperature or pressure window, a species or group without data.
+"""
+
+import math
+from types import SimpleNamespace
+
+import numpy as np
+from scipy.optimize import brentq
+
+from core import mezclas as mz
+
+from . import cubic_eos, cubic_flash
+from .eos_package import P_BOUNDS, PaqueteEOS, _located
+
+R = mz.R
+MAX_NEWTON = 40
+ABSENT = 1e-10           # a phase fraction driven below this is removed
+STEP_TOL = 1e-9          # last relative step (quadratic convergence: the error left is its square)
+STABLE_ROOT = 1e-8       # relative volume difference between a published phase and the least-G root
+SAME_PHASE = 1e-6        # composition and volume distance below which a split is the trivial solution
+
+
+def _liquid_like(eos, T, P, x, Z):
+    return cubic_flash._label_single(eos, T, P, x, Z) == "liquido"
+
+
+class _PureLiquidReference:
+    """h_L and s_L of the package's own pure liquid, for the liquid formation anchor of `PackagePhase`."""
+
+    def __init__(self, system, i):
+        self.system, self.i = system, i
+
+    def _props(self, T, P):
+        pure = self.system.pure(self.i, T, P, "liquido")
+        if pure is None:
+            raise mz.FueraDeAlcance("no_soportado", f"{self.system.cas[self.i]} has no liquid root at T = {T:.6g} K, "
+                                    f"P = {P:.6g} Pa in {self.system.paquete.id}: the liquid formation reference is "
+                                    "not available.", cause="no_liquid_reference", species=[self.system.cas[self.i]])
+        return pure
+
+    def h_L(self, T, P):
+        return self._props(T, P)["h"]
+
+    def s_L(self, T, P):
+        return self._props(T, P)["s"]
+
+
+class EOSSystem:
+    """One cubic EOS package over an ordered species list, with the interface that `derived_bridge` reads."""
+
+    solo_liquido = False
+
+    def __init__(self, package_id, species):
+        self.package = PaqueteEOS(package_id, tuple(species))
+        self.paquete = SimpleNamespace(id=package_id)
+        self.cas = self.package.especies
+        self.M = self.package.M
+        self.T_rango = self.package.T_rango
+        self.full = self.package._eos(range(len(self.cas)))
+        self.esp = [_PureLiquidReference(self, i) for i in range(len(self.cas))]
+        self.ideal = self.full.esp                       # ideal-gas records: h_ig, cp_ig
+
+    def dominio(self, T, P):
+        self.package._dominio(T, P)
+
+    def huella(self):
+        return self.package.huella()
+
+    # --- one phase at (T, P, n) ----------------------------------------------------------------------------
+    def root(self, kind, T, P, n):
+        """(Z, matches): the volume root of the declared kind and whether that root is a phase of that kind (the
+        smallest or largest of several roots, or the only root when its phase-identification label agrees)."""
+        x = np.asarray(n, dtype=float) / float(np.sum(n))
+        try:
+            zs = self.full.z_roots(T, P, x)
+        except cubic_eos.CubicOutOfScope as e:
+            raise _located(e) from e
+        Z = zs[-1] if kind == "vapor" else zs[0]
+        return Z, len(zs) > 1 or _liquid_like(self.full, T, P, x, Z) == (kind == "liquido")
+
+    def phase(self, kind, T, P, n):
+        """H, V, their T and P derivatives, and partial molar h and v of one phase holding n, on its declared root."""
+        N = float(n.sum())
+        Z, matches = self.root(kind, T, P, n)
+        try:
+            self.package._check_T(self.full, T)
+            h = self.full.molar_props(T, P, n / N, Z)["h"]
+            d = self.package._phase_derivatives(self.full, T, P, n, Z * N * R * T / P)
+        except cubic_eos.CubicOutOfScope as e:
+            raise _located(e) from e
+        return {"H": h * N, "V": Z * N * R * T / P, "hbar": d["hbar"], "vbar": d["vbar"], "dH_dT": d["c"],
+                "dV_dT": d["V_T"], "matches": matches}
+
+    def energy(self, quantity, kind, T, P, n):
+        """U or H [J] of one phase holding n on its declared root."""
+        N = float(n.sum())
+        Z, _ = self.root(kind, T, P, n)
+        try:
+            p = self.full.molar_props(T, P, n / N, Z)
+        except cubic_eos.CubicOutOfScope as e:
+            raise _located(e) from e
+        return N * p["u" if quantity == "U" else "h"]
+
+    def pure(self, i, T, P, kind):
+        """Molar properties and (dh/dT)_P, (dv/dT)_P of pure species i on the root of that kind, or None without it."""
+        eos, one = self.package._eos((i,)), np.array([1.0])
+        try:
+            self.package._check_T(eos, T)
+            zs = eos.z_roots(T, P, one)
+            Z = zs[-1] if kind == "vapor" else zs[0]
+            if len(zs) == 1 and _liquid_like(eos, T, P, one, Z) != (kind == "liquido"):
+                return None
+            p = eos.molar_props(T, P, one, Z)
+            d = self.package._phase_derivatives(eos, T, P, one, p["v"])
+        except cubic_eos.CubicOutOfScope as e:
+            raise _located(e) from e
+        return {**p, "dh_dT": d["c"], "dv_dT": d["V_T"]}
+
+    def single_phase_stability(self, kind, T, P, n):
+        """(least tm, label of that trial): the tangent-plane test of one declared phase. The other volume root of
+        the same composition is a trial as well (its tm is the difference of g/RT)."""
+        idx = self.package._active(n)
+        eos, z = self.package._eos(idx), n[idx] / float(np.sum(n))
+        Z, matches = self.root(kind, T, P, n)
+        try:
+            least = eos.phase(T, P, z)
+            own = float(np.dot(z, eos.ln_phi_Z(T, P, z, Z)))
+            other = least["gr_RT"] - own
+            if not matches or other < -cubic_flash.TOL_TM:
+                return float(min(other, -2 * cubic_flash.TOL_TM)), "vapor" if kind == "liquido" else "liquido"
+            trials, _ = cubic_flash.stability(eos, T, P, z) if len(idx) > 1 else ([], None)
+            if not trials:
+                return math.inf, None
+            w, tm = min(trials, key=lambda t: t[1])
+            return float(tm), cubic_flash._label_single(eos, T, P, w, eos.phase(T, P, w)["Z"])
+        except cubic_eos.CubicOutOfScope as e:
+            raise _located(e) from e
+
+    # --- linearization --------------------------------------------------------------------------------------
+    def _matrix(self, spec, T, P, phases, idx):
+        """(A, B, blocks) of A du = B dw for u = (dn^L over idx when two phases, dT, dP) and w = (dn over all
+        species of the evaluated phases, dE, dmech), E = U (UV) or H (PH) and mech = V (UV) or P (PH)."""
+        nc = len(phases[0]["vbar"])
+        m = len(idx) if len(phases) == 2 else 0
+        A, B = np.zeros((m + 2, m + 2)), np.zeros((m + 2, nc + 2))
+        vap, liq = phases[0], phases[-1]
+        c, d = sum(p["c"] for p in phases), sum(p["d"] for p in phases)
+        VT, VP, V = (sum(p[k] for p in phases) for k in ("V_T", "V_P", "V"))
+        rows_n = np.array([vap["hbar"], vap["vbar"]])
+        if m:
+            k = np.asarray(idx)
+            A[:m, :m] = -(vap["G"][np.ix_(k, k)] + liq["G"][np.ix_(k, k)])
+            A[:m, m] = -(vap["hbar"][k] - liq["hbar"][k]) / (R * T * T)
+            A[:m, m + 1] = (vap["vbar"][k] - liq["vbar"][k]) / (R * T)
+            B[:m, k] = -vap["G"][np.ix_(k, k)]
+        dHL = liq["hbar"][idx] - vap["hbar"][idx] if m else np.zeros(0)
+        dVL = liq["vbar"][idx] - vap["vbar"][idx] if m else np.zeros(0)
+        if spec == "PH":
+            A[m, :m], A[m, m], A[m, m + 1] = dHL, c, d
+            B[m, :nc], B[m, nc] = -rows_n[0], 1.0
+            A[m + 1, m + 1], B[m + 1, nc + 1] = 1.0, 1.0
+        else:                                                                    # dU = dH - P dV - V dP
+            A[m, :m], A[m, m], A[m, m + 1] = dHL - P * dVL, c - P * VT, d - P * VP - V
+            B[m, :nc], B[m, nc] = -(rows_n[0] - P * rows_n[1]), 1.0
+            A[m + 1, :m], A[m + 1, m], A[m + 1, m + 1] = dVL, VT, VP
+            B[m + 1, :nc], B[m + 1, nc + 1] = -rows_n[1], 1.0
+        return A, B, (VT, VP, rows_n[1], dVL)
+
+    def sensitivities(self, spec, state):
+        """Exact derivatives of (T, P or V, amount of each phase) with respect to (n, E, mech) on the phase set of
+        the state; None when the linear system is singular or a phase set is not one or two phases.
+
+        A species absent from a two-phase state enters both phases in the ratio of the limit of infinite dilution,
+        dn_i^L / dn_i^V = (n^L / n^V) (phi_i^V / phi_i^L), so its column is the one-sided derivative dn_i > 0."""
+        T, P = float(state.T), float(state.P)
+        n = np.asarray(state.n, dtype=float)
+        fases = sorted(state.fases, key=lambda f: f.tipo != "vapor")
+        if len(fases) not in (1, 2):
+            return None
+        nc, idx = len(n), np.flatnonzero(n > 0)
+        try:
+            blocks = [dict(self.package._phase_derivatives(self.full, T, P, f.n * np.asarray(f.x, dtype=float), f.n * f.v),
+                           V=f.n * f.v) for f in fases]
+            A, B, (VT, VP, vV, dVL) = self._matrix(spec, T, P, blocks, idx)
+            m = len(A) - 2
+            absent = np.flatnonzero(n == 0) if m else []
+            theta = {}
+            for i in absent:
+                vap, liq = blocks
+                lnphi = [self.full.ln_phi_Z(T, P, np.asarray(f.x), P * f.v / (R * T))[i] for f in fases]
+                ratio = fases[1].n / fases[0].n * math.exp(lnphi[0] - lnphi[1])
+                theta[i] = ratio / (1.0 + ratio)
+                hi = theta[i] * (liq["hbar"][i] - vap["hbar"][i])
+                vi = theta[i] * (liq["vbar"][i] - vap["vbar"][i])
+                B[:m, i] = -((1.0 - theta[i]) * vap["G"][idx, i] - theta[i] * liq["G"][idx, i])
+                B[m, i] -= hi if spec == "PH" else hi - P * vi
+                if spec == "UV":
+                    B[m + 1, i] -= vi
+            X = np.linalg.solve(A, B)
+        except (cubic_eos.CubicOutOfScope, np.linalg.LinAlgError, FloatingPointError, ZeroDivisionError):
+            return None
+        if not np.all(np.isfinite(X)):
+            return None
+        J = np.zeros((2 + len(fases), nc + 2))
+        J[0] = X[m]
+        dn = np.hstack([np.eye(nc), np.zeros((nc, 2))])
+        if spec == "UV":
+            J[1] = X[m + 1]
+        else:
+            J[1] = VT * X[m] + VP * X[m + 1] + vV @ dn + (dVL @ X[:m] if m else 0.0)
+            for i, share in theta.items():
+                J[1, i] += share * (blocks[1]["vbar"][i] - blocks[0]["vbar"][i])
+        if m:
+            J[3] = X[:m].sum(axis=0)
+            for i, share in theta.items():
+                J[3, i] += share
+            J[2] = dn.sum(axis=0) - J[3]
+        else:
+            J[2] = dn.sum(axis=0)
+        ids = [f.id for f in fases]
+        return J, ids
+
+    # --- closure --------------------------------------------------------------------------------------------
+    def _evaluate(self, eos, T, P, kind, n):
+        """Values and derivatives of one phase over the active species; kind None is the least-G root."""
+        N = float(n.sum())
+        x = n / N
+        ph = eos.phase(T, P, x, root={"vapor": "vapor", "liquido": "liquid", None: "stable"}[kind])
+        V = ph["Z"] * N * R * T / P
+        d = self.package._phase_derivatives(eos, T, P, n, V)
+        hr, _, _ = eos.residual_TP(T, P, x, ph["Z"])
+        d.update(V=V, H=N * (hr + float(np.dot(x, [e.h_ig(T) for e in eos.esp]))), lnf=np.log(x) + ph["lnphi"], Z=ph["Z"])
+        return d
+
+    def _newton(self, eos, spec, a, b, n, T, P, nL):
+        """Newton on the equations of the module docstring from (T, P, n^L), n^L None for one phase. Returns
+        ("ok", T, P, n^L), ("drop", T, P, None) when the amount of a phase vanishes, or None. The iterate may leave the temperature window by a
+        margin so that a state outside it is recognized as such."""
+        E, mech = (a, b) if spec == "UV" else (b, a)
+        nc, N = len(n), float(n.sum())
+        idx = np.arange(nc)
+        m = nc if nL is not None else 0
+        T_lo, T_hi = 0.7 * self.T_rango[0], 1.3 * self.T_rango[1]
+        if spec == "PH":
+            P = mech
+        for _ in range(MAX_NEWTON):
+            parts = [(None, n)] if not m else [("vapor", n - nL), ("liquido", nL)]
+            blocks = [self._evaluate(eos, T, P, k, v) for k, v in parts]
+            A, _, _ = self._matrix(spec, T, P, blocks, idx)
+            H, V = sum(p["H"] for p in blocks), sum(p["V"] for p in blocks)
+            r = np.zeros(m + 2)
+            if m:
+                r[:m] = -(blocks[0]["lnf"] - blocks[1]["lnf"])
+            r[m] = E - (H if spec == "PH" else H - P * V)
+            r[m + 1] = (mech - P) if spec == "PH" else (mech - V)
+            # P enters as ln P, and each energy and volume row is scaled, so that the system is dimensionless
+            A[:, m + 1] *= P
+            row = np.concatenate([np.ones(m), [R * T * N], [P if spec == "PH" else mech]])
+            du = np.linalg.solve(A / row[:, None], r / row)
+            if not np.all(np.isfinite(du)):
+                return None
+            step = min(1.0, 0.15 * T / max(abs(du[m]), 1e-300), 1.0 / max(abs(du[m + 1]), 1e-300))
+            moved = 0.0
+            if m:
+                before = nL
+                grow, shrink = du[:m] > 0, du[:m] < 0
+                room = min(np.min((n - nL)[grow] / du[:m][grow], initial=math.inf),
+                           np.min(-nL[shrink] / du[:m][shrink], initial=math.inf))
+                if 0.9 * room < step:
+                    step = 0.9 * room
+                nL = nL + step * du[:m]
+                # composition of each phase and phase fraction: a trace phase is resolved as well as a large one
+                moved = max(abs(float(nL.sum() - before.sum())) / N, *(float(np.max(np.abs(v / v.sum() - w / w.sum())))
+                                                                      for v, w in ((nL, before), (n - nL, n - before))))
+                beta = float(nL.sum()) / N
+                if not ABSENT < beta < 1 - ABSENT:
+                    return "drop", T, P, None
+            T, P = T + step * du[m], P * math.exp(step * du[m + 1])
+            if not T_lo < T < T_hi or not 1e-3 * P_BOUNDS[0] < P < 1e2 * P_BOUNDS[1]:
+                return None
+            if step == 1.0 and max(abs(du[m]) / T, abs(du[m + 1]), moved) < STEP_TOL:
+                return "ok", T, P, nL
+        return None
+
+    def _certified_split(self, eos, spec, T, P, n, nL, idx):
+        """Certified EstadoMezcla of the converged split, None when it is not certified; raises for a certified
+        liquid-liquid split, which the package does not publish."""
+        nV = n - nL
+        y, x = nV / nV.sum(), nL / nL.sum()
+        phases = [eos.phase(T, P, y, root="vapor"), eos.phase(T, P, x, root="liquid")]
+        v = [p["Z"] * R * T / P for p in phases]
+        if np.max(np.abs(x - y)) < SAME_PHASE and abs(v[0] / v[1] - 1.0) < SAME_PHASE or not v[0] > v[1]:
+            return None
+        if any(abs(eos.phase(T, P, w)["Z"] / p["Z"] - 1.0) > STABLE_ROOT for w, p in zip((y, x), phases)):
+            return None
+        full = np.zeros((2, len(self.cas)))
+        full[0, idx], full[1, idx] = y, x
+        amounts = np.zeros(len(self.cas))
+        amounts[idx] = n
+        draft = SimpleNamespace(T=T, P=P, n=amounts, especies=self.cas, especificacion=spec, fases=[
+            SimpleNamespace(tipo="vapor", n=float(nV.sum()), x=full[0]),
+            SimpleNamespace(tipo="liquido", n=float(nL.sum()), x=full[1])])
+        try:
+            e = self.package.certify_state(draft)
+        except mz.FueraDeAlcance as error:
+            if error.motivo == "fuera_de_dominio":
+                raise
+            return None
+        pip = [cubic_flash._pip(eos, T, P, w, p["Z"]) for w, p in zip((y, x), phases)]
+        kappa = [vk / float(np.dot(w, eos.b)) for vk, w in zip(v, (y, x))]
+        if pip[0] > 1 and pip[1] > 1 and kappa[0] <= cubic_flash._kappa_ll():
+            raise mz.FueraDeAlcance(
+                "no_soportado", f"The equilibrium state at T = {T:.6g} K, P = {P:.6g} Pa is a liquid-liquid split (both "
+                f"phases liquid-like, reduced volumes v/b = {kappa[0]:.4g} and {kappa[1]:.4g}): {self.paquete.id} "
+                "publishes one vapour and one liquid.", cause="liquid_liquid_split", T=T, P=P, PIP=pip, kappa=kappa,
+                compositions=[y.tolist(), x.tolist()])
+        return e
+
+    def _solve(self, eos, spec, a, b, n, idx, T, P, nL, obstacles):
+        """Newton, certification and phase-set changes from one start. None without a certified state; a located flash
+        rejection met on the way is appended to `obstacles`."""
+        traces = iter((1.0, 1e-6, 1e-9))
+        for _ in range(8):
+            try:
+                out = self._newton(eos, spec, a, b, n, T, P, nL)
+            except (cubic_eos.CubicOutOfScope, np.linalg.LinAlgError, FloatingPointError, ZeroDivisionError, ValueError,
+                    OverflowError):
+                return None
+            if out is None:
+                return None
+            if out[0] == "drop":
+                T, P, nL = out[1], out[2], None
+                continue
+            _, T, P, nL = out
+            try:
+                if nL is not None:
+                    return self._certified_split(eos, spec, T, P, n, nL, idx)
+                st = cubic_flash.flash_TP(eos, T, P, n)
+            except cubic_eos.CubicOutOfScope as error:
+                obstacles.append(error)
+                return None
+            if len(st["phases"]) == 1:
+                self.package._dominio(T, P)      # the stable state is unique: outside the window it is a rejection
+                full = np.zeros(len(self.cas))
+                full[idx] = n
+                e = self.package._build(spec, T, P, full, idx, st)
+                if len(idx) == 1:
+                    e.estabilidad["tm_nueva"] = self.package._pure_margin(eos, T, P, st)
+                e.trials = st["trials"]          # the flash's own tangent-plane minima, read again by `trials`
+                return e
+            # Restart from the split of the one-phase root. Next to a phase boundary the new phase is a trace, which
+            # a larger start overshoots: a further restart begins with a trace of the lesser phase, of the same
+            # composition. The equal-fugacity rows do not depend on that amount, so Newton reaches the true one.
+            vapour, liquid = (p["n"] * p["x"] for p in st["phases"])
+            trace = next(traces, None)
+            if trace is None:
+                return None
+            lesser = min(vapour.sum(), liquid.sum())
+            share = min(1.0, trace * float(n.sum()) / lesser)
+            nL = share * liquid if liquid.sum() < vapour.sum() else n - share * vapour
+            nL = np.clip(nL, 1e-14 * n, (1 - 1e-14) * n)
+        return None
+
+    def _estimate(self, eos, spec, a, b, n):
+        """Unseeded start (T, P, n^L or None) from Wilson K values; an estimate only."""
+        E, mech = (a, b) if spec == "UV" else (b, a)
+        N = float(n.sum())
+        z = n / N
+        vL = float(np.dot(z, eos.b)) * 1.3
+
+        def split(T, P):
+            K = np.exp(np.clip(cubic_flash.wilson_lnK(eos, T, P), -200, 200))
+            if np.dot(z, K) <= 1:
+                return 0.0, z, z
+            if np.dot(z, 1 / K) <= 1:
+                return 1.0, z, z
+            beta = min(max(cubic_flash.rachford_rice(z, K), 1e-9), 1 - 1e-9)
+            x = z / (1 + beta * (K - 1))
+            return beta, K * x / np.sum(K * x), x / x.sum()
+
+        def pressure(T):
+            if spec == "PH":
+                return mech
+            g = lambda lp: math.log(N * ((lambda s: s[0] * R * T / math.exp(lp) + (1 - s[0]) * vL)(split(T, math.exp(lp)))) / mech)
+            lo, hi = math.log(P_BOUNDS[0]), math.log(P_BOUNDS[1])
+            if g(lo) <= 0:
+                return P_BOUNDS[0]
+            return P_BOUNDS[1] if g(hi) >= 0 else math.exp(brentq(g, lo, hi, xtol=1e-6))
+
+        def energy(T):
+            P = pressure(T)
+            beta, y, x = split(T, P)
+            total = 0.0
+            for share, w, kind in ((beta, y, "vapor"), (1 - beta, x, "liquid")):
+                if share > 0:
+                    Z = eos.phase(T, P, w, root=kind)["Z"]
+                    hr, _, _ = eos.residual_TP(T, P, w, Z)
+                    h = hr + float(np.dot(w, [s.h_ig(T) for s in eos.esp]))
+                    total += share * N * (h - (Z * R * T if spec == "UV" else 0.0))
+            return total - E
+        grid = np.linspace(self.T_rango[0], self.T_rango[1], 25)
+        previous = None
+        for T in grid:
+            try:
+                value = energy(float(T))
+            except cubic_eos.CubicOutOfScope:
+                continue
+            if previous is not None and previous[1] <= 0 <= value:
+                T = brentq(energy, previous[0], float(T), xtol=1e-3)
+                break
+            if previous is None and value > 0:           # below the window: start at its edge, Newton locates it
+                break
+            previous = (float(T), value)
+        else:
+            if previous is None:
+                return None
+            T = previous[0]                              # above the window
+        P = pressure(T)
+        beta, _, x = split(T, P)
+        return float(T), P, (np.clip((1 - beta) * N * x, 1e-9 * n, (1 - 1e-9) * n) if 0 < beta < 1 else None)
+
+    def _isochore(self, eos, U, V, n):
+        """Start (T, P, None) of a UV closure from one homogeneous phase filling V: T is the root of
+        U(T, V, n) = sum n_i u_i^ig - R T^2 F_T, which increases with T at fixed V, and P follows explicitly. None
+        when that phase has no admissible pressure (it is then mechanically unstable and the volume holds a split)."""
+        if V <= float(np.dot(n, eos.b)):
+            return None
+
+        def residual(T):
+            _, _, FT = eos.gradient(T, V, n)
+            return float(np.dot(n, [e.h_ig(T) - R * T for e in eos.esp]) - R * T * T * FT) - U
+        lo, hi = 0.7 * self.T_rango[0], 1.3 * self.T_rango[1]
+        if residual(lo) > 0 or residual(hi) < 0:
+            return None
+        T = brentq(residual, lo, hi, xtol=1e-9)
+        P = float(eos.pressure(T, V, n))
+        return (T, P, None) if P > P_BOUNDS[0] else None
+
+    def close(self, spec, a, b, n, seed=None):
+        """Certified UV (a, b = U, V) or PH (a, b = P, H) state of the amounts n (package energy reference)."""
+        idx = self.package._active(n)
+        eos, z = self.package._eos(idx), n[idx]
+        if spec == "PH":
+            self.package._dominio(self.T_rango[0], a)
+        elif not b > 0:
+            raise mz.FueraDeAlcance("no_soportado", "The volume of a UV closure must be positive.", cause="invalid_volume")
+        starts, obstacles = [], []
+        if seed is not None:
+            liquid = [f for f in seed.fases if f.tipo != "vapor"]
+            nL = None
+            if len(seed.fases) == 2 and len(liquid) == 1:
+                was, held = np.asarray(seed.n, dtype=float)[idx], liquid[0].n * np.asarray(liquid[0].x)[idx]
+                share = np.where(was > 0, held / np.where(was > 0, was, 1.0), liquid[0].n / float(np.sum(seed.n)))
+                nL = np.clip(share, 1e-12, 1 - 1e-12) * z
+            starts.append(lambda: (seed.T, seed.P, nL))
+        starts.append(lambda: self._estimate(eos, spec, a, b, z))
+        if spec == "UV":
+            starts.append(lambda: self._isochore(eos, a, b, z))
+        for start in starts:
+            try:
+                guess = start()
+            except (cubic_eos.CubicOutOfScope, ValueError, OverflowError):
+                guess = None
+            e = self._solve(eos, spec, a, b, z, idx, *guess, obstacles) if guess is not None else None
+            if e is not None and self._meets(spec, a, b, e):
+                return e
+        try:
+            return self.package.estado(spec, a, b, n, semilla=seed)
+        except (np.linalg.LinAlgError, FloatingPointError, ZeroDivisionError) as error:
+            # The bracketed flash can visit a temperature where a phase is so nearly pure that its arithmetic fails. A
+            # split located on the way (at the T, P where the homogeneous phase meets the specification) says more.
+            split = next((o for o in obstacles if o.datos.get("cause") == "liquid_liquid_split"), None)
+            if split is not None:
+                raise _located(split) from error
+            raise mz.FueraDeAlcance("no_convergente", f"The {spec} closure did not converge: the bracketed flash of "
+                                    f"{self.paquete.id} failed numerically ({error}).", cause="not_converged") from error
+
+    def _meets(self, spec, a, b, e):
+        try:
+            self.package._check_specification(spec, a, b, e)
+        except mz.FueraDeAlcance:
+            return False
+        return True
+
+    # --- candidate phases -----------------------------------------------------------------------------------
+    def trials(self, state):
+        """Tangent-plane minima of the state distinct from its present phases, as (kind, x over all species, tm).
+        A one-phase pure state has the other volume root as its only trial, tm being the difference of g/RT. With both
+        candidates present there is no absent candidate, and its certificate has already excluded a third phase."""
+        n = np.asarray(state.n, dtype=float)
+        idx = self.package._active(n)
+        eos, T, P = self.package._eos(idx), float(state.T), float(state.P)
+        present = [(f.tipo, np.asarray(f.x, dtype=float)[idx]) for f in state.fases]
+        out = []
+        if len(present) > 1:
+            return out
+        try:
+            if len(idx) == 1:
+                one = np.array([1.0])
+                zs = eos.z_roots(T, P, one)
+                if len(present) == 1 and len(zs) > 1:
+                    g = [float(eos.ln_phi_Z(T, P, one, Z)[0]) for Z in (zs[0], zs[-1])]
+                    own = present[0][0] == "vapor"
+                    out.append(("liquido" if own else "vapor", one, abs(g[1] - g[0])))
+            else:
+                found = getattr(state, "trials", None)
+                if found is None:
+                    found, _ = cubic_flash.stability(eos, T, P, present[0][1])
+                for w, tm in found:
+                    if all(np.max(np.abs(w - x)) > cubic_flash.TOL_SAME for _, x in present):
+                        out.append((cubic_flash._label_single(eos, T, P, w, eos.phase(T, P, w)["Z"]), w, float(tm)))
+        except cubic_eos.CubicOutOfScope as e:
+            raise _located(e) from e
+        rows = []
+        for kind, w, tm in sorted(out, key=lambda t: t[2]):
+            x = np.zeros(len(n))
+            x[idx] = w
+            rows.append((kind, x, tm))
+        return rows
