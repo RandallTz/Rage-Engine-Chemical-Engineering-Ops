@@ -1,0 +1,15 @@
+.host{position:relative;min-width:0;max-width:760px}
+.tooltip{position:absolute;display:grid;gap:2px;width:190px;padding:8px 10px;border:1px solid #ccd3c4;border-radius:4px;background:#fcfbf8;color:#293222;font-size:11px;pointer-events:none}
+.tooltip strong{font-size:13px}
+.hit{outline:none;cursor:default}
+.hit:hover,.hit:focus-visible{stroke:#293222;stroke-width:1.5}
+.legend{justify-content:flex-start;max-width:760px}
+.summary{margin:0 0 8px;font-size:13px;line-height:1.6}
+.heading{margin:22px 0 8px;font-size:14px;font-weight:500}
+.scroll{overflow-x:auto}
+.table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+.table th,.table td{padding:7px 12px 7px 0;border-bottom:1px solid #d8ddcf;text-align:left;font-weight:400;vertical-align:top}
+.table thead th{color:#626b59;font-size:11px}
+.sources{margin:10px 0 0;padding-left:18px;list-style:disc;font-size:11px;line-height:1.6;color:#515b49;overflow-wrap:anywhere}
+.sources strong{font-weight:500}
+.note{margin:8px 0 0;font-size:11px;line-height:1.6;color:#515b49}
