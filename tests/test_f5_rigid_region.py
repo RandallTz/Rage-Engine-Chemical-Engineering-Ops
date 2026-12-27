@@ -17,6 +17,7 @@ from pathlib import Path
 import mpmath as mp
 import numpy as np
 import pytest
+import sympy as sp
 from scipy.integrate import solve_ivp
 
 from core import mezclas
@@ -60,6 +61,14 @@ def rigid():
 def heated():
     model = _author(heat=HEAT, energy_width=HEAT * HORIZON + 1, final_time=HORIZON, samples=5)
     return resolve_system(DerivedSystem(model))
+
+
+@pytest.fixture(scope='module')
+def deduced(rigid):
+    """The same Model with P = n R T/V deduced from the package Gibbs energy by recorded operations."""
+    model, ids = L.deduce_vapour_pressure(rigid['model'], 'gas')
+    system = DerivedSystem(copy.deepcopy(model))
+    return {'model': model, 'ids': ids, 'system': system, 'result': resolve_system(system)}
 
 
 # --- independent references -------------------------------------------------------------------------------
@@ -334,3 +343,61 @@ def test_rigid_liquid_without_a_pressure_datum_stays_rejected():
     region = model['motores']['equilibriumReactions']['volumes']['liquid']
     del model['motores']['derivedExecution']['parameters'][region['pressureId']]
     assert _rejection(model) == ('reaction_rigid_liquid_ill_posed', 'volumenes.liquid.frontera')
+
+
+# --- recorded deduction of the pressure (operation state_derivative) ----------------------------------------
+def test_pressure_is_deduced_from_the_package_potential_and_equals_the_executed_closure(rigid, deduced):
+    system, ids, graph = deduced['system'], deduced['ids'], deduced['system'].graph
+    t = sp.Symbol('t', real=True); q = lambda name: sp.Function(name + '__gas')(t)
+    n = [q('n_' + str(i)) for i in range(1, 5)]
+    rhs = graph.nodes[ids['pressure']].equation.rhs
+    assert graph.nodes[ids['pressure']].equation.lhs == q('P')
+    assert sp.simplify(rhs - next(s for s in rhs.free_symbols if s.name == 'gasConstant') * sum(n) * q('T') / q('V')) == 0
+    # No row of the chain states the pressure: its declared relations are the chemical potentials only.
+    chain, pending = set(), [ids['pressure']]
+    while pending:
+        key = pending.pop()
+        if key not in chain:
+            chain.add(key); pending.extend(graph.nodes[key].inputs)
+    declared = [graph.nodes[k].equation.lhs for k in chain if graph.nodes[k].rule == 'declared_relation']
+    assert sorted(map(str, declared)) == ['mu_%d__gas(t)' % i for i in range(1, 5)]
+    assert {'thermodynamics.gas.fundamental', 'thermodynamics.gas.package-potential', 'thermodynamics.gas.volume-property'} <= chain
+    assert system.closures[0].describe()['pressureRelationId'] == ids['pressure']
+    assert 'pressureRelationId' not in rigid['system'].closures[0].describe()   # a Model that records no deduction says nothing
+    # The relation evaluated on the published trajectory is the published pressure, and the 50-digit reference.
+    result = deduced['result']; published = {name: _series(result, name + '__gas(t)')[-1] for name in ('T', 'P', *('n_%d' % i for i in range(1, 5)))}
+    value = sum(published['n_%d' % i] for i in range(1, 5)) * float(L.R) * published['T'] / V
+    assert abs(value / published['P'] - 1) < 1e-13 and abs(published['P'] - float(rigid['P'])) < 1e-7
+    assert _series(result, 'extent(t)') == _series(rigid['result'], 'extent(t)')
+    assert leer_resultados(copy.deepcopy(result)) == result
+    Path('.tmp/f5-rigid-pressure-result.json').write_text(json.dumps(result), encoding='utf-8')   # frontend/verificar_equilibrium_reactions.mjs
+
+
+def test_the_deduction_leaves_the_earlier_history_unchanged(rigid, deduced):
+    old, new = (m['motores']['equationWorkbench']['operations'] for m in (rigid['model'], deduced['model']))
+    assert new[:len(old)] == old and len(new) == len(old) + 9
+    before, after = rigid['system'].graph.nodes, deduced['system'].graph.nodes
+    assert all(sp.srepr(after[k].equation) == sp.srepr(node.equation) for k, node in before.items())
+
+
+def test_a_recorded_pressure_that_is_not_the_executed_one_is_rejected(deduced):
+    closure = copy.copy(deduced['system'].closures[0]); system = copy.copy(deduced['system'])
+    symbol = next(s for q, s in system.parameter_symbols.items() if str(q) == 'gasConstant')
+    system.parameter_values = {**system.parameter_values, symbol: system.parameter_values[symbol] * sp.Rational(1001, 1000)}
+    closure.system = system
+    with pytest.raises(LoweringError) as caught:
+        closure._deduced_pressure()
+    row, = caught.value.diagnostics
+    assert row['code'] == 'pressure_relation_mismatch' and row['equationId'] == deduced['ids']['pressure']
+
+
+def test_an_inert_species_takes_part_in_the_deduced_pressure():
+    species, nu, n0 = [*L.RIGID[:3], '71-43-2', L.RIGID[3]], [-1, -1, -2, 0, 3], (1, 6, 4, 2, 0)   # benzene is inert
+    energy = float(L.gas_internal_energy(species, n0, FEED_T))
+    xi, T, P = L.coupled_rigid_reference(species, nu, n0, energy, V)
+    datum = L.thermal_author('gas', species, nu, n0, 'unifac-original', 'vapor', 'gas', 2e4, energy, T_BOX,
+                             (float(xi) - .05, float(xi) + .05), float(xi) + .01, rigid=True, rigid_volume=V)
+    model, ids = L.deduce_vapour_pressure(datum, 'gas')
+    system = DerivedSystem(model); result = resolve_system(system)
+    assert system.closures[0].describe()['pressureRelationId'] == ids['pressure']
+    assert abs(_series(result, 'P__gas(t)')[-1] - float(P)) < 1e-7 and abs(_series(result, 'extent(t)')[-1] - float(xi)) < 1e-10

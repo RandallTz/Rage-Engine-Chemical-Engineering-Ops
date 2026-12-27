@@ -422,6 +422,8 @@ class RigidVapourClosure(PackageClosure):
 
     Inputs U, V and the amounts; outputs T from U = sum_i n_i u_i(T) and P = n R T/V, the
     solution of the recorded volume property V = dG_pkg/dP for the ideal-gas potential.
+    When the Model records that solution (operation `state_derivative`), the recorded relation is
+    proved equal to the executed one and named in the report; an unequal one is rejected.
     A separate class: PackageClosure keeps its own admission, where P is a datum."""
 
     @staticmethod
@@ -437,6 +439,29 @@ class RigidVapourClosure(PackageClosure):
         self.mechanical = self.V
         self.output_map.insert(1, (self.P, ('P',)))
         self.outputs = [quantity for quantity, _ in self.output_map]
+        self.pressure_relation = self._deduced_pressure()
+
+    def _deduced_pressure(self):
+        """The recorded P = f(T, V, n) deduced from the package potential, or None when the Model has none."""
+        from core.mathematics.validity import HoldsForState
+        system, found = self.system, None
+        T, V = sp.symbols('T V', positive=True)
+        n = [sp.Symbol('amount_' + str(i), positive=True) for i in range(len(self.amounts))]
+        local = {self.T: T, self.V: V, **dict(zip(self.amounts, n))}
+        data = {q: system.parameter_values[s] for q, s in system.parameter_symbols.items() if q != self.V}
+        for key, node in system.graph.nodes.items():
+            if (not isinstance(node.equation, sp.Equality) or node.equation.lhs != self.P or node.rule == 'declared_relation'
+                    or not any(isinstance(p, HoldsForState) for p in system.graph.predicates_for(key))):
+                continue
+            ratio = sp.simplify(si_magnitude(node.equation.rhs.xreplace(local)).xreplace(data) * V / (T * sum(n)))
+            if not ratio.is_number or abs(float(ratio) / bridge.R - 1) > 1e-12:
+                raise LoweringError('pressure_relation_mismatch', 'Volume ' + self.owner + ': the recorded pressure relation ' + key + ' is not P = n R T/V '
+                                    'with the gas constant of the package closure (' + repr(bridge.R) + ' J/(mol K)), which this rigid vapour region executes.', key)
+            found = key
+        return found
+
+    def describe(self):
+        return {**super().describe(), **({'pressureRelationId': self.pressure_relation} if self.pressure_relation else {})}
 
     def _state(self, n, energy, volume, stage, check_stability):
         return self._call(bridge.vapour_at_volume, self.package, self.species, list(n), volume, energy, anchor=self.anchor,

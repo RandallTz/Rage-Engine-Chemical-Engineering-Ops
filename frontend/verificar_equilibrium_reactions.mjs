@@ -94,6 +94,20 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
     structure:verdict('structure','not_evaluated',[placeholder]),initialization,certification:verdict('certification','not_evaluated',[])});
   assert.equal(rejectedAssessment(assessed(verdict('initialization','unsupported',[cause]))).message,'cause');checks++;
   assert.equal(rejectedAssessment(assessed(verdict('initialization','not_evaluated',[]))).message,'placeholder');checks++;}
+// The same region with P = n R T/V deduced by recorded operations (state_derivative with an explicit held set).
+{const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-rigid-pressure-result.json'),'utf8')),report=run.procedencia.compilation,React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+  assert.deepEqual(leerResultados(run),run);checks++;
+  assert.ok(/^operation\.\d+$/.test(report.derivedExecution.thermodynamicClosures[0].pressureRelationId));checks++;
+  const Summary=load(path.join(here,'app/models/CompilationSummary')).default,html=renderToStaticMarkup(React.createElement(Summary,{report}));
+  assert.ok(html.includes('pressure deduced in '+report.derivedExecution.thermodynamicClosures[0].pressureRelationId));checks++;
+  const {readThermodynamicClosures}=load(path.join(here,'motores/modelo/thermodynamicClosureContract'));
+  for(const mutate of [c=>c.pressureRelationId='',c=>c.pressureRelationId=1,c=>c.pressureRelationId=null,c=>c.specification='PH',c=>c.mode='equilibrium',c=>delete c.source]){const bad=structuredClone(report.derivedExecution.thermodynamicClosures);mutate(bad[0]);assert.throws(()=>readThermodynamicClosures(bad));checks++;}
+  const history=op=>({format:'rage.equation-workbench',version:1,operations:[op],cursor:1}),row={kind:'state_derivative',family:'thermodynamics',sources:['a'],symbol:'x1',held:['x2'],reason:'r'};
+  for(const good of [row,{...row,held:[]}]){readEquationWorkbench(history(good));checks++;}
+  const {held,reason,...bare}=row;
+  for(const bad of [{...bare,reason},{...bare,held},{...row,held:['x2','x2']},{...row,held:[1]},{...row,held:'x2'},{...row,sources:['a','b']},{...row,kind:'differentiate'}]){assert.throws(()=>readEquationWorkbench(history(bad)));checks++;}
+  const controls=fs.readFileSync(path.join(here,'app/models/EquationWorkbenchPanel.tsx'),'utf8');
+  assert.ok(controls.includes('Partial derivative at held quantities')&&controls.includes('they are not constant in time'));checks++;}
 const malformed=structuredClone(model.motores.equationWorkbench);
 delete malformed.operations.find(op=>op.kind==='state_variation').reason;
 assert.throws(()=>readEquationWorkbench(malformed));checks++;

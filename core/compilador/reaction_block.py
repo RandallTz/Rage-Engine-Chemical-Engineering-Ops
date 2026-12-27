@@ -160,6 +160,7 @@ class ReactionBlock(NonlinearBlock):
                     if operation['kind']=='substitute' and operation['relation'] not in closures.values():
                         reject('reaction_constraint_not_deduced','Only the recorded chemical-potential relations may be substituted into the equilibrium affinity.',key)
                     self.virtual_rows.add(key)
+        self._pressure_rows(system,mu,expected_amounts,located)
         # Reuse the common settings, damped Newton, guards and diagnostics.
         super().__init__(system,[sp.S.Zero]*len(residuals))
         self.forcing=residuals
@@ -170,6 +171,27 @@ class ReactionBlock(NonlinearBlock):
         self.last_certificate=None
         if self.closure is not None:
             self.energy_function=lambdify_numeric(self.arguments,si_magnitude(system._expand(self.closure.energy)).subs(system.parameter_values),'numpy')
+
+    def _pressure_rows(self, system, mu, amounts, located):
+        """Admit the recorded deduction of the pressure that a rigid vapour closure executes.
+
+        The closure has proved the last row equal to P = n R T/V. The other rows define the package
+        potential and its partial derivative, which have no runtime value. Every chemical potential in the
+        chain, including an inert species', is proved against the provider here. A row that imposes
+        anything else is not admitted, and the common operation check rejects it."""
+        final=getattr(self.closure,'pressure_relation',None)
+        if final is None:
+            return
+        chain=set();pending=[final]
+        while pending:
+            key=pending.pop()
+            if key not in chain:
+                chain.add(key);pending.extend(system.graph.nodes[key].inputs)
+        proved=set(self._potential_closures(system,chain,mu,amounts,located).values())
+        consequences=('state_derivative','substitute','multiply','divide','expand','factor','isolate','combine')
+        for key in chain:
+            if key in proved or key.startswith('operation.') and system.replayed.definition['operations'][int(key.split('.')[1])-1]['kind'] in consequences:
+                self.virtual_rows.add(key)
 
     def _jacobian(self, *args):
         """dg/dxi = (dg/dn) N, plus at fixed H and P the temperature path

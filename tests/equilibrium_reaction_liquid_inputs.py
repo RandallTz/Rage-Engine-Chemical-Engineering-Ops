@@ -120,6 +120,7 @@ def reference_extent(species, nu, n0, T, P, variant, guess):
 # declaration anchor); the energy balance is the recorded enthalpy balance of a closed, prescribed-pressure,
 # adiabatic region with no volumetric source. T is the closure output T(H, P, n(xi)).
 import sympy as _sp
+import copy
 from m1_acceptance import SharedAuthor as _SharedAuthor, thermal_source as _thermal_source
 from core.balances import material_derivation as _material, energy_derivation as _energy
 from core.termodinamica import derivation as _thermo
@@ -345,6 +346,38 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
                       'residualTolerance': 1e-11, 'stepTolerance': step_tolerance, 'maxIterations': 30, 'maxBacktracks': 20},
         'dae': {'stateBounds': bounds, 'driftTolerance': 1e-9}}
     return _read(model)
+
+
+def deduce_vapour_pressure(model, owner):
+    """Extend a recorded vapour model from the package Gibbs energy to P = n R T/V, by shared operations only.
+
+    G = sum mu_i n_i with the recorded mu_i(T, P, n) gives G_pkg(T, P, n); (dG_pkg/dP)_{T,n} enters the recorded
+    volume property V = (dG_pkg/dP)_{T,n}. Every earlier operation is kept as it is. Returns (model, equation ids)."""
+    model = copy.deepcopy(model)
+    a = _SharedAuthor(model); a.definition = copy.deepcopy(model['motores']['equationWorkbench']); a.refresh()
+    t = _sp.Symbol('t', real=True); f = lambda name: _sp.Function(name + '__' + owner)(t)
+    family, root = 'thermodynamics', 'thermodynamics.' + owner + '.'
+    count = len(model['motores']['equilibriumReactions']['volumes'][owner]['species'])
+    T, P, n = f('T'), f('P'), [f('n_' + str(i)) for i in range(1, count + 1)]
+    ids = {'gibbs': a.substitute(root + 'G-euler', root + 'package-potential', f('G'), family)}
+    for i in range(1, count + 1):
+        relation = next((key for key, node in a.result.graph.nodes.items() if node.rule == 'declared_relation' and node.equation.lhs == f('mu_' + str(i))), None)
+        if relation is None:   # an inert species: its potential is not part of the affinity, but it is part of G
+            a.append('declare_function', name='standardPotential' + str(i), unit='J/mol', dependencies=[a.quantity(t)])
+            relation = a.relation(a.quantity(f('mu_' + str(i))), a.quantity(_sp.Function('standardPotential' + str(i))(t)) + '+gasConstant*' + a.quantity(T) + '*log('
+                                  + a.quantity(f('n_' + str(i))) + '*' + a.quantity(P) + '/((' + '+'.join(a.quantity(x) for x in n) + ')*standardPressure))',
+                                  'Ideal-gas mixture chemical potential of an inert species', family=family, kind='constitutive')
+        ids['gibbs'] = a.substitute(ids['gibbs'], relation, f('mu_' + str(i)), family)
+    present = [x for x in a.result.graph.nodes[ids['gibbs']].equation.atoms(_sp.core.function.AppliedUndef) if x.args == (t,)]
+    standard = sorted((x for x in present if x not in [T, P, *n]), key=str)
+    ids['derivative'] = a.append('state_derivative', family, sources=[ids['gibbs']], symbol=a.quantity(P), held=[a.quantity(x) for x in [T, *n, *standard]],
+                                 reason='The package Gibbs energy is a function of the independent T, P and amounts; standard potentials depend on T only')
+    ids['volume'] = a.substitute(root + 'volume-property', ids['derivative'], a.source.nodes[root + 'volume-property'].equation.rhs, family)
+    ids['product'] = a.append('multiply', family, sources=[ids['volume']], right=a.quantity(P))
+    ids['pressure'] = a.append('isolate', family, sources=[ids['product']], symbol=a.quantity(P))
+    model['motores']['equationWorkbench'] = a.definition
+    model['motores']['derivedExecution']['sourceSignature'] = _signature(model)
+    return _read(model), ids
 
 
 def feed_temperature(model, owner, temperature, energy_bounds):
