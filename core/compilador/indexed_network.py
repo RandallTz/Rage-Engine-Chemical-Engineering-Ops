@@ -173,7 +173,8 @@ def work_coupling(connection, stages, path):
 
     Sign convention: energy_viscous_rate__V, the integral of (tau.v).n over the
     boundary of V, is positive into V. The `law` endpoint resolves its rate from
-    its own states and bound data. The other endpoint's rate must be c * (the
+    its own states or closure quantities and bound data; a rate fixed by data alone
+    is a second prescription and is rejected. The other endpoint's rate must be c * (the
     declared prescribed power datum); that datum, which may act nowhere else, is
     replaced by minus the law endpoint's rate divided by c. The assembly proves
     after substitution that the two connected rates are equal and opposite.
@@ -188,6 +189,11 @@ def work_coupling(connection, stages, path):
         raise _failure('index_network_work_unresolved',
             'The law endpoint must resolve its retained boundary shear-work rate through a recorded law of its own states and bound data.',
             path+'.'+coupling['law'])
+    # A power fixed by data alone is a second prescription: replacing the other datum would silently override it.
+    if not any(sp.simplify(sp.diff(law_rate, q)) != 0 for q in law_rate.atoms(sp.core.function.AppliedUndef)):
+        raise _failure('index_network_work_prescribed_law',
+            'Both endpoints prescribe the power: the law endpoint\'s boundary shear-work rate must depend on a state or closure '
+            'quantity of its own instance, not on data alone.', path+'.'+coupling['law'])
     power_rate, datum = rate(power, power_end), _datum_symbol(coupling['prescribedPower'])
     factor = sp.diff(power_rate, datum)
     if (datum not in power.parameter_values or power_rate.atoms(sp.core.function.AppliedUndef) or power_rate.free_symbols != {datum}

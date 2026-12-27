@@ -108,7 +108,7 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
   for(const row of instances)for(const port of r.templates[row.template].template!.ports)ports.set(JSON.stringify([row.id,port.id]),port);
   const used=new Map<string,string>(),connectionIds=new Set<string>();
   const peek=(endpoint:unknown):TemplatePort|undefined=>isObject(endpoint)&&typeof endpoint.instance==='string'&&typeof endpoint.port==='string'?ports.get(JSON.stringify([endpoint.instance,endpoint.port])):undefined;
-  // direction null: a heat or work connection; the port's direction only signs its own power variable.
+  // direction null: a heat or work connection; the balance term is positive into its volume whatever the port direction.
   const take=(endpoint:unknown,path:string,direction:'inlet'|'outlet'|null):TemplatePort=>{
     const e=exact(endpoint,path,['instance','port']);
     if(typeof e.instance!=='string'||!byId.has(e.instance))fail('flowsheet_unknown_instance',path+'.instance','Unknown instance.');

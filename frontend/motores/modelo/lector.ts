@@ -24,8 +24,11 @@ const CLAVES = ["formato", "version", "id", "nombre", "componentes", "termodinam
 export class ErrorModelo extends Error {
   constructor(public ruta: string, public motivo: string) { super(`${ruta}: ${motivo}`); }
 }
-/** True for empty or whitespace-only text as Python `str.strip` sees it (U+FEFF is not whitespace there). */
-const blank = (v: string): boolean => !v.replace(/\uFEFF/g, "\u0000").trim();
+// Python str.strip: U+001C-U+001F and U+0085 are whitespace, U+FEFF is not.
+const EDGE = "[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+";
+const strip = (v: string): string => v.replace(new RegExp(`^${EDGE}`), "").replace(new RegExp(`${EDGE}$`), "");
+/** True for empty or whitespace-only text as Python `str.strip` sees it. */
+const blank = (v: string): boolean => !strip(v);
 const fallo = (ruta: string, motivo: string): never => { throw new ErrorModelo(ruta, motivo); };
 type Obj = Record<string, unknown>;
 /** Locate a plain Error from a delegated reader at `ruta` (or at the `indexSet.<path>:` prefix it carries). */
@@ -224,7 +227,7 @@ function checkPrescribedFlows(model:ModeloComun){
   const given=new Set<string>();
   for(const operation of active)if(operation&&typeof operation==='object'){
     const o=operation as Obj,target=o.kind==='declare_relation'?o.left:o.kind==='isolate'?o.symbol:undefined;
-    if(typeof target==='string')given.add(target.trim());
+    if(typeof target==='string')given.add(strip(target));
   }
   model.corrientes.forEach((stream,i)=>{
     if((stream.desde===null)===(stream.hasta===null))return;
@@ -235,10 +238,15 @@ function checkPrescribedFlows(model:ModeloComun){
         fallo(`corrientes[${i}]`,`The prescribed-flow premise does not cover this stream: component ${component} has neither declared flow data nor a recorded relation for its flow`);
   });
 }
-/** Workbench identity of q__<stream>__<component>(t), as Python's catalog computes it (the name in Python repr form). */
+/** Workbench identity of q__<stream>__<component>(t), as Python's catalog computes it (the name in Python repr form).
+ *  Recorded operations hold only this hash, so the name cannot be compared directly. Limit: a code point assigned
+ *  in only one of the two Unicode tables (Python, JavaScript engine) may be escaped by one reader and not the other. */
 function flowIdentity(stream:string,component:unknown){
   const name=`q__${stream}__${String(component)}`,quote=name.includes("'")&&!name.includes('"')?'"':"'";
-  const text=name.replace(/\\/g,'\\\\').replace(quote==="'"?/'/g:/$^/g,"\\'");
+  const text=name.replace(/\\/g,'\\\\').replace(quote==="'"?/'/g:/$^/g,"\\'").replace(/[\p{C}\p{Z}]/gu,c=>{
+    const named={'\n':'\\n','\r':'\\r','\t':'\\t',' ':' '}[c],code=c.codePointAt(0)!,hex=code.toString(16);
+    return named??(code<0x100?'\\x'+hex.padStart(2,'0'):code<0x10000?'\\u'+hex.padStart(4,'0'):'\\U'+hex.padStart(8,'0'));
+  });
   return 'x'+sha256Hex(`Function(${quote}${text}${quote})(Symbol('t', real=True))`).slice(0,10);
 }
 

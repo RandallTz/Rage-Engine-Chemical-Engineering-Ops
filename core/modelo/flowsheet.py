@@ -239,7 +239,7 @@ def read_flowsheet(model):
         port = ports.get(key) if isinstance(endpoint['port'], str) else None
         if port is None:
             fail('flowsheet_unknown_port', path + '.port', 'Port does not exist on the instance template.')
-        # direction None: a heat or work connection; the port's direction only signs its own power variable.
+        # direction None: a heat or work connection; the balance term is positive into its volume whatever the port direction.
         if direction is not None and port['direction'] != direction:
             fail('flowsheet_port_direction', path + '.port', f'Expected an {direction} port.')
         if key in used:

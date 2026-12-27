@@ -6,9 +6,10 @@ Independent reference: DOP853 and a joint stationary root with package enthalpie
 (flowsheet_work_inputs.reference_pair; no engine expression).
 
     python -m pytest -q tests/test_flowsheet_work.py
-Writes .tmp/flowsheet_work/{accepted,rejections,template-cases,*-result}.json for frontend/verificar_flowsheet_contract.mjs.
+Writes .tmp/flowsheet_work/{accepted,rejections,template-cases,*-result}.json for frontend/verificar_flowsheet_work.mjs.
 """
 import copy
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -155,11 +156,27 @@ def test_reader_findings_on_a_standalone_template(documents):
         m['corrientes'][0]['materia']['caudalIds'] = {'1': 'service.flow'}
 
     def renamed(m):    # quotes and backslashes in a stream identity hash as in the Python workbench
-        import hashlib
         m['corrientes'][1]['id'] = m['template']['ports'][1]['boundary']['id'] = "re\\turn 'a'"
         text = sp.srepr(sp.Function("q__re\\turn 'a'__1")(sp.Symbol('t', real=True)))
         m['motores']['equationWorkbench']['operations'][returned]['left'] = 'x' + hashlib.sha256(text.encode()).hexdigest()[:10]
-    cases = [('recorded', lambda m: None, None), ('declared flow data', datum, None), ('isolated flow', isolated, None), ('quoted stream', renamed, None),
+
+    def stream(name):  # any stream identity: the workbench hashes the name in Python repr form
+        def change(m):
+            m['corrientes'][1]['id'] = m['template']['ports'][1]['boundary']['id'] = name
+            text = sp.srepr(sp.Function(f'q__{name}__1')(sp.Symbol('t', real=True)))
+            m['motores']['equationWorkbench']['operations'][returned]['left'] = 'x' + hashlib.sha256(text.encode()).hexdigest()[:10]
+        return change
+
+    def padded(character):
+        def change(m):
+            m['motores']['equationWorkbench']['operations'][returned]['left'] += character
+        return change
+    names = ('re\u00a0turn', 're\nturn', 're\tturn', 're\rturn', 're\x7fturn', 're\u200bturn', 're\u00adturn', 're\ue000turn', 're\u3000turn',
+             're\U000e0001turn', 're\U0001f600turn', 'ret\u00e9', 'it\'s "x"')
+    cases = [*[(f'stream {ascii(name)}', stream(name), None) for name in names],
+             *[(f'padded {ascii(c)}', padded(c), None) for c in ('\x1c', '\x1f', '\u0085', '\u00a0', ' ')],
+             *[(f'padded {ascii(c)}', padded(c), 'corrientes[1]') for c in ('\ufeff', '\u200b')],
+             ('recorded', lambda m: None, None), ('declared flow data', datum, None), ('isolated flow', isolated, None), ('quoted stream', renamed, None),
              ('supply not covered', lambda m: m['motores']['equationWorkbench']['operations'][supply].update(left='x0000000000'), 'corrientes[0]'),
              ('return not covered', lambda m: m['motores']['equationWorkbench']['operations'][returned].update(left='x0000000000'), 'corrientes[1]'),
              ('relation after the cursor', lambda m: m['motores']['equationWorkbench'].update(cursor=returned), 'corrientes[1]'),
@@ -229,6 +246,36 @@ def test_unresolved_power_and_shared_data_are_rejected_at_assembly(documents):
     finally:
         stage.rates[mass] = original
     assert (caught.value.diagnostics[0]['code'], caught.value.diagnostics[0]['path']) == ('index_network_shared_boundary_datum', 'here.work.prescribedPower')
+
+
+@pytest.mark.parametrize('law', ['to', 'from'])
+@pytest.mark.parametrize('value', [None, '7.0'])
+def test_two_prescribed_powers_are_rejected(documents, law, value):
+    """Review N1: with data at both ends one value would be silently overridden, equal or contradictory (-10 W and +7 W)."""
+    from core.compilador.flowsheet_network import FlowsheetDerivedSystem
+    second = dict(copy.deepcopy(documents[0]), id='second-motor')
+    model = work_flowsheet(documents[0], second, law='to')
+    model['flowsheet']['connections'][0]['work']['law'] = law
+    if value is not None:   # on the law endpoint; the reader already refuses a value on the replaced datum
+        model['flowsheet']['instances'][1 if law == 'to' else 0]['data']['solve.shaftPower'] = {'texto': value, 'unidad': 'W'}
+    with pytest.raises(LoweringError) as caught:
+        FlowsheetDerivedSystem(leer_modelo_comun(model))
+    assert (caught.value.diagnostics[0]['code'], caught.value.diagnostics[0]['path']) == (
+        'index_network_work_prescribed_law', 'flowsheet.connections.coupling.' + law)
+
+
+def test_a_law_must_really_depend_on_its_instance(system, monkeypatch):
+    """A closure temperature alone is enough (the recorded brake); one that cancels is still a prescription."""
+    from core.compilador.indexed_network import work_coupling
+    connection, brake = system.expansion['connections'][0], system.stages[1]
+    _, law_rate = work_coupling(connection, system.stages, 'here')['law']
+    [T] = law_rate.atoms(sp.core.function.AppliedUndef)
+    assert T in brake.closure_quantities and T not in brake.states
+    expand, rate = brake._expand, sp.Function('energy_viscous_rate__' + connection['to']['volumeId'])(brake.time)
+    monkeypatch.setattr(brake, '_expand', lambda e: 7*((T + 1)**2 - T**2 - 2*T) if e == rate else expand(e))
+    with pytest.raises(LoweringError) as caught:
+        work_coupling(connection, system.stages, 'here')
+    assert (caught.value.diagnostics[0]['code'], caught.value.diagnostics[0]['path']) == ('index_network_work_prescribed_law', 'here.to')
 
 
 # ---------------------------------------------------------------- execution

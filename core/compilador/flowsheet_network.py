@@ -50,6 +50,13 @@ class FlowsheetDerivedSystem(IndexedDerivedSystem):
             self.stages = [DerivedSystem(row['model']) for row in self.expansion['stages']]
         self.template_systems = templates
         self._assemble(linear_solver)
+        # The `heat` key does not name the duty datum, so only the assembly can locate an instance value on it.
+        instances = {row['id']: row['data'] for row in record['instances']}
+        for row in self.heat_couplings:
+            duty = row['duty']
+            if duty['replacedDatum'] in instances[duty['instanceId']]:
+                raise FlowsheetError('flowsheet_heat_coupling_invalid', f"flowsheet.connections.{row['connectionId']}.{duty['endpoint']}",
+                                     f"The connection replaces the prescribed duty {duty['replacedDatum']}; it cannot also carry an instance value.")
 
 
 def read_selection(value):
