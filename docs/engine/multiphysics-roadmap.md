@@ -2419,6 +2419,33 @@ Agree SI, ordering, signs and reference/package fingerprints. State returns ln(a
 
 The energy side comes from the same local law multiplied by v (mechanical energy) and is subtracted from the recorded first law in the shared workbench. *Sign convention.* The existing one is kept: positive about the axis; the motor torque acts on the rotor; the fluid and bearing torques are those the rotor delivers; powers are positive into the volume that receives them. *Declared, not deduced:* the motor torque curve, the bearing friction, the viscous brake law and the traction continuity between touching surfaces. *Limits.* Rigid body, one fixed axis, no imbalance, no gear, no elastic shaft, no torque from an electrical model. Speed connections between flowsheet instances are scoped below, not built here.
 
+*Result (27 December 2026; independent review pending).* **Deduced** (rows `momentum.<rotor>.rigid.*` and `mechanical.*`, each with its inputs and rule): dL/dt = surface moment, from x·Cauchy_y - y·Cauchy_x with symmetric stress, Gauss and Reynolds; L = J omega; dJ/dt = 0, from mass continuity; J domega/dt = tau_motor - tau_f - tau_bearing; K = J omega^2/2; dK/dt = omega (tau_motor - tau_f - tau_bearing), from v·Cauchy, where a skew velocity gradient and a symmetric stress leave no internal stress power; and the first-law traction power, which has the same value. The last two are marked dependent. **Friction once.** Recorded operations subtract dK/dt from the first law of the rotor and give dU_rotor/dt = 0. The bearing film stores nothing and gives its heat to the water. The sum of the internal energies then contains omega (tau_f + tau_bearing) once, and the sum of the total energies contains only the motor power and the streams.
+
+*Worked model* (`tests/rotor_dynamics_inputs.py`, 61 recorded operations, a test source, not a product example). Control volumes: rotor, bearing film, and the F4 water brake with its through-flow. Data: J = 0.02 kg m2, motor 0.5 N m at standstill and 150 1/s without load, bearing 2e-4 N m s. **Declared:** the straight-line motor curve, the linear bearing friction, the F4 Couette law and viscosity, traction continuity with no slip, and the immersed bearing. **Supplied:** water enthalpies by the common package; the time integration by the common BDF. The speed omega (moment of momentum) and the total energy E (first law) are integrated separately, so U = E - K is a result.
+
+| Check (`tests/test_rotor_dynamics.py`) | Result | Tolerance |
+|---|---|---|
+| J, L, K, surface moment and its power against a solid cylinder by quadrature | relative 1e-12 | 1e-12 |
+| Start from rest, 60 s, against an independent DOP853 with package enthalpies | 3.1e-8 1/s; 1.7e-9 K | 1e-6 1/s; 2e-6 K |
+| Total energy, 1000 J of motor work | 8.3e-7 J | 1e-6 of the work |
+| Internal energy of the rotor, which must stay constant | 1.7e-6 J | 1e-6 of the work |
+| Spin-down from 100 1/s, constant viscosity, against exp(-(k + c) t/J) | 3.0e-8 1/s | 1e-6 1/s |
+| Constant speed (J = 1e9 kg m2, no bearing friction) against the F4 brake law, 3000 s | 8.7e-8 K; 15.040 W to 11.185 W | 5e-6 K |
+| Long run: motor power equals brake heat plus bearing heat | 109.63 1/s, 14.752 W | 1e-6 relative |
+
+Rejected: zero or negative inertia, negative bearing friction, zero gap, inertia in kg m, a torque law with wrong units, a changed sign in a recorded relation (its later operations pin their inputs), a prescribed speed, and every step without its predecessor. If the wrong sign is re-pinned throughout, the total-energy row keeps -2 omega tau_f; the Engine publishes that row and does not reject it.
+
+*Engine findings.* **R-1 (repaired).** With kinetic energy retained, the Reynolds step of the energy journal never matched its integral, because the density was expanded on one side only. The integrated first law was then a tautology (dE/dt on both sides). Journals that neglect kinetic energy are unchanged. **R-2 (repaired).** An integrated budget check on a row with V dP/dt failed for a constant pressure datum; the right side is now evaluated like the left. **R-3 (open).** The sign of a declared relation between two volumes (traction continuity) has no admission check; only the recorded sum exposes an error. Probe: with the brake power sign flipped and every pin re-recorded, the run is accepted, the budget check passes at 2.9e-11 and the water cools from 295 K to 293.4 K. **R-4 (open).** The older two-port pump path still declares its rotor equation (`rotor.balance`) instead of deducing it.
+
+*Regressions.* 129 passed: `test_momentum_derivation`, `test_physical_equation_graphs`, `test_energy_derivation`, `test_derived_momentum_outlet`, `test_equation_workbench`, `test_derived_execution` and `test_flowsheet_work`. The published rows of six older momentum histories have the same hashes before and after. `verificar_physical_journals.mjs` (1502 checks, 46 templates) and `tsc --noEmit` pass.
+
+*Scope of a speed connection between flowsheet instances (not built).* Today a `work` connection carries power only (F4). A connection that carries speed needs one shared omega per rigid shaft and one torque per end. Acceptance criteria:
+1. A shaft port publishes `speed` (1/s) and `torque` (N m), with torque positive when it acts on the instance; power is derived as their product, never declared as well.
+2. Of the connected ends, exactly one owns the rotor equation; the others receive omega and return a torque law. Two rotors on one rigid shaft are rejected (index reduction to the summed inertia is a separate item).
+3. The assembly proves equal speeds and opposite torques, and therefore opposite powers, as the F4 power proof does.
+4. The motor, rotor and brake as separate instances reproduce the single document above within 1e-6 1/s and 2e-6 K, in either connection orientation, with the total energy inside the same tolerance.
+5. Power-only connections keep their meaning, format and results; both readers share the located rejections (missing law, two rotors, wrong units, a prescribed speed on a connected port).
+
 ## F7. Transport and spatial resolution
 
 - [ ] Couple the current 1D matter transport with energy and local properties.
