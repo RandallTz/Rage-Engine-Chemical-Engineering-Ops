@@ -59,7 +59,7 @@ Derived-execution version-3 runs add optional `procedencia.nonlinearDiagnostics`
 
 Derived runs with a package closure (31 October 2026) add the following results:
 - `procedencia.thermodynamicClosures`, the closure rows of the compilation report;
-- `procedencia.reactionEquilibrium`, the equilibrium-limit details of kinetic volumes;
+- `procedencia.reactionEquilibrium`, the equilibrium-limit details of kinetic volumes; with a cubic EOS package a row also has `phase` (`liquid` or `vapor`), `standardState` (`ideal_gas_P0`), `equilibriumPhaseStable` and `equilibriumPhaseMinTm` (null when no trial phase exists), and `affinityRT` and `elementResidual` are null when a final amount is zero;
 - `closure.<volumeId>.<quantityId>` series for the closure outputs (T, P or V, phase amounts, compositions, molar h/u/v/M, presence, liquid volume);
 - the checks `thermodynamics.closure.<volumeId>` and `reactions.equilibrium_limit.<volumeId>`.
 
