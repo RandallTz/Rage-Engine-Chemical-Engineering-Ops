@@ -249,11 +249,59 @@ composition under the verifier's own barycentric map within 2e-3 px, each binoda
 tie-line order, special marks appear exactly when certified, 11 malformed or contradictory ternary and 6 line
 publications per case are rejected, a rejection draws nothing, the view mounts, and the client modules contain no thermodynamic computation.
 
+## 6e. Liquid–vapour branches by arc length: route, contract and view (F8b, 27 December 2026)
+
+`backend/lv_branch_diagrams.py` publishes `core/termodinamica/lv_continuation.trace` as its own protocol (revision 1):
+`GET /modelo/lv-branches/capabilities` and `POST /modelo/lv-branches`. Types and strict reader:
+`frontend/app/motor/lvBranches.ts`. The binary T–xy/P–xy diagram of §3, which steps in x, is unchanged.
+
+- **Operations.** `isobaric` (binary T–xy at `condition.P`), `isothermal` (binary P–xy at `condition.T`) and
+  `envelope` (bubble and dew curves of a fixed `composition` in T and P, two or more components, optional
+  `startTemperature`). The package is that of the selected sample. `displayUnits` `{T, P}` is required: the server
+  publishes SI values and the display values from the shared unit table.
+- **Response.** `status` (`complete`, `partial`, `no_branch` or a rejection), `branches` (points with both
+  compositions and a certificate; `segments` of one certificate state; `end`), `marks`, `failures`, `budget`,
+  `evidence`, `method`, identity and `diagnostics`. Segments are never joined.
+- **Marks.** `pure_end`, `start`, `domain_limit`, `interruption`, `stability_boundary`, `turning_point` and
+  `azeotrope`. A turning point carries its status: `located`, `bracketed` (the interval between two points) or
+  `below_resolution` (a sign change on a branch flatter than ten times the corrector tolerance, which is not an
+  extremum). An azeotrope is a located, certified extremum of a binary slice with |x − y| ≤ 1e-6. This labels the open
+  finding F8b-V1 (turning points very near a pure end, spurious ones on a flat branch); the core still has it.
+- **Budget.** 60 s and 600 points per branch, cooperative between points; the points already traced are published with
+  status `partial`.
+- **Rejections** (HTTP 200, `LV_BRANCH_*` with a path): shape, units, revision, species count, absent component,
+  package, domain, null data, fingerprint. Nothing is extrapolated.
+- **View.** `LvBranchView.tsx` and `LvBranchChart.tsx`, in Results → Equilibrium for every mixture volume. Stretches
+  that are not an equilibrium are dashed, failed points are crosses, an unlocated turning point is an interval, and
+  every mark is also in a table. JSON and CSV export.
+
+Evidence. `python tests/test_lv_branch_route.py` (11 tests): the route equals the core operation; ethanol–water at
+1 atm has its azeotrope at x = 0.89613, 351.1874 K; structured rejections and budget. `node
+frontend/verify_lv_branches.mjs`: actual publications through the reader and a server render of the chart, and
+malformed publications rejected. Browser exercise against a live backend: see the roadmap, F8b.
+
+## 6f. Three-liquid regions in the ternary diagram (F8b, 27 December 2026)
+
+`POST /motor/termodinamica/diagramas/ternary-three-liquid` (`backend/three_liquid_diagrams.py`; operation
+`ternary_three_liquid` in the multicomponent capabilities) takes the ternary L–L request of §6d and returns the same
+diagram plus:
+
+- `triangles`: certified L–L–L triangles with their three liquids and, per side, the `branchEnds` that stop on it (mole
+  fraction distance ≤ 1e-4). A branch end may name `{side, triangleId}`.
+- `uncertifiedTriangles`: equal potentials but another phase is more stable. The view draws them dashed.
+- `seeds` and `failedSeeds`. An empty list is a finite search result, not a proof that no region exists.
+
+The view extends the ternary diagram ("Search three-liquid regions", on by default): filled triangles, letters when
+there are several, a table of the liquids and CSV export. Reader: `threeLiquidDiagrams.ts`, on top of the §6d reader.
+The search adds up to 45 flashes and shares the 60 s budget. The temperature sweep and the four-phase points of
+`three_liquid.py` have no route. No catalog mixture with three liquids is known; the evidence uses an analytic Margules
+liquid (`tests/test_three_liquid_route.py`, `frontend/verify_three_liquid_diagrams.mjs`).
+
 ## 7. Pending limits
 
 - Binaries only. A three-component sheet receives `MOTOR_DIAG_COMPONENTES_NO_SOPORTADO`; no component is removed or renormalized.
-- Ternary L–L diagrams and composition-line slices have routes, a contract and a view (§6d). Three-liquid regions in a ternary are not traced (line slices do detect them). SLE regions are not plotted. The view has not been exercised against a live backend in a browser; its verifier renders the real components on the server.
-- The L–V continuation is in the liquid's x; a fold in x would show up as a declared failure or gap. The L–L branch uses arc length, and a binary pair branch turns only at its critical point, where it ends.
+- Ternary L–L diagrams and composition-line slices have routes, a contract and a view (§6d). Three-liquid regions have a route and the same view (§6f). SLE regions are not plotted. The view has not been exercised against a live backend in a browser; its verifier renders the real components on the server.
+- The L–V continuation of the binary diagram (§3) is in the liquid's x; a fold in x would show up as a declared failure or gap. The arc-length branches (§6e) pass folds. The L–L branch uses arc length, and a binary pair branch turns only at its critical point, where it ends.
 - Stability is a grid test with refinement, not a proof of the global minimum.
 - Critical region: excluded by the packages (T ≤ 0.9 Tc), never extrapolated. Ideal vapor up to 5 bar.
 - `agua-iapws95` and ice are single-component: their diagram is P–T (the existing route).
