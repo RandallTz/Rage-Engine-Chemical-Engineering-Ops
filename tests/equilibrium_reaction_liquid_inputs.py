@@ -187,11 +187,14 @@ def thermal_source(owner, species, package, phase, anchor, pressure, *, rigid=Fa
 
 def thermal_author(owner, species, nu, reference, package, phase, anchor, pressure, energy, temperature_box,
                    extent_box, seed, *, energy_width=1., state_width=1e-3, step_tolerance=1e-12, record_box=True,
-                   temperature_datum=None, **source):
+                   temperature_datum=None, heat=None, product=0, **source):
     """Model -> Transform -> Solve of the coupled region through the shared operations only.
 
     energy: the initial enthalpy inventory H(0) [J] (the unreacted feed's formation-referenced enthalpy,
-    computed by the caller). temperature_box: the recorded validity interval of the closure temperature."""
+    computed by the caller). temperature_box: the recorded validity interval of the closure temperature.
+    heat: a constant heater power [W] in place of the adiabatic boundary (control).
+    product: amount [mol] of the extent species already in the feed; when nonzero the references record it,
+    n_k = n_k0 + xi and n_ref_j = b_j - c_j n_k0, so that zero extent is the actual feed."""
     count = len(species)
     k = max(i for i, c in enumerate(nu) if c != 0)
     assert reference[k] == 0
@@ -237,18 +240,27 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
         definitions.append(relation)
         differentiated = a.append('differentiate', sources=[relation], symbol=q(t))
         states.append({'quantityId': q(b[j]), 'equationId': a.substitute(differentiated, combined, _sp.diff(amounts[left], t))})
-    ext = a.relation(q(amounts[k]), q(xi) if nu[k] == 1 else str(nu[k]) + '*' + q(xi), 'Extent coordinate of the species with zero reference amount', kind='definition')
+    ext = a.relation(q(amounts[k]), ('zeroReference+' if product else '') + (q(xi) if nu[k] == 1 else str(nu[k]) + '*' + q(xi)), 'Extent coordinate of the species with zero reference amount', kind='definition')
     a.append('differentiate', sources=[ext], symbol=q(t))
     a.relation(q(rate), q(_sp.diff(xi, t)), 'Define integrated reaction rate as the time derivative of extent', kind='definition')
     recon.append({'quantityId': q(amounts[k]), 'equationId': ext})
+    references = [q(x) for x in b]
+    if product:
+        for j, left in enumerate(others):
+            feed = declare('feedReference' + str(j), 'mol'); references[j] = q(feed)
+            a.relation(q(feed), q(b[j]) + '-(' + str(_sp.Rational(-nu[left], nu[k])) + ')*zeroReference',
+                       'Amount in the actual feed (zero extent)', kind='definition')
     for left, relation in zip(others, definitions):
         replaced = a.substitute(relation, ext, amounts[k]) if nu[left] != 0 else relation
         recon.append({'quantityId': q(amounts[left]), 'equationId': a.append('isolate', sources=[replaced], symbol=q(amounts[left]))})
     # Energy: the recorded enthalpy (or rigid internal-energy) balance with an adiabatic boundary.
-    heat = f('energy_heat_rate__' + owner)
+    heat_rate = f('energy_heat_rate__' + owner)
     balance = next(key for key in a.selected if key.startswith('energy.' + owner + '.') and a.source.nodes[key].equation.lhs == _sp.diff(H, t))
-    adiabatic = a.relation(q(heat), '0', 'Adiabatic boundary: no heat crosses the region boundary', 'energy')
-    states.append({'quantityId': q(H), 'equationId': a.substitute(balance, adiabatic, heat, 'energy')})
+    if heat is not None:
+        a.append('declare_symbol', name='heaterPower', unit='W')
+    adiabatic = a.relation(q(heat_rate), '0' if heat is None else 'heaterPower',
+                           'Adiabatic boundary: no heat crosses the region boundary' if heat is None else 'Constant heater power', 'energy')
+    states.append({'quantityId': q(H), 'equationId': a.substitute(balance, adiabatic, heat_rate, 'energy')})
     if record_box:
         a.append('declare_domain', family='thermodynamics', sources=['thermodynamics.' + owner + '.package-enthalpy'], symbol=q(T),
                  domain='interval', lower=repr(float(temperature_box[0])), upper=repr(float(temperature_box[1])), lowerOpen=False,
@@ -287,17 +299,19 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
     entry = {'provider': 'package', 'species': list(species), 'phaseId': kind,
              'standardState': 'pure_liquid_TP' if phase == 'liquid' else 'ideal_gas_P0', 'anchor': anchor, 'packageId': 'reactionPackage',
              'temperatureId': q(T), 'pressureId': q(P), 'amountIds': [q(n) for n in amounts],
-             'referenceIds': [q(b[others.index(i)]) if i != k else 'zeroReference' for i in range(count)],
+             'referenceIds': [references[others.index(i)] if i != k else 'zeroReference' for i in range(count)],
              'extentIds': [q(xi)], 'reactions': [{'id': 'reaction', 'stoichiometry': [str(c) for c in nu], 'equationId': current}]}
     model['motores']['equilibriumReactions'] = {'format': 'rage.equilibrium-reactions', 'version': 1, 'volumes': {owner: entry}}
 
     def datum(key, value, unit):
         return _datum(model, key, value, unit)
-    parameters = {q(P): owner + '.pressure', 'zeroReference': datum('zero', 0, 'mol'), 'gasConstant': datum('R', 8.314462618, 'J/(mol*K)')}
+    parameters = {q(P): owner + '.pressure', 'zeroReference': datum('zero', product, 'mol'), 'gasConstant': datum('R', 8.314462618, 'J/(mol*K)')}
     if phase != 'liquid':
         parameters['standardPressure'] = datum('P0', 1e5, 'Pa')
     if rigid:
         parameters[q(V)] = owner + '.rigidVolume'
+    if heat is not None:
+        parameters['heaterPower'] = datum('heaterPower', heat, 'W')
     initial = {q(x): datum('initial' + str(i), reference[j], 'mol') for i, (x, j) in enumerate(zip(b, others))}
     if temperature_datum is None:
         initial[q(H)] = datum('initialEnergy', energy, 'J')
@@ -318,6 +332,22 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
         'nonlinear': {'variables': {q(xi): extent}, 'residualScales': {current: datum('affinityScale', 1, '1')},
                       'residualTolerance': 1e-11, 'stepTolerance': step_tolerance, 'maxIterations': 30, 'maxBacktracks': 20},
         'dae': {'stateBounds': bounds, 'driftTolerance': 1e-9}}
+    return _read(model)
+
+
+def feed_temperature(model, owner, temperature, energy_bounds):
+    """The same region initialized by its feed temperature (F5 item 3): no enthalpy datum is left in the model.
+    energy_bounds: a wide admissible interval of the energy state [J], not an estimate of H(0)."""
+    selection = model['motores']['derivedExecution']
+    H = next(k for k, v in selection['initialValues'].items() if v == 'initialEnergy')
+    del selection['initialValues'][H]
+    del model['datos']['initialEnergy']
+    # No declared initial state: the fixture's 1 kg masses are placeholders. Interface documents with a package closure declare
+    # amounts and energy; tests/test_f5_feed_temperature.py covers that complete `inicial`.
+    next(v for v in model['volumenes'] if v['id'] == owner)['inicial'] = {'tipo': 'por_datos'}
+    selection['feedTemperatures'] = {owner: _datum(model, 'feedTemperature', temperature, 'K')}
+    for key, value in zip(('lowerDataId', 'upperDataId'), energy_bounds):
+        _datum(model, 'energy' + key, value, 'J')
     return _read(model)
 
 

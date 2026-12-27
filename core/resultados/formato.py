@@ -142,6 +142,7 @@ def leer_resultados(dato):
             _fallo('procedencia.steadyDiagnostics', str(error))
     if 'daeDiagnostics' in proc or proc.get('compilation', {}).get('derivedExecution', {}).get('version') == 4:
         _dae_evidence(dato)
+    _feed_initialization_evidence(proc)
     if 'nonlinearDiagnostics' in proc:
         _nonlinear_evidence(dato)
     if 'assessment' in proc:
@@ -178,6 +179,35 @@ def _dae_evidence(result):
             or value['maxResidual'] > value['driftTolerance'] or value['maxConservation'] > 1e-6
             or result['estado'] == 'resuelto' and value['acceptedChecks'] < 1):
         _fallo(path, 'DAE drift evidence contradicts its accepted scope.')
+
+
+def _feed_initialization_evidence(provenance):
+    """F5 item 3: one disclosed feed record per declared feed temperature (as in compilation.ts)."""
+    compilation = provenance.get('compilation')
+    derived = compilation.get('derivedExecution') if isinstance(compilation, dict) else None
+    if not isinstance(derived, dict):
+        return
+    selection = derived.get('selection')
+    feeds = selection.get('feedTemperatures') if isinstance(selection, dict) else None
+    rows = derived.get('feedInitialization')
+    if feeds is None and rows is None:
+        return
+    path = 'procedencia.compilation.derivedExecution.feedInitialization'
+    text = lambda v: isinstance(v, str) and bool(v)
+    number = lambda v: type(v) in (int, float) and math.isfinite(v)
+    fields = {'volumeId', 'temperatureDataId', 'feedTemperatureSI', 'pressureSI', 'referenceInventory',
+              'energyQuantityId', 'initialEnergySI', 'premise'}
+    if (not isinstance(feeds, dict) or not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) != fields for row in rows)
+            or len(rows) != len(feeds) or {row['volumeId'] for row in rows if text(row['volumeId'])} != set(feeds)):
+        _fallo(path, 'Expected one feed initialization record per declared feed temperature.')
+    for row in rows:
+        inventory = row['referenceInventory']
+        if (row['temperatureDataId'] != feeds[row['volumeId']] or not text(row['energyQuantityId']) or not text(row['premise'])
+                or not all(number(row[k]) and row[k] > 0 for k in ('feedTemperatureSI', 'pressureSI')) or not number(row['initialEnergySI'])
+                or not isinstance(inventory, list) or not inventory
+                or any(not isinstance(item, dict) or set(item) != {'quantityId', 'species', 'amountSI'} or not text(item['quantityId'])
+                       or not text(item['species']) or not number(item['amountSI']) or item['amountSI'] < 0 for item in inventory)):
+            _fallo(path, 'Invalid feed initialization record.')
 
 
 def _nonlinear_evidence(result):

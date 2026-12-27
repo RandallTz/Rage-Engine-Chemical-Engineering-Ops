@@ -10,7 +10,8 @@
 // The groups live in tools/ci/frontend_verifiers_<group>.txt, one file name per
 // line ('#' starts a comment). A line `verificar_x.mjs :: tests/test_y.py[, tests/test_z.py]` first
 // runs that Python script from frontend/ (it writes the publication the verifier
-// reads) and fails the verifier if the script fails. A verifier in frontend/ that is in no group and
+// reads) and fails the verifier if the script fails. A pytest prerequisite may be a node id
+// (`tests/test_y.py::test_z`). `--only=verificar_x.mjs` runs one entry of the group. A verifier in frontend/ that is in no group and
 // not in tools/ci/frontend_verifiers_other.txt is reported and fails the run,
 // so a new verifier cannot be silently left out of CI.
 //
@@ -37,7 +38,8 @@ const read = (name) => {
 };
 
 const entries = (name) => read(name).map((l) => {
-  const [file, pre] = l.split('::').map((x) => x.trim());
+  // Only a spaced ' :: ' separates the prerequisites; 'tests/test_y.py::test_z' is a pytest node id.
+  const [file, pre] = l.split(/\s::\s/).map((x) => x.trim());
   return { file, pre };
 });
 
@@ -124,7 +126,9 @@ if (unlisted.length || missing.length) {
   process.exit(1);
 }
 
-const files = entries(group);
+const only = process.argv.slice(3).find((a) => a.startsWith('--only='))?.slice('--only='.length);
+const files = entries(group).filter((entry) => !only || entry.file === only);
+if (!files.length) { console.error(`No entry of '${group}' matches --only=${only}`); process.exit(2); }
 const failed = [];
 let total = 0;
 for (const { file, pre } of files) {

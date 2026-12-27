@@ -113,7 +113,10 @@ class NonlinearBlock:
         from core.modelo.equation_workbench import SOURCE_REVISION
         signature = hashlib.sha256(json.dumps([SOURCE_REVISION, self.system.selection,
             {key: value['declaracion'] for key, value in self.system.model['datos'].items()},
-            self.system.model['estudio']], sort_keys=True).encode()).hexdigest()
+            self.system.model['estudio']]
+            # The same content as the compilation signature (DerivedSystem._report).
+            + ([[c.fingerprint for c in self.system.closures]] if getattr(self.system, 'closures', None) else []),
+            sort_keys=True).encode()).hexdigest()
         return {'stage': stage, 'path': 'motores.derivedExecution.nonlinear',
                 'equationIds': [r['equationId'] for r in self.system.algebraic_rows],
                 'quantityIds': [r['quantityId'] for r in self.system.algebraic_rows],

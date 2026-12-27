@@ -13,6 +13,8 @@ export type TemporalDerivedExecution = {
   scaling?:Record<string,string>;
   /** Demo 0.3 C2: declared time inputs, quantity id to the datum of its starting value; held constant between actions. */
   timeInputs?:Record<string,string>;
+  /** F5 item 3, version 4 only: coupled equilibrium region id to the datum of its unreacted feed temperature; Python deduces the initial energy. */
+  feedTemperatures?:Record<string,string>;
 };
 
 export type DerivedExecutionSource={format:'rage.derived-execution-source';version:1;modelId:string;sourceSignature:string};
@@ -33,13 +35,13 @@ export function readDerivedExecution(value:unknown,data?:Record<string,unknown>)
     return result;
   }
   const identity=(value:unknown):value is string=>typeof value==='string'&&value.trim().length>0&&value.length<=160;
-  const result=object(value,['format','version','sourceSignature','timeId','states','parameters','initialValues','initialEquations','reconstructions','checks'],['scaling','algebraic','nonlinear','dae','timeInputs']);
+  const result=object(value,['format','version','sourceSignature','timeId','states','parameters','initialValues','initialEquations','reconstructions','checks'],['scaling','algebraic','nonlinear','dae','timeInputs','feedTemperatures']);
   if(result.format!=='rage.derived-execution'||![1,2,3,4].includes(result.version as number)||typeof result.sourceSignature!=='string'||!/^[a-f0-9]{64}$/.test(result.sourceSignature)||!identity(result.timeId))throw new Error('Invalid derived execution version or source signature.');
   if(result.version===1&&Object.hasOwn(result,'algebraic')||[2,3,4].includes(result.version as number)&&(!Array.isArray(result.algebraic)||!result.algebraic.length))throw new Error('Version 2 requires a nonempty coupled algebraic block.');
-  for(const name of ['parameters','initialValues','scaling','timeInputs']) {
+  for(const name of ['parameters','initialValues','scaling','timeInputs','feedTemperatures']) {
     if(result[name]===undefined)continue;
     const mapping=object(result[name]);
-    if(Object.keys(mapping).length>200||['scaling','timeInputs'].includes(name)&&!Object.keys(mapping).length||Object.entries(mapping).some(([key,value])=>!identity(key)||!identity(value)||data&&!Object.hasOwn(data,value)))throw new Error('Invalid derived execution data binding.');
+    if(Object.keys(mapping).length>200||['scaling','timeInputs','feedTemperatures'].includes(name)&&!Object.keys(mapping).length||Object.entries(mapping).some(([key,value])=>!identity(key)||!identity(value)||data&&!Object.hasOwn(data,value)))throw new Error('Invalid derived execution data binding.');
   }
   for(const [name,fields] of [['states',['quantityId','equationId']],['reconstructions',['quantityId','equationId']],['checks',['equationId','scaleDataId']],['algebraic',['quantityId','equationId']]] as const) {
     const rows=name==='algebraic'&&result.version===1?[]:result[name];
@@ -70,6 +72,7 @@ export function readDerivedExecution(value:unknown,data?:Record<string,unknown>)
     for(const key of ['residualTolerance','stepTolerance'])if(typeof config[key]!=='number'||!Number.isFinite(config[key])||!(Number(config[key])>0))throw new Error('Invalid nonlinear tolerance.');
     for(const [key,limit] of [['maxIterations',30],['maxBacktracks',20]] as const)if(!Number.isSafeInteger(config[key])||Number(config[key])<1||Number(config[key])>limit)throw new Error('Invalid nonlinear iteration budget.');
   }
+  if(Object.hasOwn(typed,'feedTemperatures')&&typed.version!==4)throw new Error('Feed temperatures initialize coupled equilibrium regions of version 4 only.');
   if((typed.version===4)!==Object.hasOwn(typed,'dae'))throw new Error('Only version 4 requires DAE settings.');
   if(typed.dae){
     const config=object(typed.dae,['stateBounds','driftTolerance']);

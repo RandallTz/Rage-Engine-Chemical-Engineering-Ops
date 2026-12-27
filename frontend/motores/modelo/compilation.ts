@@ -6,9 +6,12 @@ import {readEquationWorkbenchReport,type EquationWorkbenchReport} from '../../ap
 import {readDerivedExecution,type DerivedExecution} from './derivedExecution';
 import {readSteadyReport,type SteadyReport} from './steadyContract';
 export type CompilationReport = TemporalCompilationReport | SteadyReport;
+/** H(0) = H(T_f, P, n_ref(0)) of a coupled equilibrium region (F5 item 3); n_ref(0) is taken as the actual feed. */
+export type FeedInitialization = {volumeId:string;temperatureDataId:string;feedTemperatureSI:number;pressureSI:number;
+  referenceInventory:{quantityId:string;species:string;amountSI:number}[];energyQuantityId:string;initialEnergySI:number;premise:string};
 export type TemporalCompilationReport = {
   symbolLabels?: Record<string, string>;
-  derivedExecution?:{version:1|2|3|4;dae?:{index:1;determinant:string;determinantBounds:string[];proof:string;method:'scipy_bdf_nested_newton';initialization:'fixed_differential_states';driftTolerance:number;stateBounds:Record<string,string[]>};thermodynamicClosures?:ThermodynamicClosureReport[];sourceSignature:string;selection:DerivedExecution;proofConditions:{equationId:string;sourceEquationId:string;kind:'interval_identity'|'eliminated_coordinate_premise';latex:string}[];runtimeConditions:{equationId:string;strict:boolean;latex:string}[];reconstructions:DerivedExecution['reconstructions'];inactiveBranches?:{zeroBindings:{equationId:string;quantity:string}[];rows:{equationId:string;kind:'inactive_rate'|'inactive_premise'|'inactive_row';latex:string}[]};nonlinearBlock?:{rows:NonNullable<DerivedExecution['algebraic']>;method:'damped_newton';settings:NonNullable<DerivedExecution['nonlinear']>;initialization:Record<string,unknown>;scope:string};algebraicBlock?:{rows:NonNullable<DerivedExecution['algebraic']>;matrixSI:number[][];determinantSI:string;equilibratedConditionInfinity:number;conditionTest:string;solve:string}};
+  derivedExecution?:{version:1|2|3|4;dae?:{index:1;determinant:string;determinantBounds:string[];proof:string;method:'scipy_bdf_nested_newton';initialization:'fixed_differential_states';driftTolerance:number;stateBounds:Record<string,string[]>;temperatureBox?:number[];heatCapacityBounds?:number[]};feedInitialization?:FeedInitialization[];thermodynamicClosures?:ThermodynamicClosureReport[];sourceSignature:string;selection:DerivedExecution;proofConditions:{equationId:string;sourceEquationId:string;kind:'interval_identity'|'eliminated_coordinate_premise';latex:string}[];runtimeConditions:{equationId:string;strict:boolean;latex:string}[];reconstructions:DerivedExecution['reconstructions'];inactiveBranches?:{zeroBindings:{equationId:string;quantity:string}[];rows:{equationId:string;kind:'inactive_rate'|'inactive_premise'|'inactive_row';latex:string}[]};nonlinearBlock?:{rows:NonNullable<DerivedExecution['algebraic']>;method:'damped_newton';settings:NonNullable<DerivedExecution['nonlinear']>;initialization:Record<string,unknown>;scope:string};algebraicBlock?:{rows:NonNullable<DerivedExecution['algebraic']>;matrixSI:number[][];determinantSI:string;equilibratedConditionInfinity:number;conditionTest:string;solve:string}};
   equationWorkbench?:EquationWorkbenchReport;
   format: 'rage.compilation'; version: 1; formulation: 'physical' | 'scaled';
   sourceModelId: string; sourceRevision: number | null; signature: string;
@@ -30,6 +33,19 @@ export type TemporalCompilationReport = {
   materialDerivation?: { volumeId: string; origin: 'recorded' | 'reviewed_rebuild'; operationIds: string[]; signature: string; relationIds: string[] }[];
 };
 
+function readFeedInitialization(value:unknown,feeds:Record<string,string>|undefined){
+  if(value===undefined&&feeds===undefined)return;
+  const exact=(row:unknown,keys:string[])=>!!row&&typeof row==='object'&&Object.keys(row).length===keys.length&&keys.every(key=>Object.hasOwn(row,key));
+  const text=(v:unknown)=>typeof v==='string'&&!!v;
+  if(!feeds||!Array.isArray(value)||value.length!==Object.keys(feeds).length||new Set(value.map(row=>row?.volumeId)).size!==value.length
+    ||value.some(row=>!exact(row,['volumeId','temperatureDataId','feedTemperatureSI','pressureSI','referenceInventory','energyQuantityId','initialEnergySI','premise'])
+      ||!text(row.volumeId)||!Object.hasOwn(feeds,row.volumeId)||feeds[row.volumeId]!==row.temperatureDataId||!text(row.energyQuantityId)||!text(row.premise)
+      ||!(Number.isFinite(row.feedTemperatureSI)&&row.feedTemperatureSI>0)||!(Number.isFinite(row.pressureSI)&&row.pressureSI>0)||!Number.isFinite(row.initialEnergySI)
+      ||!Array.isArray(row.referenceInventory)||!row.referenceInventory.length||row.referenceInventory.some((item:unknown)=>{
+        const entry=item as FeedInitialization['referenceInventory'][number];
+        return !exact(item,['quantityId','species','amountSI'])||!text(entry.quantityId)||!text(entry.species)||!Number.isFinite(entry.amountSI)||entry.amountSI<0;})))throw new Error('Invalid feed initialization evidence.');
+}
+
 /** Package closure evaluated by derived execution (core/compilador/derived_closure.py describe()). */
 export function readCompilationReport(value: unknown): CompilationReport {
   if (!value || typeof value !== 'object') throw new Error('The compiler returned an invalid report.');
@@ -41,13 +57,14 @@ export function readCompilationReport(value: unknown): CompilationReport {
   if(report.derivedExecution!==undefined){
     const derived=report.derivedExecution;
     if(!derived||![1,2,3,4].includes(derived.version)||!/^[a-f0-9]{64}$/.test(derived.sourceSignature)||!Array.isArray(derived.proofConditions)||!Array.isArray(derived.runtimeConditions)||!Array.isArray(derived.reconstructions)
-      ||Object.keys(derived).some(key=>!['version','sourceSignature','selection','proofConditions','runtimeConditions','reconstructions','inactiveBranches','algebraicBlock','nonlinearBlock','dae','thermodynamicClosures'].includes(key))
+      ||Object.keys(derived).some(key=>!['version','sourceSignature','selection','proofConditions','runtimeConditions','reconstructions','inactiveBranches','algebraicBlock','nonlinearBlock','dae','thermodynamicClosures','feedInitialization'].includes(key))
       ||derived.proofConditions.some(row=>!row||typeof row.equationId!=='string'||typeof row.sourceEquationId!=='string'||!['interval_identity','eliminated_coordinate_premise'].includes(row.kind)||typeof row.latex!=='string')
       ||derived.runtimeConditions.some(row=>!row||typeof row.equationId!=='string'||typeof row.strict!=='boolean'||typeof row.latex!=='string')
       ||derived.inactiveBranches!==undefined&&(!derived.inactiveBranches||typeof derived.inactiveBranches!=='object'||Object.keys(derived.inactiveBranches).some(key=>!['zeroBindings','rows'].includes(key))||!Array.isArray(derived.inactiveBranches.zeroBindings)||!Array.isArray(derived.inactiveBranches.rows)
         ||derived.inactiveBranches.zeroBindings.some(row=>!row||typeof row.equationId!=='string'||typeof row.quantity!=='string')
         ||derived.inactiveBranches.rows.some(row=>!row||typeof row.equationId!=='string'||!['inactive_rate','inactive_premise','inactive_row'].includes(row.kind)||typeof row.latex!=='string')))throw new Error('Invalid derived execution report.');
     readDerivedExecution(derived.selection);
+    readFeedInitialization(derived.feedInitialization,derived.selection.feedTemperatures);
     if(derived.thermodynamicClosures!==undefined)readThermodynamicClosures(derived.thermodynamicClosures);
     if(derived.version!==derived.selection.version||derived.version===1&&derived.algebraicBlock!==undefined||derived.version===2&&!derived.algebraicBlock)throw new Error('Algebraic block version mismatch.');
     if(derived.version===3||derived.version===4){
@@ -61,7 +78,10 @@ export function readCompilationReport(value: unknown): CompilationReport {
     if((derived.version===4)!==Boolean(derived.dae))throw new Error('DAE evidence version mismatch.');
     if(derived.dae){
       const d=derived.dae;
-      if(Object.keys(d).length!==8||Object.keys(d).some(k=>!['index','determinant','determinantBounds','proof','method','initialization','driftTolerance','stateBounds'].includes(k))||d.index!==1||typeof d.determinant!=='string'||!d.determinant||typeof d.proof!=='string'||d.method!=='scipy_bdf_nested_newton'||d.initialization!=='fixed_differential_states'||report.method!=='BDF'||d.driftTolerance!==derived.selection.dae!.driftTolerance||!Array.isArray(d.determinantBounds)||d.determinantBounds.length!==2||d.determinantBounds.some(v=>typeof v!=='string'||!v)||!d.stateBounds||Object.keys(d.stateBounds).sort().join('|')!==derived.selection.states.map(r=>r.quantityId).sort().join('|')||Object.values(d.stateBounds).some(v=>!Array.isArray(v)||v.length!==2||v.some(x=>typeof x!=='string'||!x)))throw new Error('Invalid index-one compilation evidence.');
+      // A thermally coupled equilibrium region also publishes the temperature interval and Cp bounds of its proof.
+      const thermal=['temperatureBox','heatCapacityBounds'] as const,coupled=thermal.some(k=>d[k]!==undefined);
+      if(coupled&&(!derived.thermodynamicClosures||thermal.some(k=>!Array.isArray(d[k])||d[k]!.length!==2||!d[k]!.every(Number.isFinite)||!(d[k]![0]>0)||d[k]![0]>d[k]![1])))throw new Error('Invalid thermal index-one evidence.');
+      if(Object.keys(d).length!==(coupled?10:8)||Object.keys(d).some(k=>![...(coupled?thermal:[]),'index','determinant','determinantBounds','proof','method','initialization','driftTolerance','stateBounds'].includes(k))||d.index!==1||typeof d.determinant!=='string'||!d.determinant||typeof d.proof!=='string'||d.method!=='scipy_bdf_nested_newton'||d.initialization!=='fixed_differential_states'||report.method!=='BDF'||d.driftTolerance!==derived.selection.dae!.driftTolerance||!Array.isArray(d.determinantBounds)||d.determinantBounds.length!==2||d.determinantBounds.some(v=>typeof v!=='string'||!v)||!d.stateBounds||Object.keys(d.stateBounds).sort().join('|')!==derived.selection.states.map(r=>r.quantityId).sort().join('|')||Object.values(d.stateBounds).some(v=>!Array.isArray(v)||v.length!==2||v.some(x=>typeof x!=='string'||!x)))throw new Error('Invalid index-one compilation evidence.');
     }
     if(derived.algebraicBlock){
       const block=derived.algebraicBlock,n=derived.selection.algebraic!.length;

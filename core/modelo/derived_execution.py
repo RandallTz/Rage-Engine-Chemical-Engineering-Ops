@@ -10,7 +10,7 @@ def read_definition(value, model=None):
     if isinstance(value, dict) and value.get('version') == 5:
         return read_steady_definition(value, model)
     keys(value, ['format', 'version', 'sourceSignature', 'timeId', 'states',
-                 'parameters', 'initialValues', 'initialEquations', 'reconstructions', 'checks'], ['scaling', 'algebraic', 'nonlinear', 'dae', 'timeInputs'])
+                 'parameters', 'initialValues', 'initialEquations', 'reconstructions', 'checks'], ['scaling', 'algebraic', 'nonlinear', 'dae', 'timeInputs', 'feedTemperatures'])
     import re
     if value['format'] != FORMAT or type(value['version']) is not int or value['version'] not in (1, 2, 3, 4):
         raise ValueError('Unsupported derived execution version.')
@@ -27,11 +27,11 @@ def read_definition(value, model=None):
             raise ValueError('A derived execution identity must be a nonempty string.')
 
     identity(value['timeId'])
-    for name in ('parameters', 'initialValues', 'scaling', 'timeInputs'):
+    for name in ('parameters', 'initialValues', 'scaling', 'timeInputs', 'feedTemperatures'):
         if name not in value:
             continue
         mapping = value[name]
-        if not isinstance(mapping, dict) or len(mapping) > 200 or name in ('scaling', 'timeInputs') and not mapping:
+        if not isinstance(mapping, dict) or len(mapping) > 200 or name in ('scaling', 'timeInputs', 'feedTemperatures') and not mapping:
             raise ValueError('Invalid derived execution data bindings: ' + name)
         for quantity, datum in mapping.items():
             identity(quantity); identity(datum)
@@ -100,6 +100,10 @@ def read_definition(value, model=None):
         for name, limit in [('maxIterations', 30), ('maxBacktracks', 20)]:
             if type(config[name]) is not int or not 1 <= config[name] <= limit:
                 raise ValueError('Nonlinear iteration budgets exceed the admitted bounds.')
+    # F5 item 3: volume id -> datum of the unreacted feed temperature of a coupled
+    # equilibrium region; the compiler deduces that region's initial energy from it.
+    if 'feedTemperatures' in value and value['version'] != 4:
+        raise ValueError('Feed temperatures initialize coupled equilibrium regions of version 4 only.')
     if (value['version'] == 4) != ('dae' in value):
         raise ValueError('Only version 4 requires DAE settings.')
     if value['version'] == 4:
