@@ -262,7 +262,7 @@
     "test_equation_manipulation.py": 8.78,
     "test_eos_derived_bridge.py": 210.98,
     "test_eos_derived_execution.py": 1513.86,
-    "test_eos_derived_kinetics.py": 229.54,
+    "test_eos_derived_kinetics.py": 297.89,
     "test_eos_dynamic_volume.py": 7500,
     "test_eos_work_term.py": 122.37,
     "test_equation_workbench.py": 559.39,
