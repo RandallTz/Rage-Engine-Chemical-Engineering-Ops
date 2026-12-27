@@ -311,4 +311,51 @@ class MathematicalDomainTests(unittest.TestCase):
         with self.assertRaisesRegex(MathematicsError,'same ID'):self.replay(changed)
 
 
+class RecordedSignTests(unittest.TestCase):
+    """|q| = q or -q only on a recorded domain that fixes the sign of q (F6 signed losses)."""
+
+    quantity=MathematicalDomainTests.quantity
+    domain=MathematicalDomainTests.domain
+
+    def setUp(self):
+        MathematicalDomainTests.setUp(self)
+        self.y=sp.Symbol('arbitrary_result',real=True)
+        # A signed quadratic law y = a x |x| used by another relation y + a^2 = 0.
+        self.graph.add('law',self.y,self.a*self.x*sp.Abs(self.x),'Signed law',family='neutral',kind='constitutive')
+        self.graph.add('use',self.y+self.a**2,0,'Relation that uses the law',family='neutral',kind='constraint')
+        self.units[self.y]='m^4/s^4'
+
+    def replay(self,definition=None):
+        return replay_operations(self.graph,['root','law','use'],{key:'region' for key in ('root','law','use')},self.units,definition or self.definition)
+
+    def action(self,kind,operation=None):
+        self.definition=edit_history(self.graph,['root','law','use'],{key:'region' for key in ('root','law','use')},self.units,self.definition,
+                                     {'kind':kind,**({'operation':operation} if operation else {})})
+        return self.replay()
+
+    def substitute(self,domains):
+        return self.action('append',{'kind':'substitute','family':'neutral','sources':['use'],'relation':'law',
+                                     'symbol':self.quantity(self.y),'domains':domains})
+
+    def test_a_recorded_direction_replaces_the_magnitude_and_stays_a_guard(self):
+        for domain,sign in (('positive',1),('nonnegative',1),('negative',-1),('nonpositive',-1)):
+            with self.subTest(domain=domain):
+                premise=self.domain(self.x,domain);result=self.substitute([premise])
+                case=result.graph.nodes['operation.2.sign'];node=result.graph.nodes['operation.2']
+                self.assertEqual(case.rule,'domain_case');self.assertEqual(case.inputs,('law',premise))
+                self.assertEqual(node.equation,sp.Eq(sign*self.a*self.x**2+self.a**2,0))
+                self.assertIn(sp.Contains(self.x,result.graph.domains[premise].allowed,evaluate=False),result.graph.predicates_for('operation.2'))
+                for value in (1.5,.25):
+                    x=sign*value  # Independent evaluation of the original law on its branch.
+                    self.assertAlmostEqual(float(node.equation.lhs.subs({self.a:3,self.x:x})),3*x*abs(x)+9)
+                self.action('undo');self.action('undo')
+
+    def test_an_undetermined_sign_keeps_the_magnitude(self):
+        for bounds in (dict(domain='interval',lower='-1',upper='2',lowerOpen=False,upperOpen=False,endpointUnit='m/s'),dict(domain='real')):
+            with self.subTest(**bounds):
+                kind=bounds.pop('domain');premise=self.domain(self.x,kind,**bounds)
+                with self.assertRaises(MathematicsError):self.substitute([premise])
+                self.action('undo')
+
+
 if __name__=='__main__':unittest.main()

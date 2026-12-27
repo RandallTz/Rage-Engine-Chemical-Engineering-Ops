@@ -136,6 +136,24 @@ class EquationGraph:
                                     (reason,math_latex(premise.expression,self.names)),self.nodes[source].family,'constraint')
         self.domains[id_]=premise
 
+    def specialize_signs(self,id_,source,domain_ids):
+        """Record |q| = q or -q on the recorded sign of q (for example a stated flow direction).
+
+        The sign premises stay typed predicates of the new row, so Solve enforces
+        them; outside them the reduced row is not the source law.
+        """
+        from .domains import sign_substitutions
+        if any(key not in self.domains for key in domain_ids):raise JournalError('Select recorded domain conditions, not arbitrary equations.')
+        equation=self.nodes[source].equation
+        replacements,used=sign_substitutions(equation,[self.domains[key] for key in domain_ids])
+        if not replacements:return source
+        inputs=tuple(key for key in domain_ids if self.domains[key] in used)
+        self.add(id_,equation.lhs.xreplace(replacements),equation.rhs.xreplace(replacements),
+                 'Apply the recorded sign of '+', '.join(math_latex(p.quantity,self.names) for p in used),'domain_case',(source,*inputs),
+                 family=self.nodes[source].family,predicates=tuple(p.expression for p in used))
+        self.nodes[id_].dependent=True
+        return id_
+
     def specialize_domains(self,id_,source,unknown,domain_ids):
         from .domains import singleton_substitutions
         if any(key not in self.domains for key in domain_ids):raise JournalError('Select recorded domain conditions, not arbitrary equations.')

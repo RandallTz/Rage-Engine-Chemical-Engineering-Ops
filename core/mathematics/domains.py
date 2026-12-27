@@ -101,6 +101,26 @@ def singleton_substitutions(unknown,premises):
             if quantity!=unknown and isinstance(allowed,sp.FiniteSet) and len(allowed)==1}
 
 
+def recorded_signs(premises):
+    """|q| = q or -q for each quantity whose recorded domain fixes its sign.
+
+    Returns {Abs(q): (signed q, premise)}. A domain that admits both signs
+    decides nothing, and no other expression is ever rewritten.
+    """
+    signs={}
+    for premise in premises:
+        allowed=premise.allowed
+        sign=1 if allowed.is_subset(DOMAIN_SETS['nonnegative']) is True else -1 if allowed.is_subset(DOMAIN_SETS['nonpositive']) is True else 0
+        if sign:signs.setdefault(sp.Abs(premise.quantity),(sign*premise.quantity,premise))
+    return signs
+
+
+def sign_substitutions(equation,premises):
+    """The recorded signs that this equation uses, with the premises they need."""
+    signs={target:value for target,value in recorded_signs(premises).items() if equation.has(target)}
+    return {target:value for target,(value,_) in signs.items()},tuple(premise for _,premise in signs.values())
+
+
 def _unsatisfiable(expression,parameter):
     """Bounded exact univariate inequality proof; no numeric sampling."""
     if sp.count_ops(expression)>250:return None
