@@ -151,7 +151,8 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             name=op['name']
             existing_names={str(q) if isinstance(q,sp.Symbol) else q.func.__name__ for q in quantities.values()}
             if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,40}',name) or name in introduced or name in existing_names or name in quantities:raise JournalError('Declare a distinct mathematical quantity name.')
-            unit=interpretar(op['unit'])
+            try:unit=interpretar(op['unit'])
+            except ErrorUnidad as error:raise JournalError('The unit '+json.dumps(op['unit'],ensure_ascii=False)+' is not recognized. Use SI symbols such as kg, m, s, K, mol, Pa, J or W.') from error
             if unit['afin']:raise JournalError('Affine units require an explicit reference before algebraic operations. Declare an absolute SI quantity here.')
             if kind=='declare_function':
                 dependencies=op['dependencies']

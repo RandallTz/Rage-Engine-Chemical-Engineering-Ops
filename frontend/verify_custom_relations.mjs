@@ -9,7 +9,7 @@ const dir=path.dirname(fileURLToPath(import.meta.url));
 const file=path.join(dir,'app/models/equationWorkbench.ts');
 const module={exports:{}};
 new Function('exports','module',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(module.exports,module);
-const {readEquationWorkbenchReport,readEquationWorkbench}=module.exports;
+const {readEquationWorkbenchReport,readEquationWorkbench,currentExpression}=module.exports;
 const python=String.raw`
 import asyncio,copy,json
 import httpx
@@ -56,7 +56,9 @@ recovered=call(source=stale);assert recovered.status_code==200,recovered.text
 recovery=recovered.json();assert recovery['replay']['failedOperation']==11,recovery
 undo=action('undo');undo_relation=action('undo');redo=action('redo');redo_consumer=action('redo')
 assert redo_consumer['definition']==consumer['definition']
-print(json.dumps({'relation':relation,'consumer':consumer,'recovery':recovery,'undo':undo,'undoRelation':undo_relation,'redo':redo,'redoConsumer':redo_consumer,'rejection':bad_response.json()}))
+before=call().json()['quantities']
+renumbered=add(kind='declare_symbol',name='B0',unit='K')['quantities']
+print(json.dumps({'before':before,'renumbered':renumbered,'relation':relation,'consumer':consumer,'recovery':recovery,'undo':undo,'undoRelation':undo_relation,'redo':redo,'redoConsumer':redo_consumer,'rejection':bad_response.json()}))
 `;
 const result=spawnSync('python',['-c',python],{cwd:path.resolve(dir,'..'),encoding:'utf8',maxBuffer:8*1024*1024});
 if(result.status!==0)throw new Error(result.stderr||result.stdout);
@@ -69,4 +71,12 @@ assert.equal(reports.recovery.replay.failedOperation,11);assert.equal(reports.re
 assert.deepEqual(reports.redoConsumer.definition,reports.consumer.definition);
 const invalid=structuredClone(reports.relation.definition);delete invalid.operations[9].source.citation;assert.throws(()=>readEquationWorkbench(invalid),/Invalid relation source field: citation\./);
 const invalidUrl=structuredClone(reports.relation.definition);invalidUrl.operations[9].source.url='javascript:alert(1)';assert.throws(()=>readEquationWorkbench(invalidUrl),/Invalid relation source field: url\./);
+// q_1, q_2, ... are positions. Text typed before an operation is recorded must keep naming the same quantities afterwards.
+const at=(rows,name)=>rows.find(q=>q.name===name).input,typed=`2*${at(reports.before,'T')}+${at(reports.before,'C')}`;
+assert.notEqual(at(reports.before,'T'),at(reports.renumbered,'T'),'the new quantity must renumber the list for this check');
+assert.equal(currentExpression({text:typed,quantities:reports.before},reports.renumbered),`2*${at(reports.renumbered,'T')}+${at(reports.renumbered,'C')}`);
+assert.equal(currentExpression({text:'2*pref+exp(1)',quantities:reports.before},reports.renumbered),'2*pref+exp(1)');
+const removed=reports.renumbered.filter(q=>q.name!=='T'),gone=currentExpression({text:at(reports.before,'T'),quantities:reports.before},removed);
+assert.ok(!removed.some(q=>q.input===gone),'a removed quantity must not bind another one');
+assert.equal(currentExpression({text:typed},reports.renumbered),typed);
 console.log('Custom relation endpoint and TypeScript reader: source, domain, rejection, invalidation and undo/redo passed.');

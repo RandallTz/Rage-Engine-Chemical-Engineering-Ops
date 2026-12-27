@@ -7,6 +7,7 @@ from core.mathematics.dimensions import catalog,dimension,parse_expression
 from core.mathematics.session import replay_operations,edit_history
 from core.mathematics.contract import FORMAT,read_definition as read_operation_definition
 from core.mathematics.provenance import input_ids
+from core.expresiones_motor import FUNCIONES,analizar
 from .operation_journal import JournalError,keys,replay
 
 SOURCE_REVISION='physical-equation-graphs-8'
@@ -373,6 +374,42 @@ def describe_for_authoring(model,definition=None,*,unbound=False):
     return report
 
 
+MAX_EXPONENT=100
+
+
+def _reject_reserved_name(operation):
+    """New names only; a saved history keeps replaying with the names it recorded."""
+    name=operation.get('name')
+    if operation.get('kind') in ('declare_symbol','declare_function','integrate') and isinstance(name,str):
+        if name in FUNCIONES or name in ('pi','e'):
+            raise JournalError('The name '+name+' is reserved: an expression reads it as a number or function. Choose another name.')
+        if re.fullmatch(r'q_[0-9]+|x[0-9a-f]{10}',name):
+            raise JournalError('The name '+name+' is reserved for listed quantity identifiers. Choose another name.')
+
+
+def _reject_large_exponent(text):
+    """A large integer power makes exact simplification unbounded; no recorded law needs one."""
+    def number(node):
+        if node[0]=='num':return node[1]
+        if node[0]=='op' and node[1]=='neg':
+            value=number(node[2][0]);return None if value is None else -value
+        return None
+    def visit(node,power):
+        if node[0]!='op':return
+        for index,child in enumerate(node[2]):
+            exponent=number(node[2][1]) if node[1]=='^' and index==0 else None
+            following=power*max(1,abs(exponent)) if exponent is not None else power
+            if following>MAX_EXPONENT:raise JournalError('Powers above '+str(MAX_EXPONENT)+' are not admitted in a declared expression.')
+            visit(child,following)
+    try:tree=analizar(text,_AnyName())
+    except ValueError:return  # the typed parser reports syntax with its own message
+    visit(tree,1)
+
+
+class _AnyName:
+    def __contains__(self,name):return True
+
+
 def edit(model,action,*,unbound=False):
     definition=copy.deepcopy(model.get('motores',{}).get('equationWorkbench') or {'format':FORMAT,'version':1,'operations':[],'cursor':0})
     keys(action,['kind'],['operation'])
@@ -380,6 +417,9 @@ def edit(model,action,*,unbound=False):
         if 'operation' not in action:raise JournalError('An equation operation is required.')
         operation=copy.deepcopy(action['operation'])
         read_operation_definition({'format':FORMAT,'version':1,'operations':[operation],'cursor':1})
+        _reject_reserved_name(operation)
+        for side in ('left','right','coefficient'):
+            if isinstance(operation.get(side),str):_reject_large_exponent(operation[side])
         if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition'):
             aliases={q['input']:q['id'] for q in describe(model,definition,unbound=unbound)['quantities']}
             for side in ('left','right','coefficient'):

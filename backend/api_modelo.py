@@ -187,12 +187,13 @@ def _located_diagnostics(error):
 def equation_workbench(body: Any = Body(...)):
     """Author typed equation operations in the canonical Model worksheet."""
     from core.modelo.equation_workbench import describe_for_authoring,edit,fundamental_report
+    from core.unidades import ErrorUnidad
     try:
         if isinstance(body,dict) and 'draft' in body and set(body)<= {'draft','action'}:return fundamental_report(body['draft'],body.get('action'))
         if not isinstance(body,dict) or set(body)-{'modelo','solicitudV2','action'} or ('modelo' in body)==('solicitudV2' in body):raise ValueError('Expected one physical model and an optional equation operation.')
         model=leer_modelo_comun(desde_ensamblaje_v2(body['solicitudV2']) if 'solicitudV2' in body else body['modelo'])
         return edit(model,body['action']) if 'action' in body else describe_for_authoring(model)
-    except (ErrorModelo,ValueError,KeyError,TypeError,NotImplementedError) as error:
+    except (ErrorUnidad,ErrorModelo,ValueError,KeyError,TypeError,NotImplementedError) as error:
         raise HTTPException(422,{'message':str(error)}) from error
 
 
