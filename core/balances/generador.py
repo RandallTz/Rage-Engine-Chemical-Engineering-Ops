@@ -46,6 +46,8 @@ from core import expresiones_motor as ex
 from core import unidades as un
 from core.modelo import leer_modelo_comun
 
+from .volume_substitution import FormError, inventory_rate, state_kind, volumetric_flows
+
 
 class NoGenerable(Exception):
     """El modelo no se puede llevar a ecuaciones explícitas: el motivo, con su ruta."""
@@ -93,8 +95,12 @@ DIM = {
     "tasa_volumetrica_masica": {"M": 1, "L": -3, "T": -1}, "volumen": {"L": 3}, "temperatura": {"Theta": 1},
     "energia": {"M": 1, "L": 2, "T": -2}, "potencia": {"M": 1, "L": 2, "T": -3},
     "capacidad_calorifica_especifica": {"L": 2, "T": -2, "Theta": -1}, "energia_especifica": {"L": 2, "T": -2},
-    "densidad": {"M": 1, "L": -3}, "presion": {"M": 1, "L": -1, "T": -2}, "cantidad": {"N": 1}, "adimensional": {},
+    "caudal_volumetrico": {"L": 3, "T": -1}, "densidad": {"M": 1, "L": -3}, "presion": {"M": 1, "L": -1, "T": -2}, "cantidad": {"N": 1}, "adimensional": {},
 }
+
+
+def _tiene_variables(arbol):
+    return arbol[0] == "var" or arbol[0] == "op" and any(_tiene_variables(x) for x in arbol[2])
 
 
 class _Generador:
@@ -144,7 +150,14 @@ class _Generador:
             raise NoGenerable(f"{ruta}: {e}") from e
         e = self._traducir(arbol, alias, ruta)
         e = prod(num(u["factor"]), e) if u["factor"] != 1 else e
-        return suma(e, num(u["desplazamiento"])) if u["desplazamiento"] else e
+        e = suma(e, num(u["desplazamiento"])) if u["desplazamiento"] else e
+        if e["tipo"] != "numero" and not _tiene_variables(arbol):
+            # A constant stays a number whatever its unit or arithmetic, so constancy checks can read it.
+            try:
+                return num(u["factor"] * ex.evaluar(arbol, {}) + u["desplazamiento"])
+            except ex.ErrorExpresion:
+                return e                       # reported where the datum is evaluated
+        return e
 
     def constante(self, did, magnitud):
         """Valor numérico de un dato que no depende de nada (o None si depende)."""
@@ -185,24 +198,35 @@ class _Generador:
     def generar(self):
         m = self.m
         # 1. Estados de materia (masa por componente) y variables del Engine por volumen.
-        self.masa, self.V, self.fm = {}, {}, {}
+        # `estado` is the retained state of each component; `masa` its mass as an expression
+        # of the states, or None when the form has no mass (volume without density, local density).
+        self.masa, self.V, self.fm, self.estado, self.forma, self.rho = {}, {}, {}, {}, {}, {}
         for v in m["volumenes"]:
             vid, fm = v["id"], v["supuestos"]["materia"]
             self.fm[vid] = fm
-            if fm.get("vista") != "cantidad" or fm.get("cantidadVolumen"):
-                raise NoGenerable(f"volumen {vid}: el motor de balances genera la forma total con la masa de cada componente como estado; "
-                                  "la sustitución por volumen o un campo espacial siguen por su camino (adaptador y motor de discretización)")
-            if fm.get("reglasEstado"):
-                raise NoGenerable(f"volumen {vid}: reglas de estado: pendientes del motor de balances")
+            try:
+                self.forma[vid] = state_kind(fm, component_count=len(v["componenteIds"]))
+            except FormError as error:
+                raise NoGenerable(f"volume {vid}: {error}") from error
+            if self.forma[vid] != "mass" or fm.get("cantidadVolumen"):
+                self._preparar_sustitucion(v)
+            if self.forma[vid] != "mass":
+                continue
             for c in v["componenteIds"]:
                 s = self.comp[c]["simbolo"]
-                self.masa[(vid, c)] = self.campo(f"m_{s}_{vid}", {"M": 1}, "kg")
+                self.masa[(vid, c)] = self.estado[(vid, c)] = self.campo(f"m_{s}_{vid}", {"M": 1}, "kg")
                 self.alias_global[f"m_{s}_{vid}"] = self.masa[(vid, c)]
             self.alias_global[f"m_total_{vid}"] = suma(*[self.masa[(vid, c)] for c in v["componenteIds"]])
         for v in m["volumenes"]:
             vid = v["id"]
-            if v.get("volumenDatoId"):
-                self.V[vid] = self.dato(v["volumenDatoId"], "volumen", {})
+            if self.forma[vid] != "mass":
+                continue
+            if vid in self.rho:                # m = rho V with the density prescribed
+                self.V[vid] = div(self.alias_global[f"m_total_{vid}"], self.rho[vid])
+                self.alias_global.update({f"V_{vid}": self.V[vid], f"rho_total_{vid}": self.rho[vid],
+                                          f"rho_{self.comp[v['componenteIds'][0]]['simbolo']}_{vid}": self.rho[vid]})
+            elif v.get("volumenDatoId"):
+                self.V[vid] = self._volumen_dato(v)
                 self.alias_global[f"V_{vid}"] = self.V[vid]
                 for c in v["componenteIds"]:
                     s = self.comp[c]["simbolo"]
@@ -235,9 +259,80 @@ class _Generador:
                                                    "descripcion": f"corriente {s['id']}: una corriente convectiva lleva todos sus componentes en el mismo sentido"})
         return self._modelo()
 
+    def _volumen_dato(self, v):
+        """Prescribed control volume: positive, checked now if constant and watched if it depends on time."""
+        V = self.dato(v["volumenDatoId"], "volumen", {})
+        if V["tipo"] == "numero" and not V["valor"] > 0:
+            raise NoGenerable(f"datos.{v['volumenDatoId']}: the control volume must be positive")
+        if V["tipo"] != "numero" and self.fm[v["id"]].get("cantidadVolumen"):
+            if self.fm[v["id"]].get("fija"):
+                raise NoGenerable(f"datos.{v['volumenDatoId']}: the boundary is fixed, but the volume depends on time")
+            self.restricciones.append({"expresion": V, "tipo": "no_negativo",
+                                       "descripcion": f"volume {v['id']}: the prescribed volume must stay positive"})
+        return V
+
+    def _preparar_sustitucion(self, v):
+        """States and variables of the density-volume and uniform local density forms."""
+        vid, forma = v["id"], self.forma[v["id"]]
+        if v["balances"]["energia"]:
+            raise NoGenerable(f"volume {vid}: keep mass as the state to couple the energy balance")
+        if not v["balances"]["materia"]:
+            raise NoGenerable(f"volume {vid}: the density-volume form needs an active matter balance")
+        if v.get("densidadDatoId"):
+            if v.get("volumenDatoId"):
+                raise NoGenerable(f"volume {vid}: declare the mean density or the volume, not both; m = rho V closes the other one")
+            rho = self.dato(v["densidadDatoId"], "densidad", {})
+            if rho["tipo"] == "numero" and not rho["valor"] > 0:
+                raise NoGenerable(f"datos.{v['densidadDatoId']}: the mean density must be positive")
+            if rho["tipo"] != "numero":
+                if self.fm[vid].get("densidadMediaConstante"):
+                    raise NoGenerable(f"datos.{v['densidadDatoId']}: the assumptions declare a constant mean density, but the datum depends on time")
+                self.restricciones.append({"expresion": rho, "tipo": "no_negativo",
+                                           "descripcion": f"volume {vid}: the mean density must stay positive"})
+            self.rho[vid] = rho
+        if forma == "mass":
+            if not v.get("volumenDatoId") and vid not in self.rho:
+                raise NoGenerable(f"volume {vid}: m = rho V needs the volume or the mean density as a datum")
+            if self.fm[vid].get("fija") and vid in self.rho:
+                raise NoGenerable(f"volume {vid}: with a fixed boundary the datum is the volume, not the mean density")
+            return
+        if v.get("volumenDatoId"):
+            raise NoGenerable(f"volume {vid}: this form does not take the volume as a datum")
+        if forma == "volume":
+            c = v["componenteIds"][0]
+            V = self.campo(f"V_{vid}", {"L": 3}, "m^3")
+            self.estado[(vid, c)], self.V[vid] = V, V
+            self.alias_global[f"V_{vid}"] = V
+            if vid in self.rho:
+                self.masa[(vid, c)] = prod(self.rho[vid], V)
+                s = self.comp[c]["simbolo"]
+                self.alias_global.update({f"m_{s}_{vid}": self.masa[(vid, c)], f"m_total_{vid}": self.masa[(vid, c)],
+                                          f"rho_{s}_{vid}": self.rho[vid], f"rho_total_{vid}": self.rho[vid]})
+            return
+        if vid in self.rho:
+            raise NoGenerable(f"volume {vid}: the local density is the state and cannot also be a datum")
+        if any(vid in (s["desde"], s["hasta"]) for s in self.m["corrientes"]):
+            raise NoGenerable(f"volume {vid}: the uniform local form has no ports; use the total form to declare streams")
+        for c in v["componenteIds"]:
+            s = self.comp[c]["simbolo"]
+            self.estado[(vid, c)] = self.alias_global[f"rho_{s}_{vid}"] = self.campo(f"rho_{s}_{vid}", {"M": 1, "L": -3}, "kg/m^3")
+        self.alias_global[f"rho_total_{vid}"] = suma(*[self.estado[(vid, c)] for c in v["componenteIds"]])
+
     def _local(self, v, c=None):
         """Variables propias de los datos de un volumen (y de un componente)."""
         vid = v["id"]
+        if self.forma[vid] == "density":
+            return {"rho_total": self.alias_global[f"rho_total_{vid}"],
+                    **{f"rho_{self.comp[k]['simbolo']}": self.estado[(vid, k)] for k in v["componenteIds"]},
+                    **({"rho": self.estado[(vid, c)]} if c is not None else {})}
+        if vid in self.rho or self.forma[vid] == "volume":
+            only = v["componenteIds"][0]
+            loc = {"V": self.V[vid]}
+            if vid in self.rho:
+                s = self.comp[only]["simbolo"]
+                loc.update({key: self.masa[(vid, only)] for key in ("m", "m_total", f"m_{s}")})
+                loc.update({key: self.rho[vid] for key in ("rho", "rho_total", f"rho_{s}")})
+            return loc
         loc = {"m_total": self.alias_global[f"m_total_{vid}"]}
         for k in v["componenteIds"]:
             loc[f"m_{self.comp[k]['simbolo']}"] = self.masa[(vid, k)]
@@ -263,6 +358,8 @@ class _Generador:
     def _caudales(self, s):
         mat, sid = s["materia"], s["id"]
         extremos = [x for x in (s["desde"], s["hasta"]) if x is not None]
+        if any(self.forma[x] == "volume" for x in extremos) and mat["base"] != "volumetrica":
+            raise NoGenerable(f"stream {sid}: ports of a volume state are declared as volumetric flows")
         for c in s["componenteIds"]:
             # Una corriente con un solo volumen en un extremo admite también sus variables propias.
             local = {**self.alias_global, **self._local(self.vol[extremos[0]], c)} if len(extremos) == 1 else self.alias_global
@@ -273,10 +370,17 @@ class _Generador:
                     q = num(0)
                 elif mat["base"] == "masica":
                     q = self.dato(did, "caudal_masico", local, f"{ruta}.caudalIds.{c}")
+                    if s.get("constante") is True and q["tipo"] != "numero" and any(self.fm[x].get("cantidadVolumen") for x in extremos):
+                        raise NoGenerable(f"{ruta}.caudalIds.{c}: the port is declared constant, but its flow depends on other quantities")
                 elif mat["base"] == "molar":
                     q = prod(num(self._M(c, sid)), self.dato(did, "caudal_molar", local, f"{ruta}.caudalIds.{c}"))
+                elif len(extremos) == 1 and self.forma[extremos[0]] == "volume":
+                    q = self.dato(did, "caudal_volumetrico", local, f"{ruta}.caudalIds.{c}")
+                    if s.get("constante") is True and q["tipo"] != "numero":
+                        raise NoGenerable(f"{ruta}.caudalIds.{c}: the port is declared constant, but its flow depends on other quantities")
                 else:
-                    raise NoGenerable(f"corriente {sid}: caudal volumétrico: pendiente del motor de balances")
+                    raise NoGenerable(f"stream {sid}: a volumetric flow needs a control volume with constant mean density shared by its "
+                                      "convective ports, and the exterior at the other end")
             elif mat["modo"] == "total_y_composicion":
                 x = float(mat["fracciones"][str(c)])
                 tot = self.dato(mat["caudalId"], "caudal_masico" if mat["base"] == "masica" else "caudal_molar", local, f"{ruta}.caudalId")
@@ -299,7 +403,8 @@ class _Generador:
         sin_transporte = fm.get("fija") and campo.get("sinConveccion") and sin_difusion
         fuentes = {"generacion": not (campo.get("sinReaccion") or campo.get("sinGeneracion")),
                    "consumo": not (campo.get("sinReaccion") or campo.get("sinConsumo"))}
-        uniforme = {"generacion": fm.get("generacionUniforme"), "consumo": fm.get("consumoUniforme")}
+        local = self.forma[vid] == "density"
+        uniforme = {"generacion": fm.get("generacionUniforme") or local, "consumo": fm.get("consumoUniforme") or local}
         terminos = v.get("terminos", {})
         acumula = not (fm.get("sinAcumulacion"))
         materia = v["balances"]["materia"]
@@ -322,13 +427,15 @@ class _Generador:
                 der.append(q if B > 0 else neg(q))
                 if s["desde"] is None or s["hasta"] is None:
                     self.exterior_m.setdefault(c, []).append(der[-1])
-            if not sin_transporte and not fm.get("restoImpermeable"):
+            if not local and not sin_transporte and not fm.get("restoImpermeable"):
                 der.append(neg(self._termino(v, f"resto.{c}", "caudal_masico", c)))
                 self.exterior_m.setdefault(c, []).append(der[-1])
             for rol, signo in (("generacion", 1), ("consumo", -1)):
                 if not fuentes[rol]:
                     continue
-                if uniforme[rol]:
+                if local:
+                    g = self._termino(v, f"{rol}.{c}", "tasa_volumetrica_masica", c)
+                elif uniforme[rol]:
                     if vid not in self.V:
                         raise NoGenerable(f"volumen {vid}: una fuente uniforme por volumen necesita el volumen del dominio como dato")
                     g = prod(self._termino(v, f"{rol}.{c}", "tasa_volumetrica_masica", c), self.V[vid])
@@ -343,8 +450,10 @@ class _Generador:
                 self.exterior_m.pop(c, None)
             if not acumula:
                 raise NoGenerable(f"volumen {vid}: sin acumulación el balance es algebraico (estacionario): pendiente de los solvers")
-            u = self.masa[(vid, c)]["id"]
-            if materia:
+            u = self.estado[(vid, c)]["id"]
+            if self.forma[vid] != "mass" or fm.get("cantidadVolumen"):
+                der = [self._tasa_sustituida(v, c, graph, final, bindings, uniforme)]
+            elif materia:
                 # Lower the actual derived law, rather than rebuilding a
                 # finished conservation equation independently from flags.
                 node=graph.nodes[next(i for i in final if graph.nodes[i].kind=='balance' and not graph.nodes[i].dependent and i.startswith(f'matter.{vid}.{c}.'))].equation
@@ -371,7 +480,7 @@ class _Generador:
                     if expression.is_Add:return suma(*(lower(a) for a in expression.args))
                     if expression.is_Mul:return prod(*(lower(a) for a in expression.args))
                     if expression.is_Pow:return {'tipo':'potencia','base':lower(expression.base),'exponente':lower(expression.exp)}
-                    raise NoGenerable(f'Volume {vid}: an operation in the material graph has no numerical lowering yet.')
+                    raise NoGenerable(f'volume {vid}: an operation in the material graph has no numerical lowering yet.')
                 der=[lower(solution[0])]
             self.ecuaciones.append({"id": f"materia.{vid}.{c}", "izquierda": {"tipo": "derivada", "expresion": sim(u), "respecto": "t", "orden": 1},
                                     "derecha": suma(*der)})
@@ -383,10 +492,58 @@ class _Generador:
                 did = cant["datoIds"].get(str(c))
                 if did is None:
                     raise NoGenerable(f"volumen {vid}: falta la cantidad inicial del componente {c}")
-                m0 = self.dato(did, "masa", {}) if cant["base"] == "masica" else prod(num(self._M(c, vid)), self.dato(did, "cantidad", {}))
+                bases = {"volume": ("volumetrica",), "density": ("densidad",)}.get(self.forma[vid], ("masica", "molar"))
+                if cant["base"] not in bases:
+                    raise NoGenerable(f"volume {vid}: the initial basis {cant['base']} does not match the retained state ({', '.join(bases)})")
+                if cant["base"] in ("volumetrica", "densidad"):
+                    m0 = self.dato(did, "volumen" if cant["base"] == "volumetrica" else "densidad", {})
+                else:
+                    m0 = self.dato(did, "masa", {}) if cant["base"] == "masica" else prod(num(self._M(c, vid)), self.dato(did, "cantidad", {}))
                 self.condiciones.append({"id": f"inicial.{u}", "tipo": "inicial", "dominioId": "it",
                                          "ecuacion": {"id": f"inicial.{u}.eq", "izquierda": sim(u), "derecha": m0}})
             self.restricciones.append({"simboloId": u, "tipo": "no_negativo"})
+
+    def _tasa_sustituida(self, v, c, graph, final, bindings, uniforme):
+        """Lower the derived law of a density-volume or uniform local form."""
+        vid, forma = v["id"], self.forma[v["id"]]
+        try:
+            rate, extra = inventory_rate(graph, final, bindings, vid, c, forma, volume_given=vid not in self.rho)
+        except FormError as error:
+            raise NoGenerable(f"volume {vid}: {error}") from error
+        flows = volumetric_flows(rate, bindings, c)
+        roles = {"generation": "generacion", "consumption": "consumo", "remainder": "resto",
+                 "generation_density": "generacion", "consumption_density": "consumo"}
+
+        def lower(expression):
+            if expression in flows:
+                return self.caudal[(flows[expression], c)]
+            role = extra.get(expression) or (bindings[expression][0] if expression in bindings else None)
+            if role == "state":
+                return self.estado[(vid, c)]
+            if role == "inventory":
+                return self.masa[(vid, c)]
+            if role == "volume":
+                return self.V[vid]
+            if role == "mean_density":
+                if vid not in self.rho:
+                    raise NoGenerable(f"volume {vid}: its sources or its remaining boundary need the mean density as a datum")
+                return self.rho[vid]
+            if role == "stream":
+                return self.caudal[(bindings[expression][1], c)]
+            if role in roles:
+                per_volume = role.endswith("_density")
+                return self._termino(v, f"{roles[role]}.{c}", "tasa_volumetrica_masica" if per_volume else "caudal_masico", c)
+            if expression.is_Number:
+                return num(float(expression))
+            if expression.is_Add:
+                return suma(*(lower(a) for a in expression.args))
+            if expression.is_Mul:
+                return prod(*(lower(a) for a in expression.args))
+            if expression.is_Pow:
+                return div(num(1), lower(expression.base)) if expression.exp == -1 else {
+                    "tipo": "potencia", "base": lower(expression.base), "exponente": lower(expression.exp)}
+            raise NoGenerable(f"volume {vid}: an operation in the material graph has no numerical lowering yet.")
+        return lower(rate)
 
     def _termino(self, v, clave, magnitud, c=None):
         did = v.get("terminos", {}).get(clave)
@@ -551,15 +708,17 @@ class _Generador:
         """Cierres de presupuesto: cada estado frente a la integral de su propio balance, y el sistema
         completo frente a lo que cruza su frontera (las transferencias internas deben anularse)."""
         estados = [(e["izquierda"]["expresion"]["id"], e["derecha"]) for e in self.ecuaciones]
+        unidades = {s["id"]: ({k: d["n"] for k, d in s["dimension"].items()}, s["unidad"]) for s in self.simbolos}
         ini = {x["ecuacion"]["izquierda"]["id"]: x["ecuacion"]["derecha"] for x in self.condiciones}
-        es_E = lambda u: u.startswith("U_")                                   # noqa: E731
         for u, f in estados:
-            a = self.campo(f"aux_{u}", {"M": 1, "L": 2, "T": -2} if es_E(u) else {"M": 1}, "J" if es_E(u) else "kg")
+            a = self.campo(f"aux_{u}", *unidades[u])
             self._ec(a["id"], f, num(0))
             self.verificaciones.append({"id": f"estado.{u}", "descripcion": f"{u}(t) - {u}(0) - integral de su balance",
                                         "expresion": suma(sim(u), neg(ini[u]), neg(a)), "escala": suma(fun("abs", sim(u)), fun("abs", a)), "tolerancia": 1e-7})
-        for c in sorted({c for (_, c) in self.masa}):
-            ms = [self.masa[(v["id"], c)] for v in self.m["volumenes"] if (v["id"], c) in self.masa]
+        # A volume or local-density state has its own balance above; only mass states add up across volumes.
+        masas = {k: x for k, x in self.masa.items() if self.forma[k[0]] == "mass"}
+        for c in sorted({c for (_, c) in masas}):
+            ms = [masas[(v["id"], c)] for v in self.m["volumenes"] if (v["id"], c) in masas]
             a = self.campo(f"aux_global_{self.comp[c]['simbolo']}", {"M": 1}, "kg")
             self._ec(a["id"], suma(*self.exterior_m.get(c, [])), num(0))
             self.verificaciones.append({"id": f"global.materia.{c}", "descripcion": f"sum_v m_{c} - sum_v m_{c}(0) - integral de lo que cruza la frontera del sistema",

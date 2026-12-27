@@ -37,13 +37,15 @@ export type Volumen = {
   /** Indicadores de reducción del motor: entrada del motor de supuestos. */
   supuestos: { materia: Omit<FormulacionMateria, "componentes" | "fronteras">; energia: FormulacionEnergia | null };
   frontera: Frontera;
-  inicial: { cantidades: { base: "masica" | "molar"; datoIds: Record<string, string> }; energia?: { tipo: "U" | "T"; datoId: string } } | { tipo: "por_datos" };
+  inicial: { cantidades: { base: "masica" | "molar" | "volumetrica" | "densidad"; datoIds: Record<string, string> }; energia?: { tipo: "U" | "T"; datoId: string } } | { tipo: "por_datos" };
   termodinamica: Cierre;
   /** Datos de los términos que conservan los supuestos (motor de balances, core/balances):
    * "generacion.<componenteId>", "consumo.<id>", "resto.<id>", "calor", "trabajo_viscoso", "fuerzas", "fuente". */
   terminos?: Record<string, string>;
   /** Volumen del dominio como dato (constante o función de t). */
   volumenDatoId?: string;
+  /** Mean component density as a datum (constant or a function of t): closes m = rho V when the volume is not prescribed. */
+  densidadDatoId?: string;
 };
 
 /** Corriente de la revisión 2 del ensamblaje, más los puertos del motor TS. */

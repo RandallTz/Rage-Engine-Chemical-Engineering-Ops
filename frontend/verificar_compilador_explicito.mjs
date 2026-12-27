@@ -54,17 +54,19 @@ const ok = (v, m) => { n++; assert.ok(v, m); };
 const interp = (xs, ys, x) => { if (x <= xs[0]) return ys[0]; for (let i = 1; i < xs.length; i++) if (x <= xs[i]) { const a = (x - xs[i - 1]) / (xs[i] - xs[i - 1]); return ys[i - 1] * (1 - a) + ys[i] * a; } return ys.at(-1); };
 
 const hojas = crearHojasPruebaMateria(), casos = [];
-for (const [i, hoja] of hojas.entries()) for (const metodo of ["rk45", "euler_implicito"]) {
-  const h = structuredClone(hoja); h.config.metodo = metodo;
+for (const [i, hoja] of hojas.entries()) for (const metodo of ["rk45", "bdf"]) {
+  // BDF is the implicit method of the common compiler; the browser reference is always its RK45,
+  // because its first-order implicit Euler takes minutes at these tolerances.
+  const h = structuredClone(hoja); h.config.metodo = "rk45";
   const unoD = h.historial.pasos[h.historial.activo].formulacion.vista === "campo" && !h.historial.pasos[h.historial.activo].formulacion.invariantes.every(Boolean);
   if (unoD && metodo !== "rk45") continue;
-  casos.push({ i, hoja: h, metodo, unoD, modelo: modeloDesdeHojaMotor(h) });
+  casos.push({ i, hoja: h, metodo, unoD, modelo: (m => ({ ...m, estudio: { ...m.estudio, metodoSolicitado: metodo } }))(modeloDesdeHojaMotor(h)) });
 }
 const respuestas = python(casos.map(c => c.modelo));
 const informe = [];
 for (const [k, c] of casos.entries()) {
   const r = respuestas[k], nombre = `${c.hoja.nombre} · ${c.metodo}`;
-  if (c.unoD) { ok(r.error?.codigo === "no_soportado" && /discretización/.test(r.error.mensaje), `${nombre}: 1D rechazada con motivo (${r.error?.mensaje})`); continue; }
+  if (c.unoD) { ok(r.error?.codigo === "no_soportado" && /spatial discretization is deferred/.test(r.error.mensaje), `${nombre}: 1D rechazada con motivo (${r.error?.mensaje})`); continue; }
   ok(!!r.ok, `${nombre}: resuelta por /modelo/resolver (${JSON.stringify(r.error)})`);
   const res = leerResultados(r.ok); n++;
   const rm = await resolverMotor(c.hoja.historial.pasos[c.hoja.historial.activo].formulacion, c.hoja.config);

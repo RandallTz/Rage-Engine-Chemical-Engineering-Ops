@@ -3,7 +3,7 @@ import type {InverseSpecification} from '../../motores/modelo/inverseSpecificati
 import {commonSource,selectedDerivedModel} from './derivedSelection';
 /** Shared transport adapter; it selects a protocol, never derives equations. */
 import type { HojaMotor } from '../motor/hojasMotor';
-import { cabeEnBalances, modeloBalancesDesdeHoja } from '../../motores/modelo/desdeHojaBalances';
+import { balanceEngineState, modeloBalancesDesdeHoja } from '../../motores/modelo/desdeHojaBalances';
 import { modeloDesdeHojaMotor } from '../../motores/modelo/desdeHojaMotor';
 import { selectedTransformedModel } from './transformationSelection';
 import {journalFromHistory} from '../motor/materialDerivation';
@@ -28,7 +28,7 @@ export function modelRequest(model: HojaMotor, transformed = false):{modelo:Mode
   if(model.commonModel)return {modelo:transformed?selectedDerivedModel(model):commonSource(model),...(transformed&&model.derivedSelection?.inverseSolve?{inverseSpecification:model.derivedSelection.inverseSolve.record}:{})};
   if (transformed && model.transformation) return { modelo: selectedTransformedModel(model) };
   if (model.redTermodinamica) return { solicitudV2: model.redTermodinamica.solicitud };
-  const common = cabeEnBalances(model) ? modeloBalancesDesdeHoja(model) : modeloDesdeHojaMotor(model);
+  const common = balanceEngineState(model) ? modeloBalancesDesdeHoja(model) : modeloDesdeHojaMotor(model);
   if(model.equationWorkbench)common.motores={...common.motores,equationWorkbench:model.equationWorkbench};
   // Older adapters predate momentum execution; never report an active balance as inactive.
   if (model.balances?.momento&&!model.ensamblaje) common.volumenes = common.volumenes.map(volume => ({ ...volume, balances: { ...volume.balances, momento: true } }));

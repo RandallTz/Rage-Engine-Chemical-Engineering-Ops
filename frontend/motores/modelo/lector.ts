@@ -72,7 +72,8 @@ export function leerModeloComun(dato: unknown): ModeloComun {
   const paqs = unicos(lista(claves(m.termodinamica, "termodinamica", ["paquetes"]).paquetes, "termodinamica.paquetes"), "termodinamica.paquetes");
   const volsL = lista(m.volumenes, "volumenes"), vols = unicos(volsL, "volumenes");
   volsL.forEach((v, i) => {
-    const r = `volumenes[${i}]`, o = claves(v, r, ["id", "componenteIds", "balances", "supuestos", "frontera", "inicial", "termodinamica"], ["terminos", "volumenDatoId"]);
+    const r = `volumenes[${i}]`, o = claves(v, r, ["id", "componenteIds", "balances", "supuestos", "frontera", "inicial", "termodinamica"], ["terminos", "volumenDatoId", "densidadDatoId"]);
+    if ("densidadDatoId" in o) dato_(o.densidadDatoId, r + ".densidadDatoId");
     lista(o.componenteIds, r + ".componenteIds").forEach((c, j) => ref(c, comps, `${r}.componenteIds[${j}]`, "componente"));
     const flags = claves(o.balances, r + ".balances", ["materia", "energia", "momento"]);
     for (const k of ["materia", "energia", "momento"]) if (typeof flags[k] !== "boolean") fallo(`${r}.balances.${k}`, "Expected true or false");

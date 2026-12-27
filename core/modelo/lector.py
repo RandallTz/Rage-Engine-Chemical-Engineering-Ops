@@ -481,7 +481,7 @@ def _check_open_port(boundary, port, path):
 def _leer_volumen(v, r, ids_comp, ids_paq, lec):
     o = _claves(v, r, ["id", "componenteIds", "balances", "supuestos", "frontera", "termodinamica"] +
                 ([] if lec.inspect_initialization else ["inicial"]),
-                ["terminos", "volumenDatoId"] + (["inicial"] if lec.inspect_initialization else []))
+                ["terminos", "volumenDatoId", "densidadDatoId"] + (["inicial"] if lec.inspect_initialization else []))
     # Data for terms retained by the assumptions (balance engine): "<role>.<componentId>" or an energy term.
     for k, d in _obj(o.get("terminos", {}), r + ".terminos").items():
         rol = k.split(".")[0]
@@ -489,6 +489,8 @@ def _leer_volumen(v, r, ids_comp, ids_paq, lec):
         lec.dato(d, f"{r}.terminos.{k}")
     if "volumenDatoId" in o:
         lec.dato(o["volumenDatoId"], r + ".volumenDatoId")
+    if "densidadDatoId" in o:
+        lec.dato(o["densidadDatoId"], r + ".densidadDatoId")
     _texto(o["id"], r + ".id")
     for j, c in enumerate(_lista(o["componenteIds"], r + ".componenteIds")):
         _ref(c, ids_comp, f"{r}.componenteIds[{j}]", "component")
@@ -517,7 +519,9 @@ def _leer_volumen(v, r, ids_comp, ids_paq, lec):
                 ["energia", "cantidades"] if lec.inspect_initialization else ["energia"])
         if "cantidades" in ini:
             cant = _claves(ini["cantidades"], r + ".inicial.cantidades", ["base", "datoIds"])
-            _opcion(cant["base"], r + ".inicial.cantidades.base", ["masica", "molar"])
+            _opcion(cant["base"], r + ".inicial.cantidades.base", ["masica", "molar", "volumetrica", "densidad"])
+            if t_tipo(o) == "equilibrio" and cant["base"] not in ("masica", "molar"):
+                _fallo(r + ".inicial.cantidades.base", "An equilibrium closure declares mass or molar amounts")
             for k, d in _obj(cant["datoIds"], r + ".inicial.cantidades.datoIds").items():
                 lec.dato(d, f"{r}.inicial.cantidades.datoIds.{k}", initial=True)
         if "energia" in ini:

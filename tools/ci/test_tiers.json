@@ -10,7 +10,6 @@
   ],
   "known_failing": {
     "_comment": "Run in the assigned tier and report failures without failing the job. Each entry needs a reason; review it when the suite passes again.",
-    "validar_motor_balances.py": "29 of 30 checks pass; 'the solve path turns the rejection into NoSoportado with its reason' fails: Balance engine: volume v1 keeps the generation.1 term and has no data. Observed 5 Nov 2026 on 82c8688.",
     "test_demo02_app_prerequisites.py": "Requires a running isolated backend; the local run failed with connection refused at 127.0.0.1:8018 (6 Nov 2026)."
   },
   "measured_seconds": {
@@ -101,6 +100,7 @@
       "test_material_derivation.py",
       "test_mathematical_kernel.py",
       "test_physical_equation_graphs.py",
+      "test_volume_substitution.py",
       "test_reaction_relations.py",
       "test_retired_v1_assembly.py",
       "test_solver_stage_stop.py",
@@ -310,6 +310,7 @@
     "test_m1_thermal_acceptance.py": 56.22,
     "test_m1_u1_acceptance.py": 93.17,
     "test_material_derivation.py": 9.59,
+    "test_volume_substitution.py": 11.0,
     "test_mathematical_domains.py": 11.82,
     "test_mathematical_kernel.py": 18.36,
     "test_model_assessment.py": 17.67,

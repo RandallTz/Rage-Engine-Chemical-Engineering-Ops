@@ -265,13 +265,13 @@ rechaza("u(T) lineal sin declarar régimen monofásico", M.m, "monofásico")
 M = Modelo(); con_energia(M, "v1", 1, "293.15", extra={"terminos": {"calor": M.dato("Q", "1", "W")}}); M.corriente("s", None, "v1", ["1"], exterior=("300", "K"))
 rechaza("corrientes con energía sin presión ni densidad", M.m, "presión impuesta y densidad")
 M = Modelo(); M.volumen("v1", [1]); M.m["volumenes"][0]["supuestos"]["materia"]["cantidadVolumen"] = True
-rechaza("sustitución por volumen: la lleva su propio camino", M.m, "forma total")
+rechaza("density-volume form without a volume or density datum", M.m, "needs the volume or the mean density")
 try:
     M = Modelo(); M.volumen("v1", [1], materia={"campo": {**MATERIA["campo"], "sinReaccion": False}})
     resolver(M.m)
     check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", False)
 except NoSoportado as e:
-    check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", str(e).startswith("motor de balances:"), str(e))
+    check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", str(e).startswith("Balance engine:"), str(e))
 
 # Sin sesgo
 PROHIBIDAS = re.compile(r"\b(tanque|columna|reactor|destilaci|evaporador|caldera|intercambiador|decantador|condensador|hervidor|"
