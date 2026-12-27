@@ -278,7 +278,10 @@ class DerivedExecutionTests(unittest.TestCase):
         model['datos']['solve.suppliedHeat']['declaracion']['texto'] = '20000'
         result = resolver(model)
         self.assertEqual(result['estado'], 'parcial')
-        self.assertTrue(any(e['codigo'] == 'agotamiento' for e in result['eventos']))
+        # A caloric limit is a recorded domain limit, not depletion (F4 finding RE-1).
+        [event] = result['eventos']; stop = result['procedencia']['stop']
+        self.assertEqual((event['codigo'], stop['code'], stop['side'], stop['unit']), ('derived_validity', 'derived_validity', 'upper', 'K'))
+        self.assertIn(stop['equationId'], event['descripcion'])
         self.assertLess(result['ejes'][0]['valores'][-1], float(model['datos']['solve.finalTime']['declaracion']['texto']))
 
     def test_versioned_selection_is_strict_and_does_not_modify_frozen_inputs(self):

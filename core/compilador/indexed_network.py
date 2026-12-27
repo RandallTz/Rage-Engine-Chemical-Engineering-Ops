@@ -390,10 +390,12 @@ class IndexedDerivedSystem:
         self.work_powers = [(row['record']['connectionId'], row['power_expression']) for row in work_rows]
         expressions = []
         self.guards = []
+        self.guard_origins = []
         blocks = []
         for j, stage in enumerate(self.stages):
             expressions.extend(connect(scope(j,e)) for e in [*stage.rates.values(), *(rate for _,_,rate,_ in stage.checks)])
             self.guards.extend((connect(scope(j,e)),strict,key,label) for e,strict,key,label in stage.margins)
+            self.guard_origins.extend((j,k) for k in range(len(stage.margins)))
             for closure in stage.closures:
                 indices = {self.offsets[j]+i for i,q in enumerate(stage.states) if any(e.has(q) for e in closure.input_expressions)}
                 def evaluate(t,y,closure=closure,j=j):
@@ -423,9 +425,9 @@ class IndexedDerivedSystem:
 
     def rhs(self,t,y):
         outputs = self.closure_values(t,y)
-        for margin,(_,strict,key,label) in zip(self.guard_function(t,y,outputs),self.guards):
+        for index,(margin,(_,strict,key,label)) in enumerate(zip(self.guard_function(t,y,outputs),self.guards)):
             if strict and (not np.isfinite(margin) or margin<=0):
-                raise Detencion('derived_validity',key+': '+label)
+                raise (self.domain_stop(index,t) if np.isfinite(margin) else None) or Detencion('derived_validity',key+': '+label)
         value = np.asarray(self.function(t,y,outputs),dtype=float)
         if not np.all(np.isfinite(value)): raise Detencion('derived_nonfinite','The connected RHS is nonfinite.')
         return value
@@ -435,6 +437,15 @@ class IndexedDerivedSystem:
 
     def describir_dominio(self,index):
         return self.guards[index][3]
+
+    def domain_stop(self,index,t):
+        """The stage's own premise, located in its instance (a flowsheet) or stage (an index set)."""
+        j,local = self.guard_origins[index]
+        instance = self.expansion['stages'][j].get('instanceId')
+        stop = self.stages[j].domain_stop(local,t,f'Instance {instance}: ' if instance else f'Stage {j+1}: ')
+        if stop is not None:
+            stop.premise.update({'stage':j+1, **({'instanceId':instance} if instance else {})})
+        return stop
 
     def event_state(self,t,y):
         signature, margins = [], []

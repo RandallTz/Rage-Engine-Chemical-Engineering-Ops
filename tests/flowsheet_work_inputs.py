@@ -157,7 +157,7 @@ def author_motor(data=None):
                    'hydraulic-motor', 'Hydraulic motor with a prescribed shaft power (test)', 'outlet')
 
 
-def author_brake(data=None, exponential=False):
+def author_brake(data=None, exponential=False, upper='373'):
     """The brake; `exponential` records mu0*exp(-b*(T-T0)) and a temperature premise instead of the quadratic fluidity (W-1, W-3)."""
     data = dict(BRAKE_DATA) if data is None else data
     author = SharedAuthor(source(BRAKE, data))
@@ -189,7 +189,7 @@ def author_brake(data=None, exponential=False):
     out['energy'] = author.substitute(out['open'], out['work'], shaft, 'energy')
     add('declare_domain', 'energy', sources=[out['energy']], symbol='gapWidth', domain='positive', reason='Positive gap')
     if exponential:   # a premise on a quantity whose name carries the volume identity
-        add('declare_domain', 'energy', sources=[viscosity], symbol=q(temperature), domain='interval', lower='273', upper='373',
+        add('declare_domain', 'energy', sources=[viscosity], symbol=q(temperature), domain='interval', lower='273', upper=upper,
             lowerOpen=False, upperOpen=False, reason='Fitted range of the exponential viscosity law, extended to the liquid range')
         add('declare_domain', sources=[out['return']], symbol=q(sp.Function(f'q__{COOLANT_OUT}__1')(T)), domain='positive', reason='The outlet flow leaves the volume')
     return _finish(author, out, BRAKE, data, symbols, 'liquid-brake', 'Laminar liquid brake at a governed speed (test)', 'inlet')
@@ -216,6 +216,11 @@ def authored():
 def authored_exponential():
     """The brake with the exponential viscosity law (test source of findings W-1 and W-3)."""
     return _cached('brake-exponential', lambda: author_brake({**BRAKE_DATA, **EXPONENTIAL}, exponential=True))
+
+
+def authored_limited(upper='303'):
+    """The exponential brake whose recorded temperature range ends below its steady temperature (finding RE-1)."""
+    return _cached('brake-limited-' + upper, lambda: author_brake({**BRAKE_DATA, **EXPONENTIAL}, exponential=True, upper=upper))
 
 
 def work_flowsheet(motor, brake, tf=3000., samples=61, law='to'):
