@@ -41,7 +41,7 @@ def validate_selected_data(model):
         selection = read_definition(model['motores']['derivedExecution'])
     except (ValueError, KeyError, TypeError) as error:
         raise LoweringError('invalid_derived_formulation', str(error)) from error
-    bindings = [data for field in ('parameters', 'initialValues', 'scaling', 'timeInputs')
+    bindings = [data for field in ('parameters', 'initialValues', 'scaling', 'timeInputs', 'feedTemperatures')
                 for data in selection.get(field, {}).values()]
     bindings += [row['scaleDataId'] for row in selection['checks']]
     for key in bindings:
@@ -549,19 +549,22 @@ class DerivedSystem(DerivedGraph):
                 else:self.replacements[target] = node.equation.rhs
 
     def _initial_conditions(self):
+        feeds = self._feed_temperatures()
         if self.is_dae and self.thermal_reaction:
             # The amounts at t0 are n_ref + N xi(0), and xi(0) depends on T(0):
             # a temperature datum would be the coupled equilibrium temperature,
-            # not a feed state. Require the conserved energy inventory instead.
+            # not a feed state. Require the conserved energy inventory, given as a
+            # datum or deduced from the declared feed temperature (F5 item 3).
             for closure in self.closures:
                 energy_id = next((qid for qid, q in self.quantities.items() if q == closure.energy), None)
-                if energy_id not in self.selection['initialValues']:
+                if closure.owner not in feeds and energy_id not in self.selection['initialValues']:
                     from .reaction_extent import reject
                     reject('reaction_initial_energy_required', 'A thermally coupled equilibrium volume is initialized by its energy inventory '
-                           + str(closure.energy) + ' (a datum, for example the enthalpy of the unreacted feed); a temperature datum is not admitted.',
+                           + str(closure.energy) + ' (a datum, or the feed temperature of the unreacted inventory in feedTemperatures); a datum of the closure temperature is not admitted.',
                            'motores.derivedExecution.initialValues')
         if self.is_dae:
-            missing = {r['quantityId'] for r in self.selection['states']} - set(self.selection['initialValues'])
+            deduced = {self.ids[closure.energy] for closure in self.closures if closure.owner in feeds and closure.energy in self.states}
+            missing = {r['quantityId'] for r in self.selection['states']} - set(self.selection['initialValues']) - deduced
             if missing:
                 raise LoweringError('dae_initial_states_required', 'Provide each differential state at t0; free-state initialization is deferred. Missing: '+', '.join(sorted(missing)))
         initial = {self._quantity(qid): self._datum(data, self._dim(self._quantity(qid)))
@@ -591,6 +594,9 @@ class DerivedSystem(DerivedGraph):
                     initial[q] = value; progress = True
                     if q in pending:
                         pending.remove(q)
+        for closure in self.closures:
+            if closure.owner in feeds:
+                self._feed_initialization(closure, feeds[closure.owner], initial, pending)
         if pending and self.closures:
             self._closure_initialization(initial, pending)
         if pending:
@@ -1443,6 +1449,71 @@ class DerivedSystem(DerivedGraph):
             energy = closure.initial_energy(amounts, mechanical, float(self._datum(data, {'Theta': 1})))
             initial[closure.energy] = sp.Float(energy, 17)
             pending.remove(closure.energy)
+
+    @staticmethod
+    def _reject_feed(owner, code, message):
+        error = LoweringError(code, message)
+        error.diagnostics[0].update(path='motores.derivedExecution.feedTemperatures.' + owner, stage='initialization')
+        raise error
+
+    def _feed_temperatures(self):
+        """F5 item 3: the declared feed-temperature data, admitted for coupled equilibrium regions only.
+
+        A feed temperature replaces the energy datum. Both together, or a datum of
+        the closure temperature (the coupled equilibrium temperature at t0, not the
+        feed), would overdetermine the initial state."""
+        feeds = self.selection.get('feedTemperatures', {})
+        regions = {closure.owner: closure for closure in self.closures} if self.is_dae and self.thermal_reaction else {}
+        fixed = {self._quantity(qid) for qid in self.selection['initialValues']}
+        for owner in feeds:
+            if owner not in regions:
+                self._reject_feed(owner, 'reaction_feed_temperature_unsupported', 'A feed temperature initializes a thermally coupled '
+                                  'equilibrium region (its own package closure and energy balance); ' + owner + ' is not one.')
+            competing = [str(q) for q in (regions[owner].energy, regions[owner].T) if q in fixed]
+            if competing:
+                self._reject_feed(owner, 'reaction_feed_temperature_competing', 'The feed temperature determines the initial energy and, through the '
+                                  'coupled equilibrium, the initial temperature; remove the initial datum of ' + ', '.join(competing) + '.')
+        return feeds
+
+    def _feed_initialization(self, closure, data, initial, pending):
+        """H(0) = H(T_f, P, n_ref) of the region's recorded closure (F5 item 3).
+
+        The recorded balances of a closed, adiabatic, isobaric region, dH/dt = 0 and
+        db/dt = 0, carry the unreacted feed's enthalpy into the equilibrated state at
+        t0. The extents and T(0) then follow from the existing coupled solve."""
+        from .derived_closure import numeric_value
+        owner = closure.owner
+        entry = self.model['motores']['equilibriumReactions']['volumes'][owner]
+        references = [self._quantity(qid) for qid in entry['referenceIds']]
+        if closure.energy not in pending:
+            self._reject_feed(owner, 'reaction_feed_temperature_competing', 'A selected initial relation already determines ' + str(closure.energy) + '.')
+        coordinates = {closure.energy}.union(*(self._expand(q).atoms(sp.core.function.AppliedUndef) for q in references))
+        for q in sorted(coordinates, key=str):
+            rate = self.rates.get(sp.Derivative(q, self.time))
+            if rate is None or sp.simplify(si_magnitude(self._expand(rate)).subs(self.parameter_values)) != 0:
+                self._reject_feed(owner, 'reaction_feed_region_not_isolated', 'The feed enthalpy is carried into the initial state only by a closed, adiabatic, '
+                                  'isobaric region; the recorded balance of ' + str(q) + ' does not reduce to a zero rate.')
+        amounts = [numeric_value(self, q, initial) for q in references]
+        mechanical = numeric_value(self, closure.mechanical, initial)
+        if None in amounts or mechanical is None:
+            self._reject_feed(owner, 'missing_initialization', 'The unreacted reference inventory and the pressure must be determined at t0.')
+        if any(n < 0 for n in amounts) or not sum(amounts) > 0:
+            self._reject_feed(owner, 'reaction_feed_inventory_invalid', 'The unreacted reference inventory must be nonnegative with a positive total: '
+                              + ', '.join('%.9g' % n for n in amounts) + ' mol.')
+        try:
+            temperature = float(self._datum(data, {'Theta': 1}))
+            energy = closure.initial_energy(amounts, mechanical, temperature)
+            # Same admission as a run state: the declared phase must be the stable
+            # state of the feed, and the closure must return the declared T_f.
+            _, values = closure._single(amounts, energy, mechanical, 'initialization')
+        except LoweringError as error:
+            for row in error.diagnostics:
+                row.update(path='motores.derivedExecution.feedTemperatures.' + owner, stage='initialization')
+            raise
+        if abs(values['T'] - temperature) > 1e-6:
+            self._reject_feed(owner, 'invalid_initialization', 'The package closure does not reproduce the feed temperature of ' + owner + '.')
+        initial[closure.energy] = sp.Float(energy, 17)
+        pending.remove(closure.energy)
 
     def _closure_admission(self):
         if not self.closures:

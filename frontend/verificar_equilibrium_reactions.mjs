@@ -41,6 +41,12 @@ const mutations=[
   r=>r.volumes.gas.reactions.push(structuredClone(r.volumes.gas.reactions[0])),
 ];
 for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motores.equilibriumReactions);assert.throws(()=>leerModeloComun(bad));checks++;}
+// F5 item 3: optional feed temperatures of coupled regions, version 4 only, bound to existing data.
+{const {readDerivedExecution}=load(path.join(here,'motores/modelo/derivedExecution')),selection=model.motores.derivedExecution,datum=Object.keys(model.datos)[0];
+  const read=change=>{const next=structuredClone(selection);change(next);return readDerivedExecution(next,model.datos);};
+  assert.deepEqual(read(s=>s.feedTemperatures={gas:datum}).feedTemperatures,{gas:datum});checks++;
+  for(const value of [{},{gas:'unknownDatum'},{gas:340},[datum]]){assert.throws(()=>read(s=>s.feedTemperatures=value));checks++;}
+  assert.throws(()=>read(s=>{s.version=3;delete s.dae;s.feedTemperatures={gas:datum};}),/version 4 only/);checks++;}
 const malformed=structuredClone(model.motores.equationWorkbench);
 delete malformed.operations.find(op=>op.kind==='state_variation').reason;
 assert.throws(()=>readEquationWorkbench(malformed));checks++;

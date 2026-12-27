@@ -187,11 +187,12 @@ def thermal_source(owner, species, package, phase, anchor, pressure, *, rigid=Fa
 
 def thermal_author(owner, species, nu, reference, package, phase, anchor, pressure, energy, temperature_box,
                    extent_box, seed, *, energy_width=1., state_width=1e-3, step_tolerance=1e-12, record_box=True,
-                   temperature_datum=None, **source):
+                   temperature_datum=None, heat=None, **source):
     """Model -> Transform -> Solve of the coupled region through the shared operations only.
 
     energy: the initial enthalpy inventory H(0) [J] (the unreacted feed's formation-referenced enthalpy,
-    computed by the caller). temperature_box: the recorded validity interval of the closure temperature."""
+    computed by the caller). temperature_box: the recorded validity interval of the closure temperature.
+    heat: a constant heater power [W] in place of the adiabatic boundary (control)."""
     count = len(species)
     k = max(i for i, c in enumerate(nu) if c != 0)
     assert reference[k] == 0
@@ -245,10 +246,13 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
         replaced = a.substitute(relation, ext, amounts[k]) if nu[left] != 0 else relation
         recon.append({'quantityId': q(amounts[left]), 'equationId': a.append('isolate', sources=[replaced], symbol=q(amounts[left]))})
     # Energy: the recorded enthalpy (or rigid internal-energy) balance with an adiabatic boundary.
-    heat = f('energy_heat_rate__' + owner)
+    heat_rate = f('energy_heat_rate__' + owner)
     balance = next(key for key in a.selected if key.startswith('energy.' + owner + '.') and a.source.nodes[key].equation.lhs == _sp.diff(H, t))
-    adiabatic = a.relation(q(heat), '0', 'Adiabatic boundary: no heat crosses the region boundary', 'energy')
-    states.append({'quantityId': q(H), 'equationId': a.substitute(balance, adiabatic, heat, 'energy')})
+    if heat is not None:
+        a.append('declare_symbol', name='heaterPower', unit='W')
+    adiabatic = a.relation(q(heat_rate), '0' if heat is None else 'heaterPower',
+                           'Adiabatic boundary: no heat crosses the region boundary' if heat is None else 'Constant heater power', 'energy')
+    states.append({'quantityId': q(H), 'equationId': a.substitute(balance, adiabatic, heat_rate, 'energy')})
     if record_box:
         a.append('declare_domain', family='thermodynamics', sources=['thermodynamics.' + owner + '.package-enthalpy'], symbol=q(T),
                  domain='interval', lower=repr(float(temperature_box[0])), upper=repr(float(temperature_box[1])), lowerOpen=False,
@@ -298,6 +302,8 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
         parameters['standardPressure'] = datum('P0', 1e5, 'Pa')
     if rigid:
         parameters[q(V)] = owner + '.rigidVolume'
+    if heat is not None:
+        parameters['heaterPower'] = datum('heaterPower', heat, 'W')
     initial = {q(x): datum('initial' + str(i), reference[j], 'mol') for i, (x, j) in enumerate(zip(b, others))}
     if temperature_datum is None:
         initial[q(H)] = datum('initialEnergy', energy, 'J')
@@ -318,6 +324,19 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
         'nonlinear': {'variables': {q(xi): extent}, 'residualScales': {current: datum('affinityScale', 1, '1')},
                       'residualTolerance': 1e-11, 'stepTolerance': step_tolerance, 'maxIterations': 30, 'maxBacktracks': 20},
         'dae': {'stateBounds': bounds, 'driftTolerance': 1e-9}}
+    return _read(model)
+
+
+def feed_temperature(model, owner, temperature, energy_bounds):
+    """The same region initialized by its feed temperature (F5 item 3): no enthalpy datum is left in the model.
+    energy_bounds: a wide admissible interval of the energy state [J], not an estimate of H(0)."""
+    selection = model['motores']['derivedExecution']
+    H = next(k for k, v in selection['initialValues'].items() if v == 'initialEnergy')
+    del selection['initialValues'][H]
+    del model['datos']['initialEnergy']
+    selection['feedTemperatures'] = {owner: _datum(model, 'feedTemperature', temperature, 'K')}
+    for key, value in zip(('lowerDataId', 'upperDataId'), energy_bounds):
+        _datum(model, 'energy' + key, value, 'J')
     return _read(model)
 
 
