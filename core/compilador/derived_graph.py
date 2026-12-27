@@ -46,13 +46,13 @@ class DerivedGraph:
     def _unit(self, expression):
         return units.unidad_SI(self._dim(expression))
 
-    def _datum(self, key, expected):
+    def _datum(self, key, expected, absolute=True):
         if key not in self.model['datos']:
             raise LoweringError('missing_data', 'Missing numerical datum: ' + key)
         declaration = self.model['datos'][key]['declaracion']
         try:
             conversion = units.exact_conversion(declaration['unidad'])
-            if conversion['dimension'] != expected or conversion['afin']:
+            if conversion['dimension'] != expected or absolute and conversion['afin']:
                 raise ValueError('Use a dimension-compatible absolute unit.')
             value = parse_expression(declaration['texto'], {})
             value = value * sp.Rational(conversion['factor']) + sp.Rational(conversion['desplazamiento'])

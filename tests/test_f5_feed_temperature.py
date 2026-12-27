@@ -19,7 +19,7 @@ from core.compilador.derived import DerivedSystem, resolve_system, validate_sele
 from core.compilador.derived_graph import LoweringError
 from core.mezclas_datos import especie
 from core.modelo.derived_execution import read_definition
-from core.resultados.formato import leer_resultados
+from core.resultados.formato import ErrorResultados, leer_resultados
 import equilibrium_reaction_liquid_inputs as L
 
 LIQUID_P, GAS_P = 101325., 2e4
@@ -160,7 +160,6 @@ def test_report_discloses_the_inventory_taken_as_the_feed(liquid):
     assert [(i['quantityId'], i['species'], i['amountSI']) for i in row['referenceInventory']] == list(zip(entry['referenceIds'], L.SPECIES, LIQUID_N0))
     assert row['initialEnergySI'] == _series(result, 'H__liquid(t)')[0]
     assert 'taken as the actual feed' in row['premise']
-    assert row['premise'] in report['limits'] and 'T_f = 340 K' in report['limits']   # text shown by the existing compilation summary
     # The strict result reader admits the coupled run and its record (the nonlinear evidence carries the compilation signature).
     assert leer_resultados(copy.deepcopy(result)) == result
     Path('.tmp').mkdir(exist_ok=True)
@@ -179,26 +178,57 @@ def test_a_partly_reacted_feed_is_not_distinguished_by_the_conserved_coordinates
     assert [i['amountSI'] for i in row['referenceInventory']] == list(LIQUID_N0) != list(MIXED_N0)
 
 
-def _declare_amounts(system, amounts, base):
-    """The volume's own initial amounts (Model data), in mol or kg."""
-    data = system.model['datos']
-    for i, (cas, n) in enumerate(zip(L.SPECIES, amounts), 1):
-        value, unit = (n, 'mol') if base == 'molar' else (n * especie(cas).M, 'kg')
-        data['declared' + str(i)] = {**copy.deepcopy(data['initial0']), 'declaracion': {'texto': repr(float(value)), 'unidad': unit}}
-    return {'cantidades': {'base': base, 'datoIds': {str(i): 'declared' + str(i) for i in range(1, 5)}}}
+def _declare_initial(liquid, amounts=LIQUID_N0, base='molar', temperature=('340', 'K'), masses=None, unit=None):
+    """A complete `inicial` of the volume (amounts and energy), as interface documents with a package closure have."""
+    def change(selection, data):
+        for i, (cas, n) in enumerate(zip(L.SPECIES, amounts), 1):
+            value = n if base == 'molar' else masses[i - 1] if masses else n * especie(cas).M
+            data['declared' + str(i)] = {**copy.deepcopy(data['initial0']),
+                                         'declaracion': {'texto': repr(float(value)), 'unidad': unit or ('mol' if base == 'molar' else 'kg')}}
+        data['declaredT'] = {**copy.deepcopy(data['feedTemperature']), 'declaracion': dict(zip(('texto', 'unidad'), temperature))}
+        liquid['system'].model['volumenes'][0]['inicial'] = {
+            'cantidades': {'base': base, 'datoIds': {str(i): 'declared' + str(i) for i in range(1, 5)}},
+            'energia': {'tipo': 'T', 'datoId': 'declaredT'}}
+    return change
 
 
 @pytest.mark.parametrize('base', ['molar', 'masica'])
 def test_declared_amounts_of_the_volume_expose_a_partly_reacted_feed(liquid, base):
-    system = liquid['system']
+    assert _rejection(liquid, _declare_initial(liquid, MIXED_N0, base)) == ('reaction_feed_inventory_mismatch', PATH + 'liquid', 'initialization')
+    states, _, _ = _reinitialize(liquid, _declare_initial(liquid, LIQUID_N0, base))
+    assert abs(float(states[liquid['system'].closures[0].energy]) - liquid['H0']) <= 1e-12 * abs(liquid['H0'])
 
-    def declare(amounts):
-        def change(selection, data):
-            system.model['volumenes'][0]['inicial'] = _declare_amounts(system, amounts, base)
-        return change
-    assert _rejection(liquid, declare(MIXED_N0)) == ('reaction_feed_inventory_mismatch', PATH + 'liquid', 'initialization')
-    states, _, _ = _reinitialize(liquid, declare(LIQUID_N0))
-    assert abs(float(states[system.closures[0].energy]) - liquid['H0']) <= 1e-12 * abs(liquid['H0'])
+
+def test_ordinarily_rounded_masses_are_the_same_feed(liquid):
+    """1 mol of acetic acid and of ethanol typed as 0.06005 and 0.04607 kg; 0.0610 kg is another feed."""
+    _reinitialize(liquid, _declare_initial(liquid, base='masica', masses=(.06005, .04607, 0, 0)))
+    with pytest.raises(LoweringError, match='package molar masses') as caught:
+        _reinitialize(liquid, _declare_initial(liquid, base='masica', masses=(.0610, .04607, 0, 0)))
+    assert caught.value.diagnostics[0]['code'] == 'reaction_feed_inventory_mismatch'
+
+
+def test_declared_initial_temperature_must_be_the_feed_temperature(liquid):
+    _reinitialize(liquid, _declare_initial(liquid, temperature=('66.85', '°C')))
+    assert _rejection(liquid, _declare_initial(liquid, temperature=('350', 'K'))) == (
+        'reaction_feed_temperature_mismatch', PATH + 'liquid', 'initialization')
+
+
+def test_wrong_unit_of_a_declared_amount_is_located_at_the_feed(liquid):
+    assert _rejection(liquid, _declare_initial(liquid, unit='kg')) == ('invalid_data', PATH + 'liquid', 'initialization')
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda d: d.pop('feedInitialization'), lambda d: d['selection'].pop('feedTemperatures'), lambda d: d.update(feedInitialization=[]),
+    lambda d: d['feedInitialization'].append(d['feedInitialization'][0]), lambda d: d['feedInitialization'][0].update(extra=1),
+    lambda d: d['feedInitialization'][0].update(volumeId='other'), lambda d: d['feedInitialization'][0].update(temperatureDataId='other'),
+    lambda d: d['feedInitialization'][0].update(premise=''), lambda d: d['feedInitialization'][0].update(initialEnergySI=None),
+    lambda d: d['feedInitialization'][0].update(referenceInventory=[]),
+    lambda d: d['feedInitialization'][0]['referenceInventory'][0].update(amountSI=-1)])
+def test_result_reader_rejects_an_altered_feed_record(liquid, mutate):
+    result = copy.deepcopy(liquid['result'])
+    mutate(result['procedencia']['compilation']['derivedExecution'])
+    with pytest.raises(ErrorResultados, match='feedInitialization'):
+        leer_resultados(result)
 
 
 def test_feed_product_recorded_in_the_references_gives_the_actual_feed_state():

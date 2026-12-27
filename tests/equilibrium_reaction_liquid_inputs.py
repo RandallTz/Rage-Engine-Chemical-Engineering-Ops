@@ -342,7 +342,8 @@ def feed_temperature(model, owner, temperature, energy_bounds):
     H = next(k for k, v in selection['initialValues'].items() if v == 'initialEnergy')
     del selection['initialValues'][H]
     del model['datos']['initialEnergy']
-    # No separate amounts of the volume, as in documents created by the interface; the fixture's 1 kg data are placeholders.
+    # No declared initial state: the fixture's 1 kg masses are placeholders. Interface documents with a package closure declare
+    # amounts and energy; tests/test_f5_feed_temperature.py covers that complete `inicial`.
     next(v for v in model['volumenes'] if v['id'] == owner)['inicial'] = {'tipo': 'por_datos'}
     selection['feedTemperatures'] = {owner: _datum(model, 'feedTemperature', temperature, 'K')}
     for key, value in zip(('lowerDataId', 'upperDataId'), energy_bounds):
