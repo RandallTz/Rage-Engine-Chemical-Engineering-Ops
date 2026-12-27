@@ -324,6 +324,15 @@ class ReachabilityClassification(unittest.TestCase):
         self.assertAlmostEqual(error.diagnostic['reachability']['sampledRange'][1], 1., delta=1e-8)
         self.assertAlmostEqual(error.diagnostic['reachability']['extremumInput'], 2.03, delta=1e-3)
 
+    def test_the_turning_value_itself_is_not_called_unattainable(self):
+        # u = b (4 - b) = 4 is attained at the double root b = 2: singular for Newton, never out of reach.
+        g = lambda b: b*(4-b); slope = lambda b: 4-2*b
+        for seed in (1., 1.5, 3., 4.):
+            error = self.failure(g, slope, 4., seed, (0., 5.))
+            self.assertNotEqual(error.code, 'inverse_target_unattainable')
+        error = self.failure(g, slope, 4.001, 1., (0., 5.))
+        self.assertEqual(error.code, 'inverse_target_unattainable')
+
     def test_every_sampled_peak_is_refined(self):
         # Two peaks: the sampled values order them wrongly (.9999 on a sample, 1 between samples).
         g = lambda b: .9999*math.exp(-40*(b-.9375)**2)+math.exp(-40*(b-3.36)**2)

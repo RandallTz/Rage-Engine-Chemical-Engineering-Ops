@@ -218,6 +218,11 @@ def classify_unattainable(points, failures, target, bound):
     # (a permeability in m^2, for example) a bound.
     width = abs(float(bound[1])-float(bound[0]))
     limit = 'bound' if any(abs(extremum-float(b)) <= 1e-12*width for b in bound) else 'turning_point'
+    if limit == 'turning_point' and 0 < index < len(values)-1:
+        # A smooth top between samples exceeds the sampled one by at most a quarter of the drop to its neighbours;
+        # a target within that whole drop (the turning value itself, for example) is not resolved by the samples.
+        if abs(target-values[index]) <= max(abs(values[index]-values[k]) for k in (index-1, index+1)):
+            return None
     return {'kind': limit, 'extremumInput': extremum, 'declaredBounds': [float(b) for b in bound],
             **sample_evidence(points, failures, target),
             'scope': 'Finite forward samples over the declared freed-input interval, all converged; the range is evidence, not a global proof.'}
