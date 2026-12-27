@@ -1244,7 +1244,7 @@ The user follows overall progress with this table. Every Claude or Codex deliver
 | **Phases F0-F10 and PDE** | | **78** |
 | · F0, F1 UNIFAC, F2, F8, F10 | done | 100 |
 | · F3 equation engine and solution methods | review | 90 |
-| · F9 quality and CI | Run 44175404450 on the shared tip: 29 of 30 jobs green, group-9 green on a Cooperlake runner after the F5 round-off termination, interface green; group-8 round-off test portability repair (58fc1a0 plus the review amendment) accepted and merged 18 November; run 44209016445 all 30 jobs green (group-8 on Zen); push runs red from the C9 merge (unregistered verifier) repaired and checked locally 27 December; open: a complete run on the tip, quarantine verifiers, required checks on main | 95 |
+| · F9 quality and CI | Run 44175404450 on the shared tip: 29 of 30 jobs green, group-9 green on a Cooperlake runner after the F5 round-off termination, interface green; group-8 round-off test portability repair (58fc1a0 plus the review amendment) accepted and merged 18 November; run 44209016445 all 30 jobs green (group-8 on Zen); push runs red from the C9 merge (unregistered verifier) repaired and checked locally 27 December; browser calculations moved to Python 27 December (review); open: a complete run on the tip, quarantine verifiers, required checks on main | 95 |
 | · F5 reactors and equilibrium | F5-C1, B3 parts 1 and 2 integrated; Newton resolution scaling (item 1) repaired per coordinate, re-reviewed and merged 16 November; mu_i0(T) deduced from cp (item 5) delivered 16 November, review not accepted 16 November, repaired 17 November (the chain must integrate the cp relation), re-reviewed, accepted and merged 17 November; Newton round-off termination merged 17 November and its test made CPU-portable 18 November (CI groups 8 and 9 green); feed-temperature initialization (item 3) delivered, repaired, accepted on independent review and merged 27 December; rigid and open/multi-extent regions pending | 77 |
 | · F8b remaining thermodynamics | PSRK (SRK + UNIFAC-PSRK g^E rule), elevated-pressure VLE and experimental critical loci reviewed and committed; layer package `psrk-unifac`, the CO2 ideal-gas caloric record and a default PH/UV window robust to liquid–liquid probes delivered 7 November (CO2 systems close through the layer by TP, PH and UV); route, view and v2 assembly selection delivered 8 November (review pending); analytic isobaric work term for the EOS packages delivered 15 November, independently reviewed and merged 16 November; EOS packages in the derived execution path delivered 27 December, independently reviewed, accepted and merged 27 December; CO2–alcohol parameters (needs the literature source) and the CO2 molar-mass and kinetic hooks in `derived_closure.py` pending | 93 |
 | · F4 boundaries and real equipment | template contract accepted; dynamic jacket service volume and jacketed reactor deduced, verified and independently reviewed; heat connections between flowsheet instances delivered and independently reviewed (J-2, 16 November 2026); J2R-4, connected steady invariants (J-6) and the prescribed-flow momentum premise (J-1) delivered and independently reviewed (17 November 2026); work connections between flowsheet instances and the reader findings JR-5, J1R-2 and flow coverage delivered, independently reviewed and merged (27 December 2026); custom-relation client review, reversible edits and domain enforcement pending | 65 |
@@ -2867,6 +2867,46 @@ Verification: common admission **8 tests**, initialization **6** (including the 
 - [ ] Sensitivity and uncertainty of data/parameters; do not present rounding digits as experimental precision.
 - [ ] Browser tests, accessibility and a compact UX with units on every relevant input.
 - [ ] Reproducible packaging or deployment after closing the physical scope offered.
+
+### F9 browser calculations: inventory and migration (27 December 2026; review)
+
+Rule: the interface does not calculate. This inventory covers `frontend/app/models`, `frontend/motores` and `frontend/app/adimensionalizacion`; readers, formatting, drawing and layout are not listed. "Risk" is the risk that the browser and Python disagree without anyone noticing.
+
+| Place | What it computes | Used by | Python equivalent | Risk and state |
+|---|---|---|---|---|
+| `motores/modelo/desdeHojaBalances.ts`, `app/models/modelRequest.ts` | Nothing now: sends assumptions, topology and data | Model equations, readiness, compilation, assessment, Solve | `core/balances/generador.py`, `volume_substitution.py` | **Migrated.** Before, sheets with m = ρV and uniform local densities travelled with equations written in the browser |
+| `app/models/transformationSelection.ts:20` | Nothing now for nonspatial sheets: requests the source equations | Transform, scaled execution | `core/balances/source_document.py`, `POST /modelo/source-document` | **Migrated.** Before, Transform and scaled Solve executed the browser's equations. 1D fields still use the browser writer (F7 deferred) |
+| `app/adimensionalizacion/desdeMotor.ts:200` | Writes the balance equations with parameters, dimensions and SI values | 1D fields in Transform; the `/adimensionalizacion` notebook; the scaled-result reader in `app/motor/resolverEngine.ts:55` (field names only) | `source_document.py` (nonspatial) | High for 1D fields, medium for the notebook. **Remains** |
+| `motores/modelo/desdeHojaMotor.ts:26` | Carries those equations into the common model | 1D fields, sheets with state rules, `app/motor/TermodinamicaHoja.tsx` | Balance engine (not 1D, not state rules) | Medium. **Remains** for those sheets |
+| `app/adimensionalizacion/entradaEcuaciones.ts:10` | Parses typed equations into the expression tree | Notebook text entry | None for this grammar | Low: Python checks the dimensions of the parsed tree. **Remains** |
+| `app/adimensionalizacion/diferenciaMotor.ts:21` | Interpolates and subtracts two trajectories | Notebook comparison with a saved result | None | Low: a displayed difference that nothing else uses. **Remains** |
+| `app/adimensionalizacion/exploracion.ts:34,58` | Lists additive terms and counts combinations | Document readers | `core/adimensionalizacion` | Low: combinatorics, no physics. **Remains** |
+| `motores/modelo/inverseSpecification.ts:38` | Evaluates a constant target and converts it to SI | Strict reader of inverse steady results | `core/unidades`, `core/expresiones_motor.py` | Low: it can only reject a result, never supply one, but it is a second expression evaluator and unit table. **Remains** |
+| `motores/modelo/steadyContract.ts:160,176` | Repeats the round-off step bounds and residual checks | Strict reader of steady results | `core/solvers/nonlinear.py`, `core/compilador/steady.py` | Low, same reason. **Remains** |
+
+No other scientific calculation was found under `app/models`: `DerivedSolve.tsx` only converts wall-clock pace, and chart units come from `POST /modelo/chart-data`.
+
+**What Python now derives.** From the recorded material deduction, for one component: fixed V, prescribed V(t), prescribed ρ(t), constant ρ, and the volume as state when ρ is constant and shared by the ports; for up to eight components, uniform local densities. Transform reads the same laws with named, dimensioned parameters.
+
+**Parity recorded before the change.** `frontend/verificar_volume_substitution.mjs`: nine cases solved by the browser solver and by Python, each within 1e-6 of its analytic solution (observed at most 4e-11), with the same status and final time, plus four located rejections. `frontend/verificar_source_document.mjs`: the Python and browser documents are structurally equal on 12 sheets, including symbol names and term order, which saved selections depend on. A request saved with its own equations still solves to the same trajectory. Tests: `tests/test_volume_substitution.py`, `tests/test_source_document.py`.
+
+**Differences, all intended:**
+
+- A sheet of these forms saved with `euler_implicito` was solved by the browser's first-order Euler. Its mass-state forms now go to Python, which rejects that name and asks for BDF, as it already did for every other matter sheet.
+- An initial volume of zero, or an initial mass of zero with a prescribed density, is a valid Python start; the browser rejects it.
+- Python locates the instant a prescribed V or ρ stops being positive and stops there; the browser raises an error.
+- Python derives the scaled equations of a volume with sources and of a prescribed density, which the browser writer refused. Solve cannot read that second closure yet, so selecting it is refused with its reason.
+- A failed request for the source equations shows the server's reason and a retry. Nothing falls back to the browser equations.
+
+**Remaining under `frontend/app/motor` (not modified; each needs the user's decision):**
+
+- `resolverEngine.ts:79` (`idsEstados`) maps component masses only. The volume state (`campo.V_dominio`, m³) and local densities (`campo.rho_<symbol>_dominio`, kg/m³) are generated and verified in Python, but Solve still runs `resolverHoja` for them, and says so on screen. The change is two lines there (choose the identifier by `balanceEngineState`) and then `cabeEnBalances` returns true for the three states.
+- `modeloNumerico.ts:119`, `integracionMotor.ts:39`, `modeloEnergia.ts:87` and `ensamblajeMateria.ts:138` are the browser compiler and integrator. After the change above only 1D fields and state rules need them. `resolverEngine.ts:45` also calls `compilarHoja` to name states.
+- `modeloNumerico.ts:95` and `modeloEnergia.ts:38` count unknowns and pending data for Solve; `POST /modelo/assessment` already does.
+- `expresionesMotor.ts` and `unidadesMotor.ts` are a second expression evaluator and unit table; `datosGraficasMotor.ts` converts chart units with it.
+- `recorridoMateria.ts:153` and its neighbours write balance equations as LaTeX.
+- `ResolverHoja.tsx:66` labels `euler_implicito` "Adaptive implicit BDF" for Python-solved sheets, but Python rejects that name. The option should store `bdf`.
+- Native v2 (`lectorEnsamblajeV2.ts`, `lectorEnsamblajeTermodinamico.ts`) keeps its own unit conversions; its retirement is deferred.
 
 ## F10. Comparison with the lab
 

@@ -53,12 +53,13 @@ type Modelo = {
 - **`Estudio`**:
   - transient: `tipo: "temporal"`, `tiempoId`, `metodoSolicitado`, `muestras`, `rtol`, `atol: {cantidad, energia?}`;
   - optional: `espacial?: {celdas, frontera}` and `cierreMasico?`.
-- **`motores`**: each engine's configuration under its name. Today only `adimensionalizacion: {version, formas, activaId, exploracion?, execution?}`. An engine never writes outside its namespace. Optional `execution` explicitly selects scaled execution; its absence preserves the physical execution path. See §7.
+- **`motores`**: each engine's configuration under its name. Today only `adimensionalizacion: {version, formas, activaId, exploracion?, execution?}`. An engine never writes outside its namespace. With `execution` and `matematico: null`, the compiler derives the equations from the assumptions and validates `formas` against them (27 December 2026). Optional `execution` explicitly selects scaled execution; its absence preserves the physical execution path. See §7.
 - **`restricciones?`** (optional, 18 October 2026): `[{simboloId, tipo: "no_negativo"}]` on field variables of `matematico`. The calculation stops at the instant one of them would leave its domain (code `agotamiento`); it is never clipped. Without a declared restriction the equation continues: the domain belongs to the model, not to a hidden solver rule.
 - **Values of `matematico`**: each parameter or constant of the tree takes its value from `datos["matematico.<id>"]` (`funcion: "parametro"`, `origen: {propietarioId: "matematico", ruta: "matematico.simbolos.<id>"}`), in any unit compatible with the symbol's dimension. They used to travel in `procedencia.valoresMatematico`, which no longer exists.
 - **Balance engine** (optional fields, 18 October 2026; see [docs/engine/balance-engine.md](../engine/balance-engine.md)):
   - volume: `terminos` (`"generacion.<id>"`, `"consumo.<id>"`, `"resto.<id>"`, `"calor"`, `"trabajo_viscoso"`, `"fuerzas"`, `"fuente"` → datum);
-  - volume: `volumenDatoId`;
+  - volume: `volumenDatoId`; or `densidadDatoId` (27 December 2026), the mean component density that closes m = ρV;
+  - volume with an assumed closure: `inicial.cantidades.base` also accepts `volumetrica` (initial volume) and `densidad` (initial local densities);
   - volume: `inicial.energia`, optional without an energy balance;
   - assumed closure `u_lineal`: `parametros: {cId, uRefId, TRefId, TMinId, TMaxId, rhoId?}`;
   - stream: `materia.modo = "total_y_composicion"` with `caudalId` and `fracciones`;
