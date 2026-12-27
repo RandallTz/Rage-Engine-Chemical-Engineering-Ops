@@ -39,6 +39,7 @@
   },
   "pytest_fast": [
     "test_catalog_species_domains.py",
+    "test_state_derivative.py",
     "test_chemical_equilibrium.py",
     "test_assessment_roundtrip.py",
     "test_run_timeline_results.py",
@@ -281,7 +282,7 @@
     "test_f5_newton_resolution.py": 36.11,
     "test_f5_newton_resolution_componentwise.py": 5.09,
     "test_f5_newton_roundoff.py": 25.84,
-    "test_f5_rigid_region.py": 707.62,
+    "test_f5_rigid_region.py": 1322,
     "test_f5_standard_potential.py": 717.51,
     "test_flowsheet_network.py": 1221.72,
     "test_hydraulic_execution.py": 71.67,

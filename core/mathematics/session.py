@@ -393,6 +393,10 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                 graph.add(key,equation.lhs.xreplace({symbol:solution}).doit(),equation.rhs.xreplace({symbol:solution}).doit(),
                           'Substitute the relation and evaluate the chain rule','substitution',(sources[0],case_source or op['relation'],*op.get('domains',[])),conditions,op['family'])
                 graph.nodes[key].branches=branches
+            elif kind=='state_derivative':
+                from .state_derivative import differentiate_state
+                if any(id_ not in quantities for id_ in op['held']):raise _located(key,'unknown_quantity','A held quantity changed. Select it again from the current equation graph.')
+                differentiate_state(graph,key,sources[0],symbol,[quantities[id_] for id_ in op['held']],op['reason'],op['family'],definition['operations'])
             elif kind=='differentiate':
                 if not isinstance(symbol,sp.Symbol):raise JournalError('Differentiation requires an independent coordinate.')
                 graph.differentiate(key,sources[0],symbol,'Differentiate both sides')
