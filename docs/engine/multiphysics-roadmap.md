@@ -249,7 +249,7 @@ Verification: `tests/test_derived_execution.py` passes **22 tests** (467.568 s);
 
 **New-user walkthrough, 27 December 2026 (Claude; independent review pending).** Two models were built from a blank one in a browser through the interface alone: a heated water tank and an ethanol + water flash drum. A saved file, a flowsheet (reactor, drum, reactor) and the Demo 0.3 controlled reactor were then opened. The U1 verdict above is unchanged. This is a repair pass, with no layout change and no new page, card or example.
 
-Evidence in an isolated browser origin (ports 3054 and 8054). Heated tank (100 kg of water, 5 kW, 3600 s): +0.4302 K per 36 s, equal to the hand value of 43.02 K over the hour. Flash drum (1 kg + 1 kg, 340 K, 1 m³, UNIFAC): 21.707 and 55.508 mol, 52.09 kPa, and +500 J in 0.5 s at 1 kW. Demo 0.3 reactor: selected in Transform, solved with BDF for 0–60 s (301 samples) in under 3 min; its full 3000 s horizon did not finish within 10 min on the loaded machine. The flowsheet was opened and its preparation started and cancelled.
+Evidence in an isolated browser origin (ports 3054 and 8054). Heated tank (100 kg of water, 5 kW, 3600 s): +0.4302 K per 36 s, equal to the hand value of 43.02 K over the hour. Flash drum (1 kg + 1 kg, 340 K, 1 m³, UNIFAC): 21.707 and 55.508 mol, 52.09 kPa, and +500 J in 0.5 s at 1 kW. Demo 0.3 reactor: selected in Transform, solved with BDF for 0–60 s (301 samples) in under 3 min; its full 3000 s horizon did not finish within 10 min on the loaded machine. Flowsheet (three units, dynamic): prepared in 15 min and solved in about 7 min on the loaded machine; all closure and matter checks pass.
 
 | P | Problem | Steps | State |
 |---|---|---|---|
@@ -270,7 +270,7 @@ Evidence in an isolated browser origin (ports 3054 and 8054). Heated tank (100 k
 | 5 | Overflow at 375 px | Four workspaces | No page overflow; long equations scroll inside their row |
 | 6 | Spanish names in the Solve form and tables; "Import" control in the browser language | Heated tank → Solve | Fixed through `english.ts` |
 
-Reported, not changed (`frontend/app/motor/` or the Engine): chart titles and series in Spanish (`TableroMotor`); copied models named "· multifásico" and regions "Volumen de control"; "No flow elsewhere" against "No flow through the remaining boundary"; raw JSON under "Balances and assumptions"; the "Linear u(T)" note shown while its box is off; raw paths in `EquationWorkbenchPanel` (`termodinamica.paquetes[0].modelo.id: Text required`) and codes in `FlowsheetDiagram`; Spanish diagnostics raised in Python, which the interface translates by pattern. Optional scaling supports only one-region matter models, and Transform says so.
+Reported, not changed (`frontend/app/motor/` or the Engine): chart titles and series in Spanish (`TableroMotor`) and "resuelto" with `j=1: R1` in the flowsheet results (`ResultadosHoja`); copied models named "· multifásico" and regions "Volumen de control"; "No flow elsewhere" against "No flow through the remaining boundary"; raw JSON under "Balances and assumptions"; the "Linear u(T)" note shown while its box is off; raw paths in `EquationWorkbenchPanel` (`termodinamica.paquetes[0].modelo.id: Text required`) and codes in `FlowsheetDiagram`; Spanish diagnostics raised in Python, which the interface translates by pattern. Optional scaling supports only one-region matter models, and Transform says so.
 
 #### Scope limits, evidence and immediate order
 
