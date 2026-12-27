@@ -313,17 +313,17 @@ class SteadySystem(DerivedGraph):
         self.block_jacobian = ExpressionJacobian(expressions, self.symbols, self.time, self.scales, blocks)
         self.linear_policy = dict(self.block_jacobian.policy)
         self.dense_jacobian = self.jacobian
-        self.extra_checks = []; self.conditions = []; self.proof_conditions = []
+        self.extra_checks = []; self.conditions = []; self.proof_conditions = []; self.guard_expressions = []
         self.audit_graph()
-        self._exponent_conditions()
         self.checks = []
         for row in self.selection['checks']:
             equation = self._equation(row['equationId']).equation
             value = self.specialize(equation.lhs-equation.rhs)
-            self.require_consequence(value, row['equationId'])
+            self.require_consequence(value, row['equationId'], equation.args)
             scale = float(self._datum(row['scaleDataId'], self._dim(equation.lhs-equation.rhs)))
             if scale <= 0: self.fail('nonlinear_invalid_settings', 'Balance-check scales must be positive.')
             self.checks.append((row['equationId'], value, scale))
+        self._exponent_conditions()
         if not self.admissible(self.seed):
             self.fail('nonlinear_invalid_seed', 'The declared seed violates its bounds or a retained guard.')
         self.report = self.compilation_report()
@@ -401,7 +401,11 @@ class SteadySystem(DerivedGraph):
         expressions = [value.xreplace(self.symbol_map) for _, value, _ in self.rows]
         for expression in expressions: self.arithmetic(expression)
         if self._kinetic(): return expressions
-        return [sp.powsimp(e, combine='exp', deep=True) if e.has(sp.exp) else e for e in expressions]
+        return [self._merged(e) for e in expressions]
+
+    @staticmethod
+    def _merged(expression):
+        return sp.powsimp(expression, combine='exp', deep=True) if expression.has(sp.exp) else expression
 
     def _generic_exponentials(self, expression):
         """Replace each exponential by one real generator per expanded exponent (E itself included)."""
@@ -423,15 +427,22 @@ class SteadySystem(DerivedGraph):
         return sp.groebner(polynomials, *self.symbols, *self.exponentials.values(), domain='QQ')
 
     def _exponent_conditions(self):
-        """Representable-exponent conditions of every exponential law in the rows.
+        """Representable-exponent conditions of every exponential the solve evaluates.
 
+        Rows, retained constraints, conservation checks, guards and published reconstructions: an exponential
+        that underflows there would satisfy a constraint, or publish a zero, that the law does not give.
         Recorded Arrhenius kinetics keep their published admission: their exponents are bounded by
         the recorded temperature domain, and their reports stay as published.
         """
         if self._kinetic(): return
         seen = set()
-        for (key, value, _), expression in zip(self.rows, self._row_expressions()):
-            back = {symbol: quantity for quantity, symbol in self.symbol_map.items()}
+        tracked = [(key, expression) for (key, _, _), expression in zip(self.rows, self._row_expressions())]
+        retained = [(key, value) for key, value, *_ in self.extra_checks+self.checks]
+        retained += [(row['equationId'], self.specialize(self._quantity(row['quantityId']))) for row in self.selection['reconstructions']]
+        tracked += [(key, self._merged(value.xreplace(self.symbol_map))) for key, value in retained]
+        tracked += [(key, self._merged(value)) for key, value in self.guard_expressions]
+        back = {symbol: quantity for quantity, symbol in self.symbol_map.items()}
+        for key, expression in tracked:
             for term in sorted(expression.atoms(sp.exp), key=sp.srepr):
                 exponent = term.args[0]
                 if exponent in seen: continue
@@ -473,25 +484,52 @@ class SteadySystem(DerivedGraph):
             return
         self.fail('steady_unsupported_structure', 'Only finite rational arithmetic with integer powers, guarded division and exponentials is admitted: '+str(expression))
 
-    def require_consequence(self, value, key):
+    def require_consequence(self, value, key, sides):
+        """Keep (key, value, undecided sides): final_check confirms a proved consequence and decides any other."""
         expression = value.xreplace(self.symbol_map)
         self.arithmetic(expression)
         if self.basis is None:
             # With package closures a consequence is verified at the root, not proved symbolically.
-            self.extra_checks.append((key, value))
+            self.extra_checks.append((key, value, sides))
             return
         try:
             numerator = sp.fraction(sp.cancel(self._generic_exponentials(expression)))[0]
             foreign = not numerator.free_symbols <= set(self.basis.gens)   # an exponential absent from every row
-            if self.exponentials and (foreign or self.basis.reduce(numerator)[1] != 0):
-                # Undecided with generic exponentials: verified at the root, never assumed.
-                self.extra_checks.append((key, value))
+            remainder = None if foreign else self.basis.reduce(numerator)[1]
+            if self.exponentials and (foreign or remainder != 0 and not remainder.is_number):
+                # Undecided with generic exponentials: verified at the root, never assumed. A nonzero
+                # constant remainder is decided: the constraint differs from zero wherever the rows hold.
+                self.extra_checks.append((key, value, sides))
                 return
-            if self.basis.reduce(numerator)[1] != 0:
+            if remainder != 0:
                 self.fail('steady_constraint_conflict', 'An active constraint is not a consequence of the selected steady equations.', key)
         except (sp.PolynomialError, sp.polys.polyerrors.CoercionFailed) as error:
             self.fail('steady_unsupported_structure', str(error), key)
-        self.extra_checks.append((key, value))
+        self.extra_checks.append((key, value, None))
+
+    def _undecided_scale(self, value, sides, point):
+        """Size of a constraint at the root, from the constraint itself, so that its unit does not decide the verdict.
+
+        Its terms, those of its recorded sides, and its change for a full-size change of each quantity (the declared
+        scale bounds an unknown that vanishes). None means it has no size of its own: only an exact zero passes.
+        """
+        expression = self._merged(value.xreplace(self.symbol_map))
+        parts = list(sp.Add.make_args(expression)) if expression.is_Add else []
+        for term in (term for side in sides for term in sp.Add.make_args(side)):
+            try: parts.append(self._merged(self.specialize(term).xreplace(self.symbol_map)))
+            except LoweringError: pass   # a rate or time that only cancels between terms
+        variables = [*self.symbols, *(self.closures.symbols if self.closures else [])]
+        parts = [p for p in parts if p.free_symbols <= set(variables)]
+        function = lambdify_numeric([variables], [expression, *parts], modules='numpy')
+        with np.errstate(all='ignore'):
+            base = np.asarray(function(point), dtype=float)
+            sizes = [abs(v) for v in base[1:]]
+            for j, symbol in enumerate(variables):
+                if symbol not in expression.free_symbols: continue
+                size = max(abs(point[j]), self.scales[j]) if j < len(self.symbols) else abs(point[j])
+                moved = list(point); moved[j] += 1e-4*size
+                sizes.append(abs(float(function(moved)[0])-base[0])/1e-4)
+        return sum(s for s in sizes if math.isfinite(s)) or None
 
     def audit_graph(self):
         active = {v['id']: v['balances'] for v in self.model['volumenes']}
@@ -506,7 +544,7 @@ class SteadySystem(DerivedGraph):
         for key in sorted(selected):
             node = self.graph.nodes[key]
             if isinstance(node.equation, sp.Equality) and key not in self.identities:
-                self.require_consequence(self.specialize(node.equation.lhs-node.equation.rhs), key)
+                self.require_consequence(self.specialize(node.equation.lhs-node.equation.rhs), key, node.equation.args)
             predicates.extend((p, key) for p in self.graph.predicates_for(key))
             # Preserve uncancelled denominator guards from both sides and expansions.
             expressions = (node.equation.lhs, node.equation.rhs, self._expand(node.equation.lhs), self._expand(node.equation.rhs)) if isinstance(node.equation, sp.Equality) else (node.equation,)
@@ -529,7 +567,7 @@ class SteadySystem(DerivedGraph):
                 self.proof_conditions.append({'equationId': key, 'kind': 'eliminated_coordinate_premise', 'latex': math_latex(predicate, self.graph.names)})
                 continue
             if isinstance(value, sp.Equality):
-                self.require_consequence(self.specialize(value.lhs-value.rhs), key)
+                self.require_consequence(self.specialize(value.lhs-value.rhs), key, value.args)
             elif value is sp.S.false:
                 self.fail('steady_constraint_conflict', 'A bound validity condition is false.', key)
             elif value is not sp.S.true:
@@ -558,17 +596,19 @@ class SteadySystem(DerivedGraph):
                 if domain.end != sp.oo: self.add_condition(sp.Lt(quantity, domain.end) if domain.right_open else sp.Le(quantity, domain.end), key)
                 return
             if domain == sp.FiniteSet(0):
-                self.require_consequence(self.specialize(quantity), key)
+                self.require_consequence(self.specialize(quantity), key, (quantity,))
                 return
         if isinstance(value, (sp.GreaterThan, sp.StrictGreaterThan, sp.LessThan, sp.StrictLessThan, sp.Unequality)):
             expression = self.specialize(value.lhs-value.rhs).xreplace(self.symbol_map)
             self.arithmetic(expression)
+            expression = self._merged(expression) if not self._kinetic() else expression
             if expression.is_Mul:
                 # A real exponential is positive: it never decides the sign or the zeros of a product,
                 # and evaluating it could overflow a guard that holds.
                 expression = sp.Mul(*(f for f in expression.args if f.as_base_exp()[0] is not sp.E and f.func != sp.exp))
             elif expression.func == sp.exp:
                 expression = sp.S.One
+            self.guard_expressions.append((key, expression))
             function = self._numeric(expression)
             kind = 'nonzero' if isinstance(value, sp.Unequality) else 'positive' if isinstance(value, (sp.StrictGreaterThan, sp.StrictLessThan)) else 'nonnegative'
             sign = -1 if isinstance(value, (sp.LessThan, sp.StrictLessThan)) else 1
@@ -626,17 +666,14 @@ class SteadySystem(DerivedGraph):
             if not math.isfinite(value) or abs(value)/scale > self.config['residualTolerance']:
                 self.fail('steady_original_residual', 'Original specialized row failed independent final evaluation.', key)
             residuals.append(value)
-        for key, expression in self.extra_checks:
+        point = [float(v) for v in root]+([float(v) for v in self.closures.vector(root)] if self.closures else [])
+        for key, expression, sides in self.extra_checks:
             value = float(expression.subs(substitutions))
-            # Consequences are independently checked with a dimension-compatible
-            # original-row scale where available; no residual is dropped.
+            # A selected row keeps its declared scale; a proved consequence is only confirmed; anything
+            # else is decided here and is measured by its own terms. No residual is dropped.
             scale = next((s for (rid, _, _), s in zip(self.rows, self.residual_scales) if rid == key), None)
-            if scale is None and (self.closures or self.exponentials) and key in self.graph.nodes and isinstance(self.graph.nodes[key].equation, sp.Equality):
-                # Without a symbolic proof, an intermediate stage of a selected law is checked with
-                # the residual scale of a selected row of the same unit.
-                equation = self.graph.nodes[key].equation
-                unit = self._unit(equation.lhs-equation.rhs)
-                scale = next((s for (_, _, u), s in zip(self.rows, self.residual_scales) if u == unit), None)
+            if scale is None and sides is not None and value != 0 and math.isfinite(value):
+                scale = self._undecided_scale(expression, sides, point) or abs(value)
             scale = 1. if scale is None else scale
             if not math.isfinite(value) or abs(value)/scale > self.config['residualTolerance']:
                 self.fail('steady_original_residual', 'A retained active constraint failed final evaluation.', key)

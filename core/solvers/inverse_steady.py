@@ -131,16 +131,16 @@ class InverseSteadySystem(SteadySystem):
         self.residual = lambdify_numeric([self.symbols], expressions, modules='numpy', cse=True)
         self.jacobian = lambdify_numeric([self.symbols], self.jacobian_expression, modules='numpy', cse=True)
         # Guards, consequences and checks are re-derived with the inputs released.
-        self.extra_checks = []; self.conditions = []; self.proof_conditions = []
+        self.extra_checks = []; self.conditions = []; self.proof_conditions = []; self.guard_expressions = []
         self.audit_graph()
-        self._exponent_conditions()
         self.checks = []
         for row in selection['checks']:
             equation = super()._equation(row['equationId']).equation
             value = self.specialize(equation.lhs-equation.rhs)
-            self.require_consequence(value, row['equationId'])
+            self.require_consequence(value, row['equationId'], equation.args)
             scale = float(self._datum(row['scaleDataId'], self._dim(equation.lhs-equation.rhs)))
             self.checks.append((row['equationId'], value, scale))
+        self._exponent_conditions()
         if not self.admissible(self.seed):
             self.fail('nonlinear_invalid_seed', 'The declared seed violates its bounds or a retained guard.')
         self.problem = inverse_spec.InverseProblem(

@@ -99,6 +99,7 @@ def test_a_bound_stage_keeps_every_guard_of_a_direct_compilation(brake):
     conditions = lambda s: {k: [sp.srepr(p) for p in n.predicates] for k, n in s.graph.nodes.items()}
     premises = lambda s: {k: n.assumptions for k, n in s.graph.nodes.items() if n.rule == 'domain_assumption'}
     assert conditions(bound) == conditions(direct) and premises(bound) == premises(direct)
+    assert bound.margins == direct.margins and bound.premises == direct.premises and any(not p[-1] for p in direct.premises.values())
     y = np.array(direct.initial(), dtype=float)
     assert np.allclose(bound.rhs(0., y), direct.rhs(0., y), rtol=1e-12, atol=0.)
 
@@ -186,6 +187,75 @@ def test_an_undecided_consequence_is_checked_at_the_root():
     with pytest.raises(LoweringError) as caught:
         constrained('exp(-3*v)').solve()
     assert caught.value.diagnostics[0]['code'] == 'steady_original_residual'
+
+
+def recorded_case(rows, *relations, symbols=(), reconstruct=None):
+    """v = 1 and one more row, with further recorded relations; symbols = (name, unit, value)."""
+    from core.compilador.derived import source_signature
+    from m1_acceptance import SharedAuthor
+    model = polynomial_case(rows, ('u', 'v'), (.3, .9), ((.01, 4), (.01, 4)))
+    execution = model['motores']['derivedExecution']
+    author = SharedAuthor(model)
+    author.definition = copy.deepcopy(model['motores']['equationWorkbench'])
+    author.refresh()
+    for name, unit, value in symbols:
+        author.append('declare_symbol', name=name, unit=unit)
+        if value is not None:
+            model['datos'][name] = {'magnitud': name, 'funcion': 'parametro', 'declaracion': {'texto': value, 'unidad': unit},
+                                    'origen': {'propietarioId': 'estudio', 'ruta': name}}
+            execution['parameters'][author.quantity(sp.Symbol(name, real=True))] = name
+    keys = [author.relation(left, right, 'Independently recorded', kind='constitutive' if reconstruct else 'constraint') for left, right in relations]
+    if reconstruct:
+        execution['reconstructions'] = [{'quantityId': author.quantity(sp.Symbol(reconstruct, real=True)), 'equationId': keys[-1]}]
+    model, replayed, _ = author.finish({})
+    execution['sourceSignature'] = source_signature(model, replayed)
+    return SteadySystem(model)
+
+
+EXPONENTIAL_ROWS, RATIONAL_ROWS = ('u-exp(-v)', 'v-1'), ('u-v/2', 'v-1')
+
+
+@pytest.mark.parametrize('rows', [EXPONENTIAL_ROWS, RATIONAL_ROWS])
+@pytest.mark.parametrize('left, right, code', [
+    ('v*1e-12', '2e-12*v', 'steady_constraint_conflict'), ('v', '2*v', 'steady_constraint_conflict'),
+    ('1e-12*exp(-2*v)', '2e-12*u', 'steady_original_residual'), ('exp(-40*v)', '2*exp(-39*v)', 'steady_original_residual'),
+    ('exp(-1000*v)', '3*exp(-2000*v)', 'nonlinear_invalid_seed')])
+def test_a_false_constraint_is_rejected_whatever_its_size(rows, left, right, code):
+    """R-1 and R-3: a proven contradiction is not undecided, and a small magnitude is not a small residual."""
+    with pytest.raises(LoweringError) as caught:
+        recorded_case(rows, (left, right)).solve()
+    assert caught.value.diagnostics[0]['code'] == code
+
+
+@pytest.mark.parametrize('rows', [EXPONENTIAL_ROWS, RATIONAL_ROWS])
+def test_two_values_of_one_small_quantity_conflict(rows):
+    def case(second):
+        return recorded_case(rows, ('Dfirst', 'Dsecond'), symbols=[('Dfirst', 'm2/s', '1e-12'), ('Dsecond', 'm2/s', second)])
+    assert case('1e-12').solve()['estado'] == 'resuelto'
+    with pytest.raises(LoweringError) as caught:
+        case('9e-12')
+    assert caught.value.diagnostics[0]['code'] == 'steady_constraint_conflict'
+
+
+def test_true_undecided_constraints_hold_at_any_magnitude():
+    for left, right in (('1e-12*exp(-2*v)', '1e-12*u*u'), ('exp(-40*v)', 'exp(-39*v)*u'), ('1e9*exp(-v)', '1e9*u'),
+                        ('exp(v)-exp(1)', '0'), ('1e-12*(exp(2*v)-exp(2))', '0')):
+        assert recorded_case(EXPONENTIAL_ROWS, (left, right)).solve()['estado'] == 'resuelto', left
+
+
+def test_every_evaluated_exponent_is_conditioned():
+    """R-3: a reconstruction never publishes zero for an exponential that binary64 cannot represent."""
+    zed = [('zed', '1', None)]
+    system = recorded_case(RATIONAL_ROWS, ('zed', 'exp(-3*v)'), symbols=zed, reconstruct='zed')
+    assert any('700' in c['latex'] for c in system.report['runtimeConditions'])
+    value = next(r['valores'] for r in system.solve()['series'] if r['nombre'] == 'zed')
+    assert float(np.ravel(value)[0]) == pytest.approx(math.exp(-3), rel=1e-12)
+    for right in ('exp(-1000*v)', 'exp(800*v)'):
+        with pytest.raises(LoweringError) as caught:
+            recorded_case(RATIONAL_ROWS, ('zed', right), symbols=zed, reconstruct='zed').solve()
+        assert caught.value.diagnostics[0]['code'] == 'nonlinear_invalid_seed'
+    # One exponent after merging: representable although each factor alone is not.
+    assert recorded_case(RATIONAL_ROWS, ('zed', 'exp(-1000*v)*exp(999*v)'), symbols=zed, reconstruct='zed').solve()['estado'] == 'resuelto'
 
 
 def test_steady_brake_matches_the_enthalpy_balance_and_the_dynamic_limit(brake, steady_reference):
