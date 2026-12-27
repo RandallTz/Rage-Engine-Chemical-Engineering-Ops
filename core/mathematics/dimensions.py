@@ -103,7 +103,6 @@ def dimension(expression,units,unit_resolver=known_unit):
     raise JournalError('A quantity has no declared dimension. Declare its unit before introducing this relation.')
 
 
-_NUMBER=re.compile(r'(?<![A-Za-z0-9_.])((?:\d+(?:\.\d*)?|\.\d+))[eE][+-]?\d+')
 _REJECTIONS=[(r'Variable no admitida: (\S+?)\. .*',r'Unknown quantity \1. Use a declared name or insert a listed quantity.'),
     (r'Falta un valor o expresión\.','An expression is required.'),(r'La expresión es demasiado larga\.','The expression is longer than 500 characters.'),
     (r'Símbolo no permitido en «(.*)»\.',r'Unsupported text at "\1".'),(r'Demasiadas operaciones\.','The expression has more than 200 operations.'),
@@ -115,9 +114,6 @@ _REJECTIONS=[(r'Variable no admitida: (\S+?)\. .*',r'Unknown quantity \1. Use a 
 
 def _syntax_tree(text,quantities):
     """The shared grammar, with its rejections stated in English and without internal identifiers."""
-    for literal in _NUMBER.finditer(text if isinstance(text,str) else ''):
-        if float(literal[0])==0 and float(literal[1])!=0:
-            raise JournalError('The number '+literal[0]+' is too small to represent; it would become zero.')
     try:return expressions.analizar(text,list(quantities))
     except expressions.ErrorExpresion as error:
         constant=re.fullmatch(r'Variable no admitida: (\S+?)\. Este dato debe ser constante\.',str(error))
@@ -126,6 +122,7 @@ def _syntax_tree(text,quantities):
             match=re.fullmatch(pattern,str(error),re.DOTALL)
             if match:raise JournalError(match.expand(message)) from error
         raise
+    except RecursionError as error:raise JournalError('The expression is nested too deeply.') from error
 
 
 def parse_expression(text,quantities,conditions=None,units=None,unit_resolver=known_unit):

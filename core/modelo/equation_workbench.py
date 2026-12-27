@@ -4,10 +4,11 @@ import re
 import sympy as sp
 from .equation_manipulation import EquationGraph,math_latex
 from core.mathematics.dimensions import catalog,dimension,parse_expression
-from core.mathematics.session import replay_operations,edit_history
+from core.mathematics.session import replay_operations,edit_history,_located
 from core.mathematics.contract import FORMAT,read_definition as read_operation_definition
 from core.mathematics.provenance import input_ids
-from core.expresiones_motor import FUNCIONES,analizar
+from core.mathematics.expression_bounds import admit_expressions
+from core.expresiones_motor import FUNCIONES
 from .operation_journal import JournalError,keys,replay
 
 SOURCE_REVISION='physical-equation-graphs-8'
@@ -374,9 +375,6 @@ def describe_for_authoring(model,definition=None,*,unbound=False):
     return report
 
 
-MAX_EXPONENT=100
-
-
 def _reject_reserved_name(operation):
     """New names only; a saved history keeps replaying with the names it recorded."""
     name=operation.get('name')
@@ -387,27 +385,20 @@ def _reject_reserved_name(operation):
             raise JournalError('The name '+name+' is reserved for listed quantity identifiers. Choose another name.')
 
 
-def _reject_large_exponent(text):
-    """A large integer power makes exact simplification unbounded; no recorded law needs one."""
-    def number(node):
-        if node[0]=='num':return node[1]
-        if node[0]=='op' and node[1]=='neg':
-            value=number(node[2][0]);return None if value is None else -value
-        return None
-    def visit(node,power):
-        if node[0]!='op':return
-        for index,child in enumerate(node[2]):
-            exponent=number(node[2][1]) if node[1]=='^' and index==0 else None
-            following=power*max(1,abs(exponent)) if exponent is not None else power
-            if following>MAX_EXPONENT:raise JournalError('Powers above '+str(MAX_EXPONENT)+' are not admitted in a declared expression.')
-            visit(child,following)
-    try:tree=analizar(text,_AnyName())
-    except ValueError:return  # the typed parser reports syntax with its own message
-    visit(tree,1)
-
-
-class _AnyName:
-    def __contains__(self,name):return True
+def _reject_repeated_operation(definition):
+    """New operations only: an equation recorded twice adds nothing, and its substitution into itself gives 0 = 0."""
+    earlier,operation=definition['operations'][:definition['cursor']-1],definition['operations'][definition['cursor']-1]
+    if operation['kind']=='substitute' and operation['relation'] in operation['sources']:
+        raise JournalError('The relation '+operation['relation']+' cannot be substituted into itself: the result is an identity. Select another equation to substitute into.')
+    if operation['kind']!='declare_relation':return
+    def side(text):
+        names=set(re.findall(r'[A-Za-z_]\w*',text))-{*FUNCIONES,'pi','e'}
+        return parse_expression(text,{name:sp.Symbol(name,real=True) for name in names})
+    def sides(op):return {side(op['left']),side(op['right'])}
+    recorded=sides(operation)
+    for index,op in enumerate(earlier):
+        if op['kind']=='declare_relation' and op['family']==operation['family'] and sides(op)==recorded:
+            raise JournalError('This relation is already recorded as operation.'+str(index+1)+'. Use that equation; to limit its range, record a domain condition on it.')
 
 
 def edit(model,action,*,unbound=False):
@@ -418,8 +409,8 @@ def edit(model,action,*,unbound=False):
         operation=copy.deepcopy(action['operation'])
         read_operation_definition({'format':FORMAT,'version':1,'operations':[operation],'cursor':1})
         _reject_reserved_name(operation)
-        for side in ('left','right','coefficient'):
-            if isinstance(operation.get(side),str):_reject_large_exponent(operation[side])
+        try:admit_expressions([operation[side] for side in ('left','right','coefficient') if isinstance(operation.get(side),str)])
+        except JournalError as error:raise _located('operation.'+str(definition['cursor']+1),'expression_out_of_bounds',str(error)) from error
         if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition'):
             aliases={q['input']:q['id'] for q in describe(model,definition,unbound=unbound)['quantities']}
             for side in ('left','right','coefficient'):
@@ -427,6 +418,7 @@ def edit(model,action,*,unbound=False):
         action={**action,'operation':operation}
     graph,final,locations,units=_source_graph(model,unbound=unbound)
     definition=edit_history(graph,final,locations,units,definition,action,require_same_family=True,unit_resolver=_known_unit)
+    if action['kind']=='append':_reject_repeated_operation(definition)
     return describe_for_authoring(model,definition,unbound=unbound) if action['kind'] in ('undo','rewind') else describe(model,definition,unbound=unbound)
 
 

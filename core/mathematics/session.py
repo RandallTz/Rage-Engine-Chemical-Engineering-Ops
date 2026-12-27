@@ -177,7 +177,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             if 'endpointUnit' in op:
                 from .domains import DomainPremise,exact_endpoint
                 try:conversion=exact_conversion(op['endpointUnit'])
-                except ErrorUnidad as error:raise JournalError('The endpoint unit has no supported exact conversion: '+str(error)) from error
+                except ErrorUnidad as error:raise JournalError('The endpoint unit '+json.dumps(op['endpointUnit'],ensure_ascii=False)+' is not recognized or has no supported exact conversion.') from error
                 if conversion['afin']:raise JournalError('Affine endpoints require an explicit absolute reference; use an absolute unit.')
                 if conversion['dimension']!=interpretar(unit)['dimension']:raise JournalError('Interval endpoints have incompatible dimensions.')
                 factor=sp.Rational(conversion['factor'])
@@ -202,7 +202,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                 factor=sp.S.One
                 if 'endpointUnit' in interval:
                     try:conversion=exact_conversion(interval['endpointUnit'])
-                    except ErrorUnidad as error:raise JournalError('The endpoint unit has no supported exact conversion: '+str(error)) from error
+                    except ErrorUnidad as error:raise JournalError('The endpoint unit '+json.dumps(interval['endpointUnit'],ensure_ascii=False)+' is not recognized or has no supported exact conversion.') from error
                     if conversion['afin'] or conversion['dimension']!=interpretar(unit)['dimension']:raise JournalError('Interval endpoints of '+str(coordinate)+' have incompatible units.')
                     factor=sp.Rational(conversion['factor'])
                 elif interpretar(unit)['factor']!=1:raise JournalError('Record an explicit endpoint unit for scaled coordinates.')
