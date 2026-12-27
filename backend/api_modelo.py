@@ -531,3 +531,17 @@ def eos_diagram(body: Any = Body(...)):
     """Bubble/dew curve, isotherm or critical locus of an EOS package; every rejection is a response, not a 422."""
     from backend.eos_diagrams import compute
     return compute(body)
+
+
+@router.get("/sle-diagrams/capabilities")
+def sle_diagram_capabilities():
+    """Liquid models, registered solids and limits of the binary solid-liquid diagrams."""
+    from backend.sle_diagrams import capabilities
+    return capabilities()
+
+
+@router.post("/sle-diagrams")
+def sle_diagram(body: Any = Body(...)):
+    """Both liquidus branches and the simple eutectic of a binary; every rejection is a response, not a 422."""
+    from backend.sle_diagrams import compute
+    return compute(body)
