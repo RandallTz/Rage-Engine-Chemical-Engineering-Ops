@@ -1,4 +1,4 @@
-/** Strict client mirror of core/modelo/flowsheet.py (`rage.flowsheet` v1; the optional `heat` key adds heat connections).
+/** Strict client mirror of core/modelo/flowsheet.py (`rage.flowsheet` v1; the optional `heat` and `work` keys add heat and mechanical-work connections).
  *
  * Structural, compatibility and topology admission only. Python owns template
  * replay, identities, signatures, lowering and solving; the client never
@@ -6,14 +6,15 @@
  * `flowsheetLayout` is presentation only: it never enters the executable
  * source, so moving a block keeps every Transform/Solve selection and result.
  */
-import type {ModeloComun, TemplatePort} from './contrato';
+import {retainsBoundaryWork, type ModeloComun, type TemplatePort} from './contrato';
 import {leerResultados} from '../resultados/lector';
 import type {ConjuntoResultados} from '../resultados/contrato';
 
 export type FlowsheetEndpoint={instance:string;port:string};
 export type FlowsheetInstance={id:string;template:string;data:Record<string,{texto:string;unidad:string}>};
 export type FlowsheetHeatCoupling={law:'from'|'to';exteriorTemperature:string};
-export type FlowsheetConnection={id:string;from:FlowsheetEndpoint;to:FlowsheetEndpoint;heat?:FlowsheetHeatCoupling};
+export type FlowsheetWorkCoupling={law:'from'|'to';prescribedPower:string};
+export type FlowsheetConnection={id:string;from:FlowsheetEndpoint;to:FlowsheetEndpoint;heat?:FlowsheetHeatCoupling;work?:FlowsheetWorkCoupling};
 export type Flowsheet={format:'rage.flowsheet';version:1;id:string;templates:Record<string,ModeloComun>;
   instances:FlowsheetInstance[];connections:FlowsheetConnection[];exposures:{id:string;instance:string;port:string}[];recycles:string[]};
 export type FlowsheetLayout={format:'rage.flowsheet-layout';version:1;flowsheetId:string;
@@ -107,7 +108,7 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
   for(const row of instances)for(const port of r.templates[row.template].template!.ports)ports.set(JSON.stringify([row.id,port.id]),port);
   const used=new Map<string,string>(),connectionIds=new Set<string>();
   const peek=(endpoint:unknown):TemplatePort|undefined=>isObject(endpoint)&&typeof endpoint.instance==='string'&&typeof endpoint.port==='string'?ports.get(JSON.stringify([endpoint.instance,endpoint.port])):undefined;
-  // direction null: a heat connection; each heat port's direction only signs its own power variable.
+  // direction null: a heat or work connection; the port's direction only signs its own power variable.
   const take=(endpoint:unknown,path:string,direction:'inlet'|'outlet'|null):TemplatePort=>{
     const e=exact(endpoint,path,['instance','port']);
     if(typeof e.instance!=='string'||!byId.has(e.instance))fail('flowsheet_unknown_instance',path+'.instance','Unknown instance.');
@@ -119,7 +120,7 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
   };
   const edges:[string,string,string][]=[];
   (list(r.connections,'flowsheet.connections') as FlowsheetConnection[]).forEach((row,i)=>{
-    const at=`flowsheet.connections[${i}]`;exact(row,at,['id','from','to'],['heat']);identity(row.id,at+'.id');
+    const at=`flowsheet.connections[${i}]`;exact(row,at,['id','from','to'],['heat','work']);identity(row.id,at+'.id');
     if(connectionIds.has(row.id))fail('flowsheet_duplicate_connection',at+'.id','Duplicate connection identity.');
     connectionIds.add(row.id);
     // A valid, unique connection is located by identity, as in the Python assembly.
@@ -127,12 +128,15 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
     if(!isObject(row.from)||!isObject(row.to))fail('flowsheet_invalid',path,'Expected from and to endpoints.');
     if(typeof row.from.instance==='string'&&row.from.instance===row.to.instance&&byId.has(row.from.instance))fail('flowsheet_self_connection',path,'A connection joins two different instances.');
     const first=peek(row.from),second=peek(row.to);
-    const heat=Object.hasOwn(row,'heat')&&!!first&&!!second&&first.kind==='heat'&&second.kind==='heat';
-    const a=take(row.from,path+'.from',heat?null:'outlet'),b=take(row.to,path+'.to',heat?null:'inlet');
+    const shared=(kind:'heat'|'work')=>Object.hasOwn(row,kind)&&!!first&&!!second&&first.kind===kind&&second.kind===kind;
+    const heat=shared('heat'),work=shared('work');
+    const a=take(row.from,path+'.from',heat||work?null:'outlet'),b=take(row.to,path+'.to',heat||work?null:'inlet');
     if(a.kind!==b.kind||canonical(a.variables)!==canonical(b.variables))fail('flowsheet_port_kind',path,'Connected ports require identical kinds and SI variable contracts.');
+    if(Object.hasOwn(row,'heat')&&!heat)fail('flowsheet_invalid',path+'.heat','Only a heat connection declares a heat coupling.');
+    if(Object.hasOwn(row,'work')&&!work)fail('flowsheet_invalid',path+'.work','Only a work connection declares a work coupling.');
     if(heat){heatConnection(row,a,b,path,byId,r.templates);return;}
-    if(Object.hasOwn(row,'heat'))fail('flowsheet_invalid',path+'.heat','Only a heat connection declares a heat coupling.');
-    if(a.kind!=='material')fail('flowsheet_unsupported_connection',path,'Version 1 connects material ports; heat and work ports are exposed.');
+    if(work){workConnection(row,a,b,path,byId,r.templates);return;}
+    if(a.kind!=='material')fail('flowsheet_unsupported_connection',path,'A heat or work connection declares its coupling (key heat or work); without it only material ports connect.');
     const donor=r.templates[byId.get(row.from.instance)!.template],receiver=r.templates[byId.get(row.to.instance)!.template];
     if(a.boundary.type!=='stream'||b.boundary.type!=='stream'||(b as {exteriorState?:string}).exteriorState!=='estadoExterior')fail('flowsheet_port_kind',path,'A material connection joins a drawn outlet stream to an inlet with a declared exterior state.');
     const species=streamSpecies(donor,a.boundary.id),target=streamSpecies(receiver,b.boundary.id);
@@ -171,6 +175,21 @@ function heatConnection(row:FlowsheetConnection,a:TemplatePort,b:TemplatePort,pa
   const datum=typeof c.exteriorTemperature==='string'&&Object.hasOwn(source.datos,c.exteriorTemperature)?source.datos[c.exteriorTemperature]:undefined;
   if(!datum||datum.declaracion.unidad!=='K')fail('flowsheet_heat_coupling_invalid',path+'.heat.exteriorTemperature','Expected a temperature datum (K) declared by the law endpoint template.');
   if(Object.hasOwn(instance.data,c.exteriorTemperature as string))fail('flowsheet_heat_coupling_invalid',path+'.heat.exteriorTemperature','The connection replaces this exterior temperature; it cannot also carry an instance value.');
+}
+
+/** Mirrors _work_connection: one shaft between two retained boundary shear-work terms; Python replaces the prescribed power. */
+function workConnection(row:FlowsheetConnection,a:TemplatePort,b:TemplatePort,path:string,byId:Map<string,FlowsheetInstance>,templates:Record<string,ModeloComun>){
+  const c=exact(row.work,path+'.work',['law','prescribedPower']);
+  if(c.law!=='from'&&c.law!=='to')fail('flowsheet_work_coupling_invalid',path+'.work.law','Expected the law endpoint: from or to.');
+  for(const [side,port] of [['from',a],['to',b]] as const){
+    const volume=templates[byId.get(row[side].instance)!.template].volumenes.find(v=>v.id===port.volumeId)!;
+    if(canonical(port.boundary)!==canonical({type:'term',id:'trabajo_viscoso'})||!retainsBoundaryWork(volume))
+      fail('flowsheet_port_kind',path+'.'+side+'.port','A work connection joins two boundary shear-work terms (term trabajo_viscoso) that the recorded first laws retain.');
+  }
+  const instance=byId.get(row[c.law==='from'?'to':'from'].instance)!,source=templates[instance.template];
+  const datum=typeof c.prescribedPower==='string'&&Object.hasOwn(source.datos,c.prescribedPower)?source.datos[c.prescribedPower]:undefined;
+  if(!datum||datum.declaracion.unidad!=='W')fail('flowsheet_work_coupling_invalid',path+'.work.prescribedPower','Expected a power datum (W) declared by the template of the endpoint without the law.');
+  if(Object.hasOwn(instance.data,c.prescribedPower as string))fail('flowsheet_work_coupling_invalid',path+'.work.prescribedPower','The connection replaces this prescribed power; it cannot also carry an instance value.');
 }
 
 function checkCycles(edges:[string,string,string][],recycles:Set<string>,order:string[]){
@@ -241,8 +260,10 @@ type Stage={index:number;instanceId:string;template:string;modelId:string;signat
 type Endpoint={stage:number;instanceId:string;port:string};
 type HeatEnd={endpoint:'from'|'to';stage:number;instanceId:string;port:string;replacedDatum:string;heatRate:string};
 export type FlowsheetHeatCouplingReport={connectionId:string;premise:string;orientation:'from_to';law:HeatEnd&{by:string};duty:HeatEnd;identity:'equal_and_opposite';dutySI:string};
-export type FlowsheetCompilation={format:'rage.flowsheet-compilation';version:1|2;heatCouplings?:FlowsheetHeatCouplingReport[];sourceModelId:string;flowsheetId:string;count:number;
-  selection:FlowsheetSelection;stages:Stage[];connections:{id:string;kind?:'material'|'heat';recycle:boolean;signature:string;from:Endpoint;to:Endpoint}[];
+type WorkEnd={endpoint:'from'|'to';stage:number;instanceId:string;port:string;workRate:string};
+export type FlowsheetWorkCouplingReport={connectionId:string;premise:string;orientation:'from_to';law:WorkEnd;prescribed:WorkEnd&{replacedDatum:string};identity:'equal_and_opposite';powerSI:string};
+export type FlowsheetCompilation={format:'rage.flowsheet-compilation';version:1|2;heatCouplings?:FlowsheetHeatCouplingReport[];workCouplings?:FlowsheetWorkCouplingReport[];sourceModelId:string;flowsheetId:string;count:number;
+  selection:FlowsheetSelection;stages:Stage[];connections:{id:string;kind?:'material'|'heat'|'work';recycle:boolean;signature:string;from:Endpoint;to:Endpoint}[];
   ports:(Endpoint&{id:string;kind:string;direction:string})[];rateRows:{stage:number;quantityId:string;equationId:string;expressionSI:string}[];
   method:'RK45'|'BDF'|'damped_newton';specialization:'original_rates'|'zero_accumulation';linearPolicy:Obj;signature:string};
 
@@ -254,7 +275,7 @@ export function readFlowsheetCompilation(value:unknown):FlowsheetCompilation{
   // heatCouplings lists exactly the heat rows, so a dropped coupling is rejected without the fingerprint.
   if(!isObject(value)||value.format!=='rage.flowsheet-compilation'||(value.version!==1&&value.version!==2))bad('Expected flowsheet compilation version 1 or 2.','.version');
   const r=value as unknown as FlowsheetCompilation,version=r.version;
-  const keys=Object.keys(value as Obj).filter(k=>version===2||k!=='heatCouplings').sort().join('|');
+  const keys=Object.keys(value as Obj).filter(k=>k!==(version===2?'workCouplings':'heatCouplings')).sort().join('|');
   if(keys!==[...fields,...(version===2?['heatCouplings']:[])].sort().join('|'))bad('Unknown or missing fields.');
   const mode=readFlowsheetSelection(r.selection).mode;
   if(r.specialization!==(mode==='dynamic'?'original_rates':'zero_accumulation')||!(mode==='dynamic'?['RK45','BDF']:['damped_newton']).includes(r.method))bad('Mode and specialization disagree.','.specialization');
@@ -278,7 +299,7 @@ export function readFlowsheetCompilation(value:unknown):FlowsheetCompilation{
   const take=(e:Endpoint,where:string)=>{const key=JSON.stringify([e?.instanceId,e?.port]);if(!declared.has(key)||instances.get(e.instanceId)!==e.stage||used.has(key))bad('Unknown, foreign or repeated instance port.',where);used.add(key);};
   r.connections.forEach((row,i)=>{
     if(!isObject(row)||Object.keys(row).sort().join('|')!==(version===2?'from|id|kind|recycle|signature|to':'from|id|recycle|signature|to')||typeof row.id!=='string'||ids.has(row.id)
-       ||version===2&&(!['material','heat'].includes(String(row.kind))||row.kind==='heat'&&row.recycle!==false))bad('Invalid or repeated connection.',`.connections[${i}]`);
+       ||version===2&&(!['material','heat','work'].includes(String(row.kind))||row.kind!=='material'&&row.recycle!==false))bad('Invalid or repeated connection.',`.connections[${i}]`);
     ids.add(row.id);take(row.from,`.connections[${i}].from`);take(row.to,`.connections[${i}].to`);
     if(row.from.instanceId===row.to.instanceId)bad('A connection joins two different instances.',`.connections[${i}]`);
   });
@@ -311,8 +332,30 @@ export function readFlowsheetCompilation(value:unknown):FlowsheetCompilation{
       if(row.law.endpoint===row.duty.endpoint)bad('Exactly one endpoint resolves the duty.',where);
     });
   }
+  readWorkCouplings(r,bad);
   if(typeof r.signature!=='string'||!/^[a-f0-9]{64}$/.test(r.signature))bad('Missing compilation fingerprint.','.signature');
   return r;
+}
+
+/** Mirrors _read_work_couplings: present exactly when the compilation has work rows, one coupling per row. */
+function readWorkCouplings(r:FlowsheetCompilation,bad:(message:string,where?:string)=>never){
+  const connections=new Map(r.connections.filter(c=>c.kind==='work').map(c=>[c.id,c])),couplings=r.workCouplings as unknown;
+  if(Object.hasOwn(r,'workCouplings')!==connections.size>0||connections.size>0&&(!Array.isArray(couplings)||couplings.some(c=>!isObject(c))
+     ||canonical(couplings.map(c=>String(c.connectionId)).sort())!==canonical([...connections.keys()].sort())))
+    bad('Each work connection has exactly one work coupling, and only work connections have one.','.workCouplings');
+  const ends={law:'endpoint|instanceId|port|stage|workRate',prescribed:'endpoint|instanceId|port|replacedDatum|stage|workRate'};
+  (r.workCouplings??[]).forEach((row,i)=>{
+    const where=`.workCouplings[${i}]`;
+    if(Object.keys(row).sort().join('|')!=='connectionId|identity|law|orientation|powerSI|premise|prescribed'||typeof row.connectionId!=='string'
+       ||row.orientation!=='from_to'||row.identity!=='equal_and_opposite')bad('Invalid work coupling.',where);
+    const connection=connections.get(row.connectionId)!;
+    for(const role of ['law','prescribed'] as const){
+      const end=row[role];
+      if(!isObject(end)||Object.keys(end).sort().join('|')!==ends[role]||(end.endpoint!=='from'&&end.endpoint!=='to')
+         ||canonical(connection[end.endpoint])!==canonical({stage:end.stage,instanceId:end.instanceId,port:end.port}))bad('Work coupling endpoints must be the connection endpoints.',where+'.'+role);
+    }
+    if(row.law.endpoint===row.prescribed.endpoint)bad('Exactly one endpoint resolves the power.',where);
+  });
 }
 
 /** Common results plus the flowsheet compilation; instance j is published stage j. */

@@ -149,8 +149,13 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
                     # state; its initial datum is not a constant boundary law.
                     powers = evaluate(j,stage._expand(sp.Function('energy_heat_rate__'+port['volumeId'])(stage.time)))
                 else:
-                    power = float(stage._datum(data_id,{'M':1,'L':2,'T':-3})) if data_id else None
-                    powers = None if power is None else [power]*len(times)
+                    # Retained boundary shear work (positive into the volume): its recorded law, else the declared datum.
+                    rate = stage._expand(sp.Function('energy_viscous_rate__'+port['volumeId'])(stage.time))
+                    if not rate.has(sp.Function('energy_viscous_rate__'+port['volumeId'])):
+                        powers = evaluate(j,rate)
+                    else:
+                        power = float(stage._datum(data_id,{'M':1,'L':2,'T':-3})) if data_id else None
+                        powers = None if power is None else [power]*len(times)
                 bindings['power'] = add(prefix+'power','Boundary power','W',powers)
                 display[bindings['power']] = port_display(template_port,'power','W')
             record.setdefault('_ports',[]).append({'portId':port['id'],'stage':j+1,'kind':port['kind'],

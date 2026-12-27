@@ -1,4 +1,4 @@
-// rage.flowsheet v1 client parity (material and heat connections): the TS reader rejects every Python rejection
+// rage.flowsheet v1 client parity (material, heat and work connections): the TS reader rejects every Python rejection
 // with the same code and path, admits the same documents, keeps layout edits
 // presentation-only and reads the actual Python steady/dynamic publications.
 // Producer: python -m pytest -q tests/test_flowsheet_network.py (writes .tmp/flowsheet/).
@@ -81,4 +81,36 @@ if(fs.existsSync(path.join(heatDir,'rejections.json'))){
     }
   }
 }
-console.log(JSON.stringify({checks,rejections:rejections.length,results,heat,scope:'rage.flowsheet v1 (material and heat connections) Python/TS rejection parity, layout invariance and actual network publications'}));
+// Work connections (optional `work` key) and the common-reader findings of the same item
+// (producer: python -m pytest -q tests/test_flowsheet_work.py, writes .tmp/flowsheet_work/).
+const workDir=path.join(root,'.tmp/flowsheet_work'),work={rejections:0,templates:0,results:0};
+if(fs.existsSync(path.join(workDir,'rejections.json'))){
+  const readWork=name=>JSON.parse(fs.readFileSync(path.join(workDir,name),'utf8'));
+  leerModeloComun(readWork('accepted.json').base);checks++;
+  for(const row of readWork('rejections.json')){
+    let error;try{leerModeloComun(row.model);}catch(e){error=e;}
+    assert.ok(error instanceof F.FlowsheetError,`work ${row.name}: expected FlowsheetError, got ${error}`);
+    assert.equal(error.code,row.code,'work '+row.name);assert.equal(error.path,row.path,'work '+row.name);checks++;work.rejections++;
+  }
+  // Boolean balance flags and prescribed-flow coverage on standalone templates: same verdict, same place.
+  for(const row of readWork('template-cases.json')){
+    let error;try{leerModeloComun(row.model);}catch(e){error=e;}
+    if(row.path===null)assert.equal(error,undefined,`template ${row.name}: ${error}`);
+    else assert.ok(error&&String(error.message).startsWith(row.path+':'),`template ${row.name}: expected ${row.path}, got ${error}`);
+    checks++;work.templates++;
+  }
+  for(const name of ['dynamic-result.json','steady-result.json']){
+    if(!fs.existsSync(path.join(workDir,name)))continue;
+    const live=readWork(name);work.results++;
+    const {compilation}=F.readFlowsheetResult(live.result,live.selection);checks++;
+    assert.equal(compilation.version,2);assert.equal(compilation.workCouplings.length,1);assert.deepEqual(compilation.heatCouplings,[]);checks++;
+    // The client does not recompute the fingerprint, so each mutation is refused by its structural rule.
+    for(const mutate of [r=>delete r.workCouplings,r=>r.workCouplings=[],r=>r.workCouplings=null,r=>r.connections[0].kind='material',r=>r.connections[0].kind='heat',
+      r=>r.connections[0].recycle=true,r=>r.workCouplings[0].connectionId=['coupling'],r=>r.workCouplings.push(structuredClone(r.workCouplings[0])),
+      r=>r.workCouplings[0].identity='approximate',r=>r.workCouplings[0].law.endpoint='from',r=>delete r.workCouplings[0].prescribed.replacedDatum]){
+      const bad=structuredClone(live.result.procedencia.flowsheetCompilation);mutate(bad);
+      assert.throws(()=>F.readFlowsheetCompilation(bad),F.FlowsheetError,String(mutate));checks++;
+    }
+  }
+}
+console.log(JSON.stringify({checks,rejections:rejections.length,results,heat,work,scope:'rage.flowsheet v1 (material, heat and work connections) Python/TS rejection parity, layout invariance and actual network publications'}));
