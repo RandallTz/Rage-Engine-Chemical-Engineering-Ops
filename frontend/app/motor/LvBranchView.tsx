@@ -19,7 +19,7 @@ function Marks({r,names}:{r:LvResult;names:Record<string,string>}){
   const u=r.units.display,ids=r.condition.components.map(c=>String(c.id));
   // Sign changes of a flat branch are summarized once; every one of them stays in the JSON and CSV.
   const rows=r.marks.filter(m=>!('turningPoint' in m&&m.turningPoint.status==='below_resolution'));
-  return <div style={{overflowX:'auto'}}><table className="lv-marks" style={{width:'100%',fontSize:12,borderCollapse:'collapse'}}>
+  return <div style={{overflowX:'auto'}}><table className={`lv-marks ${styles.table}`}>
     <thead><tr style={{textAlign:'left'}}><th>Mark</th><th>Position</th><th>T / {lvUnit(u.T)}</th><th>P / {lvUnit(u.P)}</th>{ids.map(id=><th key={id}>x, y · {names[id]}</th>)}</tr></thead>
     <tbody>{rows.flatMap(m=>m.pointIds.map((pid,k)=>{const b=r.branches.find(x=>x.id===m.branchId)!,p=b.points.find(x=>x.id===pid)!;return <tr key={`${m.id}/${k}`} title={m.description} style={{borderTop:'1px solid #d8ddcf'}}>
       <td>{k===0?`${KIND[m.kind]}${m.kind==='pure_end'?` · ${names[String(m.componentId)]}`:''}${r.operation==='envelope'?` (${b.kind})`:''}`:'… and'}</td><td>{located(m)}{p.certificate.state==='certified'?'':` · ${p.certificate.state}`}</td><td>{num(p.display.T)}</td><td>{num(p.display.P)}</td>{ids.map(id=><td key={id}>{num(p.liquid[id],5)}, {num(p.vapor[id],5)}</td>)}</tr>;}))}</tbody>

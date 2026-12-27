@@ -7,7 +7,7 @@ import {VigenciaConsultaDiagrama} from './datosDiagramaEquilibrio';
 import {linePlot,multicomponentCapabilities,prepareLineRequest,prepareTernaryRequest,sampleFeed,ternaryPlot,traceLine,traceTernary} from './multicomponentDiagrams';
 import {prepareThreeLiquidRequest,ternaryCsv,threeLiquidPlot,traceThreeLiquid} from './threeLiquidDiagrams';
 import type {TernaryThreeLiquidResponse} from './threeLiquidDiagrams';
-import TernaryLiquidLiquidChart,{CompositionLineChart} from './TernaryLiquidLiquidChart';
+import TernaryLiquidLiquidChart,{CompositionLineChart,regionName} from './TernaryLiquidLiquidChart';
 import {formatearNumeroMotor as num} from './formatearNumeroMotor';
 import styles from './equilibrioMotor.module.css';
 
@@ -74,12 +74,12 @@ export default function MulticomponentEquilibrium({muestra}:{muestra:ContextoMue
           {t&&'tieLines' in t&&<>
             {t.branches.length||regions?.triangles.length?<TernaryLiquidLiquidChart plot={ternaryPlot(t,order)} names={names} line={sameCondition?lineData:undefined} threeLiquid={regions&&threeLiquidPlot(regions,order)}/>:<p className={styles.notice}>No liquid–liquid split was found at this condition (seed lattice of the profile; not a proof of miscibility).</p>}
             <small className={styles.caption}>{t.status} · {t.branches.length} branches · {t.tieLines.length} certified tie lines{regions?` · ${regions.triangles.length} certified three-liquid regions`:''} · {t.budget.seconds} s</small>
-            {!!regions?.triangles.length&&<div style={{overflowX:'auto'}}><table style={{width:'100%',fontSize:12,borderCollapse:'collapse',margin:'12px 0'}}><thead><tr style={{textAlign:'left'}}><th>Three-liquid region</th>{names.map(n=><th key={n}>x · {n}</th>)}</tr></thead><tbody>{regions.triangles.flatMap(q=>q.phases.map((p,k)=><tr key={`${q.id}/${p.id}`} style={{borderTop:'1px solid #d8ddcf'}}><td>Liquid {k+1}</td>{order.map(id=><td key={id}>{num(p.composition[String(id)],5)}</td>)}</tr>))}</tbody></table></div>}
+            {!!regions?.triangles.length&&<div style={{overflowX:'auto'}}><table className={styles.table} style={{margin:'12px 0'}}><thead><tr style={{textAlign:'left'}}><th>Three-liquid region</th>{names.map(n=><th key={n}>x · {n}</th>)}</tr></thead><tbody>{regions.triangles.flatMap((q,n)=>q.phases.map((p,k)=><tr key={`${q.id}/${p.id}`} style={{borderTop:'1px solid #d8ddcf'}}><td>{regions.triangles.length>1?`Region ${regionName(n)} · `:''}Liquid {k+1}</td>{order.map(id=><td key={id}>{num(p.composition[String(id)],5)}</td>)}</tr>))}</tbody></table></div>}
             {regions&&!regions.triangles.length&&<p className={styles.notice}>No certified three-liquid region was found ({regions.seeds} starting points). This is not a proof that none exists.</p>}
             {regions?.uncertifiedTriangles.map(q=><p key={q.id} className={styles.notice}>Three liquids with equal potentials are not an equilibrium here{q.certificate.stability.competitor?`: another ${q.certificate.stability.competitor.kind} is more stable`:''}. The triangle is drawn dashed.</p>)}
             <details className={styles.options}><summary>Certificates and branch ends</summary><p>{t.evidence?`${t.evidence.level} · ${t.evidence.reason}`:'No pair evidence published.'}</p>
               {t.specialPoints.map(p=><p key={p.id}>{p.kind} · {p.branchId} {p.side} · {p.certificate.status} · {p.description}</p>)}
-              {regions?.triangles.flatMap(q=>q.sides.map((side,k)=><p key={`${q.id}/${k}`}>{q.id} · side {side.liquids.join(' and ')} · {side.branchEnds.length?`tie lines of ${side.branchEnds.map(e=>e.branchId).join(', ')} stop here`:'no traced branch stops here'}</p>))}
+              {regions?.triangles.flatMap((q,n)=>q.sides.map((side,k)=><p key={`${q.id}/${k}`}>{regions.triangles.length>1?`Region ${regionName(n)}`:'Three-liquid region'} · side {side.liquids.join(' and ')} · {side.branchEnds.length?`tie lines of ${side.branchEnds.map(e=>e.branchId).join(', ')} stop here`:'no traced branch stops here'}</p>))}
               {t.incidences.map(i=><p key={i.id}>{i.kind} · {i.cause} · {i.action}</p>)}<p>{t.method}</p>
               <pre>{JSON.stringify({identity:t.identity,budget:t.budget,diagnostics:t.diagnostics},null,2)}</pre></details>
             <button className={styles.download} onClick={()=>download('ternary-liquid-liquid.json',{request:ternary.request,response:t})}>Download tie lines and certificates JSON</button>

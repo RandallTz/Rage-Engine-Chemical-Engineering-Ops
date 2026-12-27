@@ -13,6 +13,9 @@ export function ternaryPixel(x:number[]){return {x:MARGIN+SIDE*(x[1]+x[2]/2),y:M
 const pt=(x:number[])=>{const p=ternaryPixel(x);return `${p.x.toFixed(3)},${p.y.toFixed(3)}`;};
 const COLORS={a:'#3d6580',b:'#9b7048',tie:'#a9b3a0',plait:'#524373',edge:'#536844',triangle:'#8b4550',liquids:'#524373',line:'#18261d'};
 
+/** Letter of a three-liquid region, shared by the drawing and its table. */
+export const regionName=(n:number)=>String.fromCharCode(65+n);
+
 export default function TernaryLiquidLiquidChart({plot,names,line,threeLiquid}:{plot:TernaryPlot;names:string[];line?:LinePlot;threeLiquid?:ThreeLiquidPlot}){
   const W=SIDE+2*MARGIN,H=HEIGHT+2*MARGIN+10;
   const grid=[0.2,0.4,0.6,0.8].flatMap(f=>[[[f,1-f,0],[f,0,1-f]],[[1-f,f,0],[0,f,1-f]],[[1-f,0,f],[0,1-f,f]]]);
@@ -32,10 +35,10 @@ export default function TernaryLiquidLiquidChart({plot,names,line,threeLiquid}:{
       </g>)}
       {plot.triangles.map(t=><polygon key={t.id} data-kind="three-phase" data-id={t.id} points={t.x.map(pt).join(' ')} fill={COLORS.triangle} fillOpacity={0.15} stroke={COLORS.triangle} strokeWidth={1.4}/>)}
       {threeLiquid?.uncertified.map(t=><polygon key={t.id} data-kind="three-liquid-uncertified" data-id={t.id} points={t.x.map(pt).join(' ')} fill="none" stroke="#5e6955" strokeWidth={1.4} strokeDasharray="3 4"><title>Three liquids with equal potentials, but another phase is more stable: not an equilibrium</title></polygon>)}
-      {threeLiquid?.certified.map(t=>{const p=t.x.map(ternaryPixel),cx=(p[0].x+p[1].x+p[2].x)/3,cy=(p[0].y+p[1].y+p[2].y)/3;return <g key={t.id} data-kind="three-liquid" data-id={t.id}>
+      {threeLiquid?.certified.map((t,n,all)=>{const p=t.x.map(ternaryPixel),cx=(p[0].x+p[1].x+p[2].x)/3,cy=(p[0].y+p[1].y+p[2].y)/3;return <g key={t.id} data-kind="three-liquid" data-id={t.id}>
         <polygon points={t.x.map(pt).join(' ')} fill={COLORS.liquids} fillOpacity={0.13} stroke={COLORS.liquids} strokeWidth={1.8}/>
-        {p.map((q,k)=><g key={k}><circle data-mark="three-liquid-vertex" cx={q.x} cy={q.y} r={5} fill={COLORS.liquids} stroke="#fcfbf8" strokeWidth={2}><title>{`Liquid ${k+1}`}</title></circle><text x={q.x+(cx-q.x)*18/Math.max(18,Math.hypot(cx-q.x,cy-q.y))} y={q.y+(cy-q.y)*18/Math.max(18,Math.hypot(cx-q.x,cy-q.y))+4} fontSize={13} textAnchor="middle">{k+1}</text></g>)}
-        <text x={cx} y={cy+4} fontSize={14} textAnchor="middle">L–L–L</text></g>;})}
+        {p.map((q,k)=><g key={k}><circle data-mark="three-liquid-vertex" cx={q.x} cy={q.y} r={5} fill={COLORS.liquids} stroke="#fcfbf8" strokeWidth={2}><title>{`${all.length>1?`Region ${regionName(n)} · `:''}Liquid ${k+1}`}</title></circle>{all.length===1&&<text x={q.x+(cx-q.x)*18/Math.max(18,Math.hypot(cx-q.x,cy-q.y))} y={q.y+(cy-q.y)*18/Math.max(18,Math.hypot(cx-q.x,cy-q.y))+4} fontSize={13} textAnchor="middle">{k+1}</text>}</g>)}
+        <text x={cx} y={cy+4} fontSize={14} textAnchor="middle">{all.length>1?regionName(n):'L–L–L'}</text></g>;})}
       {plot.plaitPoints.map(p=><circle key={p.id} data-kind="plait-point" data-id={p.id} cx={ternaryPixel(p.x).x} cy={ternaryPixel(p.x).y} r={5} fill={COLORS.plait} stroke="#fff" strokeWidth={1.2}/>)}
       {line&&line.start.length===3&&<g data-kind="composition-line">
         <line data-mark="line-ends" x1={ternaryPixel(line.start).x} y1={ternaryPixel(line.start).y} x2={ternaryPixel(line.end).x} y2={ternaryPixel(line.end).y} stroke={COLORS.line} strokeWidth={1} strokeDasharray="2 3"/>
@@ -44,7 +47,7 @@ export default function TernaryLiquidLiquidChart({plot,names,line,threeLiquid}:{
     </svg>
     <figcaption className={styles.legend}>
       <span>Mole fractions [mol/mol]</span><span><i style={{background:COLORS.a}}/>Binodal · liquid a</span><span><i style={{background:COLORS.b}}/>Binodal · liquid b</span><span><i style={{background:COLORS.tie}}/>Tie lines ({plot.tieLines.length})</span>
-      {plot.plaitPoints.length>0&&<span>● Plait point</span>}{plot.edges.length>0&&<span>- - Binary-edge pair</span>}{plot.triangles.length>0&&<span>▲ L–L–V triangle</span>}{!!threeLiquid?.certified.length&&<span><i style={{background:COLORS.liquids}}/>L–L–L region, liquids 1–3</span>}{!!threeLiquid?.uncertified.length&&<span>┄ Three liquids, not an equilibrium</span>}{line&&line.start.length===3&&<span>■ Line boundaries</span>}
+      {plot.plaitPoints.length>0&&<span>● Plait point</span>}{plot.edges.length>0&&<span>- - Binary-edge pair</span>}{plot.triangles.length>0&&<span>▲ L–L–V triangle</span>}{!!threeLiquid?.certified.length&&<span><i style={{background:COLORS.liquids}}/>{threeLiquid.certified.length>1?`L–L–L regions ${regionName(0)}–${regionName(threeLiquid.certified.length-1)}`:'L–L–L region, liquids 1–3'}</span>}{!!threeLiquid?.uncertified.length&&<span>┄ Three liquids, not an equilibrium</span>}{line&&line.start.length===3&&<span>■ Line boundaries</span>}
     </figcaption>
   </figure>;
 }

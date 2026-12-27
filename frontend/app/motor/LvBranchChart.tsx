@@ -22,17 +22,26 @@ export function lvScale(plot:LvPlot,width:number){
   return {x0,x1,y0,y1,X:(v:number)=>M.l+(v-x0)/(x1-x0)*(width-M.l-M.r),Y:(v:number)=>H-M.b-(v-y0)/(y1-y0)*(H-M.t-M.b)};
 }
 type Label={id:string;text:string;x:number;y:number;anchor:'start'|'middle'|'end'};
-/** First free position around each mark; a label that fits nowhere stays in the marks table and the tooltip. */
-function placeLabels(marks:LvPlotMark[],X:(v:number)=>number,Y:(v:number)=>number,width:number):Label[]{
-  const taken:number[][]=[],out:Label[]=[],seen=new Set<string>();
-  for(const m of marks){
-    const p=m.points[0],key=`${m.label}/${p.x}/${p.y}`;if(seen.has(key))continue;seen.add(key);
-    const w=m.label.length*5.7,cx=X(p.x),cy=Y(p.y);
-    for(const [dx,dy,anchor] of [[0,-11,'middle'],[0,20,'middle'],[-9,-10,'end'],[9,-10,'start'],[-9,19,'end'],[9,19,'start'],[-9,33,'end'],[0,34,'middle'],[9,33,'start'],[-9,-25,'end']] as const){
+const overlaps=(a:number[],b:number[])=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
+/** First free position around each mark, off the curves when there is one; a label that fits nowhere stays in the marks
+ * table and the tooltip. The liquid and vapour marks of one state share a label when they are drawn at the same place. */
+function placeLabels(plot:LvPlot,X:(v:number)=>number,Y:(v:number)=>number,width:number):Label[]{
+  const taken:number[][]=[],out:Label[]=[],seen:{text:string;x:number;y:number}[]=[];
+  const curves=plot.lines.flatMap(l=>l.points.slice(1).flatMap((q,i)=>{const p=l.points[i],a=[X(p.x),Y(p.y)],b=[X(q.x),Y(q.y)],n=Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/4)||1;return Array.from({length:n+1},(_,k)=>[a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n]);}));
+  for(const m of plot.marks){
+    const p=m.points[0],w=m.label.length*5.7,cx=X(p.x),cy=Y(p.y);
+    if(seen.some(s=>s.text===m.label&&Math.hypot(s.x-cx,s.y-cy)<4))continue;seen.push({text:m.label,x:cx,y:cy});
+    const close=plot.marks.map(o=>o.points[0]).find(o=>Math.abs(Y(o.y)-cy)>=1&&Math.hypot(X(o.x)-cx,Y(o.y)-cy)<16);
+    let fallback:{label:Label;box:number[]}|undefined;
+    for(const [dx,dy,anchor] of [[0,-11,'middle'],[0,20,'middle'],[-9,-10,'end'],[9,-10,'start'],[-9,19,'end'],[9,19,'start'],[-9,33,'end'],[0,34,'middle'],[9,33,'start'],[-9,-25,'end'],[0,-26,'middle'],[0,-42,'middle'],[-9,-42,'end']] as const){
+      if(close&&(dy<0)!==(Y(close.y)>cy))continue; // two close marks are labelled on opposite sides
       const x=cx+dx,y=cy+dy,left=anchor==='middle'?x-w/2:anchor==='end'?x-w:x,box=[left,y-10,left+w,y+3];
-      if(box[0]<M.l+2||box[2]>width-M.r-2||box[1]<2||box[3]>H-M.b-2||taken.some(t=>box[0]<t[2]&&box[2]>t[0]&&box[1]<t[3]&&box[3]>t[1]))continue;
-      taken.push(box);out.push({id:m.id,text:m.label,x,y,anchor});break;
+      if(box[0]<M.l+2||box[2]>width-M.r-2||box[1]<2||box[3]>H-M.b-2||taken.some(t=>overlaps(box,t)))continue;
+      const label:Label={id:m.id,text:m.label,x,y,anchor};
+      if(curves.some(([a,b])=>a>box[0]&&a<box[2]&&b>box[1]&&b<box[3])){fallback??={label,box};continue;}
+      fallback={label,box};break;
     }
+    if(fallback){taken.push(fallback.box);out.push(fallback.label);}
   }
   return out;
 }
@@ -51,7 +60,7 @@ const LEGEND:[LvPlotMark['kind'],string][]=[['pure_end','● Pure component'],['
 export default function LvBranchChart({plot,width}:{plot:LvPlot;width?:number}){
   const host=useRef<HTMLDivElement>(null),[measured,setMeasured]=useState(width??560),[near,setNear]=useState<{p:LvPlotPoint;text:string}>();
   useEffect(()=>{if(width||!host.current)return;const o=new ResizeObserver(([e])=>{if(e.contentRect.width>0)setMeasured(e.contentRect.width);});o.observe(host.current);return()=>o.disconnect();},[width]);
-  const W=measured,{x0,x1,y0,y1,X,Y}=lvScale(plot,W),labels=placeLabels(plot.marks,X,Y,W);
+  const W=measured,{x0,x1,y0,y1,X,Y}=lvScale(plot,W),labels=placeLabels(plot,X,Y,W);
   const kinds=new Set(plot.marks.map(m=>m.kind)),phases=[...new Set(plot.lines.map(l=>l.phase))],states=new Set(plot.lines.map(l=>l.state));
   const phaseLabel=(p:'liquid'|'vapor')=>plot.unitInterval?(p==='liquid'?'Liquid · x':'Vapor · y'):(p==='liquid'?'Bubble (liquid feed)':'Dew (vapor feed)');
   const hits=[...plot.marks.flatMap(m=>m.points.map(p=>({p,text:m.label}))),...plot.lines.flatMap(l=>l.points.map(p=>({p,text:`${phaseLabel(l.phase)}${l.state==='certified'?'':` · ${l.state}, not an equilibrium`}`})))];
