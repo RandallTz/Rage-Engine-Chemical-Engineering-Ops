@@ -186,7 +186,10 @@ def classify_unattainable(points, failures, target, bound):
         return None
     index = values.index(high if target > high else low)
     extremum = points[index][0]
-    limit = 'bound' if any(math.isclose(extremum, b, rel_tol=1e-12, abs_tol=1e-12) for b in bound) else 'turning_point'
+    # Relative to the declared interval: an absolute tolerance would call every sample of a small-SI input
+    # (a permeability in m^2, for example) a bound.
+    width = abs(float(bound[1])-float(bound[0]))
+    limit = 'bound' if any(abs(extremum-float(b)) <= 1e-12*width for b in bound) else 'turning_point'
     return {'kind': limit, 'extremumInput': extremum, 'declaredBounds': [float(b) for b in bound],
             **sample_evidence(points, failures, target),
             'scope': 'Finite forward samples over the declared freed-input interval, all converged; the range is evidence, not a global proof.'}

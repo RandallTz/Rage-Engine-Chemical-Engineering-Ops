@@ -283,6 +283,31 @@ class NonSquareAndInvalid(unittest.TestCase):
         self.assertEqual(code(caught.exception), 'steady_invalid_units')
 
 
+class ReachabilityClassification(unittest.TestCase):
+    """F3 review, 27 December 2026: the generic kernel over u - g(b) = 0, u = target, with closed-form g."""
+
+    @staticmethod
+    def problem(g, slope, target, seed, interval, scale=1.):
+        return inverse_spec.InverseProblem(lambda w: np.array([w[0]-g(w[1]), w[0]-target]),
+            lambda w: np.array([[1., -slope(w[1])], [1., 0.]]), 1, [target], [g(seed), seed], [[-1e3, 1e3], list(interval)],
+            [1., scale], [1., 1.], [[1, 1], [1, 0]])
+
+    def failure(self, *args, **kwargs):
+        with self.assertRaises(inverse_spec.InverseError) as caught:
+            self.problem(*args, **kwargs).solve()
+        return caught.exception
+
+    def test_turning_point_of_a_small_input_is_not_called_a_bound(self):
+        # u = q (4 - q), q = b/k: the maximum 4 is at b = 2k, inside [0, 5k], for every unit size k.
+        for k in (1., 1e-9, 1e-14):
+            error = self.failure(lambda b: b/k*(4-b/k), lambda b: (4-2*b/k)/k, 5., .5*k, (0., 5*k), scale=k)
+            self.assertEqual(error.code, 'inverse_target_unattainable')
+            self.assertEqual(error.diagnostic['reachability']['kind'], 'turning_point', k)
+            self.assertAlmostEqual(error.diagnostic['reachability']['extremumInput']/k, 2., delta=.1)
+        error = self.failure(lambda b: b/1e-14, lambda b: 1e14, 5., 1e-14, (0., 4e-14), scale=1e-14)
+        self.assertEqual(error.diagnostic['reachability']['kind'], 'bound')
+
+
 ETHANOL, WATER = '64-17-5', '7732-18-5'
 P = 101325.
 
