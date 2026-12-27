@@ -103,7 +103,9 @@ export function responseError(value:unknown,status:number,fallback:string):Model
 }
 export function rejectedAssessment(a:ModelAssessment):ModelDiagnosticError{
   const diagnostics=[...a.structure.diagnostics,...a.initialization.diagnostics];
-  return new ModelDiagnosticError(diagnostics[0]?.message??'Compilation is not available for this assessment.',422,
+  // The placeholder of a lowering without draft inspection is not a cause: the located one follows it.
+  const cause=diagnostics.find(row=>row.code!=='STRUCTURE_NOT_EVALUATED')??diagnostics[0];
+  return new ModelDiagnosticError(cause?.message??'Compilation is not available for this assessment.',422,
     {assessment:a,code:a.initialization.status==='not_evaluated'?a.structure.code:a.initialization.code,diagnostics});
 }
 
