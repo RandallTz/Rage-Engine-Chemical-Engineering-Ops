@@ -484,6 +484,19 @@ def describe_formulation(body: Any = Body(...)):
         raise HTTPException(422, {"message": str(error)}) from error
 
 
+@router.post("/source-document")
+def source_equations(body: Any = Body(...)):
+    """Transform source: the derived balance equations with named, dimensioned parameters."""
+    from core.balances import NoGenerable
+    from core.balances.source_document import source_document
+    if not isinstance(body, dict) or set(body) != {"modelo"}:
+        raise HTTPException(422, {"message": "Expected {'modelo': <common model>}."})
+    try:
+        return source_document(leer_modelo_comun(body["modelo"]))
+    except (ErrorModelo, NoGenerable) as error:
+        raise HTTPException(422, {"message": str(error)}) from error
+
+
 @router.post("/dynamic-definition")
 def dynamic_definition(body: Any = Body(...)):
     """Physical Model policy authoring; no equilibrium initialization or integration."""

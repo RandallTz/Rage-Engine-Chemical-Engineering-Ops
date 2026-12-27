@@ -179,3 +179,17 @@ def test_reader_rejects_unknown_density_datum():
     m = model({}, MASS, densidadDatoId="missing")
     with pytest.raises(ErrorModelo):
         leer_modelo_comun(m)
+
+
+def test_empty_start_fills_from_its_ports():
+    # The browser solver rejected an initial volume of zero; the law is finite there.
+    check(model(VOLUME, {**FLOWS, "i1": ("0", "L")}, "volumetrica"), "campo.V_v", lambda t: .002 * t)
+    mass = {"i1": ("0", "kg"), "rho": ("10+t", "kg/m3"), "chi": ("1", "kg/(m3*s)"), "q_in": ("1", "kg/s"), "q_out": ("0", "kg/s")}
+    # m' = 1 - m/(10+t): ((10+t) m)' = 10+t.
+    check(model(K, mass, densidadDatoId="rho", terminos={"consumo.1": "chi"}), "campo.m_A_v", lambda t: (10 * t + t * t / 2) / (10 + t))
+
+
+def test_prescribed_volume_reaching_zero_stops_at_that_instant():
+    result = resolver(model({}, {**MASS, "V": ("2-0.4*t", "m3"), "q_out": ("0.1*rho", "kg/s")}, volumenDatoId="V"))
+    assert result["estado"] == "parcial"
+    assert result["ejes"][0]["valores"][-1] == pytest.approx(5, rel=1e-3)

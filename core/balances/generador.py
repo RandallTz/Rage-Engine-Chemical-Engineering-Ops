@@ -91,6 +91,7 @@ def es_cero(e):
 
 
 DIM = {
+    "tiempo": {"T": 1},
     "masa": {"M": 1}, "caudal_masico": {"M": 1, "T": -1}, "caudal_molar": {"N": 1, "T": -1},
     "tasa_volumetrica_masica": {"M": 1, "L": -3, "T": -1}, "volumen": {"L": 3}, "temperatura": {"Theta": 1},
     "energia": {"M": 1, "L": 2, "T": -2}, "potencia": {"M": 1, "L": 2, "T": -3},
@@ -128,14 +129,14 @@ class _Generador:
         self._cache = {}
 
     # --- datos ---------------------------------------------------------------------------
-    def dato(self, did, magnitud, local=None, ruta=None):
-        """Dato -> árbol en SI, con las variables del Engine sustituidas."""
+    def _leer_dato(self, did, magnitud, local, ruta):
+        """Declared datum -> (syntax tree, variables, unit, path), with its unit and names checked."""
         ruta = ruta or f"datos.{did}"
         if did not in self.m["datos"]:
             raise NoGenerable(f"{ruta}: dato inexistente")
         d = self.m["datos"][did]["declaracion"]
         if not d["texto"].strip():
-            raise NoGenerable(f"{ruta}: dato pendiente")
+            raise NoGenerable(f"{ruta}: value not declared yet")
         try:
             u = un.interpretar(d["unidad"])
         except un.ErrorUnidad as e:
@@ -148,6 +149,15 @@ class _Generador:
             arbol = ex.analizar(d["texto"], sorted(alias))
         except ex.ErrorExpresion as e:
             raise NoGenerable(f"{ruta}: {e}") from e
+        return arbol, alias, u, ruta
+
+    def valor_constante(self, e):
+        """Value of a datum expression that depends on nothing, else None."""
+        return e["valor"] if e["tipo"] == "numero" else None
+
+    def dato(self, did, magnitud, local=None, ruta=None):
+        """Dato -> árbol en SI, con las variables del Engine sustituidas."""
+        arbol, alias, u, ruta = self._leer_dato(did, magnitud, local, ruta)
         e = self._traducir(arbol, alias, ruta)
         e = prod(num(u["factor"]), e) if u["factor"] != 1 else e
         e = suma(e, num(u["desplazamiento"])) if u["desplazamiento"] else e
@@ -262,9 +272,10 @@ class _Generador:
     def _volumen_dato(self, v):
         """Prescribed control volume: positive, checked now if constant and watched if it depends on time."""
         V = self.dato(v["volumenDatoId"], "volumen", {})
-        if V["tipo"] == "numero" and not V["valor"] > 0:
+        fixed = self.valor_constante(V)
+        if fixed is not None and not fixed > 0:
             raise NoGenerable(f"datos.{v['volumenDatoId']}: the control volume must be positive")
-        if V["tipo"] != "numero" and self.fm[v["id"]].get("cantidadVolumen"):
+        if fixed is None and self.fm[v["id"]].get("cantidadVolumen"):
             if self.fm[v["id"]].get("fija"):
                 raise NoGenerable(f"datos.{v['volumenDatoId']}: the boundary is fixed, but the volume depends on time")
             self.restricciones.append({"expresion": V, "tipo": "no_negativo",
@@ -282,9 +293,10 @@ class _Generador:
             if v.get("volumenDatoId"):
                 raise NoGenerable(f"volume {vid}: declare the mean density or the volume, not both; m = rho V closes the other one")
             rho = self.dato(v["densidadDatoId"], "densidad", {})
-            if rho["tipo"] == "numero" and not rho["valor"] > 0:
+            fixed = self.valor_constante(rho)
+            if fixed is not None and not fixed > 0:
                 raise NoGenerable(f"datos.{v['densidadDatoId']}: the mean density must be positive")
-            if rho["tipo"] != "numero":
+            if fixed is None:
                 if self.fm[vid].get("densidadMediaConstante"):
                     raise NoGenerable(f"datos.{v['densidadDatoId']}: the assumptions declare a constant mean density, but the datum depends on time")
                 self.restricciones.append({"expresion": rho, "tipo": "no_negativo",
@@ -370,13 +382,13 @@ class _Generador:
                     q = num(0)
                 elif mat["base"] == "masica":
                     q = self.dato(did, "caudal_masico", local, f"{ruta}.caudalIds.{c}")
-                    if s.get("constante") is True and q["tipo"] != "numero" and any(self.fm[x].get("cantidadVolumen") for x in extremos):
+                    if s.get("constante") is True and self.valor_constante(q) is None and any(self.fm[x].get("cantidadVolumen") for x in extremos):
                         raise NoGenerable(f"{ruta}.caudalIds.{c}: the port is declared constant, but its flow depends on other quantities")
                 elif mat["base"] == "molar":
                     q = prod(num(self._M(c, sid)), self.dato(did, "caudal_molar", local, f"{ruta}.caudalIds.{c}"))
                 elif len(extremos) == 1 and self.forma[extremos[0]] == "volume":
                     q = self.dato(did, "caudal_volumetrico", local, f"{ruta}.caudalIds.{c}")
-                    if s.get("constante") is True and q["tipo"] != "numero":
+                    if s.get("constante") is True and self.valor_constante(q) is None:
                         raise NoGenerable(f"{ruta}.caudalIds.{c}: the port is declared constant, but its flow depends on other quantities")
                 else:
                     raise NoGenerable(f"stream {sid}: a volumetric flow needs a control volume with constant mean density shared by its "

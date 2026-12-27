@@ -679,13 +679,16 @@ def _leer_restricciones(m):
 
 def _leer_adim(cfg, m):
     o = _claves(cfg, "motores.adimensionalizacion", ["version", "formas", "activaId"], ["exploracion", "execution"])
-    if m["matematico"] is None:
+    if m["matematico"] is None and "execution" not in o:
         _fallo("motores.adimensionalizacion", "Nondimensionalization configuration requires the mathematical model")
-    doc = {"formato": "adimensionalizacion", "version": o["version"], "id": m["id"], "nombre": m["nombre"],
+    # An execution selection without equations is read again with the equations the balance
+    # engine derives from the assumptions (core/balances/source_document.py).
+    doc = None if m["matematico"] is None else {"formato": "adimensionalizacion", "version": o["version"], "id": m["id"], "nombre": m["nombre"],
            "modelo": m["matematico"], "formas": o["formas"], "activaId": o["activaId"],
            **({"exploracion": o["exploracion"]} if "exploracion" in o else {})}
     try:
-        adim.leer_documento(doc)
+        if doc is not None:
+            adim.leer_documento(doc)
     except adim.ErrorContrato as e:
         _fallo("motores.adimensionalizacion." + e.ruta, e.mensaje)
     if "execution" in o:

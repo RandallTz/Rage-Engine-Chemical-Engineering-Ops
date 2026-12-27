@@ -38,8 +38,24 @@ def _signature(model):
     return hashlib.sha256(json.dumps([SOURCE_REVISION,payload], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def with_equations(model):
+    """The model with its equations: as written, or derived from the recorded assumptions."""
+    if model["matematico"] is not None:
+        return model
+    from core.balances import NoGenerable
+    from core.balances.source_document import with_source_equations
+    from core.modelo import ErrorModelo
+    try:
+        return with_source_equations(model)
+    except NoGenerable as error:
+        raise NoSoportado(str(error)) from error
+    except ErrorModelo as error:
+        raise NoSoportado(f"The selected transformation does not match the derived equations: {error}") from error
+
+
 class TransformedSystem:
     def __init__(self, model):
+        model = with_equations(leer_modelo_comun(model))
         self.model = leer_modelo_comun(model)
         if any(v["termodinamica"]["tipo"] != "supuesto" for v in model["volumenes"]):
             raise NoSoportado("Scaled thermodynamic closures are not connected to execution yet.")
@@ -208,6 +224,7 @@ class TransformedSystem:
 
 
 def resolve_transformed(model):
+    model = with_equations(leer_modelo_comun(model))
     system = TransformedSystem(model)
     study = model["estudio"]
     initial = system.initial()

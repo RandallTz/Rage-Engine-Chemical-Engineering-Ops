@@ -34,10 +34,10 @@ const bridge = `
 import sys, json
 sys.path.insert(0, '.')
 from core.adimensionalizacion.nucleo import procesar
-from backend.api_modelo import resolver_modelo
+from backend.api_modelo import resolver_modelo, source_equations
 request = json.load(sys.stdin)
 try:
-    result = procesar(request['request']) if 'request' in request else resolver_modelo(request)
+    result = procesar(request['request']) if 'request' in request else source_equations(request['source']) if 'source' in request else resolver_modelo(request)
     print(json.dumps(result))
 except Exception as error:
     print(json.dumps({'__error__': str(error)}))
@@ -54,7 +54,7 @@ let checks = 0;
 function check(condition, message) { assert.ok(condition, message); checks++; }
 const models = motor('hojasPruebaMateria').crearHojasPruebaMateria().slice(0, 6);
 for (const model of models) {
-  const request = prepararSolicitud(transformationDocument(model), { presupuesto: 100 });
+  const request = prepararSolicitud(await transformationDocument(model, undefined, async source => python({ source: { modelo: source } })), { presupuesto: 100 });
   const response = leerRespuestaNucleo(python({ request }), request);
   const formulation = response.formulaciones.find(form => form.objetivosAplicados.length) ?? response.formulaciones[0];
   const freeScales = Object.fromEntries(formulation.libres.map(id => {
