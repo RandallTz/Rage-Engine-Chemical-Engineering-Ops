@@ -203,7 +203,9 @@
     ],
     "group-15": [
       "test_jacketed_reactor.py",
-      "test_flowsheet_heat.py"
+      "test_flowsheet_heat.py",
+      "test_eos_derived_bridge.py",
+      "test_eos_derived_execution.py"
     ]
   },
   "pytest_shards": {
@@ -256,6 +258,8 @@
     "test_dynamic_definition.py": 9.6,
     "test_energy_derivation.py": 19.65,
     "test_equation_manipulation.py": 8.78,
+    "test_eos_derived_bridge.py": 100.72,
+    "test_eos_derived_execution.py": 833,
     "test_eos_dynamic_volume.py": 7500,
     "test_eos_work_term.py": 122.37,
     "test_equation_workbench.py": 559.39,

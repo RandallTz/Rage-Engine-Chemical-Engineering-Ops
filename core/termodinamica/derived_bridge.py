@@ -8,7 +8,10 @@ reimplement it:
     `equilibrio_PH`, the seeded `flash_rapido`, `prueba_estabilidad`);
   - formation reference: `core.reactions.chemical_equilibrium.PackagePhase` (constant Hf_i - T S0_i shift);
   - candidate phases and the complementarity beta_k >= 0, tm_k >= 0, beta_k tm_k = 0: the rule of
-    `core.termodinamica.capa`.
+    `core.termodinamica.capa`;
+  - cubic EOS packages (`peng-robinson-vdw1f`, `psrk-unifac`): `core.termodinamica.eos_closure.EOSSystem` over
+    `eos_package.PaqueteEOS`, one residual Helmholtz function for both phases, one vapour and one liquid
+    candidate. The entry points and their results are the same; the differences are stated in each function.
 
 Contract (roadmap F4 "FD" and F5-C2 paragraphs):
 
@@ -19,6 +22,7 @@ Contract (roadmap F4 "FD" and F5-C2 paragraphs):
   close_state(package, species, n, spec, a, b)         UV or PH closure: phases, amounts, x, v_L, certificate
   closure_sensitivities(package, species, n, spec, a, b)   d(T, P|V, n_k)/d(n, a, b) for an implicit solver
   phase_indicators(state)                              presence, beta_k, tm_k and event functions per candidate
+  molar_masses(package, species)                       kg/mol, from the package's own species records
   phase_draw(state, phase, total_outflow)              component flows and enthalpy flow drawn from one phase
 
 Every function is pure: it builds its `Sistema` from (package, species, liquid_only), keeps no module-level
@@ -39,9 +43,14 @@ import numpy as np
 from scipy.optimize import brentq
 
 from core import mezclas as mz
+from core import paquetes_volumen as pv
+
+from .capa import EOS_PAQUETES
+from .eos_closure import EOSSystem
 
 R = mz.R
-PACKAGES = ("unifac-original-public", "unifac-dortmund-public")
+UNIFAC_PACKAGES = ("unifac-original-public", "unifac-dortmund-public")
+PACKAGES = UNIFAC_PACKAGES + EOS_PAQUETES
 PACKAGE_ALIASES = {"unifac-original": "unifac-original-public", "unifac-dortmund": "unifac-dortmund-public"}
 ANCHORS = (None, "gas", "liquid")
 SPECIFICATIONS = ("UV", "PH")
@@ -49,6 +58,7 @@ PRESENT_FRACTION = mz.N_AUSENTE      # a phase with n_k / n below this is absent
 SAME_TRIAL = 1e-5                     # a trial composition within this of a present phase is that phase
 DT_DERIVATIVE = 1e-2                  # K, step of the fourth-order central T differences
 DERIVATIVE_METHOD = "fourth-order central differences in T, step 1e-2 K (one-sided second order at a domain edge)"
+EOS_DERIVATIVE_METHOD = "analytic linearization of the residual Helmholtz function (eos_package._phase_derivatives)"
 
 
 class DerivedThermoError(Exception):
@@ -112,6 +122,14 @@ def _package_id(package):
 
 def _system(package, species, liquid_only=False):
     pid = _package_id(package)
+    if pid in EOS_PAQUETES:
+        if liquid_only:
+            raise DerivedThermoError("UNSUPPORTED_PACKAGE", f"{pid} has no liquid-only phase set: select a UNIFAC "
+                                     "package for a liquid-only volume.", package=pid, cause="liquid_only")
+        try:
+            return EOSSystem(pid, species)
+        except pv.PaqueteNoAplicable as error:
+            raise DerivedThermoError("PARAMETER_MISSING", str(error), package=pid, species=list(species)) from error
     try:
         return mz.Sistema(pid, list(species), solo_liquido=liquid_only)
     except mz.FaltaParametro as error:
@@ -144,7 +162,9 @@ def _native(call):
     except mz.FueraDeAlcance as error:
         code = {"fuera_de_dominio": "OUT_OF_DOMAIN", "no_convergente": "NOT_CONVERGED"}.get(error.motivo,
                                                                                              "UNSUPPORTED_STATE")
-        raise DerivedThermoError(code, str(error), native_reason=error.motivo) from error
+        located = error.datos if "cause" in error.datos else {}          # the cubic packages locate their rejections
+        raise DerivedThermoError(code, str(error), native_reason=error.motivo, **{
+            k: v for k, v in located.items() if k not in ("code", "message", "native_reason")}) from error
 
 
 def _shift(sistema, anchor, formation_source=None):
@@ -155,7 +175,7 @@ def _shift(sistema, anchor, formation_source=None):
         return np.zeros(len(sistema.cas)), None
     from core.reactions import chemical_equilibrium as ce
     try:
-        phase = ce.PackagePhase(sistema, "liquido", source=formation_source, anchor=anchor)
+        phase = _native(lambda: ce.PackagePhase(sistema, "liquido", source=formation_source, anchor=anchor))
     except ce.ChemicalEquilibriumError as error:
         raise DerivedThermoError(error.code, error.message, **error.detail) from error
     return np.asarray(phase.Hf, dtype=float), phase.provenance["formation"]
@@ -179,10 +199,24 @@ def species_caloric(package, species, T, P, *, anchor=None, liquid_only=False, f
     """Pure-species caloric properties at (T, P), consistent with `Sistema.mu` (h = -T^2 d(g/T)/dT of the
     package's g_ig0 and g_L). Returns per-species arrays (species order), J/mol and J/(mol K):
     h_gas, u_gas, dh_gas_dT, du_gas_dT (ideal gas, analytic) and h_liquid, u_liquid, dh_liquid_dT,
-    du_liquid_dT (package liquid; constant v_L, so du/dT = dh/dT at fixed P), v_liquid, and the shift."""
+    du_liquid_dT (package liquid; constant v_L, so du/dT = dh/dT at fixed P), v_liquid, and the shift.
+    Cubic EOS packages: the gas entries are the same ideal gas; the liquid entries come from the liquid root of the
+    pure species (compressible, so du/dT = dh/dT - P dv/dT) and are None for a species without that root at (T, P)."""
     s = _system(package, species, liquid_only)
     _native(lambda: s.dominio(T, P))
     shift, formation = _shift(s, anchor, formation_source)
+    if isinstance(s, EOSSystem):
+        rows = [_native(lambda i=i: s.pure(i, T, P, "liquido")) for i in range(len(s.cas))]
+        pick = lambda f: [None if r is None else float(f(r, k)) for r, k in zip(rows, shift)]
+        hg = np.array([e.h_ig(T) for e in s.ideal]) + shift
+        cg = np.array([e.cp_ig(T) for e in s.ideal])
+        return {"species": list(s.cas), "T": T, "P": P, "anchor": anchor, "shift": shift.tolist(),
+                "h_liquid": pick(lambda r, k: r["h"] + k), "u_liquid": pick(lambda r, k: r["u"] + k),
+                "dh_liquid_dT": pick(lambda r, k: r["dh_dT"]), "du_liquid_dT": pick(lambda r, k: r["dh_dT"] - P * r["dv_dT"]),
+                "v_liquid": pick(lambda r, k: r["v"]),
+                "derivatives": {"gas": "analytic cp of the package", "liquid": EOS_DERIVATIVE_METHOD},
+                "formation": formation, "fingerprint": _fingerprint(s, anchor, formation_source),
+                "h_gas": hg.tolist(), "u_gas": (hg - R * T).tolist(), "dh_gas_dT": cg.tolist(), "du_gas_dT": (cg - R).tolist()}
     lo, hi = s.T_rango
     h_gas = np.array([e.h_ig(T) for e in s.esp]) + shift
     cp_gas = np.array([e.cp_ig(T) for e in s.esp])
@@ -222,12 +256,24 @@ def phase_caloric(package, species, T, P, n, *, phase="liquid", anchor=None, liq
                   formation_source=None):
     """Caloric inventory of one phase holding n at (T, P): H = sum n_i h_i, U = H - P V, V = sum n_i v_i,
     with the partial molar h_i = -T^2 d(mu_i/T)/dT of `Sistema.mu` (liquid: h_L,i - R T^2 d ln gamma_i/dT,
-    finite for absent species; vapour: h_ig,i). dH/dT and dU/dT at fixed P and n. J, m3, J/K, J/mol."""
+    finite for absent species; vapour: h_ig,i). dH/dT and dU/dT at fixed P and n. J, m3, J/K, J/mol.
+    Cubic EOS packages: the phase is the smallest (liquid) or largest (vapour) volume root and every derivative is
+    analytic. 'phase_exists' is False when the only root at (T, P) belongs to the other phase: the values are
+    those of that root, and `phase_temperature` reports such a state as not stable in the declared phase."""
     s = _system(package, species, liquid_only)
     n = _amounts(s, n)
     kind = _kind(phase)
     _native(lambda: s.dominio(T, P))
     shift, formation = _shift(s, anchor, formation_source)
+    if isinstance(s, EOSSystem):
+        p = _native(lambda: s.phase(kind, T, P, n))
+        H, hbar = p["H"] + float(n @ shift), p["hbar"] + shift
+        return {"species": list(s.cas), "phase": "vapor" if kind == "vapor" else "liquid", "T": T, "P": P,
+                "n": n.tolist(), "anchor": anchor, "H": H, "U": H - P * p["V"], "V": p["V"], "dH_dT": p["dH_dT"],
+                "dU_dT": p["dH_dT"] - P * p["dV_dT"], "h_partial": hbar.tolist(),
+                "u_partial": (hbar - P * p["vbar"]).tolist(), "v_partial": p["vbar"].tolist(),
+                "phase_exists": p["matches"], "derivatives": EOS_DERIVATIVE_METHOD, "formation": formation,
+                "fingerprint": _fingerprint(s, anchor, formation_source)}
     H, V, hbar, vbar = _native(lambda: _phase_props(s, kind, T, P, n, shift))
     lo, hi = s.T_rango
     dH = float(_native(lambda: _d_dT(lambda t: _phase_props(s, kind, t, P, n, shift)[0], T, lo, hi)))
@@ -244,7 +290,10 @@ def phase_temperature(package, species, n, P, target, *, quantity="U", phase="li
     """T of a single phase with U(T, P, n) (or H) equal to target [J], by Brent's method over the package
     range (dU/dT > 0). This is the reconstruction for a volume whose phase policy is declared single-phase.
     With check_stability, the tangent-plane test of the package reports whether that phase is the stable
-    state at the found T ('single_phase_stable'); a False value means the declared policy is violated there."""
+    state at the found T ('single_phase_stable'); a False value means the declared policy is violated there.
+    Cubic EOS packages: the declared root exists only up to its spinodal, where U and H jump. A target inside that
+    jump is UNSUPPORTED_STATE (cause 'declared_phase_absent'); a target beyond it belongs to the other phase and is
+    not stable in the declared one, or UNSUPPORTED_STATE when the stability test is not requested."""
     s = _system(package, species, liquid_only)
     n = _amounts(s, n)
     kind = _kind(phase)
@@ -252,8 +301,11 @@ def phase_temperature(package, species, n, P, target, *, quantity="U", phase="li
         raise DerivedThermoError("INVALID_INPUT", f"quantity must be 'U' or 'H', not {quantity!r}.")
     _native(lambda: s.dominio(s.T_rango[0], P))
     shift, _ = _shift(s, anchor, formation_source)
+    eos = isinstance(s, EOSSystem)
 
     def offset(T):
+        if eos:
+            return s.energy(quantity, kind, T, P, n) + float(n @ shift) - target
         H, V, _, _ = _phase_props(s, kind, T, P, n, shift)
         return (H - P * V if quantity == "U" else H) - target
     lo, hi = s.T_rango
@@ -261,10 +313,19 @@ def phase_temperature(package, species, n, P, target, *, quantity="U", phase="li
     if f_lo > 0 or f_hi < 0:
         raise DerivedThermoError("OUT_OF_DOMAIN", f"No {phase} state with {quantity} = {target:.9g} J at "
                                  f"P = {P:.6g} Pa has T in [{lo:.6g}, {hi:.6g}] K.", native_reason="fuera_de_dominio")
-    T = brentq(offset, lo, hi, xtol=1e-12, rtol=4 * np.finfo(float).eps, maxiter=200)
+    T = _native(lambda: brentq(offset, lo, hi, xtol=1e-12, rtol=4 * np.finfo(float).eps, maxiter=200))
     out = phase_caloric(package, species, T, P, n, phase=phase, anchor=anchor, liquid_only=liquid_only,
                         formation_source=formation_source)
     out["residual"] = abs(offset(T)) / max(abs(target), R * T * float(n.sum()))
+    if eos and (out["residual"] > 1e-9 or not (out["phase_exists"] or check_stability)):
+        raise DerivedThermoError("UNSUPPORTED_STATE", f"No {phase} state of {s.paquete.id} has {quantity} = {target:.9g} J "
+                                 f"at P = {P:.6g} Pa: that root ends at T = {T:.6g} K.", native_reason="no_soportado",
+                                 cause="declared_phase_absent", T=T, P=P)
+    if check_stability and eos:
+        tm, label = _native(lambda: s.single_phase_stability(kind, T, P, n))
+        out["single_phase_stable"] = bool(tm >= -mz.TOL_TM)
+        out["stability"] = {"min_tm": tm, "vapour_assessed": True, "trial_phase": label}
+        return out
     if check_stability:
         idx = [i for i in range(len(n)) if n[i] > 0]
         nz = n[idx]
@@ -307,6 +368,10 @@ def reaction_enthalpy(package, species, nu, T, P, *, phase="liquid", n=None, anc
         key = "gas" if kind == "vapor" else "liquid"
         if f"h_{key}" not in cal:
             raise DerivedThermoError("LIQUID_ONLY_SYSTEM", "A liquid-only system has no vapour enthalpy.")
+        if None in cal[f"h_{key}"]:
+            raise DerivedThermoError("UNSUPPORTED_STATE", f"A species has no pure liquid at T = {T:.6g} K, P = {P:.6g} Pa: "
+                                     "give the mixture amounts n.", cause="no_pure_liquid", T=T, P=P,
+                                     species=[c for c, v in zip(s.cas, cal[f"h_{key}"]) if v is None])
         h, u, basis = np.array(cal[f"h_{key}"]), np.array(cal[f"u_{key}"]), "pure species"
     else:
         cal = phase_caloric(package, species, T, P, n, phase=phase, anchor=anchor, liquid_only=liquid_only,
@@ -326,7 +391,9 @@ def close_state(package, species, n, spec, a, b, *, anchor=None, seed=None, liqu
     previous ClosureState of the same package and species (the integrator's last state); it only starts the
     package's seeded Newton (`flash_rapido`, which ends with the full stability test) and never fixes a
     property. Returns a ClosureState with the present phases, their amounts, compositions and molar h, u, v,
-    the liquid volume and molar volume, and a certificate of fresh package verifications."""
+    the liquid volume and molar volume, and a certificate of fresh package verifications. Cubic EOS packages use
+    the certified Newton closure of `eos_closure`, whose pressure and liquid volume come from the same equation of
+    state; a liquid-liquid split or a state outside the package window is a located rejection."""
     if spec not in SPECIFICATIONS:
         raise DerivedThermoError("INVALID_INPUT", f"spec must be one of {SPECIFICATIONS}, not {spec!r}.")
     s = _system(package, species, liquid_only)
@@ -344,11 +411,24 @@ def close_state(package, species, n, spec, a, b, *, anchor=None, seed=None, liqu
         native_seed = seed.native
 
     def solve():
+        if isinstance(s, EOSSystem):
+            return s.close(spec, args[0], args[1], n, native_seed)
         if native_seed is not None:
             return s.flash_rapido(spec, args[0], args[1], n, native_seed)
         return s.equilibrio_UV(*args, n) if spec == "UV" else s.equilibrio_PH(*args, n)
     e = _native(solve)
     return _wrap(s, e, spec, n, anchor, shift, formation_source)
+
+
+def state_at_temperature(package, species, n, spec, mechanical, T, *, anchor=None, formation_source=None):
+    """ClosureState of a cubic EOS package at T and the mechanical input of the closure `spec`: P [Pa] for 'PH', V [m3]
+    for 'UV'. Its H or U is the energy whose closure gives T back; it initializes a volume from its temperature."""
+    s = _system(package, species, False)
+    if not isinstance(s, EOSSystem) or spec not in SPECIFICATIONS:
+        raise DerivedThermoError("INVALID_INPUT", "state_at_temperature serves the PH and UV closures of the cubic EOS packages.")
+    n = _amounts(s, n)
+    shift, _ = _shift(s, anchor, formation_source)
+    return _wrap(s, _native(lambda: s.at_temperature(spec, T, mechanical, n)), spec, n, anchor, shift, formation_source)
 
 
 def _wrap(s, e, spec, n, anchor, shift, formation_source):
@@ -383,10 +463,23 @@ def closure_sensitivities(package, species, n, spec, a, b, *, anchor=None, seed=
     implicit integrator's Jacobian. Outputs: T, the conjugate of the specification (P for UV, V for PH) and
     each present phase's amount. Each perturbed closure is seeded with the base state. 'phase_set_changed'
     is True when a perturbation crosses a phase boundary; those columns are then one-sided limits mixed
-    across the boundary and must not be trusted."""
+    across the boundary and must not be trusted. Cubic EOS packages: the exact linearization of the closure
+    equations on the phase set of the state (`eos_closure.EOSSystem.sensitivities`), without further flashes and
+    therefore never across a boundary; the differences are used only where that system is singular."""
     base = close_state(package, species, n, spec, a, b, anchor=anchor, seed=seed, liquid_only=liquid_only,
                        formation_source=formation_source)
     n = np.asarray(n, dtype=float)
+    labels_in = [f"n[{i}]" for i in range(len(n))] + (["U", "V"] if spec == "UV" else ["P", "H"])
+    s = _system(package, species, liquid_only)
+    exact = s.sensitivities(spec, base.native) if isinstance(s, EOSSystem) else None
+    if exact is not None:
+        J, ids = exact
+        shift, _ = _shift(s, anchor, formation_source)
+        J[:, :len(n)] -= np.outer(J[:, len(n)], shift)           # the package energy is E - shift.n
+        if spec == "PH":
+            J[:, [-2, -1]] = J[:, [-1, -2]]                      # inputs (P, H)
+        return {"state": base, "outputs": ["T", "P" if spec == "UV" else "V"] + [f"amount[{k}]" for k in ids],
+                "inputs": labels_in, "jacobian": J.tolist(), "phase_set_changed": False, "method": EOS_DERIVATIVE_METHOD}
     inputs = [("n", i) for i in range(len(n))] + [("a", None), ("b", None)]
     conj = "P" if spec == "UV" else "V"
     ids = [p.id for p in base.phases]
@@ -419,7 +512,6 @@ def closure_sensitivities(package, species, n, spec, a, b, *, anchor=None, seed=
             changed = changed or st.phase_set != base.phase_set
             cols.append((outputs(st), (nn[i] - n[i]) if name == "n" else sign * step))
         J[:, col] = (cols[0][0] - cols[1][0]) / (cols[0][1] - cols[1][1])
-    labels_in = [f"n[{i}]" for i in range(len(n))] + (["U", "V"] if spec == "UV" else ["P", "H"])
     return {"state": base, "outputs": ["T", conj] + [f"amount[{k}]" for k in ids], "inputs": labels_in,
             "jacobian": J.tolist(), "phase_set_changed": changed,
             "method": f"central differences, relative step {relative_step:g}, seeded with the base state"}
@@ -429,6 +521,8 @@ def closure_sensitivities(package, species, n, spec, a, b, *, anchor=None, seed=
 def _candidates(s, n):
     active = int(np.sum(np.asarray(n) > 0))
     ids = ["vapor-1", "liquido-1"] if not s.solo_liquido else ["liquido-1"]
+    if isinstance(s, EOSSystem):
+        return ids
     if not isinstance(s.liq, mz.LiquidoIdeal) and active > 1:
         ids.append("liquido-2")
     return ids
@@ -485,7 +579,12 @@ def phase_indicators(state, previous=None):
     previous rows), so each label keeps one physical liquid and its g_k crosses zero. Without `previous` the
     labels are the closure's. Use the returned 'labels' (label -> package_id) in `phase_draw(...,
     indicators=...)` so a stream keeps drawing from the same liquid. 'complementarity' is max |beta tm|,
-    -beta, -tm over the candidates."""
+    -beta, -tm over the candidates.
+
+    Cubic EOS packages have the candidates vapor-1 and liquido-1. A trial is labelled as the package labels a
+    phase (phase-identification parameter); a pure species uses its other volume root. A trial of the same kind as
+    the only present phase would be a second liquid, which the package does not publish: it is listed in
+    'unrepresented' and its appearance is a located rejection of the closure."""
     if not isinstance(state, ClosureState) or state.native is None:
         raise DerivedThermoError("INVALID_INPUT", "phase_indicators needs a ClosureState from close_state.")
     if previous is not None and (not isinstance(previous, dict) or "phases" not in previous
@@ -497,12 +596,16 @@ def phase_indicators(state, previous=None):
     n = np.asarray(state.n, dtype=float)
     idx = [i for i in range(len(n)) if n[i] > 0]
     present = {p.id: p for p in state.phases}
-    ref = next(f for f in e.fases if f.id in present)
-    mu_ref = ref.mu[idx]
-    trials = _native(lambda: s.prueba_estabilidad(state.T, state.P, mu_ref, idx, incluir_vapor=not s.solo_liquido))
-    trials = trials + _native(lambda: _refined_hidden_minima(s, state.T, state.P, mu_ref, idx))
-    new = mz._candidatas_nuevas(trials, [(f.tipo, np.asarray(f.x)[idx]) for f in e.fases if f.id in present],
-                                tol=SAME_TRIAL)
+    eos = isinstance(s, EOSSystem)
+    if eos:
+        new = [(k, x[idx], tm) for k, x, tm in _native(lambda: s.trials(e))]
+    else:
+        ref = next(f for f in e.fases if f.id in present)
+        mu_ref = ref.mu[idx]
+        trials = _native(lambda: s.prueba_estabilidad(state.T, state.P, mu_ref, idx, incluir_vapor=not s.solo_liquido))
+        trials = trials + _native(lambda: _refined_hidden_minima(s, state.T, state.P, mu_ref, idx))
+        new = mz._candidatas_nuevas(trials, [(f.tipo, np.asarray(f.x)[idx]) for f in e.fases if f.id in present],
+                                    tol=SAME_TRIAL)
     distinct = {"vapor": [], "liquido": []}
     for kind_, w, tm in sorted(new, key=lambda q: q[2]):
         if not any(np.max(np.abs(np.asarray(w) - v)) < SAME_TRIAL for v, _ in distinct[kind_]):
@@ -560,7 +663,10 @@ def phase_indicators(state, previous=None):
         if row["tm"] is not None:
             residual = max(residual, abs(row["beta"] * row["tm"]), -row["beta"], -row["tm"])
         out.append(row)
-    return {"T": state.T, "P": state.P, "phases": out, "complementarity": residual,
+    extra = {} if not eos else {"unrepresented": [
+        {"kind": "vapor" if k == "vapor" else "liquid", "x": full(w), "tm": tm} for k in ("vapor", "liquido")
+        for w, tm in distinct[k] if any(p.kind == ("vapor" if k == "vapor" else "liquid") for p in state.phases)]}
+    return {**extra, "T": state.T, "P": state.P, "phases": out, "complementarity": residual,
             "labels": {r["phase"]: r["package_id"] for r in out}, "tracked": previous is not None,
             "event_functions": [{"phase": r["phase"], "value": r["event"], "appearance_direction": 1,
                                  "disappearance_direction": -1} for r in out],
@@ -621,6 +727,11 @@ def phase_draw(state, phase, total_outflow, *, basis="molar", selection=None, in
             "component_molar_flows": q.tolist(), "component_mass_flows": (q * M_i).tolist(), "x": x.tolist(),
             "molar_enthalpy": float(h), "enthalpy_flow": F * float(h), "molar_mass": M,
             "phases": [p.id for p in chosen]}
+
+
+def molar_masses(package, species, liquid_only=False):
+    """kg/mol per species from the package's own records (the light gases of PSRK are not catalog species)."""
+    return tuple(float(v) for v in _system(package, species, liquid_only).M)
 
 
 def _molar_masses(state):

@@ -70,6 +70,12 @@ def validate_model_journal(model):
         expected.update({key:flags[key] for key in OPTIONAL if key in flags})
         expected['closure']=expected_closure(model,volume)
         if actual!=expected:raise JournalError(f"Volume {owner}: thermodynamic operations do not produce the compiled closure and assumptions.")
+        # The equilibrium-limit check of a reacting volume builds UNIFAC potentials (derived_closure.reaction_limit):
+        # reject the combination here, located, instead of failing after the integration.
+        from .capa import EOS_PAQUETES
+        kinetic=(model['motores'].get('kineticReactions') or {}).get('volumes') or {}
+        if expected['closure'] is not None and expected['closure']['model']['id'] in EOS_PAQUETES and owner in kinetic:
+            raise JournalError(f"Volume {owner}: kinetic reactions are not supported with the package {expected['closure']['model']['id']}; select a UNIFAC package.")
         if expected['closure'] is None and actual['modelo']=='u_lineal' and volume['termodinamica'].get('supuesto')!='u_lineal':raise JournalError("The recorded caloric law differs from the declared state closure.")
         from core.modelo.relaciones import relaciones
         ids=[item['id'] for item in relaciones(model) if item['propietarioId']==f'volumen:{owner}' and item['familia'] in ('estado','equilibrio')]
@@ -137,6 +143,23 @@ def describe_volume(journal,owner,fixed):
             liquid=family.get('modeloLiquido') or ''
             if liquid.startswith('unifac'):
                 steps.append({'id':operation['id']+'.unifac','title':'UNIFAC constitutive choice · group contribution','latex':r'\ln\gamma_i=\ln\gamma_i^C+\ln\gamma_i^R,\quad\ln\gamma_i^R=\sum_k\nu_k^{(i)}(\ln\Gamma_k-\ln\Gamma_k^{(i)})'})
+            from .capa import CUBICO, EOS_PAQUETES
+            if selected['model']['id'] in EOS_PAQUETES:
+                peng_robinson=selected['model']['id']==CUBICO
+                steps.extend([
+                    {'id':operation['id']+'.residual-helmholtz','title':'Residual Helmholtz energy · one function for vapour and liquid','latex':r'F=\frac{A^r(T,V,\mathbf n)}{RT},\quad P=-RT\left(\frac{\partial F}{\partial V}\right)_{T,\mathbf n}+\frac{nRT}{V},\quad Z=\frac{PV}{nRT}'},
+                    {'id':operation['id']+'.cubic','title':'Peng–Robinson equation · van der Waals one-fluid mixing' if peng_robinson else 'Soave–Redlich–Kwong equation · UNIFAC-PSRK excess Gibbs mixing rule','latex':
+                        r'P=\frac{nRT}{V-B}-\frac{D}{V^2+2BV-B^2},\quad B=\sum_i n_ib_i,\quad D=\sum_i\sum_j n_in_j(1-k_{ij})\sqrt{a_ia_j}' if peng_robinson else
+                        r'P=\frac{nRT}{V-B}-\frac{nRT\,\alpha B}{V(V+B)},\quad B=\sum_i n_ib_i,\quad \alpha=\sum_i x_i\alpha_i+\frac{1}{A_1}\left(\frac{g^E}{RT}+\sum_i x_i\ln\frac{b}{b_i}\right)'},
+                    {'id':operation['id']+'.pure-attraction','title':'Attraction and co-volume of each component · '+('Robinson–Peng temperature function' if peng_robinson else 'Mathias–Copeman temperature function'),'latex':
+                        r'a_i(T)=\Omega_a\frac{R^2T_{c,i}^2}{P_{c,i}}\left[1+m_i\left(1-\sqrt{T/T_{c,i}}\right)\right]^2,\quad b_i=\Omega_b\frac{RT_{c,i}}{P_{c,i}},\quad m_i=\begin{cases}0.37464+1.54226\omega_i-0.26992\omega_i^2&\omega_i\le 0.491\\0.379642+1.48503\omega_i-0.164423\omega_i^2+0.016666\omega_i^3&\omega_i>0.491\end{cases}' if peng_robinson else
+                        r'a_i(T)=\Omega_a\frac{R^2T_{c,i}^2}{P_{c,i}}s_i^2,\quad b_i=\Omega_b\frac{RT_{c,i}}{P_{c,i}},\quad \alpha_i=\frac{a_i}{b_iRT},\quad t_i=1-\sqrt{T/T_{c,i}},\quad s_i=\begin{cases}1+c_{1,i}t_i+c_{2,i}t_i^2+c_{3,i}t_i^3&T<T_{c,i}\\1+c_{1,i}t_i&T\ge T_{c,i}\end{cases}'},
+                    {'id':operation['id']+('.binary-interaction' if peng_robinson else '.excess-gibbs'),'title':'Binary interaction parameters · all zero in this package' if peng_robinson else 'Zero-pressure excess Gibbs energy · UNIFAC with the PSRK group parameters','latex':
+                        r'k_{ij}=0\quad\text{for every pair }(i,j)' if peng_robinson else
+                        r'\frac{g^E}{RT}=\sum_i x_i\ln\gamma_i,\quad\ln\gamma_i=\ln\frac{\phi_i}{x_i}+5q_i\ln\frac{\theta_i}{\phi_i}+l_i-\frac{\phi_i}{x_i}\sum_jx_jl_j+\sum_k\nu_k^{(i)}\left(\ln\Gamma_k-\ln\Gamma_k^{(i)}\right),\quad l_i=5(r_i-q_i)-(r_i-1),\quad\phi_i=\frac{x_ir_i}{\sum_jx_jr_j},\quad\theta_i=\frac{x_iq_i}{\sum_jx_jq_j},\quad\ln\Gamma_k=Q_k\left[1-\ln\sum_m\Theta_m\Psi_{mk}-\sum_m\frac{\Theta_m\Psi_{km}}{\sum_n\Theta_n\Psi_{nm}}\right],\quad\Psi_{mn}=\exp\left(-\frac{A_{mn}+B_{mn}T+C_{mn}T^2}{T}\right),\quad A_1=-\ln\frac{2.1}{1.1}'},
+                    {'id':operation['id']+'.fugacity','title':'Fugacity of each component from the same function','latex':r'\ln\varphi_i=\left(\frac{\partial F}{\partial n_i}\right)_{T,V,n_{j\ne i}}-\ln Z,\quad f_i^k=x_i^k\varphi_i^kP,\quad f_i^V=f_i^L'},
+                    {'id':operation['id']+'.caloric','title':'Caloric properties from the same function','latex':r'H=\sum_i n_ih_i^{\mathrm{ig}}(T)-RT^2\left(\frac{\partial F}{\partial T}\right)_{V,\mathbf n}+PV-nRT,\quad U=H-PV'},
+                ])
             if family['familia'] in ('ideal','actividad'):
                 steps.extend([
                     {'id':operation['id']+'.activity-potential','title':'Liquid excess Gibbs energy and activity coefficients','latex':r'g^E=RT\sum_i x_i\ln\gamma_i,\quad RT\ln\gamma_i=\left(\frac{\partial (n g^E)}{\partial n_i}\right)_{T,P,n_{j\ne i}}'},
