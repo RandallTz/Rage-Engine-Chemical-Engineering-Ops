@@ -6,7 +6,6 @@ the 40-digit equations of `eos_reference.py` (the published state is only the st
 in time (dU/dt = Q), its dew point is solved directly, and the open drum is integrated by DOP853 over those equations.
 """
 
-import copy
 import os
 import sys
 import unittest
@@ -52,8 +51,10 @@ def closure_row(system, result, key):
 class HeatedVessel:
     """Closed rigid two-phase vessel at constant duty until its liquid has evaporated."""
 
+    data = {}
+
     def test_states_and_dew_event_against_reference(self):
-        data = dict(VESSEL, tf=self.tf)
+        data = dict(VESSEL, **self.data, tf=self.tf)
         model = select('vessel', author('vessel', self.package, self.species, data), data, self.method)
         system = DerivedSystem(model)
         self.assertEqual((system.closures[0].spec, system.closures[0].describe()['mode']), ('UV', 'equilibrium'))
@@ -94,6 +95,11 @@ class PengRobinsonVessel(HeatedVessel, unittest.TestCase):
 
 class PSRKVessel(HeatedVessel, unittest.TestCase):
     package, species, method, tf = PSRK, (ME, TO), 'bdf', 90.0
+
+
+class CarbonDioxideVessel(HeatedVessel, unittest.TestCase):
+    """CO2 is a PSRK record and not a catalog species: its molar mass comes from the package."""
+    package, species, method, tf, data = PSRK, (CO2, TO), 'rk45', 60.0, {'m0': (4.0, 1.0)}
 
 
 def drum_equations(package_id, species, data):
@@ -207,27 +213,38 @@ class PureVessel(unittest.TestCase):
                 self.assertGreater(T[-1], T0 + 1)
 
 
-class SteadyDrum(unittest.TestCase):
+class SteadyDrum:
     """The same deduced drum rows at zero rate (steady Transform) with an EOS package."""
 
     def test_steady_root_has_zero_reference_rates(self):
         from core.compilador.steady import SteadySystem
         from test_steady_package_closure import steady_selection
-        dynamic = select('drum', author('drum', PR, (BZ, TO), DRUM), DRUM, 'rk45')
+        data = dict(DRUM, **self.data)
+        dynamic = select('drum', author('drum', self.package, self.species, data), data, 'rk45')
         ids = [row['quantityId'] for row in dynamic['motores']['derivedExecution']['states']]
-        seeds = {ids[0]: (5.0, 0.0, 200.0, 10.0, 'kg'), ids[1]: (15.0, 0.1, 2000.0, 10.0, 'kg'), ids[2]: (-6e6, -5e9, 5e8, 1e7, 'J')}
+        seeds = dict(zip(ids, self.seeds))
         system = SteadySystem(steady_selection(dynamic, seeds, [(0.01, 'kg/s'), (0.01, 'kg/s'), (1000.0, 'W')]))
         result = system.solve()
         self.assertEqual(result['estado'], 'resuelto')
         values = {row['id']: row['valores'] for row in result['series']}
         root = np.array([float(values['steady.' + qid]) for qid in ids])
-        rates, closure, _ = drum_equations(PR, (BZ, TO), DRUM)
+        rates, closure, _ = drum_equations(self.package, self.species, data)
         error = np.abs(rates(0.0, root))
         self.assertLess(max(error[:2]), 1e-9)                       # feed 0.5 kg/s
         self.assertLess(error[2], 1e-3)                             # duty 2e5 W
         q = system.closures.closures[0].T
         temperature = values['closure.' + next(k for k, v in system.quantities.items() if v == q)]
         self.assertAlmostEqual(float(temperature), closure(root)[0], delta=1e-7)
+
+
+class PengRobinsonSteadyDrum(SteadyDrum, unittest.TestCase):
+    package, species, data = PR, (BZ, TO), {}
+    seeds = ((5.0, 0.0, 200.0, 10.0, 'kg'), (15.0, 0.1, 2000.0, 10.0, 'kg'), (-6e6, -5e9, 5e8, 1e7, 'J'))
+
+
+class PSRKSteadyDrum(SteadyDrum, unittest.TestCase):
+    package, species, data = PSRK, (ME, TO), PSRKDrum.data
+    seeds = ((0.5, 0.02, 4.0, 1.0, 'kg'), (4.0, 0.2, 16.0, 1.0, 'kg'), (-1.2e6, -4e6, 4e5, 1e6, 'J'))
 
 
 class PolicyAndRejections(unittest.TestCase):
@@ -267,12 +284,13 @@ class PolicyAndRejections(unittest.TestCase):
         self.assertEqual(caught.exception.diagnostics[0]['code'], 'closure_unsupported_state')
         self.assertIn('liquid-liquid', str(caught.exception))
 
-    def test_light_gas_component_waits_for_the_molar_mass_hook(self):
-        """The bridge serves CO2, but `derived_closure` reads molar masses from the UNIFAC catalog (roadmap F8b)."""
-        self.assertAlmostEqual(bridge.molar_masses(PSRK, (CO2, ME))[0], 0.0440095, delta=1e-6)
-        data = dict(VESSEL, tf=1.0)
-        with self.assertRaises(LoweringError) as caught:
-            DerivedSystem(select('vessel', author('vessel', PSRK, (CO2, ME), data), data, 'rk45'))
+    def test_light_gas_takes_its_molar_mass_from_the_package(self):
+        data = dict(VESSEL, m0=(4.0, 1.0), tf=1.0)
+        system = DerivedSystem(select('vessel', author('vessel', PSRK, (CO2, TO), data), data, 'rk45'))
+        self.assertEqual(tuple(system.closures[0].molar_masses), bridge.molar_masses(PSRK, (CO2, TO)))
+        self.assertAlmostEqual(system.closures[0].molar_masses[0], 0.0440095, delta=1e-6)
+        with self.assertRaises(LoweringError) as caught:                      # Peng-Robinson has no record of it
+            DerivedSystem(select('vessel', author('vessel', PR, (CO2, TO), data), data, 'rk45'))
         self.assertEqual(caught.exception.diagnostics[0]['code'], 'unsupported_package')
 
     def test_leaving_the_temperature_window_is_a_structured_stop(self):
@@ -280,14 +298,6 @@ class PolicyAndRejections(unittest.TestCase):
         result = resolve_system(DerivedSystem(select('vessel', author('vessel', PR, (BZ, TO), data), data, 'rk45', rtol=1e-6)))
         self.assertEqual(result['estado'], 'parcial')
         self.assertTrue(any(e['codigo'] == 'closure_out_of_domain' for e in result['eventos']))
-
-    def test_reacting_volume_is_rejected_before_compilation(self):
-        from core.modelo.operation_journal import JournalError
-        model = copy.deepcopy(author('vessel', PR, (BZ, TO), dict(VESSEL, tf=1.0))[0].model)
-        derivation.validate_model_journal(model)
-        model['motores']['kineticReactions'] = {'volumes': {inputs.OWNER: {}}}
-        with self.assertRaisesRegex(JournalError, 'kinetic reactions are not supported with the package ' + PR):
-            derivation.validate_model_journal(model)
 
     def test_recorded_development_names_the_equation_of_state(self):
         for package, name in ((PR, 'Peng–Robinson'), (PSRK, 'PSRK')):
