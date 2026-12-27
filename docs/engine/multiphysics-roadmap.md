@@ -1241,7 +1241,7 @@ The user follows overall progress with this table. Every Claude or Codex deliver
 | Deduction families (matter, energy, thermodynamics, dynamics, momentum, hydraulics) | 6/6 done | 100 |
 | Reliability F9-R1..R14 | 13/13 done (R8 deferred) | 100 |
 | Repository cleanup | 9/10 done; English phases 4-7 planned | 90 |
-| **Phases F0-F10 and PDE** | | **78** |
+| **Phases F0-F10 and PDE** | | **82** |
 | · F0, F1 UNIFAC, F2, F8, F10 | done | 100 |
 | · F3 equation engine and solution methods | review | 90 |
 | · F9 quality and CI | Run 44175404450 on the shared tip: 29 of 30 jobs green, group-9 green on a Cooperlake runner after the F5 round-off termination, interface green; group-8 round-off test portability repair (58fc1a0 plus the review amendment) accepted and merged 18 November; run 44209016445 all 30 jobs green (group-8 on Zen); push runs red from the C9 merge (unregistered verifier) repaired and checked locally 27 December; open: a complete run on the tip, quarantine verifiers, required checks on main | 95 |
@@ -1249,11 +1249,11 @@ The user follows overall progress with this table. Every Claude or Codex deliver
 | · F8b remaining thermodynamics | PSRK (SRK + UNIFAC-PSRK g^E rule), elevated-pressure VLE and experimental critical loci reviewed and committed; layer package `psrk-unifac`, the CO2 ideal-gas caloric record and a default PH/UV window robust to liquid–liquid probes delivered 7 November (CO2 systems close through the layer by TP, PH and UV); route, view and v2 assembly selection delivered 8 November (review pending); analytic isobaric work term for the EOS packages delivered 15 November, independently reviewed and merged 16 November; EOS packages in the derived execution path delivered 27 December, independently reviewed, accepted and merged 27 December; CO2–alcohol parameters (needs the literature source) and the CO2 molar-mass and kinetic hooks in `derived_closure.py` pending | 93 |
 | · F4 boundaries and real equipment | template contract accepted; dynamic jacket service volume and jacketed reactor deduced, verified and independently reviewed; heat connections between flowsheet instances delivered and independently reviewed (J-2, 16 November 2026); J2R-4, connected steady invariants (J-6) and the prescribed-flow momentum premise (J-1) delivered and independently reviewed (17 November 2026); work connections between flowsheet instances and the reader findings JR-5, J1R-2 and flow coverage delivered, independently reviewed and merged (27 December 2026); custom-relation client review, reversible edits and domain enforcement pending | 65 |
 | · PDE deduction without spatial execution | PDE-0 to PDE-4, PDE-5 kernel conditions (P4-12, P4-13) and PDE-7 acceptance (Fick, Fourier, Stokes) accepted (16 November 2026); PDE-5 Transform display (P4-6, P5-2) and PDE-6 pointwise thermodynamics accepted (16 November 2026); P6-2 extensive-set guard and P6-3 degree-0 ratios repaired and accepted (16 November 2026); PDE plan complete; low P5-1, P6-1 and P6-4 deferred | 100 |
-| · F6 momentum and hydraulic network | planned | 15 |
+| · F6 momentum and hydraulic network | constrained liquid network with a pump, a valve and parallel branches, steady and dynamic, delivered 27 December 2026 (review pending); properties with a regime check, reversing flow, compressible/multiphase networks and rotor dynamics pending | 50 |
 | **Demo 0.1** | released; English UI in review | **97** |
 | **Demo 0.2** | every equipment, network, contract and steady milestone done; release acceptance passed and executable rebuilt 27 December 2026; open: tag and PR to main, both waiting for the user | **95** |
 | **Demo 0.3** | done: C1 to C9 and A-2 accepted (18 November 2026) | **100** |
-| **Project total (weighted)** | 0.40·78 + 0.20·95 + 0.10·100 + 0.30·97.4 | **≈ 89** |
+| **Project total (weighted)** | 0.40·82 + 0.20·95 + 0.10·100 + 0.30·97.4 | **≈ 91** |
 
 | ID | Verifiable state | Next work / evidence |
 |---|---|---|
@@ -2396,14 +2396,49 @@ Agree SI, ordering, signs and reference/package fingerprints. State returns ln(a
 - [x] Start from momentum conservation and its recorded reductions in the shared Model worksheet.
 - [x] Relate pressure, elevation, velocity, wall resistance and forces for admitted constant-density laminar circular paths; retain bulk inertia and explicit applicability limits.
 - [ ] Density, viscosity and other properties with source and domain; avoid correlations outside their regime.
-- [ ] Pumps, valves and shaft work with a single sign convention.
-- [ ] Dissipation and mechanical work consistent with energy, without double counting.
-- [ ] Initialize and solve flows and pressures simultaneously; detect incompatible constraints.
+- [x] Pumps, valves and shaft work with a single sign convention (declared characteristics, forward flow; review pending).
+- [x] Dissipation and mechanical work consistent with energy, without double counting (liquid paths of constant density; review pending).
+- [x] Initialize and solve flows and pressures simultaneously; detect incompatible constraints (review pending).
 - [x] Define the single-component, single-phase, externally isothermal reference-medium scope before extending to slip or two-phase hydraulics.
 - [x] Execute prescribed differentiable flow/pressure recovery and dynamic flow with hydrostatic storage inventories through shared RK45/BDF and Results; verify analytical pressure, independent matrix exponential, reversed flow and perturbed rest.
 - [ ] Extend beyond this reduced subset to general constrained networks and thermodynamically coupled energy/rotor dynamics.
 
 **Output:** switching momentum on brings in real equations and properties. Switching it off keeps the declared flow closures and their limitations.
+
+**Constrained liquid network with a pump and a valve (F6, delivered 27 December 2026; independent review pending).** Reference case: supply → pump and pipe → junction → two parallel branches (a valve and a pipe) → open tank → drain pipe → discharge. One component, one liquid phase, constant density. Author `tests/hydraulic_network_inputs.py` (the network is data: paths, junctions, storages); references `tests/hydraulic_network_reference.py`; tests `tests/test_hydraulic_network.py` and `tests/test_constraint_diagnostics.py`.
+
+*What the shared operations could already express.* Path momentum with inertia, drive, gravity and the signed Darcy–Weisbach/local loss; the zero-storage mass balance of a junction or filled path; hydrostatic storage pressure; the first law with boundary shear work; constitutive laws with a source and a valid range; nested Newton, steady Newton and index-1 BDF. So a pump law, a valve law, node pressures and shaft work needed no new law or journal choice.
+
+*What was missing, and the general repairs.*
+
+- **Sign of a magnitude.** `F|F|` could not enter the rational solvers. `isolate` and `substitute` with recorded domains now record |q| = q or −q as a `domain_case` row when a selected domain fixes the sign of q. The domain stays a typed guard of the row. A domain that admits both signs changes nothing. The nonlinear, DAE and steady compilers read the same recorded signs when they check the original closure. They already enforce every recorded domain at run time.
+- **Algebraic path rows.** The reduced-momentum admission also accepts a path whose balance is a selected algebraic row (quasi-steady flow), not only a differential one.
+- **Located constraint diagnostics** (`core/compilador/constraint_diagnostics.py`). A rejected steady or index-1 system names a minimal conflicting subset of rows, the rows and unknowns of a structural mismatch, or the dependent rows and the quantities they leave undetermined. Existing diagnostic codes and keys are unchanged. Package-closure systems keep their previous, unlocated messages.
+- **Repeated algebraic solves.** The nonlinear block keeps the roots of up to 512 points of one run, because every margin and observable asked again for the same root. The solve is a pure function of (t, state), so results do not change. The quasi-steady case fell from more than 9 minutes to about 15 s after compilation.
+
+*Laws and sign convention.* Pump: Δp(F) = a0 − a1 F − a2 F², at constant speed. Valve: K = K_open/x² for an opening 0.05 ≤ x ≤ 1. Both carry a source and a valid range, and every path has a recorded forward direction F > 0. Shaft work is the boundary shear work of the first law, positive into the liquid, which is the sign of the flowsheet work connections. The shaft power is W_s = W_h/η with W_h = F Δp/ρ. Body work −F g Δz is retained. The published values satisfy F Δp/ρ = F(p2 − p1)/ρ + F g Δz + dissipation on every path, and F(u2 − u1) = W_s − W_h + dissipation up to the tank, so flow work, shaft work and dissipation each count once.
+
+| Case | Unknowns solved together | Independent reference | Agreement |
+|---|---|---|---|
+| Steady (version 5) | 4 flows, junction pressure, tank mass | closed form for parallel quadratic branches, and `fsolve` | 1e-10 relative, base case and three changes of opening or pump curve |
+| Quasi-steady (version 4, index 1 certified) | 4 flows and junction pressure at every step; tank mass integrated | Radau with its own root search | 2e-7 relative |
+| Inertial (version 4) | junction pressure from the differentiated junction balance; 3 flows and tank mass integrated | Radau on the reduced system | 1e-6 relative |
+
+Origin of every relation in this model:
+
+| Origin | Relations |
+|---|---|
+| Deduced by the Engine from the fundamental laws | The momentum row of each path (Cauchy → Gauss/Reynolds → ports → pressure form), its reduction to one flow direction and its mechanical-energy row (momentum row × F/ρ). The mass balance of each path, junction and tank. The hydrostatic pressure of the tank. The first law of the three upstream paths and the junction, solved for the outlet enthalpies. In the inertial case, the junction-pressure row (differentiated mass balance with each momentum row substituted). |
+| Declared constitutive law or datum, recorded with units, source and valid range | Pump pressure rise, valve loss and pump efficiency. Darcy–Weisbach/local loss is the constitutive closure recorded by the momentum journal; its constant friction factor and the constant density are data. |
+| Declared premise, condition or definition, recorded with its reason | One pressure at each shared node, no pressure drive outside the pump, walls at rest, the shaft as the only source of boundary shear work, one uniform state leaving the junction, supply enthalpy, forward flow, negligible wall friction in the valve path, and dF/dt = 0 in the quasi-steady case. Circular area, node elevations, and the names of the hydraulic power and of each dissipation. |
+| Declared link that the Engine could not deduce (finding F6-H1) | Gravity work of the first law, W_body = −F g Δz. |
+| Supplied by a solver or property package | Newton roots and BDF integration only. No property package is used. |
+
+**Finding F6-H1 (open).** The gravity work of the first law cannot be deduced with the shared operations. The energy journal does not relate its body-power density to ρ v·b. No operation takes a uniform velocity out of a volume integral. The momentum journal substitutes the reduced body force inside its `path.forces` step without publishing it as a row. The relation is therefore recorded as a declared link; it equals the gravity term of the deduced mechanical-energy row. The internal-energy identity F(u2 − u1) = W_s − W_h + dissipation is checked on published values, not recorded as a row.
+
+Rejected with a location: a prescribed flow that contradicts the solved network, a closed loop without a pressure reference (names both node pressures), an opening outside the valve law, and an operating point that would need reverse flow.
+
+*Limits.* Flow reversal is outside the recorded direction and stops the run. The quasi-steady case sets dF/dt = 0 by a recorded premise, so its published flow derivatives are zero by assumption while the flows still change; the neglected inertial pressure was checked afterwards and stays below 2% of each path loss. Kinetic energy is neglected in the first law. The inertial case publishes mechanical powers but no enthalpies, and the tank and drain have no energy balance. Pump, valve and friction data are test data, with one constant friction factor per path; no Reynolds-number check is enforced. Quantity identities depend on how an equal symbol was first spelled in the process (finding, not repaired): authors must read identities from the model catalog. Still open: property providers with a regime check, reversing flow, measured pump data with cavitation, compressible or multiphase networks, rotor dynamics, and a Model-panel recipe for networks.
 
 **Flash drum level (30 October 2026).** A level from a constant-density liquid volume and a declared orifice law `W = rho C_d A_o (2 g level)^(1/2)` run through the shared operations on RK45 and BDF. A two-phase level and vapour-controlled pressure need FD-4. See the [F4 flash drum audit](#f4-boundaries-and-real-equipment).
 
