@@ -19,6 +19,7 @@ import derived_closure_inputs as inputs                                         
 from core.compilador.derived import DerivedSystem, LoweringError, resolve_system   # noqa: E402
 from core.termodinamica import derivation, derived_bridge as bridge                # noqa: E402
 from core.termodinamica.eos_closure import EOSSystem                               # noqa: E402
+from eos_reaction_reference import deduction_roots                                  # noqa: E402
 from eos_reference import Reference                                                # noqa: E402
 
 PR, PSRK = 'peng-robinson-vdw1f', 'psrk-unifac'
@@ -298,6 +299,13 @@ class PolicyAndRejections(unittest.TestCase):
         result = resolve_system(DerivedSystem(select('vessel', author('vessel', PR, (BZ, TO), data), data, 'rk45', rtol=1e-6)))
         self.assertEqual(result['estado'], 'parcial')
         self.assertTrue(any(e['codigo'] == 'closure_out_of_domain' for e in result['eventos']))
+
+    def test_every_state_row_descends_from_a_local_law(self):
+        for kind, data in (('vessel', dict(VESSEL, tf=1.0)), ('drum', DRUM)):
+            *masses, energy = deduction_roots(select(kind, author(kind, PSRK, (ME, TO), data), data, 'rk45')).values()
+            for c, ids in enumerate(masses, 1):
+                self.assertLessEqual({f'matter.{inputs.OWNER}.{c}.local', f'matter.{inputs.OWNER}.{c}.gauss'}, ids)
+            self.assertLessEqual({f'energy.{inputs.OWNER}.local', f'energy.{inputs.OWNER}.gauss'}, energy)
 
     def test_recorded_development_names_the_equation_of_state(self):
         for package, name in ((PR, 'Peng–Robinson'), (PSRK, 'PSRK')):
