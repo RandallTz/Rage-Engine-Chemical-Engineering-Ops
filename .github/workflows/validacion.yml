@@ -226,6 +226,10 @@ jobs:
     runs-on: ubuntu-latest
     # 76 min in run 43907863036 (Python-backed 20+, quarantine 10, HTTP 19, build and browser); the equation
     # workbench verifier now also runs its two PDE producers (about 6 min more), so 90 min left too little margin.
+    # Estimate after the quarantine was emptied (27 Dec 2026, not yet run on a runner): the 10 min of quarantine
+    # are replaced by the multiphysics battery, 707 CPU s or 810 s with one worker on a loaded local machine,
+    # plus about 20 s for its integrated archive sheet and 17 s for the explicit compiler. That is 76 - 10 + 6 + 14,
+    # about 86 min, or about 92 if the runner is 1.4 times slower on the battery.
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4

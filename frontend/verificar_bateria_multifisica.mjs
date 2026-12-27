@@ -11,6 +11,10 @@
 //   its archive except for its request id and its recorded derivation, and, because the derivation
 //   is part of what the compiler reads, must compile to the same initial state, phases, event
 //   margins and rates of change as the archive. Every other sheet is solved and compared in full.
+//   The archives carry no recorded derivation, so INTEGRATED names one cheap archive sheet, with
+//   journals and a stream, that is always integrated and published too.
+//   EXPECTED pins the outcome of every sheet: losing a supported sheet fails, and so does gaining
+//   one or adding a fixture, until EXPECTED is updated on purpose.
 //   --full        Solve every sheet, archives included (more than an hour of CPU time).
 //   --write       A full run that also regenerates the canonical report
 //                 docs/engine/multiphysics-battery.md; do not edit that report by hand.
@@ -58,6 +62,76 @@ const { balancesHoja } = motor("seleccionBalances");
 const { REGRESSION_MODELS } = cargar(path.join(AQUI, "testing/modelFixtures"));
 const CONJUNTOS = REGRESSION_MODELS.map(template => [template.name, template.create()]);
 
+// Outcome of each sheet: "resuelto", "parcial" (stops at its declared event), "rejected" (as by the
+// current Engine) or "not reached" by the common path. Change an entry only with the capability.
+const EXPECTED = {
+  "Matter transport": {
+    "01 · Tanque que se llena": "resuelto",
+    "02 · Tanque que se vacía": "resuelto",
+    "03 · Llenado en litros": "resuelto",
+    "04 · Entradas y salidas iguales": "resuelto",
+    "05 · Vaciado hasta agotarse": "parcial",
+    "06 · Conversión de A en B": "resuelto",
+    "07 · Transporte por convección · 1D": "not reached",
+    "08 · Difusión de dos componentes · 1D": "not reached",
+  },
+  "Matter & energy": {
+    "Energy · Closed heated vessel": "resuelto",
+    "Energy · Cooling with a declared heat law": "resuelto",
+    "Matter & energy · Hot inlet at constant inventory": "resuelto",
+    "Matter & energy · Growing inventory with heating": "resuelto",
+    "Matter & energy · Draining with a cold inlet": "resuelto",
+    "Matter & energy · Filling with a hot inlet": "resuelto",
+  },
+  "Coupled volumes": {
+    "Acoplado 1 · Dos tanques en serie": "resuelto",
+    "Acoplado 2 · Cadena de tres con expresiones": "resuelto",
+    "Acoplado 3 · División y reunión de corrientes": "resuelto",
+    "Acoplado 4 · Recirculación cerrada": "resuelto",
+    "Acoplado 5 · Intercambio selectivo de A": "resuelto",
+    "Acoplado 6 · Conversión y transporte acoplados": "resuelto",
+  },
+  "Multicomponent": {
+    "Multicomponente · Mezcla de tres componentes en serie": "resuelto",
+    "Multicomponente · Intercambio selectivo de cuatro componentes": "resuelto",
+    "Multicomponente · Conversión A → B → C e inerte D": "resuelto",
+    "Multicomponente · Ocho componentes y trazas": "resuelto",
+  },
+  "Multiphase & UNIFAC": {
+    "Mezcla · Calentamiento de etanol y agua": "resuelto",
+    "Red · Contacto térmico de dos volúmenes de agua": "resuelto",
+    "Red · Mezcla y transferencia entre volúmenes": "resuelto",
+    "Separación · Dos líquidos de agua y butanol": "resuelto",
+    "Mezcla ideal · Calentamiento de 5 componentes": "resuelto",
+    "NRTL · Calentamiento de 4 componentes": "resuelto",
+    "Mezcla ideal · Calentamiento de 7 componentes": "resuelto",
+    "Red · 5 componentes con especie entrante": "resuelto",
+    "Diagnóstico · NRTL con parámetro ausente": "rejected",
+    "UNIFAC original · Calentamiento de 2 componentes": "resuelto",
+    "UNIFAC original · Calentamiento de 4 componentes": "resuelto",
+    "UNIFAC original · Red de 5 componentes e inversión": "resuelto",
+    "UNIFAC original · Detención por política de fase": "parcial",
+    "UNIFAC Dortmund · Calentamiento de 4 componentes": "resuelto",
+    "UNIFAC ELL · Mezcla adiabática y separación líquida": "resuelto",
+  },
+  "Phase discovery · rigid vessel": {
+    "Phase discovery · Water and 1-butanol in a rigid vessel": "resuelto",
+  },
+  "Process demonstrations": {
+    "Demostración · Agua y 1-butanol: dos líquidos, heteroazeótropo y vapor": "resuelto",
+    "Demostración · Destilación diferencial etanol–agua (Rayleigh)": "resuelto",
+  },
+  "Demo 0.1": {
+    "Demo 0.1 · Jacketed esterification batch reactor": "not reached",
+    "Demo 0.1 · Heated ethanol-water flash drum": "not reached",
+  },
+  "Demo 0.2": {
+    "Demo 0.2 · Heated flash drum with outlet momentum (equipment)": "not reached",
+    "Demo 0.2 · Continuous jacketed liquid reactor with outlet momentum": "not reached",
+  },
+};
+const INTEGRATED = new Set(["Red · Mezcla y transferencia entre volúmenes"]);
+
 const casos = [];
 for (const [conjunto, hojas] of CONJUNTOS) for (const h of hojas) {
   const b = balancesHoja(h), fisica = ["materia", "energia", "momento"].filter(k => b[k]);
@@ -73,6 +147,7 @@ for (const [conjunto, hojas] of CONJUNTOS) for (const h of hojas) {
   }
   casos.push(c);
 }
+for (const name of INTEGRATED) assert(casos.some(c => c.nombre === name && c.via === "red" && c.solicitud.corrientes.length && c.solicitud.derivacion), `${name}: must be a network sheet with journals and streams`);
 
 // One task per input line, one result per output line. A task is one half of a case.
 const PUENTE = `
@@ -127,6 +202,8 @@ def close(a, b):
     if isinstance(a, dict): return a.keys() == b.keys() and all(close(a[k], b[k]) for k in a)
     if isinstance(a, (list, tuple)): return len(a) == len(b) and all(map(close, a, b))
     return a == b
+def refuse(model):
+    raise NoSoportado('Negative control: a compiler that rejects every model')
 def common(x):
     r = {}
     try:
@@ -140,7 +217,7 @@ def common(x):
             r['archivo'] = {'nombre': found[0], 'igual': close(own, frozen), 'rechazo': own.get('rechazo'),
                             'evaluadas': sum(isinstance(d, list) for d in own.get('derivadas', [])), 'fases': own.get('fases')}
             return r
-        c = resolver(m)
+        c = (refuse if x['tarea'] == 'control' else resolver)(m)
         r['ok'] = {'estado': c['estado'], 't_fin': c['ejes'][0]['valores'][-1], 'eventos': [(e['codigo'], e['valor']) for e in c['eventos']],
                    'verif': {v['id']: v['valor'] for v in c['verificaciones']}, 'series': {s['id']: s['valores'] for s in c['series']}, 't': c['ejes'][0]['valores']}
     except (NoSoportado, CapaNoSoportada) as e:
@@ -162,13 +239,15 @@ def reference(x):
 for line in sys.stdin:
     x = json.loads(line)
     t0, c0 = time.perf_counter(), time.process_time()
-    r = (common if x['tarea'] == 'common' else reference)(x)
+    r = (reference if x['tarea'] == 'reference' else common)(x)
     r['segundos'], r['cpu'] = time.perf_counter() - t0, time.process_time() - c0
     print('@' + json.dumps(r), flush=True)`;
+// Negative control of every run: a supported sheet that the compiler refuses must not match its pin.
+const control = { ...casos.find(c => c.via === "balances") };
 const tareas = casos.filter(c => c.via !== "adaptador").flatMap(c => [
-  { c, campo: "r", entrada: { tarea: "common", completa: FULL, via: c.via, modelo: c.modelo, solicitud: c.solicitud } },
-  ...(c.via === "red" ? [{ c, campo: "v2", entrada: { tarea: "reference", completa: FULL, solicitud: c.solicitud } }] : []),
-]).sort((a, b) => (b.c.via === "red") - (a.c.via === "red")); // the network sheets are the slow ones
+  { c, campo: "r", entrada: { tarea: "common", completa: FULL || INTEGRATED.has(c.nombre), via: c.via, modelo: c.modelo, solicitud: c.solicitud } },
+  ...(c.via === "red" ? [{ c, campo: "v2", entrada: { tarea: "reference", completa: FULL || INTEGRATED.has(c.nombre), solicitud: c.solicitud } }] : []),
+]).concat({ c: control, campo: "r", entrada: { tarea: "control", completa: true, via: control.via, modelo: control.modelo } }).sort((a, b) => (b.c.via === "red") - (a.c.via === "red")); // the network sheets are the slow ones
 const hijos = [];
 async function trabajador() {
   if (!tareas.length) return;
@@ -235,6 +314,19 @@ let cubiertas = 0;
 // The archive comparison must stay in CI for this verifier to rely on it.
 const tiers = JSON.parse(fs.readFileSync(path.join(RAIZ, "tools/ci/test_tiers.json"), "utf8"));
 const PARITY = tiers.pytest_shards["test_v2_compatibility.py"]?.test === "test_all_25_archives" && !("test_v2_compatibility.py" in tiers.known_failing);
+// An archive sheet is not integrated here: it shows whether it is rejected; the parity test pins the rest.
+function pinned(c, estado) {
+  const expected = EXPECTED[c.conjunto]?.[c.nombre];
+  return { expected, outcome: c.r?.archivo ? (c.r.archivo.rechazo ? "rejected" : expected === "parcial" ? "parcial" : "resuelto") : estado.startsWith("rejected") ? "rejected" : estado };
+}
+// Outcome of a sheet that the compiler refused; undefined when it did not.
+const refused = c => !c.r?.no_soportado ? undefined : c.r.motor_rechaza ? "rejected, as by the current Engine" : "not reached";
+{
+  const estado = refused(control), { expected, outcome } = pinned(control, estado ?? "resuelto");
+  ok(estado === "not reached" && expected && outcome !== expected, `Negative control: a refused "${control.nombre}" must not match its pin (${JSON.stringify(control.r).slice(0, 200)})`);
+}
+for (const [set, sheets] of Object.entries(EXPECTED)) for (const name of Object.keys(sheets))
+  ok(casos.filter(c => c.conjunto === set && c.nombre === name).length === 1, `${set} · ${name}: pinned in EXPECTED but not once in the inventory`);
 for (const c of casos) {
   let estado, detalle;
   if (c.via === "adaptador") { estado = "not reached"; detalle = `adapter: ${c.motivo}`; }
@@ -244,8 +336,8 @@ for (const c of casos) {
     ok(PARITY, `${c.conjunto} · ${c.nombre}: CI runs tests/test_v2_compatibility.py::test_all_25_archives`);
     ok(x.igual && (x.rechazo || x.evaluadas > 0), `${c.conjunto} · ${c.nombre}: compiles to the same system as ${x.nombre}`);
   }
-  else if (c.r.no_soportado && c.r.motor_rechaza) { estado = "rejected, as by the current Engine"; detalle = `${c.r.no_soportado} (current Engine: ${c.r.motor_estado})`; }
-  else if (c.r.no_soportado) { estado = "not reached"; detalle = `compiler: ${c.r.no_soportado}`; }
+  else if (c.r.no_soportado && c.r.motor_rechaza) { estado = refused(c); detalle = `${c.r.no_soportado} (current Engine: ${c.r.motor_estado})`; }
+  else if (c.r.no_soportado) { estado = refused(c); detalle = `compiler: ${c.r.no_soportado}`; }
   else if (c.r.error) { estado = "ERROR"; detalle = c.r.error; }
   else {
     const m = c.via === "red" ? c.r.motor : c.motor;
@@ -254,6 +346,8 @@ for (const c of casos) {
     detalle = m?.error ? `reference: ${m.error}` : `against the current Engine: ${m.peor.toExponential(1)} (${m.estado}); ${ev}`;
     ok(!m?.error && m.peor < 1e-4 && m.estado === c.r.ok.estado, `${c.conjunto} · ${c.nombre}: igual que el Engine actual (${detalle})`);
   }
+  const { expected, outcome } = pinned(c, estado);
+  ok(outcome === expected, `${c.conjunto} · ${c.nombre}: expected "${expected ?? "no entry"}", found "${outcome}" (${detalle}); if the capability changed on purpose, update EXPECTED`);
   if (estado === "not reached") { const clave = detalle.replace(/^(adapter|compiler): /, "$1: ").replace(/volumen \\S+|corriente \\S+/g, "").slice(0, 160); faltas.set(clave, [...(faltas.get(clave) ?? []), `${c.conjunto} · ${c.nombre}`]); }
   ok(estado !== "ERROR", `${c.conjunto} · ${c.nombre}: sin errores no tratados (${detalle})`);
   const mod = c.r?.modelo;
