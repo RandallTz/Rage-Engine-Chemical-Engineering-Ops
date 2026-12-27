@@ -22,12 +22,17 @@ fingerprint are the package's own. This module adds what an integrator needs and
    a one-phase root that its own flash splits restarts with that split, and a phase whose amount vanishes is removed.
    Without a certified result the package's bracketed flash runs, unchanged.
 3. The start of an unseeded closure: Wilson K values, Rachford-Rice and one root in T (and in P for UV). It is an
-   estimate and is never published. A UV closure also tries the homogeneous phase that fills the volume.
+   estimate and is never published. A UV closure also tries the homogeneous phase that fills the volume, and a nearly
+   pure mixture the saturation plateau of its main species.
+4. The saturation plateau of a pure species for UV (the package has it for PH): at T the Maxwell pressure gives both
+   saturated phases, the volume fixes the vapour fraction q, and U(T) = n [u^L + q (u^V - u^L)] is solved for T.
+5. The state at a given temperature and P or V (`at_temperature`), for the initial datum of a volume.
 
 Rejections are located (`mezclas.FueraDeAlcance` with `cause`): a liquid-liquid split, a state outside the
 temperature or pressure window, a species or group without data.
 """
 
+import copy
 import math
 from types import SimpleNamespace
 
@@ -45,6 +50,39 @@ ABSENT = 1e-10           # a phase fraction driven below this is removed
 STEP_TOL = 1e-9          # last relative step (quadratic convergence: the error left is its square)
 STABLE_ROOT = 1e-8       # relative volume difference between a published phase and the least-G root
 SAME_PHASE = 1e-6        # composition and volume distance below which a split is the trivial solution
+NEARLY_PURE = 1e-4       # total share of the other species below which the pure plateau is a useful start
+_NUMERICAL_ERRORS = (np.linalg.LinAlgError, FloatingPointError, ZeroDivisionError)
+
+
+def _guarded(eos):
+    """The same equation of state, whose volume-root search raises a located `not_converged` for a trial whose
+    composition is not finite. At a cold trial point a split of an aqueous mixture can underflow the amount of a species
+    to zero, and numpy then raises a raw LinAlgError. As a located cause it is what `cubic_flash` expects of a trial
+    that cannot be evaluated: the split is started from the next tangent-plane minimum, or the bracket search passes by."""
+    plain, out = eos.z_roots, copy.copy(eos)
+
+    def z_roots(T, P, x):
+        try:
+            return plain(T, P, x)
+        except np.linalg.LinAlgError as error:
+            raise cubic_eos.CubicOutOfScope("The composition of a trial phase is not finite.", cause="not_converged",
+                                            T=T, P=P) from error
+    object.__setattr__(out, "z_roots", z_roots)
+    return out
+
+
+class _Package(PaqueteEOS):
+    """`PaqueteEOS` over the guarded equation of state. The package itself, which the v2 path uses, is not changed."""
+
+    def __init__(self, *args):
+        self._guarded_cache = {}
+        super().__init__(*args)
+
+    def _eos(self, idx):
+        key = tuple(idx)
+        if key not in self._guarded_cache:
+            self._guarded_cache[key] = _guarded(super()._eos(key))
+        return self._guarded_cache[key]
 
 
 def _liquid_like(eos, T, P, x, Z):
@@ -78,7 +116,7 @@ class EOSSystem:
     solo_liquido = False
 
     def __init__(self, package_id, species):
-        self.package = PaqueteEOS(package_id, tuple(species))
+        self.package = _Package(package_id, tuple(species))
         self.paquete = SimpleNamespace(id=package_id)
         self.cas = self.package.especies
         self.M = self.package.M
@@ -343,9 +381,8 @@ class EOSSystem:
                 compositions=[y.tolist(), x.tolist()])
         return e
 
-    def _solve(self, eos, spec, a, b, n, idx, T, P, nL, obstacles):
-        """Newton, certification and phase-set changes from one start. None without a certified state; a located flash
-        rejection met on the way is appended to `obstacles`."""
+    def _solve(self, eos, spec, a, b, n, idx, T, P, nL):
+        """Newton, certification and phase-set changes from one start. None without a certified state."""
         traces = iter((1.0, 1e-6, 1e-9))
         for _ in range(8):
             try:
@@ -363,8 +400,7 @@ class EOSSystem:
                 if nL is not None:
                     return self._certified_split(eos, spec, T, P, n, nL, idx)
                 st = cubic_flash.flash_TP(eos, T, P, n)
-            except cubic_eos.CubicOutOfScope as error:
-                obstacles.append(error)
+            except (cubic_eos.CubicOutOfScope, *_NUMERICAL_ERRORS):
                 return None
             if len(st["phases"]) == 1:
                 self.package._dominio(T, P)      # the stable state is unique: outside the window it is a rejection
@@ -463,6 +499,149 @@ class EOSSystem:
         P = float(eos.pressure(T, V, n))
         return (T, P, None) if P > P_BOUNDS[0] else None
 
+    # --- pure plateau ---------------------------------------------------------------------------------------
+    def _plateau(self, eos, spec, a, b, n):
+        """Flash record of the pure species of `eos` on its saturation plateau at (P, H) or (U, V), or None outside."""
+        Tc = float(eos.Tc[0])
+        lo, hi = max(self.T_rango[0], 0.5 * Tc), min(self.T_rango[1], 0.999 * Tc)     # the package's Maxwell window
+        if spec == "PH":
+            try:
+                pressure = lambda T: math.log(self._saturation(eos, T)["P"] / a)
+                if not lo < hi or pressure(lo) > 0 or pressure(hi) < 0:
+                    return None
+                T = brentq(pressure, lo, hi, xtol=1e-12, rtol=1e-14)
+                (vapour, liquid) = self._saturated(eos, T, 1.0, 1.0)["phases"]
+            except cubic_eos.CubicOutOfScope:
+                return None
+            q = (b / n - liquid["h"]) / (vapour["h"] - liquid["h"])
+            st = self._saturated(eos, T, liquid["v"] + q * (vapour["v"] - liquid["v"]), n)
+            st["P"] = a
+            return st if 1e-12 < q < 1 - 1e-12 else None
+        u, v = a / n, b / n
+
+        def excess(T):
+            st = self._saturated(eos, T, v, 1.0)
+            return st["q"] * st["phases"][0]["u"] + (1 - st["q"]) * st["phases"][1]["u"] - u
+        try:
+            if not lo < hi or excess(lo) > 0 or excess(hi) < 0:
+                return None
+            st = self._saturated(eos, brentq(excess, lo, hi, xtol=1e-12, rtol=1e-14), v, n)
+        except cubic_eos.CubicOutOfScope:
+            return None
+        return st if 1e-12 < st["q"] < 1 - 1e-12 else None
+
+    @staticmethod
+    def _saturation(eos, T):
+        """`cubic_flash.pure_saturation`, continued where its last step stays above 1e-14 by rounding: at low reduced
+        temperature ln phi carries that much noise. The residual of equal fugacities is certified with the state."""
+        try:
+            return cubic_flash.pure_saturation(eos, 0, T)
+        except cubic_eos.CubicOutOfScope:
+            one, P, last = np.array([1.0]), None, math.inf
+            for dT in (1e-3, -1e-3, 3e-3, -3e-3, 1e-2, -1e-2):
+                try:
+                    P = cubic_flash.pure_saturation(eos, 0, T + dT)["P"]
+                    break
+                except cubic_eos.CubicOutOfScope:
+                    continue
+            if P is None:
+                raise
+            for _ in range(50):
+                zs = eos.z_roots(T, P, one)
+                if len(zs) < 2:
+                    raise
+                step = -float(eos.ln_phi_Z(T, P, one, zs[0])[0] - eos.ln_phi_Z(T, P, one, zs[-1])[0]) / (zs[0] - zs[-1])
+                if abs(step) < 1e-11 and abs(step) >= last:
+                    return {"P": P, "ZL": zs[0], "ZV": zs[-1]}
+                P, last = P * math.exp(step), abs(step)
+            raise
+
+    def _saturated(self, eos, T, v, n):
+        """The saturated phases of a pure species at T; q is the vapour fraction that gives the molar volume v."""
+        sat, one = self._saturation(eos, T), np.array([1.0])
+        P = sat["P"]
+        liquid, vapour = (eos.molar_props(T, P, one, sat[k]) for k in ("ZL", "ZV"))
+        gap = abs(float(eos.ln_phi_Z(T, P, one, sat["ZL"])[0] - eos.ln_phi_Z(T, P, one, sat["ZV"])[0]))
+        q, x = (v - liquid["v"]) / (vapour["v"] - liquid["v"]), one
+        return {"phases": [dict(kind="vapor", n=n * q, x=x, **vapour), dict(kind="liquido", n=n * (1 - q), x=x, **liquid)],
+                "tm_min": None, "mu_residual": gap, "trials": [], "T": T, "P": P, "q": q}
+
+    def _pure_state(self, spec, st, n, idx):
+        if st is None:
+            return None
+        self.package._dominio(st["T"], st["P"])
+        return self.package._build(spec, st["T"], st["P"], n, idx, st)
+
+    def _nearly_pure(self, eos, spec, a, b, z, idx):
+        """Start (T, P, n^L) of a nearly pure mixture: the plateau of its main species, with the traces distributed by
+        their K values there."""
+        main = int(np.argmax(z))
+        st = self._plateau(self.package._eos((idx[main],)), spec, a, b, float(z.sum()))
+        if st is None:
+            return None
+        T, P, x = st["T"], st["P"], z / z.sum()
+        q = st["phases"][0]["n"] / z.sum()
+        K = np.exp(eos.phase(T, P, x, root="liquid")["lnphi"] - eos.phase(T, P, x, root="vapor")["lnphi"])
+        return T, P, z * (1 - q) / (1 - q + q * K)
+
+    # --- state at a temperature -----------------------------------------------------------------------------
+    def at_temperature(self, spec, T, mech, n):
+        """Certified state of the amounts n at T and P (spec PH) or at T and V (spec UV)."""
+        if spec == "PH":
+            return self.package.estado("TP", T, mech, n)
+        if not mech > 0:
+            raise mz.FueraDeAlcance("no_soportado", "The volume of a UV closure must be positive.", cause="invalid_volume")
+        self.package._dominio(T, P_BOUNDS[0])
+        idx = self.package._active(n)
+        eos, z = self.package._eos(idx), n[idx]
+        try:
+            self.package._check_T(eos, T)
+            if len(idx) == 1 and T < 0.999 * float(eos.Tc[0]):
+                st = self._saturated(eos, T, mech / float(z[0]), float(z[0]))
+                if 0 < st["q"] < 1:
+                    return self._pure_state("TV", st, n, idx)
+            P = self._isotherm(eos, T, mech, z)
+        except cubic_eos.CubicOutOfScope as error:
+            raise _located(error) from error
+        e = self.package.estado("TP", T, P, n)
+        self.package._check_specification("TV", T, mech, e)
+        return e
+
+    def _isotherm(self, eos, T, V, z):
+        """Pressure at which the certified state at T fills V. V decreases with P. Next to pressures without a
+        publishable state (a second liquid) the evaluable side is followed up to its edge."""
+        known = {}
+
+        def excess(x):
+            if x not in known:
+                st, cause = cubic_flash._probe(lambda: cubic_flash.flash_TP(eos, T, math.exp(x), z))
+                known[x] = (None if st is None else math.log(sum(p["n"] * p["v"] for p in st["phases"]) / V), cause)
+            return known[x][0]
+        root = lambda lo, hi: math.exp(brentq(excess, lo, hi, xtol=1e-14, rtol=1e-14))
+        grid = np.linspace(math.log(P_BOUNDS[0]), math.log(P_BOUNDS[1]), 25)
+        values = [excess(float(x)) for x in grid]
+        above = [i for i, g in enumerate(values) if g is not None and g > 0]
+        below = [i for i, g in enumerate(values) if g is not None and g <= 0]
+        if above and below and below[0] == above[-1] + 1:
+            return root(grid[above[-1]], grid[below[0]])
+        for ends, step in ((above[-1:], 1), (below[:1], -1)):
+            for i in ends:
+                if not 0 <= i + step < len(grid) or values[i + step] is not None:
+                    continue
+                good, bad, sign = float(grid[i]), float(grid[i + step]), values[i] > 0
+                for _ in range(40):
+                    middle = 0.5 * (good + bad)
+                    g = excess(middle)
+                    if g is None:
+                        bad = middle
+                    elif (g > 0) != sign:
+                        return root(min(good, middle), max(good, middle))
+                    else:
+                        good = middle
+        cause = next((c for g, c in known.values() if g is None), "outside_bracket")
+        raise cubic_eos.CubicOutOfScope(f"No pressure in [{P_BOUNDS[0]:g}, {P_BOUNDS[1]:g}] Pa gives a publishable state "
+                                        f"of volume {V:.6g} m3 at T = {T:.6g} K.", cause=cause, T=T, V=V)
+
     def close(self, spec, a, b, n, seed=None):
         """Certified UV (a, b = U, V) or PH (a, b = P, H) state of the amounts n (package energy reference)."""
         idx = self.package._active(n)
@@ -471,7 +650,11 @@ class EOSSystem:
             self.package._dominio(self.T_rango[0], a)
         elif not b > 0:
             raise mz.FueraDeAlcance("no_soportado", "The volume of a UV closure must be positive.", cause="invalid_volume")
-        starts, obstacles = [], []
+        if len(idx) == 1:
+            e = self._pure_state(spec, self._plateau(eos, spec, a, b, float(z[0])), n, idx)
+            if e is not None and self._meets(spec, a, b, e):
+                return e
+        starts = []
         if seed is not None:
             liquid = [f for f in seed.fases if f.tipo != "vapor"]
             nL = None
@@ -480,25 +663,22 @@ class EOSSystem:
                 share = np.where(was > 0, held / np.where(was > 0, was, 1.0), liquid[0].n / float(np.sum(seed.n)))
                 nL = np.clip(share, 1e-12, 1 - 1e-12) * z
             starts.append(lambda: (seed.T, seed.P, nL))
+        if len(idx) > 1 and 1.0 - z.max() / z.sum() < NEARLY_PURE:
+            starts.append(lambda: self._nearly_pure(eos, spec, a, b, z, idx))
         starts.append(lambda: self._estimate(eos, spec, a, b, z))
         if spec == "UV":
             starts.append(lambda: self._isochore(eos, a, b, z))
         for start in starts:
             try:
                 guess = start()
-            except (cubic_eos.CubicOutOfScope, ValueError, OverflowError):
+            except (cubic_eos.CubicOutOfScope, ValueError, OverflowError, *_NUMERICAL_ERRORS):
                 guess = None
-            e = self._solve(eos, spec, a, b, z, idx, *guess, obstacles) if guess is not None else None
+            e = self._solve(eos, spec, a, b, z, idx, *guess) if guess is not None else None
             if e is not None and self._meets(spec, a, b, e):
                 return e
         try:
             return self.package.estado(spec, a, b, n, semilla=seed)
-        except (np.linalg.LinAlgError, FloatingPointError, ZeroDivisionError) as error:
-            # The bracketed flash can visit a temperature where a phase is so nearly pure that its arithmetic fails. A
-            # split located on the way (at the T, P where the homogeneous phase meets the specification) says more.
-            split = next((o for o in obstacles if o.datos.get("cause") == "liquid_liquid_split"), None)
-            if split is not None:
-                raise _located(split) from error
+        except _NUMERICAL_ERRORS as error:
             raise mz.FueraDeAlcance("no_convergente", f"The {spec} closure did not converge: the bracketed flash of "
                                     f"{self.paquete.id} failed numerically ({error}).", cause="not_converged") from error
 

@@ -343,6 +343,11 @@ class PackageClosure:
             r = self._call(bridge.phase_caloric, self.package, self.species, temperature, mechanical, n, phase=self.kind,
                            anchor=self.anchor, liquid_only=self.liquid_only, stage='initialization')
             return r[quantity]
+        if bridge.PACKAGE_ALIASES.get(self.package, self.package) in bridge.EOS_PAQUETES:
+            # The certified state at the datum itself: a search in E can cross states that the package does not publish.
+            self.seed = self._call(bridge.state_at_temperature, self.package, self.species, n, self.spec, mechanical,
+                                   temperature, anchor=self.anchor, stage='initialization')
+            return getattr(self.seed, quantity)
         # T(E) is increasing at fixed amounts and P (or V): bracket the datum from
         # the liquid caloric value and solve with the closure itself.
         def temperature_of(E):

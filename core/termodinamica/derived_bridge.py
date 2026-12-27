@@ -420,6 +420,17 @@ def close_state(package, species, n, spec, a, b, *, anchor=None, seed=None, liqu
     return _wrap(s, e, spec, n, anchor, shift, formation_source)
 
 
+def state_at_temperature(package, species, n, spec, mechanical, T, *, anchor=None, formation_source=None):
+    """ClosureState of a cubic EOS package at T and the mechanical input of the closure `spec`: P [Pa] for 'PH', V [m3]
+    for 'UV'. Its H or U is the energy whose closure gives T back; it initializes a volume from its temperature."""
+    s = _system(package, species, False)
+    if not isinstance(s, EOSSystem) or spec not in SPECIFICATIONS:
+        raise DerivedThermoError("INVALID_INPUT", "state_at_temperature serves the PH and UV closures of the cubic EOS packages.")
+    n = _amounts(s, n)
+    shift, _ = _shift(s, anchor, formation_source)
+    return _wrap(s, _native(lambda: s.at_temperature(spec, T, mechanical, n)), spec, n, anchor, shift, formation_source)
+
+
 def _wrap(s, e, spec, n, anchor, shift, formation_source):
     N = float(n.sum())
     phases = []
