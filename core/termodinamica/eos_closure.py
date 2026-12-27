@@ -27,6 +27,7 @@ fingerprint are the package's own. This module adds what an integrator needs and
 4. The saturation plateau of a pure species for UV (the package has it for PH): at T the Maxwell pressure gives both
    saturated phases, the volume fixes the vapour fraction q, and U(T) = n [u^L + q (u^V - u^L)] is solved for T.
 5. The state at a given temperature and P or V (`at_temperature`), for the initial datum of a volume.
+6. The potentials of one declared phase for chemical equilibrium (`EOSPhase`), from the same fugacities.
 
 Rejections are located (`mezclas.FueraDeAlcance` with `cause`): a liquid-liquid split, a state outside the
 temperature or pressure window, a species or group without data.
@@ -41,6 +42,8 @@ from scipy.optimize import brentq
 
 from core import mezclas as mz
 
+from core.reactions import chemical_equilibrium as ce
+
 from . import cubic_eos, cubic_flash
 from .eos_package import P_BOUNDS, PaqueteEOS, _located
 
@@ -52,15 +55,47 @@ STABLE_ROOT = 1e-8       # relative volume difference between a published phase 
 SAME_PHASE = 1e-6        # composition and volume distance below which a split is the trivial solution
 PLATEAU_TR = (0.36, 0.9995)     # T/Tc between which the Maxwell solve of a pure species converges
 NEARLY_PURE = 1e-4       # total share of the other species below which the pure plateau is a useful start
+FAR_BELOW = 20.0         # RT per mole below the unmixed pure liquids at the lower temperature: no state of the window
 _NUMERICAL_ERRORS = (np.linalg.LinAlgError, FloatingPointError, ZeroDivisionError)
+
+
+def _last_call(function):
+    """The function with its last real result kept (compared by the exact bits of the arguments). Key and value are read
+    and replaced as one tuple, because threads of the server share a cached system."""
+    kept = [(None, None)]
+
+    def call(*args):
+        if any(np.iscomplexobj(a) for a in args):
+            return function(*args)
+        key = tuple(np.asarray(a, dtype=float).tobytes() for a in args)
+        last, value = kept[0]
+        if last != key:
+            value = function(*args)
+            value.setflags(write=False)
+            kept[0] = key, value
+        return value
+    return call
 
 
 def _guarded(eos):
     """The same equation of state, whose volume-root search raises a located `not_converged` for a trial whose
     composition is not finite. At a cold trial point a split of an aqueous mixture can underflow the amount of a species
     to zero, and numpy then raises a raw LinAlgError. As a located cause it is what `cubic_flash` expects of a trial
-    that cannot be evaluated: the split is started from the next tangent-plane minimum, or the bracket search passes by."""
-    plain, out = eos.z_roots, copy.copy(eos)
+    that cannot be evaluated: the split is started from the next tangent-plane minimum, or the bracket search passes by.
+
+    The copy also skips repeated work, without changing a bit of any result (a certificate takes several hundred fugacity
+    evaluations): the roots and the fugacities of one PSRK trial share its alpha_i(T) and ln gamma_i(T, x), and ln phi_i
+    does not need F_T, which PSRK takes by a complex step."""
+    out = copy.copy(eos)
+    if hasattr(eos, "gE"):
+        excess = copy.copy(eos.gE)
+        object.__setattr__(excess, "lngamma", _last_call(excess.lngamma))
+        object.__setattr__(out, "gE", excess)
+        object.__setattr__(out, "alpha_pure", _last_call(out.alpha_pure))
+        potentials = copy.copy(out)
+        object.__setattr__(potentials, "F", lambda T, V, n: math.nan)      # F_T of the gradient, discarded by ln_phi_Z
+        object.__setattr__(out, "ln_phi_Z", potentials.ln_phi_Z)
+    plain = out.z_roots
 
     def z_roots(T, P, x):
         try:
@@ -167,6 +202,27 @@ class EOSSystem:
         except cubic_eos.CubicOutOfScope as e:
             raise _located(e) from e
         return N * p["u" if quantity == "U" else "h"]
+
+    def mu(self, kind, T, P, n):
+        """mu_i = g_i^ig(T, P0) + RT ln(f_i / P0) [J/mol], f_i = x_i phi_i P, of one phase holding n on its declared root
+        (package reference). Every amount must be positive."""
+        x = np.asarray(n, dtype=float) / float(np.sum(n))
+        Z, _ = self.root(kind, T, P, x)
+        try:
+            self.package._check_T(self.full, T)
+            lnphi = self.full.ln_phi_Z(T, P, x, Z)
+        except cubic_eos.CubicOutOfScope as e:
+            raise _located(e) from e
+        return self.g_ideal(T) + R * T * (np.log(x) + lnphi + math.log(P / cubic_eos.P0))
+
+    def g_ideal(self, T):
+        """Molar Gibbs energies of the pure ideal gases at T and P0 (package reference)."""
+        for e in self.ideal:
+            span = getattr(e, "T_cp", None)
+            if span is not None and not span[0] <= T <= span[1]:
+                raise mz.FueraDeAlcance("no_soportado", f"T = {T:.6g} K is outside the ideal-gas cp record of {e.cas}.",
+                                        cause="outside_ideal_gas_range", T=T, species=[e.cas])
+        return np.array([e.g_ig0(T) for e in self.ideal])
 
     def pure(self, i, T, P, kind):
         """Molar properties and (dh/dT)_P, (dv/dT)_P of pure species i on the root of that kind, or None without it."""
@@ -720,12 +776,32 @@ class EOSSystem:
         raise cubic_eos.CubicOutOfScope(f"No pressure in [{P_BOUNDS[0]:g}, {P_BOUNDS[1]:g}] Pa gives a publishable state "
                                         f"of volume {V:.6g} m3 at T = {T:.6g} K.", cause=cause, T=T, V=V)
 
+    def _reachable_enthalpy(self, P, H, n, idx):
+        """Reject at once an enthalpy far below every state of the window, which the bracketed flash needs half a minute to
+        reject. H increases with T at fixed P and n, and at the lower end of the window it is the sum of the pure species
+        on their densest root plus mixing and solution enthalpies. These are of the order of RT per mole (a dissolved gas: its
+        condensation enthalpy), so FAR_BELOW RT per mole of allowance keeps every reachable state."""
+        T, one = self.T_rango[0], np.array([1.0])
+        try:
+            floor = 0.0
+            for i, amount in zip(idx, n):
+                eos = self.package._eos((i,))
+                floor += amount * eos.molar_props(T, P, one, eos.z_roots(T, P, one)[0])["h"]
+        except cubic_eos.CubicOutOfScope:
+            return
+        floor -= FAR_BELOW * R * T * float(n.sum())
+        if H < floor:
+            raise mz.FueraDeAlcance("fuera_de_dominio", f"H = {H:.6g} J at P = {P:.6g} Pa lies below every state of {self.paquete.id} in its "
+                                    f"temperature window, which starts at {T:.6g} K (all reachable states have H > {floor:.6g} J).",
+                                    cause="outside_package_window", T_limit=T)
+
     def close(self, spec, a, b, n, seed=None):
         """Certified UV (a, b = U, V) or PH (a, b = P, H) state of the amounts n (package energy reference)."""
         idx = self.package._active(n)
         eos, z = self.package._eos(idx), n[idx]
         if spec == "PH":
             self.package._dominio(self.T_rango[0], a)
+            self._reachable_enthalpy(a, b, z, idx)
         elif not b > 0:
             raise mz.FueraDeAlcance("no_soportado", "The volume of a UV closure must be positive.", cause="invalid_volume")
         if len(idx) == 1:
@@ -809,3 +885,34 @@ class EOSSystem:
             x[idx] = w
             rows.append((kind, x, tm))
         return rows
+
+
+class EOSPhase(ce.PackagePhase):
+    """One declared phase of a cubic EOS package for `core.reactions.chemical_equilibrium`:
+
+        mu_i(T, P, n) = g_i^ig(T, P0) + RT ln(f_i / P0) + Hf_i - T S0_i
+
+    (Hf_i, S0_i) is the constant formation shift of `PackagePhase`, the one that `derived_bridge` adds to the enthalpies
+    of the same package and anchor, so h_i = mu_i - T dmu_i/dT is the partial molar enthalpy of the energy balance and
+    d ln K/dT = Delta_r H / RT^2 holds with one reference. The standard state is the pure ideal gas at T and P0 for the
+    liquid as well as for the vapour (a_i = f_i / P0), because a supercritical species has no pure liquid."""
+
+    STANDARD_STATE = "ideal_gas_P0"
+
+    def __init__(self, system, kind, source=None, anchor="gas"):
+        super().__init__(system, kind, source=source, anchor=anchor)
+        self.provenance.update(potentials=f"core.termodinamica.eos_closure.EOSSystem('{system.paquete.id}').mu('{kind}')",
+                               standard_state="pure ideal gas at T and P0")
+
+    def mu(self, T, P, n):
+        self.sistema.dominio(T, P)
+        return self.sistema.mu(self.tipo, T, P, n) + self.Hf - T * self.S0
+
+    def mu_standard(self, T, P):
+        return self.sistema.g_ideal(T) + self.Hf - T * self.S0
+
+    def stability(self, T, P, n):
+        """Tangent-plane test of the declared root, the other root of the same composition included."""
+        tm, label = self.sistema.single_phase_stability(self.tipo, T, P, np.asarray(n, dtype=float))
+        return {"stable": bool(tm >= -mz.TOL_TM), "vapour_assessed": True, "min_tm": tm if math.isfinite(tm) else None,
+                "trial_phase": label, "trial_composition": None}
