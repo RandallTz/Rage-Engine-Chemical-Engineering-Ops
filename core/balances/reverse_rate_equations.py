@@ -156,6 +156,7 @@ def deduce(model, owner, forward, reverse):
     # 2. The equilibrium quotient in the basis of the rate law.
     definition = root('equilibrium-quotient', Kc, sp.prod([ceq[c]**nu[c] for c in species]), 'Define the equilibrium quotient in molar concentrations (the basis of the rate law)', 'definition', 'definition')
     graph.combine(key('detailed-balance-quotient'), (quotient, definition), 'Subtract the quotient definition: the concentration products cancel only when the order difference equals the stoichiometry', weights=(sp.S.One, sp.S.NegativeOne))
+    graph.nodes[key('detailed-balance-quotient')].family = 'matter'   # it constrains the two rate constants; its descendants inherit the panel
     if graph.nodes[key('detailed-balance-quotient')].equation.rhs != 0:
         raise ReverseRateError('orders_not_mass_action', 'The concentration products of the two rate laws do not cancel the equilibrium quotient.')
     graph.transform(key('kinetic-equilibrium'), key('detailed-balance-quotient'), lambda e: sp.expand(e*k[reverse]), 'Scale by the reverse rate constant', 'multiply')

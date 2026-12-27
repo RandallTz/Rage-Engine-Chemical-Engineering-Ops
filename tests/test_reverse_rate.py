@@ -6,6 +6,7 @@ differences of the package potentials. The long-time run goes through the unchan
 import copy
 import json
 import math
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,6 +14,7 @@ from unittest import mock
 import numpy as np
 import sympy as sp
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.balances import reverse_rate_equations as deduction
 from core.balances.reverse_rate_equations import ReverseRateError, deduce, evaluate
 from core.modelo import ErrorModelo, leer_modelo_comun, reverse_rates
@@ -259,6 +261,7 @@ class RecordedOperation(unittest.TestCase):
         from core.modelo.equation_workbench import describe_for_authoring
         report = describe_for_authoring(self.derived)
         self.assertTrue(any('.reverse-rate.' in row['id'] for row in report['equations'])); self.assertEqual(report['findings'], [])
+        self.assertEqual({row['family'] for row in report['equations'] if '.reverse-rate.' in row['id']}, {'matter', 'thermodynamics'})
         model = copy.deepcopy(self.derived); reactions(model).pop()
         changed = describe_for_authoring(leer_modelo_comun(model))
         self.assertFalse(any('.reverse-rate.' in row['id'] for row in changed['equations']))
