@@ -4,10 +4,11 @@ import json
 import sympy as sp
 from core.unidades import interpretar
 from .dimensions import known_unit
+from .second_law import RELATION_RULES
 
 
 def input_ids(operation):
-    return tuple(dict.fromkeys([*operation.get('sources',[]),*([operation['relation']] if operation['kind']=='substitute' else []),*operation.get('domains',[])]))
+    return tuple(dict.fromkeys([*operation.get('sources',[]),*([operation['relation']] if operation['kind'] in ('substitute',*RELATION_RULES) else []),*operation.get('domains',[])]))
 
 
 def equation_signature(graph,key,units,unit_resolver=known_unit):

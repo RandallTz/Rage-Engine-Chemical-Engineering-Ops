@@ -13,6 +13,7 @@ from .dimensions import catalog,known_unit,dimension as infer_dimension,parse_ex
 from .contract import read_definition,FORMAT,keys
 from .provenance import input_ids,source_signatures
 from .validity import finite
+from . import second_law
 
 
 @dataclass(frozen=True)
@@ -303,6 +304,10 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                 tuple(quantities[e] for e in op['extensive']),units,lambda q:_known_unit(q,units),op['family'],op['reason'])
             units.update(densities)
             for created_id in created:locations[created_id]=locations.get(sources[0],'system')
+        elif kind in second_law.RULES:
+            # F5 (27 December 2026): entropy balance, boundary premises and typed inequalities.
+            second_law.replay(graph,key,op,quantities,units,locations,_dimension,definition['operations'])
+            if kind not in ('factor_uniform','substitute_integral'):blocking=True
         elif kind in ('multiply','divide'):
             conditions=[];factor=_parse(op['right'],quantities,conditions,units);_dimension(factor,units)
             if factor.is_zero is True:raise JournalError('Scaling by zero would destroy the equation. Select a nonzero factor.')
@@ -450,7 +455,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             locations[key]=owners.pop() if len(owners)==1 else 'system'
             # Consequences supplement their premises; they do not silently
             # replace a physical law or add independent dynamic states.
-            if kind not in ('zero','declare_relation','declare_rate','declare_condition','declare_fourier_law'):graph.nodes[key].dependent=True
+            if kind not in ('zero','declare_relation','declare_rate','declare_condition','declare_fourier_law','declare_entropy_balance'):graph.nodes[key].dependent=True
         created=tuple(id_ for id_ in graph.nodes if id_ not in previous)
         after=tuple((id_,graph.nodes[id_].equation) for id_ in created)
         conditions=tuple(dict.fromkeys(condition for id_ in created for condition in graph.conditions_for(id_)))
