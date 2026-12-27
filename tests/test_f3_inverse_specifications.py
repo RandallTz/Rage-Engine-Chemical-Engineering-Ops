@@ -307,6 +307,35 @@ class ReachabilityClassification(unittest.TestCase):
         error = self.failure(lambda b: b/1e-14, lambda b: 1e14, 5., 1e-14, (0., 4e-14), scale=1e-14)
         self.assertEqual(error.diagnostic['reachability']['kind'], 'bound')
 
+    def test_attainable_target_between_samples_is_not_called_unattainable(self):
+        # g = exp(-4 (b - 2.03)^2) reaches 1 at b = 2.03, between the scan samples 1.875, 2.03125 and 2.1875. The target
+        # 1 - 3e-6 is attained at b = 2.03 +/- sqrt(-ln(1 - 3e-6)/4); from this far seed Newton itself fails.
+        g = lambda b: math.exp(-4*(b-2.03)**2); slope = lambda b: -8*(b-2.03)*g(b)
+        target = 1-3e-6
+        self.assertAlmostEqual(g(2.03+math.sqrt(-math.log(target)/4)), target, delta=1e-15)
+        for seed in (.51, 3.28):
+            error = self.failure(g, slope, target, seed, (0., 5.))
+            self.assertNotEqual(error.code, 'inverse_target_unattainable')
+            self.assertEqual(error.diagnostic['reachability']['kind'], 'inconclusive')
+        # Above the true maximum the verdict stands, and the published range now ends at that maximum.
+        error = self.failure(g, slope, 1+1e-6, 3.28, (0., 5.))
+        self.assertEqual(error.code, 'inverse_target_unattainable')
+        self.assertEqual(error.diagnostic['reachability']['kind'], 'turning_point')
+        self.assertAlmostEqual(error.diagnostic['reachability']['sampledRange'][1], 1., delta=1e-8)
+        self.assertAlmostEqual(error.diagnostic['reachability']['extremumInput'], 2.03, delta=1e-3)
+
+    def test_every_sampled_peak_is_refined(self):
+        # Two peaks: the sampled values order them wrongly (.9999 on a sample, 1 between samples).
+        g = lambda b: .9999*math.exp(-40*(b-.9375)**2)+math.exp(-40*(b-3.36)**2)
+        slope = lambda b: -80*(b-.9375)*.9999*math.exp(-40*(b-.9375)**2)-80*(b-3.36)*math.exp(-40*(b-3.36)**2)
+        self.assertLess(max(g(b) for b in np.linspace(0, 5, 33) if b > 2), .9999)
+        samples = [(float(b), g(b)) for b in np.linspace(0, 5, 33)]
+        scan = lambda lo, hi, n: ([(float(b), g(b)) for b in np.linspace(lo, hi, n)], [])
+        points, failures = inverse_spec.refine_extrema(scan, samples, [], .99995)
+        self.assertIsNone(inverse_spec.classify_unattainable(points, failures, .99995, [0., 5.]))
+        points, failures = inverse_spec.refine_extrema(scan, samples, [], 1.1)
+        self.assertEqual(inverse_spec.classify_unattainable(points, failures, 1.1, [0., 5.])['kind'], 'turning_point')
+
 
 ETHANOL, WATER = '64-17-5', '7732-18-5'
 P = 101325.

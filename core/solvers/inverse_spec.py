@@ -163,6 +163,34 @@ def reachable_scan(residual, jacobian, n_forward, targets, seed, bounds, variabl
     return points, failures
 
 
+def refine_extrema(scan, points, failures, target, levels=5, samples=9):
+    """Resolve the sampled extrema on the target's side before the target is called unattainable.
+
+    A uniform scan misses the top of an interior extremum by up to g''(h/2)^2/2, so an attainable target just
+    below the top would lie outside the sampled range. ``scan(lo, hi, samples)`` repeats the forward solves
+    between the neighbours of every sampled local extremum, each level four times finer. Refinement stops as
+    soon as the target is inside the range or a forward solve fails; both make the scan inconclusive.
+    """
+    values = dict(points)
+    if failures or len(values) < 2 or min(values.values()) <= target <= max(values.values()):
+        return points, failures
+    side = 1. if target > max(values.values()) else -1.
+    order = sorted(values)
+    height = lambda q: side*values[q]
+    peaks = [q for i, q in enumerate(order) if all(height(q) >= height(order[k]) for k in (i-1, i+1) if 0 <= k < len(order))]
+    failures = list(failures)
+    for center in peaks:
+        for _ in range(levels):
+            order = sorted(values); i = order.index(center)
+            lo, hi = order[max(i-1, 0)], order[min(i+1, len(order)-1)]
+            new, failed = scan(lo, hi, samples)
+            values.update((q, g) for q, g in new if q not in values); failures += failed
+            if failures or max(map(height, values)) >= side*target:
+                return sorted(values.items()), failures
+            center = max((q for q in values if lo <= q <= hi), key=height)
+    return sorted(values.items()), failures
+
+
 def sample_evidence(points, failures, target):
     values = [g for _, g in points]
     return {'target': float(target), 'sampledRange': [min(values), max(values)] if values else None,
@@ -225,8 +253,12 @@ class InverseProblem:
         """
         if len(self.targets) != 1:
             return None
-        points, failures = reachable_scan(self.residual, self.jacobian, self.n_forward, self.targets, self.seed, self.bounds,
-                                          self.variable_scales, self.residual_scales, self.admissible, settings=self.settings)
+        def scan(lo, hi, samples=33):
+            bounds = self.bounds.copy(); bounds[self.n_forward] = [lo, hi]
+            return reachable_scan(self.residual, self.jacobian, self.n_forward, self.targets, self.seed, bounds,
+                                  self.variable_scales, self.residual_scales, self.admissible, samples=samples, settings=self.settings)
+        points, failures = scan(*self.bounds[self.n_forward])
+        points, failures = refine_extrema(scan, points, failures, self.targets[0])
         verdict = classify_unattainable(points, failures, self.targets[0], self.bounds[self.n_forward])
         newton = getattr(error, 'diagnostic', None) or {}
         if verdict is None:
