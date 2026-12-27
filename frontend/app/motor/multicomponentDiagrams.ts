@@ -56,13 +56,22 @@ function envelope(raw:unknown,s:{requestId:string;components:{id:number;identida
   return c.components.map(x=>String(x.id));
 }
 
+// Shared with the three-liquid reader (threeLiquidDiagrams.ts), which extends this diagram.
+export {composition as checkComposition,certificate as checkCertificate,envelope as readTernaryEnvelope,query as queryDiagram};
 export function readTernaryLiquidLiquid(raw:unknown,s:TernaryLiquidLiquidRequest):TernaryLiquidLiquidResponse{
   const ids=envelope(raw,s,'ternary_liquid_liquid'),r=raw as TernaryLiquidLiquidResponse;
   if(!ids||!('tieLines' in r))return r;
+  readTernaryFields(r,ids);
+  return r;
+}
+type TernaryFields=Omit<Extract<TernaryLiquidLiquidResponse,{tieLines:unknown}>,'operation'|'branches'>&{branches:{id:string;tieLineIds:string[];ends:({side:'start'|'end'}&({specialPointId:string}|{incidenceId:string}|{triangleId:string}))[]}[]};
+/** Checks of the liquid-liquid part. With `triangles`, a branch may also end on one of those three-liquid regions. */
+export function readTernaryFields(r:TernaryFields,ids:string[],triangles?:ReadonlyMap<string,unknown>){
   if(ids.length!==3)fail('three components');
   if(![r.branches,r.tieLines,r.specialPoints,r.incidences].every(Array.isArray)||!text(r.method))fail('structure');
   if(r.status==='no_coexistence'&&(r.branches.length||r.incidences.length))fail('no_coexistence with branches');
-  if(r.status==='complete'&&(r.incidences.length||!r.branches.length))fail('complete with incidences or without branches');
+  if(r.status==='no_coexistence'&&triangles?.size)fail('no_coexistence with triangles');
+  if(r.status==='complete'&&(r.incidences.length||!(r.branches.length||triangles?.size)))fail('complete with incidences or without branches');
   if(r.status==='partial'&&!r.incidences.length)fail('partial without an incidence');
   const branchIds=new Set(r.branches.map(b=>b.id)),ties=new Map(r.tieLines.map(t=>[t.id,t]));
   const special=new Map(r.specialPoints.map(p=>[p.id,p])),incid=new Map(r.incidences.map(i=>[i.id,i]));
@@ -79,6 +88,7 @@ export function readTernaryLiquidLiquid(raw:unknown,s:TernaryLiquidLiquidRequest
     b.tieLineIds.forEach(id=>used.add(id));
     if(!Array.isArray(b.ends)||b.ends.length!==2||b.ends[0].side!=='start'||b.ends[1].side!=='end')fail(`branch ${b.id} ends`);
     for(const e of b.ends){
+      if('triangleId' in e){if(!triangles?.has(e.triangleId))fail(`branch ${b.id} end reference`);continue;}
       const ref='specialPointId' in e?special.get(e.specialPointId):incid.get(e.incidenceId);
       if(!ref||ref.branchId!==b.id||ref.side!==e.side)fail(`branch ${b.id} end reference`);
     }
@@ -100,7 +110,6 @@ export function readTernaryLiquidLiquid(raw:unknown,s:TernaryLiquidLiquidRequest
     }else fail(`special point kind ${(p as {kind:string}).kind}`);
   }
   for(const i of r.incidences)if(!['budget','no_convergence','competing_phase'].includes(i.kind)||!text(i.cause)||!text(i.action)||(i.branchId!==null&&!branchIds.has(i.branchId)))fail(`incidence ${i.id}`);
-  return r;
 }
 
 function row(x:LineRow,ids:string[],where:string){
@@ -174,7 +183,7 @@ export type TernaryPlot={
   triangles:{id:string;x:number[][]}[];
 };
 /** Vectors in the order of `order` (component IDs). Only certified marks are returned for drawing. */
-export function ternaryPlot(r:TernaryLiquidLiquidResponse,order:number[]):TernaryPlot{
+export function ternaryPlot(r:TernaryLiquidLiquidResponse|TernaryFields,order:number[]):TernaryPlot{
   const empty={sides:[],tieLines:[],plaitPoints:[],edges:[],triangles:[]};
   if(!('tieLines' in r))return empty;
   if(order.length!==3||order.some(id=>!r.condition.components.some(c=>c.id===id)))throw new Error('The plot order must name the three components.');

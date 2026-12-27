@@ -5,12 +5,14 @@ import type {CantidadEstado} from './contratoTermodinamica';
 import type {CompositionLineRequest,CompositionLineResponse,MulticomponentCapabilities,PerfilResolucion,TernaryLiquidLiquidRequest,TernaryLiquidLiquidResponse} from './contratoDiagramasEquilibrio';
 import {VigenciaConsultaDiagrama} from './datosDiagramaEquilibrio';
 import {linePlot,multicomponentCapabilities,prepareLineRequest,prepareTernaryRequest,sampleFeed,ternaryPlot,traceLine,traceTernary} from './multicomponentDiagrams';
+import {prepareThreeLiquidRequest,ternaryCsv,threeLiquidPlot,traceThreeLiquid} from './threeLiquidDiagrams';
+import type {TernaryThreeLiquidResponse} from './threeLiquidDiagrams';
 import TernaryLiquidLiquidChart,{CompositionLineChart} from './TernaryLiquidLiquidChart';
 import {formatearNumeroMotor as num} from './formatearNumeroMotor';
 import styles from './equilibrioMotor.module.css';
 
 type Panel<Q,R>={request?:Q;response?:R;loading?:boolean;error?:string};
-function download(name:string,body:object){const url=URL.createObjectURL(new Blob([JSON.stringify(body,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function download(name:string,body:object|string){const url=URL.createObjectURL(typeof body==='string'?new Blob([body],{type:'text/csv;charset=utf-8'}):new Blob([JSON.stringify(body,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
 /** Ternary liquid-liquid diagram and composition-line slice of the selected sample (three or more components).
  * Requests carry every species of the volume; the backend computes and certifies everything that is drawn. */
@@ -20,7 +22,7 @@ export default function MulticomponentEquilibrium({muestra}:{muestra:ContextoMue
   const [T,setT]=useState({valor:'',unidad:'degC'}),[P,setP]=useState({valor:'',unidad:'bar'});
   const ids=muestra.componentes.map(c=>String(c.id));
   const [start,setStart]=useState<Record<string,string>>({}),[end,setEnd]=useState<Record<string,string>>({});
-  const [ternary,setTernary]=useState<Panel<TernaryLiquidLiquidRequest,TernaryLiquidLiquidResponse>>({}),[line,setLine]=useState<Panel<CompositionLineRequest,CompositionLineResponse>>({});
+  const [ternary,setTernary]=useState<Panel<TernaryLiquidLiquidRequest,TernaryLiquidLiquidResponse|TernaryThreeLiquidResponse>>({}),[threeLiquids,setThreeLiquids]=useState(true),[line,setLine]=useState<Panel<CompositionLineRequest,CompositionLineResponse>>({});
   const controls=useRef({ternary:new VigenciaConsultaDiagrama(),line:new VigenciaConsultaDiagrama()});
   useEffect(()=>{const abort=new AbortController();multicomponentCapabilities(abort.signal).then(setCap).catch(e=>{if(!abort.signal.aborted)setCapError((e as Error).message);});return()=>abort.abort();},[attempt]);
   useEffect(()=>{const c=controls.current;return()=>{c.ternary.cancelar();c.line.cancelar();};},[]);
@@ -34,7 +36,7 @@ export default function MulticomponentEquilibrium({muestra}:{muestra:ContextoMue
   }
   async function runTernary(){
     const control=controls.current.ternary.iniciar();setTernary(p=>({...p,loading:true,error:undefined}));
-    try{const [t,p]=condition(),request=prepareTernaryRequest(muestra,t,p,profile,crypto.randomUUID()),response=await traceTernary(request,control.signal,limit);if(control.vigente())setTernary({request,response});}
+    try{const [t,p]=condition(),request=(threeLiquids?prepareThreeLiquidRequest:prepareTernaryRequest)(muestra,t,p,profile,crypto.randomUUID()),response=await (threeLiquids?traceThreeLiquid:traceTernary)(request,control.signal,limit);if(control.vigente())setTernary({request,response});}
     catch(e){if(control.vigente())setTernary(p=>({...p,loading:false,error:(e as Error).name==='TimeoutError'?'The diagram service timed out.':(e as Error).message}));}
   }
   async function runLine(){
@@ -47,6 +49,7 @@ export default function MulticomponentEquilibrium({muestra}:{muestra:ContextoMue
   }
   const order=muestra.componentes.map(c=>c.id),names=muestra.componentes.map(c=>c.nombre);
   const t=ternary.response,l=line.response;
+  const regions=t&&'triangles' in t?t:undefined;
   const lineData=l&&'rows' in l?linePlot(l,order):undefined;
   const sameCondition=!!(t&&l&&'tieLines' in t&&'rows' in l&&t.condition.T===l.condition.T&&t.condition.P===l.condition.P&&t.identity.modelFingerprint===l.identity.modelFingerprint);
   return <section aria-label="Multicomponent equilibrium diagrams">
@@ -62,19 +65,25 @@ export default function MulticomponentEquilibrium({muestra}:{muestra:ContextoMue
       </div></details>
       <div className={styles.grid}>
         {muestra.componentes.length===3&&<article className={styles.panel} aria-label="Ternary liquid-liquid diagram">
-          <header><div><h2>Ternary liquid–liquid</h2><small>{t&&'tieLines' in t?`${num(t.condition.T-273.15)} °C · ${num(t.condition.P/1e5)} bar abs.`:'At fixed T and P'}</small></div><button disabled={ternary.loading} onClick={()=>void runTernary()}>Calculate</button></header>
+          <header><div><h2>Ternary liquid–liquid{threeLiquids?'–liquid':''}</h2><small>{t&&'tieLines' in t?`${num(t.condition.T-273.15)} °C · ${num(t.condition.P/1e5)} bar abs.`:'At fixed T and P'}</small></div><button disabled={ternary.loading} onClick={()=>void runTernary()}>Calculate</button></header>
+          <label className={styles.check}><input type="checkbox" checked={threeLiquids} onChange={e=>{controls.current.ternary.cancelar();setTernary({});setThreeLiquids(e.target.checked);}}/>Search three-liquid regions</label>
           {ternary.loading&&<p role="status" className={styles.loading}>Tracing and certifying tie lines…</p>}
           {ternary.error&&<p role="alert" className={styles.notice}>{ternary.error}</p>}
           {!t&&!ternary.loading&&!ternary.error&&<div className={styles.empty}>Calculate the diagram to obtain certified tie lines.</div>}
           {t&&!('tieLines' in t)&&<p className={styles.notice}>{t.status} · {t.diagnostics.map(d=>`${d.code} (${d.path}): ${d.message}`).join(' ')}</p>}
           {t&&'tieLines' in t&&<>
-            {t.branches.length?<TernaryLiquidLiquidChart plot={ternaryPlot(t,order)} names={names} line={sameCondition?lineData:undefined}/>:<p className={styles.notice}>No liquid–liquid split was found at this condition (seed lattice of the profile; not a proof of miscibility).</p>}
-            <small className={styles.caption}>{t.status} · {t.branches.length} branches · {t.tieLines.length} certified tie lines · {t.budget.seconds} s</small>
+            {t.branches.length||regions?.triangles.length?<TernaryLiquidLiquidChart plot={ternaryPlot(t,order)} names={names} line={sameCondition?lineData:undefined} threeLiquid={regions&&threeLiquidPlot(regions,order)}/>:<p className={styles.notice}>No liquid–liquid split was found at this condition (seed lattice of the profile; not a proof of miscibility).</p>}
+            <small className={styles.caption}>{t.status} · {t.branches.length} branches · {t.tieLines.length} certified tie lines{regions?` · ${regions.triangles.length} certified three-liquid regions`:''} · {t.budget.seconds} s</small>
+            {!!regions?.triangles.length&&<div style={{overflowX:'auto'}}><table style={{width:'100%',fontSize:12,borderCollapse:'collapse',margin:'12px 0'}}><thead><tr style={{textAlign:'left'}}><th>Three-liquid region</th>{names.map(n=><th key={n}>x · {n}</th>)}</tr></thead><tbody>{regions.triangles.flatMap(q=>q.phases.map((p,k)=><tr key={`${q.id}/${p.id}`} style={{borderTop:'1px solid #d8ddcf'}}><td>Liquid {k+1}</td>{order.map(id=><td key={id}>{num(p.composition[String(id)],5)}</td>)}</tr>))}</tbody></table></div>}
+            {regions&&!regions.triangles.length&&<p className={styles.notice}>No certified three-liquid region was found ({regions.seeds} starting points). This is not a proof that none exists.</p>}
+            {regions?.uncertifiedTriangles.map(q=><p key={q.id} className={styles.notice}>Three liquids with equal potentials are not an equilibrium here{q.certificate.stability.competitor?`: another ${q.certificate.stability.competitor.kind} is more stable`:''}. The triangle is drawn dashed.</p>)}
             <details className={styles.options}><summary>Certificates and branch ends</summary><p>{t.evidence?`${t.evidence.level} · ${t.evidence.reason}`:'No pair evidence published.'}</p>
               {t.specialPoints.map(p=><p key={p.id}>{p.kind} · {p.branchId} {p.side} · {p.certificate.status} · {p.description}</p>)}
+              {regions?.triangles.flatMap(q=>q.sides.map((side,k)=><p key={`${q.id}/${k}`}>{q.id} · side {side.liquids.join(' and ')} · {side.branchEnds.length?`tie lines of ${side.branchEnds.map(e=>e.branchId).join(', ')} stop here`:'no traced branch stops here'}</p>))}
               {t.incidences.map(i=><p key={i.id}>{i.kind} · {i.cause} · {i.action}</p>)}<p>{t.method}</p>
               <pre>{JSON.stringify({identity:t.identity,budget:t.budget,diagnostics:t.diagnostics},null,2)}</pre></details>
             <button className={styles.download} onClick={()=>download('ternary-liquid-liquid.json',{request:ternary.request,response:t})}>Download tie lines and certificates JSON</button>
+            <button className={styles.download} onClick={()=>download('ternary-liquid-liquid.csv',ternaryCsv(t))}>Download compositions as CSV</button>
           </>}
         </article>}
         <article className={styles.panel} aria-label="Composition-line slice">
