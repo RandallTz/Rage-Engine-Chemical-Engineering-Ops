@@ -12,10 +12,11 @@ Ef = 50 kJ/mol and kf(340 K) = 1e-7 m3/(mol s) are demonstration values (time co
 fitted kinetics. The vessel starts at 320 K and the jacket (UA 5 W/K) holds 340 K.
 
 Scope (review RD-1, RD-2 and RD-5, 31 October 2026):
-- kr and Er enter the model as data computed here. The common model has no per-datum provenance, and no shared
-  operation yet derives a reverse rate from the package equilibrium (a pending Engine capability). So editing kf,
-  Ef, Tref, the charge or the package does not update them. The Results row reactions.equilibrium_limit then
-  reports the mismatch, and tests/test_demo01_reactor.py recomputes both values from the fixture's own data.
+- kr and Er enter this frozen model as data computed here, without a recorded derivation. So editing kf, Ef, Tref,
+  the charge or the package does not update them. The Results row reactions.equilibrium_limit then reports the
+  mismatch, and tests/test_demo01_reactor.py recomputes both values from the fixture's own data. Since 27 December
+  2026 the shared operation "Reverse rate from equilibrium" derives and records both values;
+  tests/test_reverse_rate.py reproduces the two stored numbers with it.
 - With UNIFAC, K_x depends on composition. Concentration power-law rates therefore end at the Gibbs minimum only
   on this charge's reaction line, and only to first order in T away from Tref. A 2:1 ethanol charge gives
   Gibbs K_x(340 K) = 3.417 against the kinetic 3.671. Activity-based rates are a later extension.
