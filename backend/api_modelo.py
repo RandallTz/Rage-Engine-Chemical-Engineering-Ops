@@ -531,3 +531,17 @@ def eos_diagram(body: Any = Body(...)):
     """Bubble/dew curve, isotherm or critical locus of an EOS package; every rejection is a response, not a 422."""
     from backend.eos_diagrams import compute
     return compute(body)
+
+
+@router.get("/lv-branches/capabilities")
+def lv_branch_capabilities():
+    """Operations, packages and budget of the liquid-vapour branches by arc length."""
+    from backend.lv_branch_diagrams import capabilities
+    return capabilities()
+
+
+@router.post("/lv-branches")
+def lv_branches(body: Any = Body(...)):
+    """Binary T-xy/P-xy branch or (T, P) envelope by arc length; every rejection is a response, not a 422."""
+    from backend.lv_branch_diagrams import compute
+    return compute(body)
