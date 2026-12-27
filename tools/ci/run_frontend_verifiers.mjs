@@ -49,8 +49,7 @@ if (!groups.includes(group)) {
   process.exit(2);
 }
 // Per-verifier limits in seconds. Quarantined verifiers are known to fail or not finish
-// (verificar_bateria_multifisica.mjs did not finish in 900 s locally and, without a limit, used
-// the remaining 70 minutes of the interface job in CI run 43660814888).
+// (without a limit, one used the remaining 70 minutes of the interface job in CI run 43660814888).
 // The blocking groups' limits are several times their slowest verifier (whole groups: pure
 // 132 s, python 29 min and http 861 s locally; python 20 min in CI).
 const DEFAULT_TIMEOUT = { pure: 600, python: 2700, http: 1800, quarantine: 600 };
@@ -128,6 +127,7 @@ if (unlisted.length || missing.length) {
 
 const only = process.argv.slice(3).find((a) => a.startsWith('--only='))?.slice('--only='.length);
 const files = entries(group).filter((entry) => !only || entry.file === only);
+if (!files.length && !only) { console.log(`The '${group}' group is empty: nothing to run.`); process.exit(0); }
 if (!files.length) { console.error(`No entry of '${group}' matches --only=${only}`); process.exit(2); }
 const failed = [];
 let total = 0;
