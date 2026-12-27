@@ -13,7 +13,7 @@ whose jacket heat is the Demo 0.2 conductance law. Nothing here writes a right-h
 
 Solve data: K_c 0.2 1/K, tau_I 300 s, tau_m 30 s, tau_t 60 s (k_t = 1/60 1/s), bias 2/3 (T_j = 340 K, the accepted
 jacket temperature), T_c 320 K, T_h 350 K. The start is the independent steady state of the Demo 0.2 reactor as
-ordinary initial data (rounded to ten significant digits so that the document is byte-stable across platforms).
+ordinary initial data (rounded to ten significant digits; the tenth can still move by one unit with the BLAS thread count).
 The set point and the feed rate are declared time inputs (C2); the timelines are scheduled run-session actions (C7).
 
 Run `python tests/demo03_cstr_control.py --write` to regenerate `docs/ejemplos/demo-0.3/`.
