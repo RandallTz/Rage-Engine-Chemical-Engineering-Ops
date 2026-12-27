@@ -1,68 +1,63 @@
-# Simulador de destilación reactiva — aplicación de escritorio (prueba)
+# Reactive distillation simulator — desktop application (test version)
 
-Versión de prueba, offline, para Windows 10/11 de 64 bits. Abre una **ventana propia**, no el navegador. No
-necesita Python, Node ni conexión a internet.
+Offline test version for 64-bit Windows 10/11. It opens **its own window**, not the browser. It needs no Python, Node or
+internet connection.
 
-## Uso
+## Use
 
-1. Copia la carpeta `SimuladorDR` completa donde quieras. No muevas el `.exe` fuera de su carpeta: necesita
-   `_internal\`, `web\` y `node\`.
-2. Doble clic en `SimuladorDR.exe`. La primera vez el arranque tarda unos 20 s (Windows y el antivirus revisan las
-   librerías); se ve una pantalla de espera.
-3. Si Windows muestra «Windows protegió su PC» (el ejecutable no está firmado): «Más información» → «Ejecutar de
-   todas formas».
+1. Copy the whole `SimuladorDR` folder wherever you want. Do not move the `.exe` out of its folder: it needs
+   `_internal\`, `web\` and `node\`.
+2. Double-click `SimuladorDR.exe`. The first start takes about 20 s (Windows and the antivirus check the libraries); a
+   waiting screen is shown.
+3. If Windows shows "Windows protected your PC" (the program is not signed): "More info" → "Run anyway".
 
-## Ejemplos de demostración
+## Demo 0.2 models
 
-1. En la aplicación, ir a **Motor → Mis sistemas** (biblioteca de hojas).
-2. Pulsar **Añadir ejemplos de demostración**. Se guardan dos hojas en este equipo.
-3. Abrir una y pulsar **Resolver**.
+The `models\` folder holds two equipment models deduced from the fundamental laws:
 
-| Hoja | Qué muestra | Tiempo aproximado |
-|---|---|---|
-| Agua y 1-butanol: dos líquidos, heteroazeótropo y vapor | Calentamiento a 1 atm con UNIFAC: dos líquidos; a 366.18 K aparece el vapor y la temperatura se queda fija mientras coexisten tres fases (L–L–V); luego desaparece el líquido acuoso y finalmente todo es vapor | 1.5–3 min |
-| Destilación diferencial etanol–agua (Rayleigh) | Calentamiento con extracción continua del vapor (NRTL): el líquido se empobrece en etanol y la temperatura de burbuja sube de 355 a 367 K | ~10 s |
+| File | What it shows |
+|---|---|
+| `flash-drum.rage-model.json` | Heated ethanol–water flash drum with matter, energy and outlet momentum; the vapour phase appears during the run |
+| `continuous-reactor.rage-model.json` | Continuous jacketed reactor with kinetics |
 
-En una memoria USB: copiar la carpeta `SimuladorDR` completa y ejecutar `SimuladorDR.exe` desde ahí. Necesita el
-componente WebView2 de Windows, que Windows 11 y Windows 10 actualizado ya traen. Las hojas se guardan en el
-equipo donde se abre (`%LOCALAPPDATA%`), no en la memoria.
+1. In the model library, press **Import model** and choose a file.
+2. Follow the workspaces **Model → Transform → Solve → Results**. A solve can take several minutes.
 
-## Dónde quedan los datos
+To run it from a USB drive, copy the whole folder and start `SimuladorDR.exe` from there. It needs the Windows WebView2
+component, included in Windows 11 and updated Windows 10. Models are stored on the computer where the application runs
+(`%LOCALAPPDATA%`), not on the drive; use **Export model** to take one with you.
 
-- Hojas y preferencias: `%LOCALAPPDATA%\SimuladorDR\webview`. Son independientes de las del navegador de
-  desarrollo; borrar esa carpeta las elimina.
-- Registros: `%LOCALAPPDATA%\SimuladorDR\logs` (`simulador.log`, `frontend.log`, `salida.log`).
+## Where the data are kept
 
-## Puertos
+- Models and preferences: `%LOCALAPPDATA%\SimuladorDR\webview`. They are separate from those of the development
+  browser; deleting that folder deletes them.
+- Logs: `%LOCALAPPDATA%\SimuladorDR\logs` (`simulador.log`, `frontend.log`, `salida.log`).
 
-Solo escucha en el propio equipo (127.0.0.1): **3317** (interfaz) y **8317** (motor). No usa los de desarrollo
-(3000, 8000, 8004), así que puede abrirse con los servidores de desarrollo en marcha. Si 3317 u 8317 están
-ocupados (otra copia abierta), lo avisa en vez de cambiar de puerto, porque las hojas guardadas dependen de él.
+## Ports
 
-## Comprobación sin ventana
+It listens only on this computer (127.0.0.1): **3317** (interface) and **8317** (engine). The development servers use
+other ports (3000, 8000, 8004), so both can run together. If 3317 or 8317 is taken (another copy is open), the
+application says so instead of changing port, because the saved models depend on it.
 
-`SimuladorDR.exe --prueba` arranca el motor y la interfaz y comprueba:
-- capacidades;
-- páginas, incluida una hoja;
-- un diagrama T–xy etanol–agua;
-- hielo a −10 °C.
+## Windowless check
 
-Escribe el resultado en `logs\prueba.txt` y termina (código 0 si todo responde).
+`SimuladorDR.exe --prueba` starts the engine and the interface and checks the capabilities, several pages, an
+ethanol–water T–xy diagram, ice at −10 °C and the compilation of the files in `models\`. It writes the result to
+`logs\prueba.txt` and exits (code 0 if everything answers). `--prueba-demostracion` also solves those models.
 
-## Qué contiene
+## Contents
 
-Es el mismo código del repositorio en el momento de construirlo: backend FastAPI (`backend.main`, con todo
-`core/`), frontend Next compilado con la API en `http://127.0.0.1:8317`, y un `node.exe` para servirlo.
-Las funciones sin terminar están igual que en desarrollo; las capacidades publicadas dicen qué está soportado.
+The repository code at build time (`VERSION.txt` names the commit): the FastAPI backend (`backend.main`, with all of
+`core/`), the compiled Next frontend with the API at `http://127.0.0.1:8317`, and a `node.exe` that serves it.
+Unfinished features are as in development; the published capabilities state what is supported.
 
-## Reconstruir
+## Rebuild
 
-Desde la raíz del repositorio, en PowerShell:
+From the repository root, in PowerShell:
 
 ```
 powershell -ExecutionPolicy Bypass -File empaquetado\construir.ps1
 ```
 
-Crea `%USERPROFILE%\Desktop\SimuladorDR_build` (entorno y copia del frontend, fuera del repositorio) y deja la
-aplicación en `%USERPROFILE%\Desktop\SimuladorDR`. Con `-SoloEmpaquetar` reutiliza el entorno y la web ya
-construidos.
+It creates `%USERPROFILE%\Desktop\SimuladorDR_build` (environment and frontend copy, outside the repository) and leaves the
+application in `%USERPROFILE%\Desktop\SimuladorDR`. `-SoloEmpaquetar` reuses the environment and the web build.

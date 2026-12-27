@@ -125,8 +125,8 @@ def pagina(mensaje, error=False):
 
 
 def prueba(web, node, demostracion=False):
-    """Prueba de humo sin ventana del ejecutable empaquetado. Devuelve 0 si todo responde. Con `demostracion`
-    resuelve ademas las peticiones de la carpeta demostracion/ (los ejemplos de la biblioteca de hojas)."""
+    """Windowless smoke test of the packaged application. Returns 0 when everything answers. It always compiles a
+    deduced model from models/ (a missing symbolic dependency fails here); `demostracion` also solves them all."""
     import json
     res = []
     proc = None
@@ -156,7 +156,7 @@ def prueba(web, node, demostracion=False):
         def post(url, cuerpo):
             req = urllib.request.Request(url, data=json.dumps(cuerpo).encode(), method="POST",
                                          headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=600) as r:
+            with urllib.request.urlopen(req, timeout=1800) as r:
                 return r.status, json.loads(r.read())
         st, b = get(api + "/motor/termodinamica/capacidades")
         modelos = [m["id"] for m in json.loads(b)["modelos"]]
@@ -188,18 +188,24 @@ def prueba(web, node, demostracion=False):
                                                "P": {"valor": 1, "unidad": "bar"},
                                                "composicion": {"base": "molar", "fracciones": {"1": 1}}}}})
         res.append(f"hielo -10 C {st}: {r['estado']} {[f['tipo'] for f in (r['evaluacion'] or {}).get('fases', [])]}")
-        if demostracion:
-            carpeta = base() / "demostracion"
-            peticiones = sorted(carpeta.glob("*-peticion.json"))
-            if not peticiones:
-                res.append(f"FALLO sin peticiones de demostracion en {carpeta}")
-            for f in peticiones:
+        files = sorted((base() / "models").glob("*.rage-model.json"))
+        if not files:
+            res.append(f"FALLO no model files in {base() / 'models'}")
+        for f in files:
+            model = json.loads(f.read_text(encoding="utf-8"))["model"]["commonModel"]
+            t1 = time.time()
+            st, r = post(api + "/modelo/compilation", {"modelo": model})
+            good = r.get("format") == "rage.compilation"
+            res.append(f"{'' if good else 'FALLO '}compile {f.name} {st}: {time.time() - t1:.0f} s")
+            if demostracion:
                 t1 = time.time()
-                st, r = post(api + "/motor/ensamblajes/resolver", json.loads(f.read_text(encoding="utf-8")))
-                cert = ((r.get("resultados") or {}).get("certificacion") or {}).get("estado")
-                bien = r.get("estado") == "resuelto" and cert == "cumple"
-                res.append(f"{'' if bien else 'FALLO '}demostracion {f.stem}: {r.get('estado')}, certificacion {cert}, "
-                           f"{time.time() - t1:.0f} s")
+                st, r = post(api + "/modelo/resolver", {"modelo": model})
+                # An equilibrium-limit row measures distance to chemical equilibrium; it is not a residual (RV-5).
+                failed = [v["id"] for v in r["verificaciones"] if v["valor"] > v["tolerancia"]
+                          and not v["id"].startswith("reactions.equilibrium_limit.")]
+                good = r["estado"] == "resuelto" and bool(r["verificaciones"]) and not failed
+                res.append(f"{'' if good else 'FALLO '}solve {f.name} {st}: {r['estado']}, "
+                           f"{len(r['verificaciones'])} checks, failed {failed}, {time.time() - t1:.0f} s")
         ok = all(not x.startswith("FALLO") for x in res)
         res.append("OK" if ok else "FALLO")
         return 0 if ok else 1
@@ -220,7 +226,7 @@ def main():
     ap.add_argument("--prueba", action="store_true",
                     help="sin ventana: arranca todo, comprueba rutas, escribe logs/prueba.txt y termina")
     ap.add_argument("--prueba-demostracion", action="store_true",
-                    help="como --prueba y ademas resuelve los ejemplos de demostracion (unos 2 min)")
+                    help="like --prueba, and also solves the model files in models/ (several minutes)")
     a = ap.parse_args()
     quitar_marca_internet(base())
     raiz = base()

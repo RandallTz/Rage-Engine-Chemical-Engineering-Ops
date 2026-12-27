@@ -34,11 +34,11 @@ frontend Next compilado, servido por un `node.exe` incluido. Funciona offline y 
 
 Tiempo orientativo: 5–10 min completo; 2–3 min con `-SoloEmpaquetar`.
 
-**Ejemplos de demostración:** `SimuladorDR.exe --prueba-demostracion` hace lo mismo que `--prueba` y además
-resuelve las peticiones de `demostracion\` (copiadas de `docs/ejemplos/demostracion/` al construir). Las hojas
-correspondientes están en el botón «Añadir ejemplos de demostración» de la biblioteca de hojas
-(`frontend/app/motor/hojasDemostracion.ts`). Se regeneran con `python tests/generar_ejemplos_demostracion.py`.
-Tarda unos 2 min, casi todo en el ejemplo de agua y butanol.
+**Demo 0.2 model files:** the build copies `flash-drum` and `continuous-reactor` from `docs/ejemplos/demo-0.2/` into
+`models\`. `--prueba` compiles both, which exercises the deduced-model path and its symbolic dependencies.
+`SimuladorDR.exe --prueba-demostracion` also solves them and checks every verification (several minutes). The older
+water-butanol and Rayleigh requests are no longer packaged: their library button was retired, and water-butanol takes
+longer than 25 min on a loaded machine with the common compiler.
 
 ## Reglas
 

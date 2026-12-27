@@ -88,9 +88,9 @@ Copy-Item -Recurse "$Salida\web" "$app\web"
 New-Item -ItemType Directory -Force "$app\node" | Out-Null
 Copy-Item (Get-Command node).Source "$app\node\node.exe"
 Copy-Item "$Repo\empaquetado\LEEME.md" "$app\LEEME.md"
-# peticiones de los ejemplos de demostracion (para --prueba-demostracion; las hojas van en la web)
-New-Item -ItemType Directory -Force "$app\demostracion" | Out-Null
-Copy-Item "$Repo\docs\ejemplos\demostracion\*-peticion.json" "$app\demostracion\"
+# Demo 0.2 model files: the user imports them from the library; --prueba compiles them, --prueba-demostracion solves them
+New-Item -ItemType Directory -Force "$app\models" | Out-Null
+foreach ($m in "flash-drum", "continuous-reactor") { Copy-Item "$Repo\docs\ejemplos\demo-0.2\$m.rage-model.json" "$app\models\" }
 Push-Location $Repo
 $commit = (git rev-parse --short HEAD) 2>$null
 $sucio = if ((git status --porcelain) 2>$null) { "-sucio" } else { "" }
