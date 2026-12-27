@@ -32,4 +32,5 @@ verificar_indexed_results.mjs :: ../tests/test_indexed_results.py
 verificar_template_instance.mjs :: ../tests/test_template_instance.py
 verify_custom_relations.mjs           # approximately 15 seconds; Python ASGI, no server
 verify_eos_diagrams.mjs                # ~40 s; spawns Python for the package operation, starts no server
+verificar_second_law.mjs              # 64; authors one history in Python, starts no server
 verificar_flowsheet_work.mjs :: ../tests/test_flowsheet_work.py   # ~130 s with authoring; a missing publication fails
