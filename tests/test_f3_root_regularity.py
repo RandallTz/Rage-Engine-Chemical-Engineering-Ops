@@ -1,0 +1,155 @@
+"""F3-V1: a double root is never published as a regular root, and regular roots are not lost.
+
+Every reference root is prescribed (a, or a and a + gap), so no value comes from the Engine. The accepted
+iterate must satisfy the Newton-Kantorovich condition at its own round-off (core/solvers/nonlinear.py).
+"""
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+from scipy.sparse import csc_matrix
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+from core.solvers.nonlinear import NonlinearError, evaluation_error, solve
+
+
+def attempt(f, d, seed, bounds, xs=(1.,), rs=(1.,), **settings):
+    try:
+        return solve(lambda z: np.atleast_1d(f(z)), lambda z: np.atleast_2d(d(z)), seed, bounds, xs, rs, **settings)
+    except NonlinearError as error:
+        return error
+
+
+def random_cases(count, seed=1):
+    rng = np.random.default_rng(seed)
+    for _ in range(count):
+        a = rng.uniform(.5, 5)
+        yield a, a + rng.uniform(-.9, .9)
+
+
+class DoubleRoots(unittest.TestCase):
+    def none_published(self, cases):
+        for label, outcome in cases:
+            self.assertIsInstance(outcome, NonlinearError, label)
+            self.assertIn(outcome.code, ('nonlinear_ill_conditioned', 'nonlinear_singular_jacobian', 'nonlinear_multiple_roots'), label)
+
+    def test_expanded_square(self):
+        # 285 of the 1500 cases of this sequence were published before the repair; the first 200 hold tens of them.
+        self.none_published(((a, s), attempt(lambda z: z[0]*z[0] - 2*a*z[0] + a*a, lambda z: 2*z[0] - 2*a, [s], [[a-1, a+1]]))
+                            for a, s in random_cases(200))
+
+    def test_turning_value_whose_rounding_hides_in_a_constant(self):
+        # z (2 a - z) keeps the same last bits near a: only a segment longer than sqrt(eps) exercises them.
+        self.none_published(((a, s), attempt(lambda z: z[0]*(2*a - z[0]) - a*a, lambda z: 2*a - 2*z[0], [s], [[a-1, a+1]]))
+                            for a, s in random_cases(200, 11))
+
+    def test_si_units_do_not_hide_it(self):
+        for unit in (1e-9, 1e-3, 1e6):
+            self.none_published(((unit, a, s), attempt(lambda z: z[0]*z[0] - 2*a*unit*z[0] + (a*unit)**2, lambda z: 2*z[0] - 2*a*unit,
+                [s*unit], [[(a-1)*unit, (a+1)*unit]], [unit], [unit**2])) for a, s in random_cases(40, 3))
+
+    def test_weaker_linear_row_does_not_hide_it(self):
+        # The smallest singular vector belongs to the regular unknown y; the double root is along x.
+        self.none_published(((a, s), attempt(lambda z: np.array([z[0]*z[0] - 2*a*z[0] + a*a, 5e-8*(z[1] - 1)]),
+            lambda z: np.array([[2*z[0] - 2*a, 0], [0, 5e-8]]), [s, 1.5], [[a-1, a+1], [-3, 3]], [1, 1], [1, 1])) for a, s in random_cases(100, 5))
+
+    def test_rejection_is_located(self):
+        errors = [attempt(lambda z: np.array([z[1] - 1, z[0]*z[0] - 2*a*z[0] + a*a]), lambda z: np.array([[0, 1], [2*z[0] - 2*a, 0]]),
+                          [s, 1.5], [[a-1, a+1], [-3, 3]], [1, 1], [1, 1]) for a, s in random_cases(100)]
+        located = [e for e in errors if 'not regular at its own round-off' in str(e)]
+        self.assertTrue(located)
+        for error in located:
+            self.assertEqual((error.code, error.variable), ('nonlinear_ill_conditioned', 0))
+            self.assertIn('unknown 1 of 2', str(error))
+            self.assertEqual(error.diagnostic['terminationReason'], 'nonlinear_ill_conditioned')
+            self.assertLessEqual(error.diagnostic['residualNorm'], 1e-10)
+
+
+class RegularRoots(unittest.TestCase):
+    def test_close_pairs_above_the_round_off_separation(self):
+        for gap in (1e-2, 1e-4, 1e-6, 3e-7):
+            for a, _ in random_cases(25, 9):
+                outcome = attempt(lambda z: (z[0]-a)*(z[0]-a-gap), lambda z: 2*z[0] - 2*a - gap, [a-.3], [[a-1, a+gap/2]])
+                self.assertNotIsInstance(outcome, NonlinearError, (gap, a, str(outcome)))
+                self.assertLess(abs(outcome[0][0] - a), 1e-3*gap)
+
+    def test_badly_scaled_regular_systems(self):
+        rng = np.random.default_rng(4)
+        for _ in range(40):
+            n = int(rng.integers(1, 6))
+            unit, row = 10**rng.uniform(-6, 6, n), 10**rng.uniform(-4, 4, n)
+            xs, rs = unit*10**rng.uniform(-3, 3, n), row*10**rng.uniform(-2, 2, n)
+            matrix, root = np.eye(n)*3 + rng.uniform(-.3, .3, (n, n)), rng.uniform(.5, 2, n)
+            constant = matrix @ root**2 + root
+            args = (lambda z: row*(matrix @ (z/unit)**2 + z/unit - constant),
+                    lambda z: row[:, None]*(matrix*(2*z/unit)[None, :] + np.eye(n))/unit[None, :],
+                    1.05*root*unit, np.c_[.1*unit, 4*unit], xs, rs)
+            outcome = attempt(*args)
+            if isinstance(outcome, NonlinearError):
+                # Only the earlier gates, which depend on the declared scales, or a second real root may reject.
+                self.assertNotIn('round-off', str(outcome))
+            else:
+                np.testing.assert_allclose(outcome[0], root*unit, rtol=1e-6)
+
+    def test_linear_and_exponential_rows(self):
+        root, _ = attempt(lambda z: 1e-7*(z[0]-2), lambda z: 1e-7, [1.], [[0, 3]])
+        self.assertAlmostEqual(root[0], 2, delta=1e-8)
+        energy = 9e4/8.314; reference = np.exp(-energy/350)
+        root, _ = attempt(lambda z: np.exp(-energy/z[0]) - reference, lambda z: np.exp(-energy/z[0])*energy/z[0]**2,
+                          [357.], [[200, 1200]], [300.], [reference])
+        self.assertAlmostEqual(root[0], 350, delta=1e-7)
+
+    def test_root_on_active_bounds(self):
+        # The weak direction (1, -1) leaves the box on both sides from the corner (1, 0).
+        f = lambda z: np.array([z[0] + z[1] - 1, 1e-3*(z[0] - z[1] - 1) + (z[0]-1)*z[1]])
+        d = lambda z: np.array([[1., 1.], [1e-3 + z[1], -1e-3 + z[0] - 1]])
+        root, _ = attempt(f, d, [1., 0.], [[0, 1], [0, 1]], [1, 1], [1, 1])
+        np.testing.assert_allclose(root, [1, 0], atol=1e-12)
+
+    def test_sparse_and_dense_agree(self):
+        f = lambda z: np.array([z[0]**2 + z[1] - 6, z[0] - z[1]])
+        d = lambda z: np.array([[2*z[0], 1], [1, -1]])
+        dense, _ = solve(f, d, [1, 1], [[.1, 4]]*2, [1, 1], [1, 1])
+        sparse, _ = solve(f, lambda z: csc_matrix(d(z)), [1, 1], [[.1, 4]]*2, [1, 1], [1, 1], linear_solver='sparse')
+        np.testing.assert_allclose(sparse, dense, atol=1e-12)
+
+
+class EvaluationError(unittest.TestCase):
+    bounds = np.array([[0., 10.]])
+
+    def test_measures_a_known_quantization_and_no_smooth_trend(self):
+        grid = 1e-9
+        noisy = evaluation_error(lambda z: np.array([np.round(z[0]/grid)*grid]), np.array([3.]), np.array([1.2345678e-5]), self.bounds)
+        self.assertTrue(.3*grid < noisy[0] < 1.5*grid)
+        smooth = evaluation_error(lambda z: np.array([np.exp(z[0])/20]), np.array([3.]), np.array([1.2345678e-5]), self.bounds)
+        self.assertLess(smooth[0], 10*np.finfo(float).eps)
+
+    def test_unsampled_domain_is_reported_not_assumed(self):
+        self.assertIsNone(evaluation_error(lambda z: None if z[0] != 3. else np.zeros(1), np.array([3.]), np.array([1e-5]), self.bounds))
+        outcome = attempt(lambda z: z[0] - 3, lambda z: 1., [3.], [[0, 10]], admissible=lambda z: z[0] == 3.)
+        self.assertEqual(outcome.code, 'nonlinear_ill_conditioned')
+        self.assertIn('not established', str(outcome))
+
+
+class Publication(unittest.TestCase):
+    def test_turning_value_of_a_model_is_not_published(self):
+        """u = b (4 - b) with target 4 has the double root b = 2; seed 1/2 published b = 2 - 2.5e-8."""
+        from test_f3_inverse_specifications import InverseSteadySystem, LoweringError, parameter_case, specification
+        messages = []
+        for seed in ('1/2', '1', '3/2', '19/10', '5/2', '3', '4'):
+            model, name = parameter_case([('u-b*(4-b)', '1')], {'u': ('1', 3, -50, 50, 1)}, {'b': ('1', 1)}, 'fold')
+            request = specification(model, [('p', name('u'), 4, '1', 1)], [(name('b'), seed, 0, 5, 1, '1')])
+            with self.subTest(seed=seed), self.assertRaises(LoweringError) as caught:
+                InverseSteadySystem(model, request).solve()
+            messages.append((str(caught.exception), caught.exception.diagnostics[0], name('b')))
+        located = [(row, b) for text, row, b in messages if 'round-off' in text]
+        self.assertTrue(located)
+        for row, b in located:
+            self.assertEqual(row['code'], 'nonlinear_ill_conditioned')
+            self.assertEqual(row['quantityIds'], [b])
+
+
+if __name__ == '__main__':
+    unittest.main()
