@@ -19,6 +19,7 @@ Contract (roadmap F4 "FD" and F5-C2 paragraphs):
   phase_caloric(package, species, T, P, n, phase)      H, U, V of one phase, dH/dT, dU/dT, partial molar h, u, v
   phase_temperature(package, species, n, P, target)    single-phase T from U or H (temperature reconstruction)
   reaction_enthalpy(package, species, nu, T, P)        Delta_r H and Delta_r U per reaction, formation anchored
+  reaction_equilibrium(package, species, nu, n, n0, T, P)   affinities, ln K and equilibrium in one phase (EOS)
   close_state(package, species, n, spec, a, b)         UV or PH closure: phases, amounts, x, v_L, certificate
   closure_sensitivities(package, species, n, spec, a, b)   d(T, P|V, n_k)/d(n, a, b) for an implicit solver
   phase_indicators(state)                              presence, beta_k, tm_k and event functions per candidate
@@ -46,7 +47,7 @@ from core import mezclas as mz
 from core import paquetes_volumen as pv
 
 from .capa import EOS_PAQUETES
-from .eos_closure import EOSSystem
+from .eos_closure import EOSPhase, EOSSystem
 
 R = mz.R
 UNIFAC_PACKAGES = ("unifac-original-public", "unifac-dortmund-public")
@@ -381,6 +382,43 @@ def reaction_enthalpy(package, species, nu, T, P, *, phase="liquid", n=None, anc
             "basis": basis, "anchor": anchor, "dH": (NU @ h).tolist(), "dU": (NU @ u).tolist(),
             "h": h.tolist(), "u": u.tolist(), "elements": elements, "formation": cal["formation"],
             "fingerprint": cal["fingerprint"]}
+
+
+def reaction_equilibrium(package, species, nu, n, n0, T, P, *, phase="liquid", anchor="gas", elements=None,
+                         formation_source=None):
+    """State n of declared reactions against the chemical equilibrium of the inventory n0, in one declared phase of a cubic
+    EOS package at (T, P). mu_i = mu_i^0(T) + RT ln(f_i / P0) (`eos_closure.EOSPhase`), with the formation shift that
+    `phase_caloric` and `reaction_enthalpy` add for the same anchor. Returns affinity_RT = sum nu mu / RT and
+    state_certified at n (None and False when an amount is zero: ln f_i is not finite and nothing is clipped), lnK for the
+    standard state of the ideal gas at P0, the equilibrium amounts ('moles', `solve_extents` with its certificate), the
+    stability of the declared phase at them, and dH = sum nu_i h_i at n. elements: rows of the element matrix, one column
+    per species. The UNIFAC packages keep `PackagePhase` and its pure-liquid standard state."""
+    s = _system(package, species)
+    if not isinstance(s, EOSSystem):
+        raise DerivedThermoError("UNSUPPORTED_PACKAGE", "reaction_equilibrium serves the cubic EOS packages.", package=package)
+    if anchor is None:
+        raise DerivedThermoError("INVALID_INPUT", "Reaction potentials need a formation anchor ('gas' or 'liquid').")
+    kind = _kind(phase)
+    n, n0 = _amounts(s, n), _amounts(s, n0)
+    NU = np.atleast_2d(np.asarray(nu, dtype=float))
+    from core.reactions import chemical_equilibrium as ce
+
+    def solve():
+        provider = EOSPhase(s, kind, source=formation_source, anchor=anchor)
+        state = ce.certify(provider, NU, n, n0, T, P, elements) if np.all(n > 0) else None
+        return provider, state, ce.solve_extents(provider, NU, n0, T, P, elements)
+    try:
+        provider, state, equilibrium = _native(solve)
+    except ce.ChemicalEquilibriumError as error:
+        raise DerivedThermoError(error.code, error.message, **{k: v for k, v in error.detail.items()
+                                                              if k not in ("code", "message")}) from error
+    certificate = equilibrium["certificate"]
+    enthalpy = reaction_enthalpy(package, species, NU, T, P, phase=phase, n=n, anchor=anchor, formation_source=formation_source)
+    return {"affinity_RT": None if state is None else state["reaction_residual"], "state_certified": bool(state and state["certified"]),
+            "element_residual": None if state is None else state.get("element_residual"),
+            "lnK": (-(NU @ provider.mu_standard(T, P)) / (R * T)).tolist(), "standard_state": provider.STANDARD_STATE,
+            "moles": equilibrium["moles"], "certificate": certificate, "stability": certificate["phase_stability"],
+            "dH": enthalpy["dH"], "provenance": provider.provenance}
 
 
 # --- (b) state closure -----------------------------------------------------------------------------------
