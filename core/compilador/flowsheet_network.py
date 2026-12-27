@@ -38,8 +38,8 @@ class FlowsheetDerivedSystem(IndexedDerivedSystem):
         templates = {key: compile_template(source) for key, source in plans.items()}
         # Locate a missing recorded transport law before assembling the graph.
         for row in record['connections']:
-            if 'heat' in row:
-                continue   # a heat connection has no transported stream; heat_coupling locates its laws
+            if 'heat' in row or 'work' in row:
+                continue   # no transported stream; heat_coupling and work_coupling locate their laws
             stage = self.expansion['stages'][[r['id'] for r in record['instances']].index(row['from']['instance'])]
             plan = templates[stage['template']]
             port = next(p for p in plan.model['template']['ports'] if p['id'] == row['from']['port'])
@@ -50,6 +50,13 @@ class FlowsheetDerivedSystem(IndexedDerivedSystem):
             self.stages = [DerivedSystem(row['model']) for row in self.expansion['stages']]
         self.template_systems = templates
         self._assemble(linear_solver)
+        # The `heat` key does not name the duty datum, so only the assembly can locate an instance value on it.
+        instances = {row['id']: row['data'] for row in record['instances']}
+        for row in self.heat_couplings:
+            duty = row['duty']
+            if duty['replacedDatum'] in instances[duty['instanceId']]:
+                raise FlowsheetError('flowsheet_heat_coupling_invalid', f"flowsheet.connections.{row['connectionId']}.{duty['endpoint']}",
+                                     f"The connection replaces the prescribed duty {duty['replacedDatum']}; it cannot also carry an instance value.")
 
 
 def read_selection(value):
@@ -127,6 +134,9 @@ def compilation(system, mode='dynamic'):
               'linearPolicy': deepcopy(dynamic.linear_policy),
               # One row per heat connection: the exterior-datum replacements of each (empty without heat).
               'heatCouplings': deepcopy(dynamic.heat_couplings)}
+    if dynamic.work_couplings:
+        # Present exactly when a row has kind `work`, so a compilation without shafts is unchanged.
+        report['workCouplings'] = deepcopy(dynamic.work_couplings)
     report = json.loads(json.dumps(report, ensure_ascii=False, allow_nan=False))
     report['signature'] = digest(report)
     return read_compilation(report)
@@ -145,7 +155,7 @@ def read_compilation(value):
     if not isinstance(value, dict) or value.get('format') != COMPILATION or type(value.get('version')) is not int or value['version'] not in (1, 2):
         bad('Expected flowsheet compilation version 1 or 2.', '.version')
     version = value['version']
-    if (set(value) - {'heatCouplings'} != fields if version == 1 else set(value) != fields | {'heatCouplings'}):
+    if (set(value) - {'heatCouplings'} != fields if version == 1 else set(value) - {'workCouplings'} != fields | {'heatCouplings'}):
         bad('Unknown or missing fields.')
     mode = read_selection(value['selection'])['mode']
     if (value['specialization'] != ('original_rates' if mode == 'dynamic' else 'zero_accumulation')
@@ -185,7 +195,7 @@ def read_compilation(value):
     for i, row in enumerate(value['connections']):
         keys = {'id', 'recycle', 'signature', 'from', 'to'} | ({'kind'} if version == 2 else set())
         if (not isinstance(row, dict) or set(row) != keys or not isinstance(row['id'], str) or row['id'] in ids
-                or version == 2 and (row['kind'] not in ('material', 'heat') or row['kind'] == 'heat' and row['recycle'] is not False)):
+                or version == 2 and (row['kind'] not in ('material', 'heat', 'work') or row['kind'] != 'material' and row['recycle'] is not False)):
             bad('Invalid or repeated connection.', f'.connections[{i}]')
         ids.add(row['id'])
         take(row['from'], f'.connections[{i}].from')
@@ -229,9 +239,34 @@ def read_compilation(value):
                     bad('Heat coupling endpoints must be the connection endpoints.', where + '.' + role)
             if row['law']['endpoint'] == row['duty']['endpoint']:
                 bad('Exactly one endpoint resolves the duty.', where)
+    _read_work_couplings(value, bad)
     if value['signature'] != digest({k: v for k, v in value.items() if k != 'signature'}):
         bad('Compilation fingerprint mismatch.', '.signature')
     return value
+
+
+def _read_work_couplings(value, bad):
+    """`workCouplings` is present exactly when the compilation has work rows, with one coupling per row."""
+    connections = {row['id']: row for row in value['connections'] if row.get('kind') == 'work'}
+    couplings = value.get('workCouplings')
+    if ('workCouplings' in value) != bool(connections) or connections and (
+            not isinstance(couplings, list) or any(not isinstance(row, dict) for row in couplings)
+            or sorted(str(row.get('connectionId')) for row in couplings) != sorted(connections)):
+        bad('Each work connection has exactly one work coupling, and only work connections have one.', '.workCouplings')
+    common = {'endpoint', 'stage', 'instanceId', 'port', 'workRate'}
+    for i, row in enumerate(couplings or []):
+        where = f'.workCouplings[{i}]'
+        if (set(row) != {'connectionId', 'premise', 'orientation', 'law', 'prescribed', 'identity', 'powerSI'}
+                or not isinstance(row['connectionId'], str) or row['orientation'] != 'from_to' or row['identity'] != 'equal_and_opposite'):
+            bad('Invalid work coupling.', where)
+        connection = connections[row['connectionId']]
+        for role, keys in (('law', common), ('prescribed', common | {'replacedDatum'})):
+            end = row[role]
+            if (not isinstance(end, dict) or set(end) != keys or end['endpoint'] not in ('from', 'to')
+                    or connection[end['endpoint']] != {k: end[k] for k in ('stage', 'instanceId', 'port')}):
+                bad('Work coupling endpoints must be the connection endpoints.', where + '.' + role)
+        if row['law']['endpoint'] == row['prescribed']['endpoint']:
+            bad('Exactly one endpoint resolves the power.', where)
 
 
 def read_result(result, selected=None):

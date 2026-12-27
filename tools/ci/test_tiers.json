@@ -205,7 +205,8 @@
       "test_jacketed_reactor.py",
       "test_flowsheet_heat.py",
       "test_eos_derived_bridge.py",
-      "test_eos_derived_execution.py"
+      "test_eos_derived_execution.py",
+      "test_flowsheet_work.py"
     ]
   },
   "pytest_shards": {
@@ -360,6 +361,7 @@
     "test_water_saturation_near_critical.py": 8.663,
     "test_workspace_handoffs.py": 11.913,
     "test_jacketed_reactor.py": 3000.0,
-    "test_flowsheet_heat.py": 1450.0
+    "test_flowsheet_heat.py": 1450.0,
+    "test_flowsheet_work.py": 130.0
   }
 }

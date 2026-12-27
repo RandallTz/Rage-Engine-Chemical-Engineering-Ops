@@ -8,6 +8,7 @@ representation), and that engine's configuration uses its document reader.
 Validation rules are not duplicated.
 """
 
+import hashlib
 import json
 
 from core.adimensionalizacion import lector as adim
@@ -302,6 +303,8 @@ def _read_template(m):
         _obj(m["motores"][journal], "motores." + journal)
         seen.add(journal)
     premise = _momentum_premise(m)
+    if premise:
+        _check_prescribed_flows(m)
     if t["equipment"]:
         required = ["materialDerivation", "energyDerivation"] + ([] if premise else ["momentumDerivation"])
         if any(v["termodinamica"]["tipo"] == "equilibrio" for v in m["volumenes"]):
@@ -365,6 +368,9 @@ def _read_template(m):
                 # The port names the retained boundary heat-rate term of the energy balance; its value is the
                 # recorded heat law (or datum) of the deduction, never a separate numeric copy.
                 pass
+            elif b["type"] == "term" and p["kind"] == "work" and b["id"] == "trabajo_viscoso" and retains_boundary_work(volume):
+                # Likewise for the retained boundary shear work (shaft work) of the first law.
+                pass
             else:
                 _fallo(r + ".boundary", "Expected an existing heat or work boundary term")
             units = {"power": "W"}
@@ -373,6 +379,13 @@ def _read_template(m):
             v = _claves(variables[key], r + ".variables." + key, ["unitSI"])
             if v["unitSI"] != unit:
                 _fallo(r + ".variables." + key, "Expected SI unit " + unit)
+
+
+def retains_boundary_work(volume):
+    """The recorded first law keeps the boundary shear-work rate, the surface integral of (tau.v).n (shaft work)."""
+    energy = volume["supuestos"].get("energia")
+    return (volume["balances"].get("energia") is True and isinstance(energy, dict)
+            and energy.get("separarPresion") is True and energy.get("sinTrabajoViscoso") is False)
 
 
 MOMENTUM_PREMISES = ("prescribed_flows",)
@@ -384,7 +397,8 @@ def _momentum_premise(m):
     {"kind": "prescribed_flows", "reason": text} records that no volume of the template balances
     momentum because every flow crossing it is prescribed (for example by a pump that is not part of
     the equipment); the prescription itself stays a recorded relation of the deduction. With the
-    premise, the momentum family is not required and no volume may balance momentum.
+    premise, the momentum family is not required and no volume may balance momentum. Coverage of every
+    crossing flow is checked by `_check_prescribed_flows`.
     """
     if "momentumPremise" not in m["template"]:
         return None
@@ -395,6 +409,43 @@ def _momentum_premise(m):
     if any(v["balances"].get("momento") is True for v in m["volumenes"]):
         _fallo("template.momentumPremise", "A prescribed-flow premise replaces the momentum balance; no volume may balance momentum")
     return premise
+
+
+def _check_prescribed_flows(m):
+    """A prescribed-flow premise covers every stream crossing the template (exactly one exterior endpoint).
+
+    Each component flow q__<stream>__<component>(t) of such a stream is given either by the stream's own
+    declared flow data, or by a recorded workbench operation up to the cursor that declares a relation for
+    it or isolates it from a recorded row (a return flow that follows from a mass balance). Structural: the
+    reader names the quantity by its workbench identity and does not judge the content of the relation.
+    """
+    workbench = m["motores"].get("equationWorkbench")
+    workbench = workbench if isinstance(workbench, dict) else {}
+    operations, cursor = workbench.get("operations"), workbench.get("cursor")
+    active = operations[:cursor] if isinstance(operations, list) and type(cursor) is int and cursor >= 0 else []
+    given = set()
+    for operation in active:
+        if isinstance(operation, dict):
+            target = {"declare_relation": "left", "isolate": "symbol"}.get(str(operation.get("kind")))
+            if target and isinstance(operation.get(target), str):
+                given.add(operation[target].strip())
+    for i, stream in enumerate(m["corrientes"]):
+        if (stream["desde"] is None) == (stream["hasta"] is None):
+            continue
+        matter = stream["materia"]
+        if "caudalId" in matter:
+            continue
+        declared = matter.get("caudalIds", {})
+        for component in stream["componenteIds"]:
+            if str(component) not in declared and _flow_identity(stream["id"], component) not in given:
+                _fallo(f"corrientes[{i}]", f"The prescribed-flow premise does not cover this stream: component {component} has neither "
+                                           "declared flow data nor a recorded relation for its flow")
+
+
+def _flow_identity(stream_id, component):
+    # The workbench identity of q__<stream>__<component>(t); equals core.mathematics.dimensions.catalog.
+    text = f"Function({'q__' + str(stream_id) + '__' + str(component)!r})(Symbol('t', real=True))"
+    return "x" + hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
 def _check_equipment_deduction(m):

@@ -108,6 +108,11 @@ export type TemplatePort = {
   flow:{unitSI:'kg/s'|'mol/s'|'m^3/s'};composition:{unitSI:'1'};temperature:{unitSI:'K'};
   pressure:{unitSI:'Pa'};specificEnthalpy:{unitSI:'J/kg'|'J/mol'};
 }}|{kind:'heat'|'work';variables:{power:{unitSI:'W'}}});
+/** The recorded first law keeps the boundary shear-work rate, the surface integral of (tau.v).n (shaft work). */
+export function retainsBoundaryWork(volume:unknown):boolean{
+  const v=volume as {balances?:{energia?:unknown};supuestos?:{energia?:{separarPresion?:unknown;sinTrabajoViscoso?:unknown}|null}};
+  return v.balances?.energia===true&&v.supuestos?.energia?.separarPresion===true&&v.supuestos.energia.sinTrabajoViscoso===false;
+}
 export type ModelTemplate = {
   format:'rage.model-template';version:1;id:string;templateVersion:string;equipment:boolean;
   recipe:{journals:TemplateJournal[]};ports:TemplatePort[];

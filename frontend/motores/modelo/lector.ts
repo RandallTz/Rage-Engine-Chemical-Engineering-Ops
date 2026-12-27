@@ -1,6 +1,7 @@
 import {readEquilibriumReactions} from './equilibriumReactions';
 import {readIndexSet} from './indexSetContract';
 import {readFlowsheet, readFlowsheetLayout} from './flowsheet';
+import {sha256Hex} from './steadyContract';
 import {readKineticReactions} from '../../app/models/kineticReactions';
 import {readEquationWorkbench} from '../../app/models/equationWorkbench';
 import {readDerivedExecution} from './derivedExecution';
@@ -11,7 +12,7 @@ import { readEnergyJournal, energyJournalMatches } from '../../app/motor/physica
  * termodinámico obligatorio). La validación matemática completa y la de la
  * configuración de cada motor las hace el servidor. */
 import type { ModeloComun } from "./contrato";
-import { VERSION_MODELO } from "./contrato";
+import { VERSION_MODELO, retainsBoundaryWork } from "./contrato";
 import { readMaterialJournal, journalMatches } from '../../app/motor/materialDerivation';
 import { readDynamicDefinition } from '../../app/models/dynamicDefinition';
 import { readMomentumJournal } from '../../app/models/momentumDerivation';
@@ -23,8 +24,11 @@ const CLAVES = ["formato", "version", "id", "nombre", "componentes", "termodinam
 export class ErrorModelo extends Error {
   constructor(public ruta: string, public motivo: string) { super(`${ruta}: ${motivo}`); }
 }
-/** True for empty or whitespace-only text as Python `str.strip` sees it (U+FEFF is not whitespace there). */
-const blank = (v: string): boolean => !v.replace(/\uFEFF/g, "\u0000").trim();
+// Python str.strip: U+001C-U+001F and U+0085 are whitespace, U+FEFF is not.
+const EDGE = "[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+";
+const strip = (v: string): string => v.replace(new RegExp(`^${EDGE}`), "").replace(new RegExp(`${EDGE}$`), "");
+/** True for empty or whitespace-only text as Python `str.strip` sees it. */
+const blank = (v: string): boolean => !strip(v);
 const fallo = (ruta: string, motivo: string): never => { throw new ErrorModelo(ruta, motivo); };
 type Obj = Record<string, unknown>;
 /** Locate a plain Error from a delegated reader at `ruta` (or at the `indexSet.<path>:` prefix it carries). */
@@ -70,6 +74,8 @@ export function leerModeloComun(dato: unknown): ModeloComun {
   volsL.forEach((v, i) => {
     const r = `volumenes[${i}]`, o = claves(v, r, ["id", "componenteIds", "balances", "supuestos", "frontera", "inicial", "termodinamica"], ["terminos", "volumenDatoId"]);
     lista(o.componenteIds, r + ".componenteIds").forEach((c, j) => ref(c, comps, `${r}.componenteIds[${j}]`, "componente"));
+    const flags = claves(o.balances, r + ".balances", ["materia", "energia", "momento"]);
+    for (const k of ["materia", "energia", "momento"]) if (typeof flags[k] !== "boolean") fallo(`${r}.balances.${k}`, "Expected true or false");
     const f = obj(o.frontera, r + ".frontera");
     if (f.tipo === "rigida") dato_(f.datoId, r + ".frontera.datoId");
     else if (f.tipo === "presion_prescrita") dato_(f.presionId, r + ".frontera.presionId");
@@ -212,6 +218,36 @@ function readMomentumPremise(model:ModeloComun){
   if(p.kind!=='prescribed_flows')fallo('template.momentumPremise.kind','Expected one of: prescribed_flows');
   if(typeof p.reason!=='string'||blank(p.reason))fallo('template.momentumPremise.reason','Nonempty text required');
   if(model.volumenes.some(v=>(v.balances as unknown as Obj)?.momento===true))fallo('template.momentumPremise','A prescribed-flow premise replaces the momentum balance; no volume may balance momentum');
+  checkPrescribedFlows(model);
+}
+/** Mirrors _check_prescribed_flows: every stream crossing the template has declared flow data or a recorded relation. */
+function checkPrescribedFlows(model:ModeloComun){
+  const workbench=(model.motores as Obj).equationWorkbench,w=workbench&&typeof workbench==='object'&&!Array.isArray(workbench)?workbench as Obj:{};
+  const active=Array.isArray(w.operations)&&Number.isSafeInteger(w.cursor)&&(w.cursor as number)>=0?w.operations.slice(0,w.cursor as number):[];
+  const given=new Set<string>();
+  for(const operation of active)if(operation&&typeof operation==='object'){
+    const o=operation as Obj,target=o.kind==='declare_relation'?o.left:o.kind==='isolate'?o.symbol:undefined;
+    if(typeof target==='string')given.add(strip(target));
+  }
+  model.corrientes.forEach((stream,i)=>{
+    if((stream.desde===null)===(stream.hasta===null))return;
+    const matter=stream.materia as unknown as Obj;if('caudalId' in matter)return;
+    const declared=(matter.caudalIds??{}) as Obj;
+    for(const component of stream.componenteIds)
+      if(!Object.hasOwn(declared,String(component))&&!given.has(flowIdentity(stream.id,component)))
+        fallo(`corrientes[${i}]`,`The prescribed-flow premise does not cover this stream: component ${component} has neither declared flow data nor a recorded relation for its flow`);
+  });
+}
+/** Workbench identity of q__<stream>__<component>(t), as Python's catalog computes it (the name in Python repr form).
+ *  Recorded operations hold only this hash, so the name cannot be compared directly. Limit: a code point assigned
+ *  in only one of the two Unicode tables (Python, JavaScript engine) may be escaped by one reader and not the other. */
+function flowIdentity(stream:string,component:unknown){
+  const name=`q__${stream}__${String(component)}`,quote=name.includes("'")&&!name.includes('"')?'"':"'";
+  const text=name.replace(/\\/g,'\\\\').replace(quote==="'"?/'/g:/$^/g,"\\'").replace(/[\p{C}\p{Z}]/gu,c=>{
+    const named={'\n':'\\n','\r':'\\r','\t':'\\t',' ':' '}[c],code=c.codePointAt(0)!,hex=code.toString(16);
+    return named??(code<0x100?'\\x'+hex.padStart(2,'0'):code<0x10000?'\\u'+hex.padStart(4,'0'):'\\U'+hex.padStart(8,'0'));
+  });
+  return 'x'+sha256Hex(`Function(${quote}${text}${quote})(Symbol('t', real=True))`).slice(0,10);
 }
 
 function readTemplate(model:ModeloComun) {
@@ -263,7 +299,9 @@ function readTemplate(model:ModeloComun) {
         if(!exchange)fallo(r+'.boundary','Unknown heat exchange');open(exchange!);
       }else if(!(b.type==='term'&&b.id===(p.kind==='heat'?'calor':'trabajo_viscoso')&&Object.hasOwn(volume!.terminos??{},b.id as string))
         // The port may name the retained boundary heat-rate term of the energy balance (its value is the recorded heat law).
-        &&!(b.type==='term'&&p.kind==='heat'&&b.id==='calor'&&(volume as any)!.balances?.energia===true&&((volume as any)!.supuestos?.energia as any)?.adiabatico===false))fallo(r+'.boundary','Expected an existing heat or work boundary term');
+        &&!(b.type==='term'&&p.kind==='heat'&&b.id==='calor'&&(volume as any)!.balances?.energia===true&&((volume as any)!.supuestos?.energia as any)?.adiabatico===false)
+        // Likewise a work port may name the retained boundary shear work (shaft work) of the first law.
+        &&!(b.type==='term'&&p.kind==='work'&&b.id==='trabajo_viscoso'&&retainsBoundaryWork(volume!)))fallo(r+'.boundary','Expected an existing heat or work boundary term');
       units={power:'W'};
     }
     const variables=claves(p.variables,r+'.variables',Object.keys(units));

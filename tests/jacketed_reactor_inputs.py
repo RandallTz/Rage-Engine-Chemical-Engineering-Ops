@@ -38,7 +38,7 @@ from demo02_drum import MATERIAL
 import demo02_cstr
 
 JACKET = 'jacket'
-RESIDUAL_TOLERANCE = 1e-8   # scaled steady residual accepted for the joint root (ten times the package noise floor)
+RESIDUAL_TOLERANCE = 1e-8   # scaled steady residual accepted for the joint root (above the measured package noise floor, see steady_jacketed)
 COOLANT_IN, COOLANT_OUT = 'coolantIn', 'coolantOut'
 
 # Service data: water coolant, pumped at a prescribed rate; the jacket is filled and rigid.
@@ -450,10 +450,12 @@ def steady_jacketed(data=None, guess=None):
 
     Acceptance (review JR-4): the root is accepted on the scaled residual, max |r| <= RESIDUAL_TOLERANCE,
     never on hybr's own success flag. The residual is built from package enthalpies obtained by a central
-    difference with a 1e-3 K step, so its noise floor is about 1e-9 in the scaled rows; hybr with xtol 1e-13
-    cannot keep making progress below that floor and then reports "not making good progress" whether or not
-    the root is already resolved. The stated tolerance is ten times the floor; a root that does not reach it
-    is rejected with the attained residual. `steady_jacketed_grid` sweeps UA and coolant flow.
+    difference with a 1e-3 K step, so it has a noise floor; hybr with xtol 1e-13 cannot keep making progress
+    below that floor and then reports "not making good progress" whether or not the root is already resolved.
+    Each energy row is divided by 100 K times its own thermal sensitivity, conductance plus stream heat-capacity
+    rate, which stays finite as UA -> 0 (review JR-5): the tolerance is 1e-6 K in either row. The floor, measured
+    over ten UA x flow cases as the scatter of the residual along a line through the root, is at most 1.4e-9;
+    a root that does not reach the tolerance is rejected with the attained residual. `steady_jacketed_grid` sweeps UA and coolant flow.
     """
     from scipy.optimize import root, brentq
     data = jacketed_data() if data is None else data
@@ -472,9 +474,9 @@ def steady_jacketed(data=None, guess=None):
         wall = data['UA'] * (temp - Tj)
         loss = data['loss'] * flow * abs(flow) / (2 * rho * data['pipeArea'] ** 2)
         return [*((feed_molar - flow * n / mass + nu * rate(temp, n)) / feed_molar.sum()),
-                (feed_energy - flow * H / mass - wall) / data['UA'] / 10.,
+                (feed_energy - flow * H / mass - wall) / (data['UA'] + data['feed'] * 2500.) / 100.,
                 (data['P'] + mass * data['g'] / data['area'] - data['Pout'] - loss) / 1e3,
-                (data['coolantFlow'] * (h_in - hj(Tj)) + wall) / (data['UA'] + data['coolantFlow'] * 4180.) / 10.]   # scaled by the jacket's thermal sensitivity
+                (data['coolantFlow'] * (h_in - hj(Tj)) + wall) / (data['UA'] + data['coolantFlow'] * 4180.) / 100.]
     if guess is None:
         Tj = data['Tin']
         for _ in range(2):

@@ -2,7 +2,9 @@
 
 A connection row may carry the additive optional key `heat`, which makes it a
 heat connection between two retained boundary heat-rate terms (see
-`_heat_connection`); rows without it are read exactly as before.
+`_heat_connection`). Likewise the optional key `work` makes it a mechanical-work
+connection between two retained boundary shear-work terms (see
+`_work_connection`). Rows without either key are read exactly as before.
 
 A flowsheet is a common-model shell (no volumes, streams, exchanges or
 journals of its own) carrying an optional `flowsheet` record and an optional,
@@ -26,7 +28,7 @@ import re
 import struct
 from functools import lru_cache
 
-from .lector import ErrorModelo
+from .lector import ErrorModelo, retains_boundary_work
 
 FORMAT = 'rage.flowsheet'
 LAYOUT_FORMAT = 'rage.flowsheet-layout'
@@ -237,7 +239,7 @@ def read_flowsheet(model):
         port = ports.get(key) if isinstance(endpoint['port'], str) else None
         if port is None:
             fail('flowsheet_unknown_port', path + '.port', 'Port does not exist on the instance template.')
-        # direction None: a heat connection; each heat port's direction only signs its own power variable.
+        # direction None: a heat or work connection; the balance term is positive into its volume whatever the port direction.
         if direction is not None and port['direction'] != direction:
             fail('flowsheet_port_direction', path + '.port', f'Expected an {direction} port.')
         if key in used:
@@ -249,7 +251,7 @@ def read_flowsheet(model):
     edges = []
     for i, row in enumerate(connections):
         path = f'flowsheet.connections[{i}]'
-        _exact(row, path, ['id', 'from', 'to'], ['heat'])
+        _exact(row, path, ['id', 'from', 'to'], ['heat', 'work'])
         _identity(row['id'], path + '.id')
         if row['id'] in connection_ids:
             fail('flowsheet_duplicate_connection', path + '.id', 'Duplicate connection identity.')
@@ -263,19 +265,25 @@ def read_flowsheet(model):
         if isinstance(origin, str) and origin == row['to'].get('instance') and origin in by_id:
             fail('flowsheet_self_connection', path, 'A connection joins two different instances.')
         first, second = peek(row['from']), peek(row['to'])
-        # The optional `heat` key declares a heat connection; without it a row is read exactly as before.
-        heat = 'heat' in row and first is not None and second is not None and first['kind'] == second['kind'] == 'heat'
-        a = take(row['from'], path + '.from', None if heat else 'outlet')
-        b = take(row['to'], path + '.to', None if heat else 'inlet')
+        # The optional `heat` or `work` key declares a power connection; without it a row is read exactly as before.
+        shared = lambda kind: kind in row and first is not None and second is not None and first['kind'] == second['kind'] == kind
+        heat, work = shared('heat'), shared('work')
+        a = take(row['from'], path + '.from', None if heat or work else 'outlet')
+        b = take(row['to'], path + '.to', None if heat or work else 'inlet')
         if a['kind'] != b['kind'] or canonical(a['variables']) != canonical(b['variables']):
             fail('flowsheet_port_kind', path, 'Connected ports require identical kinds and SI variable contracts.')
+        if 'heat' in row and not heat:
+            fail('flowsheet_invalid', path + '.heat', 'Only a heat connection declares a heat coupling.')
+        if 'work' in row and not work:
+            fail('flowsheet_invalid', path + '.work', 'Only a work connection declares a work coupling.')
         if heat:
             _heat_connection(row, a, b, path, by_id, templates)
             continue
-        if 'heat' in row:
-            fail('flowsheet_invalid', path + '.heat', 'Only a heat connection declares a heat coupling.')
+        if work:
+            _work_connection(row, a, b, path, by_id, templates)
+            continue
         if a['kind'] != 'material':
-            fail('flowsheet_unsupported_connection', path, 'Version 1 connects material ports; heat and work ports are exposed.')
+            fail('flowsheet_unsupported_connection', path, 'A heat or work connection declares its coupling (key heat or work); without it only material ports connect.')
         donor = templates[by_id[row['from']['instance']]['template']]
         receiver = templates[by_id[row['to']['instance']]['template']]
         if a['boundary']['type'] != 'stream' or b['boundary']['type'] != 'stream' or b.get('exteriorState') != 'estadoExterior':
@@ -353,6 +361,38 @@ def _heat_connection(row, a, b, path, by_id, templates):
     if coupling['exteriorTemperature'] in instance['data']:
         fail('flowsheet_heat_coupling_invalid', path + '.heat.exteriorTemperature',
              'The connection replaces this exterior temperature; it cannot also carry an instance value.')
+
+
+def _work_connection(row, a, b, path, by_id, templates):
+    """Admission of a work connection (optional `work` key): one rigid, massless, loss-free shaft between two instances.
+
+    Orientation and sign: the connection power W is the mechanical power flowing
+    from the `from` endpoint's volume into the `to` endpoint's volume. Each
+    retained boundary shear-work rate, the integral of (tau.v).n over the
+    boundary, is positive into its own volume, so the two terms are -W and +W.
+    Exactly one endpoint, `work.law`, resolves its rate through its recorded
+    law; the other endpoint's rate must be one prescribed power datum,
+    `work.prescribedPower`, which the assembly replaces. No balance is replaced
+    and nothing here evaluates a law. A shaft speed is not exchanged: the port
+    contract carries power only.
+    """
+    coupling = _exact(row['work'], path + '.work', ['law', 'prescribedPower'])
+    if coupling['law'] not in HEAT_LAWS:
+        fail('flowsheet_work_coupling_invalid', path + '.work.law', 'Expected the law endpoint: from or to.')
+    for side, port in (('from', a), ('to', b)):
+        volume = next(v for v in templates[by_id[row[side]['instance']]['template']]['volumenes'] if v['id'] == port['volumeId'])
+        if port['boundary'] != {'type': 'term', 'id': 'trabajo_viscoso'} or not retains_boundary_work(volume):
+            fail('flowsheet_port_kind', path + '.' + side + '.port',
+                 'A work connection joins two boundary shear-work terms (term trabajo_viscoso) that the recorded first laws retain.')
+    instance = by_id[row['to' if coupling['law'] == 'from' else 'from']['instance']]
+    source = templates[instance['template']]
+    datum = source['datos'].get(coupling['prescribedPower']) if isinstance(coupling['prescribedPower'], str) else None
+    if datum is None or datum['declaracion']['unidad'] != 'W':
+        fail('flowsheet_work_coupling_invalid', path + '.work.prescribedPower',
+             'Expected a power datum (W) declared by the template of the endpoint without the law.')
+    if coupling['prescribedPower'] in instance['data']:
+        fail('flowsheet_work_coupling_invalid', path + '.work.prescribedPower',
+             'The connection replaces this prescribed power; it cannot also carry an instance value.')
 
 
 def _check_cycles(edges, recycles, order):
@@ -482,6 +522,11 @@ def expand_flowsheet(model):
             # A shared conductive boundary: no stream, both endpoints keep their volumes and balances.
             connections.append({'id': row['id'], 'kind': 'heat', 'from': a, 'to': b, 'recycle': False,
                                 'heat': deepcopy(row['heat']), 'signature': signature})
+            continue
+        if 'work' in row:
+            # A shared shaft: no stream, both endpoints keep their volumes and balances.
+            connections.append({'id': row['id'], 'kind': 'work', 'from': a, 'to': b, 'recycle': False,
+                                'work': deepcopy(row['work']), 'signature': signature})
             continue
         connection = {'id': row['id'], 'kind': 'material', 'from': a, 'to': b,
                       'recycle': row['id'] in record['recycles'], 'signature': signature}

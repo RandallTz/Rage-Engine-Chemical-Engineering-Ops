@@ -147,6 +147,16 @@ def dynamic(model):
     return result
 
 
+def test_the_replaced_duty_cannot_carry_an_instance_value(documents):
+    """The `heat` key does not name the duty datum, so the assembly locates it (F4 work-connection review, N2)."""
+    from core.compilador.flowsheet_network import FlowsheetDerivedSystem
+    value = heat_flowsheet(*documents)
+    value['flowsheet']['instances'][0]['data']['solve.Q'] = {'texto': '-123.0', 'unidad': 'W'}
+    with pytest.raises(FlowsheetError) as caught:
+        FlowsheetDerivedSystem(leer_modelo_comun(value))
+    assert (caught.value.code, caught.value.ruta) == ('flowsheet_heat_coupling_invalid', 'flowsheet.connections.wall.from')
+
+
 def test_the_duty_is_one_quantity_with_equal_and_opposite_terms(model):
     from core.compilador.flowsheet_network import FlowsheetDerivedSystem
     import sympy as sp

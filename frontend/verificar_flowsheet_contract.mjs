@@ -1,4 +1,4 @@
-// rage.flowsheet v1 client parity (material and heat connections): the TS reader rejects every Python rejection
+// rage.flowsheet v1 client parity (material and heat connections; work: verificar_flowsheet_work.mjs): the TS reader rejects every Python rejection
 // with the same code and path, admits the same documents, keeps layout edits
 // presentation-only and reads the actual Python steady/dynamic publications.
 // Producer: python -m pytest -q tests/test_flowsheet_network.py (writes .tmp/flowsheet/).

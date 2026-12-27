@@ -164,6 +164,58 @@ def heat_coupling(connection, stages, path):
                          'heatRate': 'energy_heat_rate__'+duty_end['volumeId']}}}
 
 
+WORK_PREMISE = ('One rigid, massless, loss-free shaft: the mechanical power leaving one connected volume through its retained boundary '
+                'shear-work rate enters the other through its own; the shaft stores no kinetic energy and has no bearing loss.')
+
+
+def work_coupling(connection, stages, path):
+    """Resolve a work connection into one prescribed-power replacement.
+
+    Sign convention: energy_viscous_rate__V, the integral of (tau.v).n over the
+    boundary of V, is positive into V. The `law` endpoint resolves its rate from
+    its own states or closure quantities and bound data; a rate fixed by data alone
+    is a second prescription and is rejected. The other endpoint's rate must be c * (the
+    declared prescribed power datum); that datum, which may act nowhere else, is
+    replaced by minus the law endpoint's rate divided by c. The assembly proves
+    after substitution that the two connected rates are equal and opposite.
+    """
+    coupling = connection['work']
+    other = 'from' if coupling['law'] == 'to' else 'to'
+    law_end, power_end = connection[coupling['law']], connection[other]
+    law, power = stages[law_end['stage']-1], stages[power_end['stage']-1]
+    rate = lambda system, end: si_magnitude(system._expand(sp.Function('energy_viscous_rate__'+end['volumeId'])(system.time)))
+    law_rate = rate(law, law_end)
+    if not _admitted(law, law_rate):
+        raise _failure('index_network_work_unresolved',
+            'The law endpoint must resolve its retained boundary shear-work rate through a recorded law of its own states and bound data.',
+            path+'.'+coupling['law'])
+    # A power fixed by data alone is a second prescription: replacing the other datum would silently override it.
+    if not any(sp.simplify(sp.diff(law_rate, q)) != 0 for q in law_rate.atoms(sp.core.function.AppliedUndef)):
+        raise _failure('index_network_work_prescribed_law',
+            'Both endpoints prescribe the power: the law endpoint\'s boundary shear-work rate must depend on a state or closure '
+            'quantity of its own instance, not on data alone.', path+'.'+coupling['law'])
+    power_rate, datum = rate(power, power_end), _datum_symbol(coupling['prescribedPower'])
+    factor = sp.diff(power_rate, datum)
+    if (datum not in power.parameter_values or power_rate.atoms(sp.core.function.AppliedUndef) or power_rate.free_symbols != {datum}
+            or factor.free_symbols or factor == 0 or sp.simplify(power_rate - factor*datum) != 0):
+        raise _failure('index_network_work_two_laws',
+            'Exactly one endpoint resolves the power: the other endpoint\'s retained boundary shear-work rate must be the prescribed '
+            'power datum '+coupling['prescribedPower']+', not a recorded law.', path+'.'+other)
+    # The datum may act only through this volume's first law; otherwise replacing it would change another equation.
+    owned = {name+'__'+power_end['volumeId'] for name in ('U', 'E', 'H', 'H_total', 'T')}
+    used = {str(d.expr.func) for d, e in power.rates.items() if si_magnitude(e).has(datum)}
+    if not used or used - owned or any(si_magnitude(e).has(datum) for _, _, e, _ in power.checks):
+        raise _failure('index_network_shared_boundary_datum',
+            'The prescribed power datum must act only through the first law of the connected volume; found in the rates of '
+            +(', '.join(sorted(used)) or 'no state')+'.', path+'.work.prescribedPower')
+    end = lambda side, row, volume: {'endpoint': side, 'stage': row['stage'], 'instanceId': row['instanceId'], 'port': row['port'],
+                                     'workRate': 'energy_viscous_rate__'+volume}
+    return {'law': (law_end['stage']-1, law_rate), 'power': (power_end['stage']-1, datum, power_rate, factor), 'record': {
+        'connectionId': connection['id'], 'premise': WORK_PREMISE, 'orientation': 'from_to',
+        'law': end(coupling['law'], law_end, law_end['volumeId']),
+        'prescribed': dict(end(other, power_end, power_end['volumeId']), replacedDatum=coupling['prescribedPower'])}}
+
+
 class IndexedDerivedSystem:
     """Stage-local namespaces composed into one explicit RHS and sparse Jacobian."""
     def __init__(self, model, *, linear_solver='auto'):
@@ -221,6 +273,8 @@ class IndexedDerivedSystem:
         self.pressure_couplings = []
         heat_rows = []
         self.heat_couplings = []
+        work_rows = []
+        self.work_couplings = []
         for connection in self.expansion['connections']:
             if connection.get('kind') == 'heat':
                 row = heat_coupling(connection, self.stages, where+'.connections.'+connection['id'])
@@ -231,6 +285,15 @@ class IndexedDerivedSystem:
                 row['placeholders'] = (sp.Dummy('connected_temperature'), sp.Dummy('connected_duty'))
                 self.bindings[l][temperature], self.bindings[d][duty] = row['placeholders']
                 heat_rows.append(row)
+                continue
+            if connection.get('kind') == 'work':
+                row = work_coupling(connection, self.stages, where+'.connections.'+connection['id'])
+                d, datum, _, _ = row['power']
+                if datum in self.bindings[d]:
+                    raise _failure('index_network_shared_boundary_datum', 'Each work connection replaces its own prescribed power.',
+                                   where+'.connections.'+connection['id'])
+                row['placeholder'] = self.bindings[d][datum] = sp.Dummy('connected_power')
+                work_rows.append(row)
                 continue
             a, b = connection['from']['stage']-1, connection['to']['stage']-1
             donor, receiver = self.stages[a], self.stages[b]
@@ -290,6 +353,10 @@ class IndexedDerivedSystem:
             temperature, duty = row['placeholders']
             substitutions[temperature] = scope(d, row['temperature'])
             substitutions[duty] = -scope(l, law_rate)/factor
+        # Work connection: the prescribed power of one end is minus the law endpoint's shear-work rate (one shaft power).
+        for row in work_rows:
+            (l, law_rate), (_, _, _, factor) = row['law'], row['power']
+            substitutions[row['placeholder']] = -scope(l, law_rate)/factor
         boundary_symbols = set(substitutions)
         def connect(expression):
             for _ in range(len(substitutions)+1):
@@ -311,6 +378,16 @@ class IndexedDerivedSystem:
             self.heat_couplings.append(dict(row['record'], identity='equal_and_opposite',
                                             dutySI=sp.srepr(row['duty_expression'])))
         self.heat_duties = [(row['record']['connectionId'], row['duty_expression']) for row in heat_rows]
+        for row in work_rows:
+            (l, law_rate), (d, _, power_rate, _) = row['law'], row['power']
+            into_law, into_other = connect(scope(l, law_rate)), connect(scope(d, power_rate))
+            if sp.simplify(into_law + into_other) != 0:
+                raise _failure('index_network_work_imbalance', 'The connected boundary shear-work rates are not equal and opposite.',
+                               where+'.connections.'+row['record']['connectionId'])
+            # Power from the `from` volume into the `to` volume, in SI, on the connected state.
+            row['power_expression'] = into_law if row['record']['law']['endpoint'] == 'to' else into_other
+            self.work_couplings.append(dict(row['record'], identity='equal_and_opposite', powerSI=sp.srepr(row['power_expression'])))
+        self.work_powers = [(row['record']['connectionId'], row['power_expression']) for row in work_rows]
         expressions = []
         self.guards = []
         blocks = []
