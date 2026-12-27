@@ -23,7 +23,7 @@ export default function MomentumJournalEditor({ model, save }: { model:HojaMotor
   useEffect(()=>{
     controller.current?.abort();if(!request||!owner)return;
     const abort=new AbortController();controller.current=abort;
-    void fetch(`${process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004'}/modelo/momentum-derivation`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...JSON.parse(source),volumeId:owner}),cache:'no-store',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(20000)])}).then(async response=>{
+    void fetch(`${process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004'}/modelo/momentum-derivation`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...JSON.parse(source),volumeId:owner}),cache:'no-store',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(120000)])}).then(async response=>{
       const body=await response.json();if(!response.ok)throw new Error(body?.detail?.message??'Momentum development is unavailable.');
       const development=readMomentumDevelopment(body.development);if(body.journal!==null)readMomentumJournal(body.journal);
       if(development.volumeId!==owner)throw new Error('Unexpected momentum development owner.');
@@ -37,7 +37,7 @@ export default function MomentumJournalEditor({ model, save }: { model:HojaMotor
     if(!owner||!request||pending)return;
     controller.current?.abort();const abort=new AbortController();controller.current=abort;setPending(true);setError('');
     try{
-      const response=await fetch(`${process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004'}/modelo/momentum-derivation`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...JSON.parse(source),volumeId:owner,action}),cache:'no-store',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(20000)])});
+      const response=await fetch(`${process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004'}/modelo/momentum-derivation`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...JSON.parse(source),volumeId:owner,action}),cache:'no-store',signal:AbortSignal.any([abort.signal,AbortSignal.timeout(120000)])});
       const body=await response.json();if(!response.ok)throw new Error(body?.detail?.message??'Momentum operation was rejected.');
       const journal=readMomentumJournal(body.journal),development=readMomentumDevelopment(body.development);
       if(development.volumeId!==owner)throw new Error('Unexpected momentum operation owner.');

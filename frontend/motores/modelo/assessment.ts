@@ -1,6 +1,7 @@
 /** Read server evidence, never calculate physical verdicts in the interface. */
 import {readCompilationReport, type CompilationReport} from './compilation';
 import type {ConjuntoResultados} from '../resultados/contrato';
+import {requirementText} from '../../app/models/english';
 
 const codes = {
   structure: {complete:['STRUCTURE_COMPLETE'], incomplete:['STRUCTURE_MISSING_RELATION'], incompatible:['STRUCTURE_CONFLICT'], unsupported:['STRUCTURE_UNSUPPORTED'], not_evaluated:['STRUCTURE_NOT_EVALUATED'], invalid:['STRUCTURE_INVALID_DOCUMENT']},
@@ -85,7 +86,7 @@ export class ModelDiagnosticError extends Error {
   readonly code?:string;
   readonly path?:string;
   constructor(message:string,readonly httpStatus:number,readonly detail:unknown){
-    super(message);this.name='ModelDiagnosticError';
+    super(requirementText(message));this.name='ModelDiagnosticError';
     const d=object(detail)?detail:{};
     this.code=typeof d.codigo==='string'?d.codigo:typeof d.code==='string'?d.code:undefined;
     this.path=typeof d.ruta==='string'?d.ruta:typeof d.path==='string'?d.path:undefined;

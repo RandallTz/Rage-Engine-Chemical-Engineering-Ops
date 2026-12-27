@@ -1,5 +1,6 @@
 'use client';
 
+import {requirementText} from './english';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useHojasMotor } from '../motor/useHojasMotor';
 import { guardarHoja, leerHojas } from '../motor/hojasMotor';
@@ -24,13 +25,13 @@ export function DynamicModelProvider({ id, children }: { id: string; children: R
   useEffect(() => {
     if (!source) return;
     const ctl = new AbortController();
-    void fetch(`${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8004'}/modelo/dynamic-definition`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: source, cache: 'no-store', signal: AbortSignal.any([ctl.signal, AbortSignal.timeout(20000)]) }).then(async response => {
+    void fetch(`${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8004'}/modelo/dynamic-definition`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: source, cache: 'no-store', signal: AbortSignal.any([ctl.signal, AbortSignal.timeout(120000)]) }).then(async response => {
       const body = await response.json();
       if (!response.ok) throw new Error(body?.detail?.message ?? 'The inventory formulation could not be read.');
       const report = readDynamicFormulation(body.formulation);
       if (body.definition !== null) readDynamicDefinition(body.definition);
       if (!ctl.signal.aborted) setState({ source, report, definition: body.definition });
-    }).catch(failure => { if (!ctl.signal.aborted) setState({ source, error: (failure as Error).message }); });
+    }).catch(failure => { if (!ctl.signal.aborted) setState({ source, error: requirementText((failure as Error).message) }); });
     return () => ctl.abort();
   }, [source]);
   const current = state?.source === source ? state : undefined;
@@ -40,7 +41,7 @@ export function DynamicModelProvider({ id, children }: { id: string; children: R
     if (!model || !source || saving) return;
     setSaving(true);
     try {
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8004'}/modelo/dynamic-definition`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...JSON.parse(source), action }), cache: 'no-store', signal: AbortSignal.timeout(20000) });
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8004'}/modelo/dynamic-definition`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...JSON.parse(source), action }), cache: 'no-store', signal: AbortSignal.timeout(120000) });
       const body = await response.json();
       if (!response.ok) throw new Error(body?.detail?.message ?? 'The inventory operation was rejected.');
       const definition = readDynamicDefinition(body.definition);
@@ -48,7 +49,7 @@ export function DynamicModelProvider({ id, children }: { id: string; children: R
       const latest = leerHojas().find(item => item.id === id);
       if (!latest || requestSource(latest) !== source || JSON.stringify(definitionOf(latest)) !== JSON.stringify(definitionOf(model))) throw new Error('The physical model changed. The outdated operation was discarded.');
       guardarHoja(withDefinition(latest, definition));
-    } catch (failure) { setState(previous => ({ ...previous, source, error: (failure as Error).message })); }
+    } catch (failure) { setState(previous => ({ ...previous, source, error: requirementText((failure as Error).message) })); }
     finally { setSaving(false); }
   }
   return <DynamicContext.Provider value={{ model, report: current?.report, definition: current?.definition ?? storedDefinition(model), owner, error: current?.error ?? (!source ? 'The physical model is not available to the common reader yet. Complete its definition first.' : undefined), pending: saving || !!source && !current, edit }}>{children}</DynamicContext.Provider>;

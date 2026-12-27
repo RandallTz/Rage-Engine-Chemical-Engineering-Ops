@@ -57,7 +57,7 @@ export async function requestCompilation(body: { modelo: ModeloComun;inverseSpec
 export async function requestAssessment(model:ModeloComun, signal?:AbortSignal, initialize=true){
   const response=await fetch(`${API}/assessment`,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({format:'rage.model-assessment.request',version:1,model,initialize}),cache:'no-store',
-    signal:signal?AbortSignal.any([signal,AbortSignal.timeout(60000)]):AbortSignal.timeout(60000)});
+    signal:signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000)});
   const value=await response.json();
   if(!response.ok)throw responseError(value,response.status,'The model could not be assessed.');
   const assessment=readAssessment(value);
@@ -73,7 +73,7 @@ export async function requestCompilationAssessment(body: { modelo: ModeloComun;i
   }
   // The native network remains on its existing route pending migration review.
   const response = await fetch(`${API}/compilation`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body), cache: 'no-store', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000) });
+    body: JSON.stringify(body), cache: 'no-store', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(300000)]) : AbortSignal.timeout(300000) });
   const value = await response.json();
   if (!response.ok) throw responseError(value,response.status,'The selected formulation could not be compiled.');
   const report=readCompilationReport(value);
@@ -98,7 +98,7 @@ export type VolumenTermodinamico = {
 export type DescripcionTermodinamica = { formato: "rage.modelo.termodinamica"; version: 0; volumenes: VolumenTermodinamico[] };
 
 export async function describirTermodinamica(cuerpo: { modelo: ModeloComun } | { solicitudV2: unknown }, signal?: AbortSignal): Promise<DescripcionTermodinamica> {
-  const tiempo = AbortSignal.timeout(60000);
+  const tiempo = AbortSignal.timeout(300000);
   let r: Response;
   try {
     r = await fetch(`${API}/termodinamica`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo), cache: "no-store", signal: signal ? AbortSignal.any([signal, tiempo]) : tiempo });

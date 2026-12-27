@@ -57,7 +57,7 @@ try{
  const third=await browser.newContext();const invalid=await third.newPage();await invalid.goto(origin+'/models',{waitUntil:'domcontentloaded'});
  await invalid.getByRole('heading',{name:'Start with a physical system'}).waitFor();
  await invalid.getByLabel('Import model file').setInputFiles(columnFile);
- await invalid.locator('p[role=alert]').getByText('Expected a rage.model-file version 1 document.').waitFor();
+ await invalid.locator('p[role=alert]').getByText('This is not a Rage model file. Choose a file saved with Export model.').waitFor();
  const edited=structuredClone(doc);edited.model.commonModel.flowsheet.connections[0].to.instance='missing';
  await invalid.getByLabel('Import model file').setInputFiles({name:'edited.rage-model.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(edited))});
  const alert=invalid.locator('p[role=alert]').filter({hasText:'flowsheet_unknown_instance'});await alert.waitFor();assert.match(await alert.innerText(),/flowsheet\.connections|flowsheet_/i);

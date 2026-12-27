@@ -13,7 +13,7 @@ export function requestFormulation(endpoint: 'formulation-summary' | 'equation-w
   if (!pending) {
     pending = fetch(`${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8004'}/modelo/${endpoint}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload,
-      cache: 'no-store', signal: AbortSignal.timeout(60000),
+      cache: 'no-store', signal: AbortSignal.timeout(300000),
     });
     requests.set(key, pending);
     const current = pending;

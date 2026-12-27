@@ -30,7 +30,7 @@ export function currentFlowsheet(model:HojaMotor):CurrentFlowsheetSelection|unde
 }
 export function applyFlowsheet(model:HojaMotor,report:FlowsheetCompilation):HojaMotor{
   readFlowsheetCompilation(report);
-  if(report.sourceModelId!==model.id||report.selection.sourceSignature!==flowsheetSourceSignature(model))throw new Error('stale_flowsheet_execution: The model changed while the network was prepared.');
+  if(report.sourceModelId!==model.id||report.selection.sourceSignature!==flowsheetSourceSignature(model))throw new Error('The model changed while the network was prepared.');
   return {...model,flowsheetSelection:{version:2,sourceModelId:report.sourceModelId,selection:report.selection,count:report.count,rateRowCount:report.rateRows.length},flowsheetStale:false,indexedSelection:undefined,derivedSelection:undefined,transformation:undefined,resultado:undefined,resultadoRef:undefined,chartReference:undefined};
 }
 async function request(endpoint:string,body:unknown,signal?:AbortSignal):Promise<unknown>{
@@ -44,11 +44,11 @@ export async function prepareFlowsheet(model:HojaMotor,mode:'dynamic'|'steady',s
   return report;
 }
 export async function solveFlowsheet(model:HojaMotor,signal?:AbortSignal){
-  const selected=currentFlowsheet(model);if(!selected)throw new Error('stale_flowsheet_execution: Prepare the flowsheet again in Transform.');
+  const selected=currentFlowsheet(model);if(!selected)throw new Error('Prepare the flowsheet again in Transform.');
   return readFlowsheetResult(await request('resolver',{modelo:flowsheetSource(model),flowsheetExecution:selected.selection},signal),selected.selection).result;
 }
 export function flowsheetResult(model:HojaMotor,value:unknown,signature:string):ResultadoMotor{
-  const selected=currentFlowsheet(model);if(!selected)throw new Error('stale_flowsheet_execution: Prepare the flowsheet again in Transform.');
+  const selected=currentFlowsheet(model);if(!selected)throw new Error('Prepare the flowsheet again in Transform.');
   const common=readFlowsheetResult(value,selected.selection).result,steady=common.indexedNetwork!.mode==='steady';
   if(common.estado==='fallido')throw new Error('The network did not produce an accepted result.');
   return {version:3,motor:'rage.compilador.indexed_network',modo:steady?'steady':'temporal',metodo:String(common.procedencia.metodo),tiempos:steady?[]:common.ejes.find(axis=>axis.id==='t')!.valores,x:[],dx:1,valores:[],componentes:[],estado:common.estado,mensaje:'',pasos:0,rechazados:0,conservacion:[],unidadEstado:'mixta',firma:signature,commonResult:common,verificationChecks:common.verificaciones};

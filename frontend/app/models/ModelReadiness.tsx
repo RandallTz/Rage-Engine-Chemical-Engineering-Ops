@@ -1,4 +1,5 @@
 'use client';
+import {requirementText} from './english';
 import {useEffect,useState} from 'react';
 import {usePhysicalModel} from './DynamicModelDefinition';
 import {modelRequest} from './modelRequest';
@@ -14,11 +15,11 @@ export default function ModelReadiness(){
   useEffect(()=>{
     if(!source)return;
     const controller=new AbortController();
-    void fetch(`${process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004'}/modelo/hydraulics/admission`,{method:'POST',headers:{'Content-Type':'application/json'},body:source,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])}).then(async response=>{
+    void fetch(`${process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004'}/modelo/hydraulics/admission`,{method:'POST',headers:{'Content-Type':'application/json'},body:source,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(120000)])}).then(async response=>{
       const body=await response.json();const issues=readModelDiagnostics(body.detail?.diagnostics);
       if(response.ok&&(body.format!=='rage.model-admission'||body.version!==1||body.modelId!==JSON.parse(source).modelo.id))throw new Error('Invalid physical admission response.');
       if(!controller.signal.aborted)setState({source,issues,...(!response.ok?{error:body.detail?.message??'Compatibility could not be checked.'}:{})});
-    }).catch(error=>{if(!controller.signal.aborted)setState({source,issues:[],error:error.message});});
+    }).catch(error=>{if(!controller.signal.aborted)setState({source,issues:[],error:requirementText(error.message)});});
     return()=>controller.abort();
   },[source]);
   if(!model?.hydraulicNetwork)return null;

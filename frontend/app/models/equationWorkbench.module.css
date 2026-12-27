@@ -16,7 +16,7 @@
 .regions button:focus-visible,.structure button:focus-visible { outline:2px solid #49643a; outline-offset:3px; }
 .development nav { display:flex; flex-wrap:wrap; gap:10px 20px; }
 .stage { scroll-margin-top:110px; padding-top:28px; }
-.stage > header > span { font-size:10px; color:#75816f; letter-spacing:.06em; text-transform:uppercase; }
+.stage > header > span { font-size:10px; color:#5b6a61; letter-spacing:.06em; text-transform:uppercase; }
 .stage h2 { font-size:18px; font-weight:500; letter-spacing:-.02em; margin:8px 0; }
 .stage p { font-size:12px; line-height:1.7; color:#687363; max-width:75ch; }
 .stage > header p { margin:8px 0 0; }
@@ -26,7 +26,7 @@
 .srOnly { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .tools { border-top:1px solid var(--motor-borde,#d7dbcf); margin-top:24px; padding:18px 0; font-size:12px; }
 .tools > summary { cursor:pointer; display:list-item; font-size:13px; }
-.tools summary > span { font-size:10px; color:#75816f; margin-left:8px; }
+.tools summary > span { font-size:10px; color:#5b6a61; margin-left:8px; }
 .toolGroup { margin:16px 0; }
 .toolGroup h3 { font-size:11px; font-weight:500; margin:0 0 8px; }
 .toolGroup > div { display:flex; flex-wrap:wrap; gap:6px; }
@@ -45,3 +45,8 @@
 .quantities summary { cursor:pointer; }
 .development :is(a,button,input,summary):focus-visible,.tools :is(button,input,select,summary):focus-visible { outline:2px solid var(--motor-acento,#49643a); outline-offset:4px; }
 @media (max-width:700px) { .development nav { gap:8px 12px; } .stage { scroll-margin-top:150px; } }
+.assessment { font-size:12px; line-height:1.6; overflow-wrap:anywhere; margin:8px 0; }
+.assessment p { margin:4px 0; }
+.assessment strong { font-weight:500; }
+.assessment ul { list-style:disc; padding-left:18px; margin:4px 0; }
+.assessment summary { cursor:pointer; padding:4px 0; }

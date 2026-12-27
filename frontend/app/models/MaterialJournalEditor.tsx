@@ -14,6 +14,11 @@ import type { FormulacionMateria } from '../motor/recorridoMateria';
 import { modelUrl } from './workflow';
 import styles from '../motor/motor.module.css';
 
+/** No generation and no consumption is no reaction: record it as such, so every reader of the formulation accepts it. */
+export function withReactionFlag(changes:Partial<FormulacionMateria>):Partial<FormulacionMateria>{
+  return changes.campo?{...changes,campo:{...changes.campo,sinReaccion:changes.campo.sinReaccion||!!(changes.campo.sinGeneracion&&changes.campo.sinConsumo)}}:changes;
+}
+
 export default function MaterialJournalEditor({ request, volume, save, restore, canRestore, modelId }: {
   request: SolicitudEnsamblajeV2; volume: VolumenV2; modelId:string;
   save: (journal: MaterialJournal, formulation: MaterialState, starting: boolean, expected: string) => boolean;
@@ -54,7 +59,7 @@ export default function MaterialJournalEditor({ request, volume, save, restore, 
     const abort=new AbortController();controller.current?.abort();controller.current=abort;
     setPending('edit');setError('');
     try{
-      const next=structuredClone(journal);next.volumes[volume.id]=appendRecordedOperation(entry,title,materialState(changes));
+      const next=structuredClone(journal);next.volumes[volume.id]=appendRecordedOperation(entry,title,materialState(withReactionFlag(changes)));
       const result=await requestMaterialDevelopment(next,volume.id,undefined,abort.signal);
       if(!abort.signal.aborted&&!save(result.journal,result.development.formulation,false,signature))throw new Error('The deduction could not be saved.');
     }catch(failure){if(!abort.signal.aborted)setError((failure as Error).message);}finally{setPending(null);}
