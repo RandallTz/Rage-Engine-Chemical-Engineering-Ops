@@ -110,6 +110,8 @@
       "test_boundary_conditions.py",
       "test_bubble_edge_h_noise.py",
       "test_custom_relation_contract.py",
+      "test_custom_relation_route.py",
+      "test_stream_modes.py",
       "test_derived_momentum_outlet.py",
       "test_f3_nonlinear_algebraic.py",
       "test_iapws95_critical_reliability.py",
@@ -206,7 +208,8 @@
       "test_flowsheet_heat.py",
       "test_eos_derived_bridge.py",
       "test_eos_derived_execution.py",
-      "test_flowsheet_work.py"
+      "test_flowsheet_work.py",
+      "test_exponential_laws.py"
     ]
   },
   "pytest_shards": {
@@ -243,6 +246,9 @@
     "test_cubic_eos_mixture.py": 92.18,
     "test_cubic_eos_reliability.py": 140.35,
     "test_custom_relation_contract.py": 4.09,
+    "test_custom_relation_route.py": 25,
+    "test_stream_modes.py": 4.82,
+    "test_exponential_laws.py": 61.23,
     "test_declared_relation_functions.py": 66.9,
     "test_demo01_flash.py": 3628.04,
     "test_demo01_reactor.py": 230.17,
