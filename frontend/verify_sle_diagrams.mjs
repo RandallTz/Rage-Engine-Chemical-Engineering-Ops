@@ -1,7 +1,7 @@
 // F8: binary solid-liquid diagrams. Real service publications go through the strict reader and a server render of the
 // real SVG chart. Every drawn mark, line, region label and limit is compared with the published value placed by this
 // script's own scale; the request reader is compared path by path with the Python one; tampered publications must fail.
-// No browser. Run: node frontend/verify_sle_diagrams.mjs (about 10 s; starts no server).
+// No browser. Run: node frontend/verify_sle_diagrams.mjs (about 5 s; starts no server).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -67,7 +67,8 @@ const near=(a,b,m)=>check(Math.abs(Number(a)-b)<1e-6,`${m}: ${a} against ${b}`);
 diagrams.forEach((c,n)=>{
   const raw=service.responses[n],r=lib.readSleResponse(structuredClone(raw),c.request);
   assert.deepEqual(r,raw,`${c.label}: the reader does not alter the publication`);checks++;
-  if(!lib.isDiagram(r)){check(c.label==='no melting data'&&r.diagnostics[0].code==='SLE_DIAG_NO_SOLID_DATA'&&r.diagnostics[0].message.includes(ETOH),'missing data name the species');return;}
+  if(!lib.isDiagram(r)){check(c.label==='no melting data'&&r.diagnostics[0].code==='SLE_DIAG_NO_SOLID_DATA'&&r.diagnostics[0].message.includes(ETOH),'missing data name the species');
+    const notice=renderToStaticMarkup(React.createElement(view.SleRejected,{r,request:c.request,names:{[ETOH]:'ethanol'}}));check(notice.includes('<strong>ethanol: </strong>No melting data are registered')&&!notice.includes('<svg'),'the notice names the species and draws nothing');return;}
   for(const W of [560,300]){
     const plot=lib.slePlot(r),html=renderToStaticMarkup(React.createElement(view.SleChart,{plot,width:W})),{H,M}=view.SLE_CHART;
     const ys=[...r.branches.flatMap(b=>b.points.map(p=>p.TDisplay)),...r.solids.flatMap(s=>[s.meltingPoint.TDisplay,s.lowerLimit.TDisplay])],lo=Math.min(...ys),hi=Math.max(...ys),pad=(hi-lo)*0.06;

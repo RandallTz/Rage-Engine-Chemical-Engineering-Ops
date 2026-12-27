@@ -319,7 +319,7 @@ class _Tracer:
 
         def with_solid(i):
             def f():
-                T = Te + 0.35 * (self.windows[i][1] - Te)
+                T = Te + 0.2 * (self.windows[i][1] - Te)          # low, where the region is wide
                 c, bad = self.saturated(i, T)
                 z = 0.5 * (c["x"][i] + 1.0)
                 return (T, z if i == 0 else 1.0 - z,

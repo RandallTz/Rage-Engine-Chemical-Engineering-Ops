@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import type {ContextoMuestraEquilibrio} from './contextoMuestraEquilibrio';
 import {VigenciaConsultaDiagrama} from './datosDiagramaEquilibrio';
 import {SLE_PRESSURE_UNITS,SLE_TEMPERATURE_UNITS,SLE_UNIT_LABEL,isDiagram,prepareSleRequest,sleCapabilities,sleCsv,slePlot,traceSle} from './sleDiagrams';
-import type {SleCapabilities,SleDiagram,SleMark,SleModelId,SlePlot,SleRequest,SleResponse,SleTemperatureUnit} from './sleDiagrams';
+import type {SleCapabilities,SleDiagram,SleMark,SleModelId,SlePlot,SleRejection,SleRequest,SleResponse,SleTemperatureUnit} from './sleDiagrams';
 import {formatearNumeroMotor as num} from './formatearNumeroMotor';
 import styles from './equilibrioMotor.module.css';
 import own from './sleDiagram.module.css';
@@ -80,6 +80,12 @@ export function SleResult({r}:{r:SleDiagram}){
   </>;
 }
 
+/** A rejected request: every diagnostic, naming the species it concerns. */
+export function SleRejected({r,request,names}:{r:SleRejection;request:SleRequest;names:Record<string,string>}){
+  const species=(ids:number[])=>request.components.filter(c=>ids.includes(c.id)).map(c=>names[c.identidadQuimica.cas]??c.identidadQuimica.cas).join(', ');
+  return <div role="alert">{r.diagnostics.map((d,k)=><p key={k} className={styles.notice}>{d.componentIds.length>0&&<strong>{species(d.componentIds)}: </strong>}{d.message} <small>({d.code})</small></p>)}</div>;
+}
+
 type Panel={request?:SleRequest;response?:SleResponse;loading?:boolean;error?:string};
 function download(name:string,body:string,type:string){const url=URL.createObjectURL(new Blob([body],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
@@ -93,7 +99,7 @@ export default function SleDiagramView({muestra}:{muestra?:ContextoMuestraEquili
   useEffect(()=>{const abort=new AbortController();sleCapabilities(abort.signal).then(setCap).catch(e=>{if(!abort.signal.aborted)setCapError((e as Error).message);});return()=>abort.abort();},[attempt]);
   useEffect(()=>{const c=control.current;return()=>c.cancelar();},[]);
   const solids=cap?.solids??[],sample=(muestra?.componentes??[]).flatMap(c=>c.identidadQuimica?.cas?[{cas:c.identidadQuimica.cas,name:c.nombre}]:[]);
-  const options=[...solids.map(s=>({cas:s.cas,label:s.name})),...sample.filter(c=>!solids.some(s=>s.cas===c.cas)).map(c=>({cas:c.cas,label:`${c.name} (sample; no melting data)`}))];
+  const options=[...solids.map(s=>({cas:s.cas,name:s.name,label:s.name})),...sample.filter(c=>!solids.some(s=>s.cas===c.cas)).map(c=>({cas:c.cas,name:c.name,label:`${c.name} (sample; no melting data)`}))];
   const chosen:[string,string]=pair??[options[0]?.cas??'',options[1]?.cas??''];
   function change(f:()=>void){control.current.cancelar();f();setPanel({});}
   async function run(){
@@ -123,7 +129,7 @@ export default function SleDiagramView({muestra}:{muestra?:ContextoMuestraEquili
         {panel.loading&&<p role="status" className={styles.loading}>Solving and certifying each point…</p>}
         {panel.error&&<p role="alert" className={styles.notice}>{panel.error}</p>}
         {!r&&!panel.loading&&!panel.error&&<div className={styles.empty}>Calculate to obtain both liquidus branches and the eutectic.</div>}
-        {r&&!isDiagram(r)&&<div role="alert">{r.diagnostics.map((d,k)=><p key={k} className={styles.notice}>{d.message} <small>({d.code})</small></p>)}</div>}
+        {r&&panel.request&&!isDiagram(r)&&<SleRejected r={r} request={panel.request} names={Object.fromEntries(options.map(o=>[o.cas,o.name]))}/>}
         {r&&isDiagram(r)&&<><SleResult r={r}/>
           <button className={styles.download} onClick={()=>download('solid-liquid-diagram.json',JSON.stringify({request:panel.request,response:r},null,2),'application/json')}>Download diagram and certificates JSON</button>{' '}
           <button className={styles.download} onClick={()=>download('solid-liquid-diagram.csv',sleCsv(r),'text/csv;charset=utf-8')}>Download points as CSV</button></>}
