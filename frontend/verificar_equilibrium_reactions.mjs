@@ -70,6 +70,30 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
   for(const version of [1,2,3,5]){const next=change(structuredClone(draft),version);assert.ok(!('feedTemperatures' in next)&&!('dae' in next));checks++;}
   assert.deepEqual(change(structuredClone(draft),4).feedTemperatures,draft.feedTemperatures);checks++;
   assert.equal(readDerivedExecution(change(structuredClone(draft),3),model.datos).version,3);checks++;}
+// F5 item 4: the rigid run of tests/test_f5_rigid_region.py (U(0) at fixed volume, pressure interval of the certificate).
+{const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-rigid-region-result.json'),'utf8')),report=run.procedencia.compilation,React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+  assert.deepEqual(leerResultados(run),run);checks++;
+  assert.deepEqual(readCompilationReport(structuredClone(report)),report);checks++;
+  for(const mutate of [d=>delete d.dae.pressureBox,d=>d.dae.pressureBox=[2,1],d=>d.dae.pressureBox=[0,1],d=>d.feedInitialization[0].rigidVolumeSI=0,d=>d.feedInitialization[0].rigidVolumeSI=null,
+    d=>d.thermodynamicClosures[0].specification='PH']){const bad=structuredClone(report);mutate(bad.derivedExecution);assert.throws(()=>readCompilationReport(bad));checks++;}
+  const Summary=load(path.join(here,'app/models/CompilationSummary')).default,html=renderToStaticMarkup(React.createElement(Summary,{report}));
+  assert.ok(html.includes('U(0) = ')&&html.includes('rigid volume 4 m³')&&!html.includes('H(0) = '));checks++;
+  // The Solve field binds and clears the selection key; only coupled package regions are offered.
+  const {feedRegions,bindFeedTemperature}=load(path.join(here,'app/models/derivedSelection')),draft=report.derivedExecution.selection;
+  const cleared=bindFeedTemperature(draft,'gas','');assert.ok(!('feedTemperatures' in cleared)&&draft.feedTemperatures.gas);checks++;
+  assert.deepEqual(bindFeedTemperature(cleared,'gas',draft.feedTemperatures.gas),draft);checks++;
+  const volumes=['gas','other'].map(id=>({id,termodinamica:{tipo:'equilibrio'}})),motores={equilibriumReactions:{volumes:{gas:{}}}};
+  assert.deepEqual(feedRegions({volumenes:volumes,motores},{}),['gas']);checks++;
+  assert.deepEqual(feedRegions({volumenes:[{id:'gas',termodinamica:{tipo:'supuesto'}}],motores},{}),[]);checks++;
+  assert.deepEqual(feedRegions({volumenes:volumes,motores:{}},{other:'datum'}),['other']);checks++;
+  assert.ok(fs.readFileSync(path.join(here,'app/models/DerivedExecution.tsx'),'utf8').includes('draft.version===4&&feedTemperatures()'));checks++;
+  // The field shows the located cause, not the placeholder of a lowering without draft inspection.
+  const {rejectedAssessment}=load(path.join(here,'motores/modelo/assessment')),sourceSignature='a'.repeat(64),placeholder={code:'STRUCTURE_NOT_EVALUATED',path:'motores',message:'placeholder'},cause={code:'reaction_feed_temperature_competing',path:'motores.derivedExecution.feedTemperatures.gas',message:'cause'};
+  const verdict=(kind,status,diagnostics)=>({kind,status,code:kind.toUpperCase()+'_'+status.toUpperCase(),sourceSignature,scope:{},diagnostics});
+  const assessed=initialization=>({format:'rage.model-assessment',version:1,modelId:'m',sourceSignature,inspection:{variables:[],equations:[],scope:'not inspected'},
+    structure:verdict('structure','not_evaluated',[placeholder]),initialization,certification:verdict('certification','not_evaluated',[])});
+  assert.equal(rejectedAssessment(assessed(verdict('initialization','unsupported',[cause]))).message,'cause');checks++;
+  assert.equal(rejectedAssessment(assessed(verdict('initialization','not_evaluated',[]))).message,'placeholder');checks++;}
 const malformed=structuredClone(model.motores.equationWorkbench);
 delete malformed.operations.find(op=>op.kind==='state_variation').reason;
 assert.throws(()=>readEquationWorkbench(malformed));checks++;

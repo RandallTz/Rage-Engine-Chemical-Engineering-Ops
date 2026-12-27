@@ -134,7 +134,7 @@ VAPOUR_REFERENCE = (2, 6, 0, 0)
 
 
 def thermal_source(owner, species, package, phase, anchor, pressure, *, rigid=False, volume_source=False,
-                   formation=True, closure_package=None):
+                   formation=True, closure_package=None, rigid_volume=1e-3):
     """Closed region whose recorded closure is the package; controls: rigid (UV), a volumetric energy source
     left in the balance, no formation reference, another closure package."""
     model = _thermal_source((owner,))
@@ -178,7 +178,7 @@ def thermal_source(owner, species, package, phase, anchor, pressure, *, rigid=Fa
     v['supuestos']['energia'] = {**es, **{k: val for k, val in ts.items() if k != 'closure'}}
     _datum(model, owner + '.pressure', pressure, 'Pa', 'frontera')
     if rigid:
-        _datum(model, owner + '.rigidVolume', 1e-3, 'm3', 'frontera')
+        _datum(model, owner + '.rigidVolume', rigid_volume, 'm3', 'frontera')
         v['frontera'] = {'tipo': 'rigida', 'datoId': owner + '.rigidVolume'}
     else:
         v['frontera'] = {'tipo': 'presion_prescrita', 'presionId': owner + '.pressure'}
@@ -187,12 +187,16 @@ def thermal_source(owner, species, package, phase, anchor, pressure, *, rigid=Fa
 
 def thermal_author(owner, species, nu, reference, package, phase, anchor, pressure, energy, temperature_box,
                    extent_box, seed, *, energy_width=1., state_width=1e-3, step_tolerance=1e-12, record_box=True,
-                   temperature_datum=None, heat=None, product=0, **source):
+                   temperature_datum=None, heat=None, product=0, pressure_datum=None, virtual=None, final_time=1,
+                   samples=3, **source):
     """Model -> Transform -> Solve of the coupled region through the shared operations only.
 
     energy: the initial enthalpy inventory H(0) [J] (the unreacted feed's formation-referenced enthalpy,
     computed by the caller). temperature_box: the recorded validity interval of the closure temperature.
     heat: a constant heater power [W] in place of the adiabatic boundary (control).
+    A rigid vapour region (F5 item 4) has U as its energy (`energy` = U(0)) and no pressure datum unless
+    pressure_datum=True (control); its virtual variation is taken at fixed U, V and S from the fundamental
+    relation (virtual='UVS'), or at fixed T, P and G as in the isobaric region (virtual='TPG').
     product: amount [mol] of the extent species already in the feed; when nonzero the references record it,
     n_k = n_k0 + xi and n_ref_j = b_j - c_j n_k0, so that zero extent is the actual feed."""
     count = len(species)
@@ -266,9 +270,16 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
                  domain='interval', lower=repr(float(temperature_box[0])), upper=repr(float(temperature_box[1])), lowerOpen=False,
                  upperOpen=False, endpointUnit='K', reason='Declared validity interval of the closure temperature')
     # Stationary Gibbs energy at fixed T and P (virtual variation), as in B3 part 1.
-    current = 'thermodynamics.' + owner + '.dG'
-    for name, reason in [('T', 'Isothermal virtual composition variation'), ('P', 'Isobaric virtual composition variation'),
-                         ('G', 'Stationary Gibbs energy at interior chemical equilibrium')]:
+    rigid_vapour = rigid and phase != 'liquid'
+    if (virtual or ('UVS' if rigid_vapour else 'TPG')) == 'UVS':
+        current = 'thermodynamics.' + owner + '.fundamental'
+        steps = [('U', 'Virtual composition variation at the recorded internal energy'), ('V', 'Rigid region: the volume does not vary'),
+                 ('S', 'Stationary entropy at fixed U and V at interior chemical equilibrium')]
+    else:
+        current = 'thermodynamics.' + owner + '.dG'
+        steps = [('T', 'Isothermal virtual composition variation'), ('P', 'Isobaric virtual composition variation'),
+                 ('G', 'Stationary Gibbs energy at interior chemical equilibrium')]
+    for name, reason in steps:
         current = a.append('state_variation', family='thermodynamics', sources=[current], symbol=q(f(name + '__' + owner)), right='0', reason=reason)
     for n, coefficient in zip(amounts, nu):
         current = a.append('state_variation', family='thermodynamics', sources=[current], symbol=q(n), right=str(coefficient) + '*virtualExtent',
@@ -305,11 +316,12 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
 
     def datum(key, value, unit):
         return _datum(model, key, value, unit)
-    parameters = {q(P): owner + '.pressure', 'zeroReference': datum('zero', product, 'mol'), 'gasConstant': datum('R', 8.314462618, 'J/(mol*K)')}
+    parameters = {**({} if rigid_vapour and not pressure_datum else {q(P): owner + '.pressure'}), 'zeroReference': datum('zero', product, 'mol'), 'gasConstant': datum('R', 8.314462618, 'J/(mol*K)')}
     if phase != 'liquid':
         parameters['standardPressure'] = datum('P0', 1e5, 'Pa')
     if rigid:
         parameters[q(V)] = owner + '.rigidVolume'
+        parameters[q(_sp.Symbol('V__' + owner, positive=True))] = owner + '.rigidVolume'   # the fixed-boundary matter rows use the constant volume
     if heat is not None:
         parameters['heaterPower'] = datum('heaterPower', heat, 'W')
     initial = {q(x): datum('initial' + str(i), reference[j], 'mol') for i, (x, j) in enumerate(zip(b, others))}
@@ -324,7 +336,7 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
                     [('lowerDataId', energy - energy_width), ('upperDataId', energy + energy_width)]}
     extent = {key: datum('extent' + key, value, 'mol') for key, value in
               [('seedDataId', seed), ('lowerDataId', extent_box[0]), ('upperDataId', extent_box[1]), ('scaleDataId', 1)]}
-    model['estudio'] = {'tipo': 'temporal', 'tiempoId': datum('tf', 1, 's'), 'muestras': 3, 'metodoSolicitado': 'bdf',
+    model['estudio'] = {'tipo': 'temporal', 'tiempoId': datum('tf', final_time, 's'), 'muestras': samples, 'metodoSolicitado': 'bdf',
                         'rtol': 1e-9, 'atol': {'cantidad': 1e-10, 'energia': 1e-6}}
     model['motores']['derivedExecution'] = {'format': 'rage.derived-execution', 'version': 4, 'sourceSignature': _signature(model),
         'timeId': q(t), 'states': states, 'algebraic': [{'quantityId': q(xi), 'equationId': current}], 'reconstructions': recon,
@@ -450,3 +462,45 @@ def coupled_gas_reference(species, nu, n0, H0, P, guess):
     xi = extent(T)
     assert abs(affinity(xi, T)) < mp.mpf('1e-35') and abs(energy(T)) < mp.mpf('1e-30')
     return xi, T
+
+
+# --- F5 item 4: rigid ideal-gas region (constant volume; independent references) ----------------------------
+RIGID = ['7732-18-5', '108-88-3', '67-56-1', '67-64-1']   # water, toluene, methanol, acetone
+RIGID_NU = [-1, -1, -2, 3]                                  # element balanced, sum nu = -1
+RIGID_REFERENCE = (1, 8, 4, 0)
+RIGID_VOLUME, RIGID_FEED_T = 4., 370.
+
+
+def gas_internal_energy(species, n, T):
+    """U = sum n_i (h_i - R T) [J] of the ideal-gas mixture (50 digits; gas formation reference)."""
+    mp.mp.dps = 50
+    T, amounts = mp.mpf(T), [mp.mpf(v) for v in n]
+    return mp.fsum(a * (gas_enthalpy_molar(c, T) - R * T) for a, c in zip(amounts, species))
+
+
+def rigid_state(species, nu, n0, U0, V, xi):
+    """(amounts, T, P) at extent xi with U = U0 and P = n R T / V."""
+    n = [mp.mpf(a) + v * mp.mpf(xi) for a, v in zip(n0, nu)]
+    T = mp.findroot(lambda t: (gas_internal_energy(species, n, t) - mp.mpf(U0)) / 10000, (mp.mpf(380), mp.mpf(400)),
+                    solver='secant', tol=mp.mpf('1e-60'), verify=False)
+    return n, T, mp.fsum(n) * R * T / mp.mpf(V)
+
+
+def rigid_affinity(species, nu, n0, U0, V, xi):
+    """g(xi) = sum nu_i mu_i/(R T) along the constant U, V path."""
+    n, T, P = rigid_state(species, nu, n0, U0, V, xi)
+    return mp.fsum(v * gas_potential(c, T, P, a / mp.fsum(n)) for c, v, a in zip(species, nu, n) if v) / (R * T)
+
+
+def coupled_rigid_reference(species, nu, n0, U0, V):
+    """(xi, T, P): bracketed root of the constant U, V affinity, which increases in xi (S is concave)."""
+    mp.mp.dps = 50
+    lo = max([-mp.mpf(a) / v for a, v in zip(n0, nu) if v > 0])
+    hi = min([-mp.mpf(a) / v for a, v in zip(n0, nu) if v < 0])
+    width = hi - lo
+    g = lambda x: rigid_affinity(species, nu, n0, U0, V, x)
+    xi = mp.findroot(g, (lo + width * mp.mpf('1e-12'), hi - width * mp.mpf('1e-14')), solver='anderson', tol=mp.mpf('1e-60'),
+                     verify=False, maxsteps=400)
+    assert abs(g(xi)) < mp.mpf('1e-30')
+    _, T, P = rigid_state(species, nu, n0, U0, V, xi)
+    return xi, T, P

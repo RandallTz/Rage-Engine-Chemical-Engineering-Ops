@@ -1,0 +1,336 @@
+"""F5 item 4: rigid (constant U and V), thermally coupled equilibrium region of a package vapour.
+
+The recorded energy balance of a closed, adiabatic, rigid region is dU/dt = 0 (dU/dt = Q with a heater). The region's
+package closure returns T from U = sum n_i u_i(T) and P = n R T / V, so the coordinates of the extent block are U, V and
+the conserved amounts, and the certificate encloses
+    dg/dxi|_{U,V} = (dg/dn|_{T,V}) N + R T^2 (dg/dT|_V)(dg/dT|_V)^T / C_v.
+
+Case: water + toluene + 2 methanol = 3 acetone with excess toluene (sum nu = -1, exothermic), 4 m3, feed at 370 K.
+References are independent of the engine (tests/equilibrium_reaction_liquid_inputs.py): 50-digit mpmath ideal gas
+(Poling cp, `chemicals` Hfg and S0g) and, below, a SciPy integration of an invented reversible rate at constant U and V.
+"""
+import copy
+from types import SimpleNamespace
+import json
+from pathlib import Path
+
+import mpmath as mp
+import numpy as np
+import pytest
+from scipy.integrate import solve_ivp
+
+from core import mezclas
+from core.compilador.derived import DerivedSystem, resolve_system
+from core.compilador.derived_graph import LoweringError
+from core.compilador.reaction_block import ReactionBlock
+from core.compilador.reaction_extent import certify_extent
+from core.reactions import chemical_equilibrium as ce
+from core.resultados.formato import ErrorResultados, leer_resultados
+from core.termodinamica import derived_bridge as bridge
+import equilibrium_reaction_liquid_inputs as L
+
+N0, NU, V, FEED_T = L.RIGID_REFERENCE, L.RIGID_NU, L.RIGID_VOLUME, L.RIGID_FEED_T
+HEAT, HORIZON = 20000., 1.                       # W, s
+T_BOX, XI_BOX = (380, 420), (.6, .75)
+ELEMENTS = np.array([[0, 7, 1, 3], [2, 8, 4, 6], [1, 0, 1, 1]])   # C, H, O of water, toluene, methanol, acetone
+PATH = 'motores.derivedExecution.feedTemperatures.gas'
+U0 = float(L.gas_internal_energy(L.RIGID, N0, FEED_T))
+
+
+def _series(result, name):
+    return next(s['valores'] for s in result['series'] if s['nombre'] == name)
+
+
+def _author(**options):
+    return L.thermal_author('gas', L.RIGID, NU, N0, 'unifac-original', 'vapor', 'gas', 2e4, U0, T_BOX, XI_BOX, .7,
+                            rigid=True, rigid_volume=V, **options)
+
+
+@pytest.fixture(scope='module')
+def rigid():
+    """Authored once; initialized by the feed temperature alone."""
+    datum = _author()
+    model = L.feed_temperature(copy.deepcopy(datum), 'gas', FEED_T, (-4e6, 4e6))
+    system = DerivedSystem(copy.deepcopy(model))
+    xi, T, P = L.coupled_rigid_reference(L.RIGID, NU, N0, U0, V)
+    return {'datum': datum, 'model': model, 'system': system, 'result': resolve_system(system), 'xi': xi, 'T': T, 'P': P}
+
+
+@pytest.fixture(scope='module')
+def heated():
+    model = _author(heat=HEAT, energy_width=HEAT * HORIZON + 1, final_time=HORIZON, samples=5)
+    return resolve_system(DerivedSystem(model))
+
+
+# --- independent references -------------------------------------------------------------------------------
+def test_rigid_run_from_the_feed_temperature_matches_the_50_digit_root(rigid):
+    result = rigid['result']
+    assert result['estado'] == 'resuelto' and 'initialEnergy' not in rigid['model']['datos']
+    assert all(abs(v - U0) <= 1e-12 * abs(U0) for v in _series(result, 'U__gas(t)'))
+    assert all(abs(v - float(rigid['xi'])) < 1e-12 for v in _series(result, 'extent(t)'))
+    assert all(abs(v - float(rigid['T'])) < 1e-9 for v in _series(result, 'T__gas(t)'))
+    assert all(abs(v - float(rigid['P'])) < 1e-7 for v in _series(result, 'P__gas(t)'))
+    # The isobaric region with the same feed is another state: the pressure work is not dropped.
+    H0 = float(L.gas_enthalpy(L.RIGID, N0, FEED_T))
+    feed_P = float(sum(N0) * L.R * FEED_T / V)
+    _, isobaric = L.coupled_gas_reference(L.RIGID, NU, N0, H0, feed_P, (.68, 398))
+    assert abs(float(isobaric) - float(rigid['T'])) > .5   # 0.68 K, against an agreement of 1e-9 K above
+
+
+def test_energy_elements_and_state_equation_hold_for_the_published_state(rigid):
+    result = rigid['result']
+    n = np.array([_series(result, f'n_{i}__gas(t)') for i in range(1, 5)])
+    T, P = _series(result, 'T__gas(t)')[-1], _series(result, 'P__gas(t)')[-1]
+    assert np.max(np.abs(ELEMENTS @ n - (ELEMENTS @ np.array(N0))[:, None])) < 1e-12
+    assert abs(float(L.gas_internal_energy(L.RIGID, n[:, -1], T)) - U0) <= 1e-11 * abs(U0)
+    assert abs(P * V - n[:, -1].sum() * float(L.R) * T) <= 1e-13 * P * V
+
+
+class _Kinetics:
+    """r = k (1 - exp(g)) at constant V with dU/dt = Q, in binary64 from the published coefficients only."""
+
+    def __init__(self):
+        self.a = np.array([[float(v) for v in L._poling(c)] for c in L.RIGID])
+        self.h0 = np.array([float(L.gas_enthalpy_molar(c, L.T0)) for c in L.RIGID])
+        self.g0 = np.array([float(L.gas_potential(c, L.T0, L.P0, mp.mpf(1))) for c in L.RIGID])
+        self.R, self.nu, self.k = float(L.R), np.array(NU, float), np.arange(self.a.shape[1])
+
+    def cp(self, T):
+        return self.R * self.a @ T ** self.k
+
+    def h(self, T):
+        T0 = float(L.T0)
+        return self.h0 + self.R * self.a @ ((T ** (self.k + 1) - T0 ** (self.k + 1)) / (self.k + 1))
+
+    def affinity(self, xi, T):
+        T0, n = float(L.T0), np.array(N0) + self.nu * xi
+        s0 = (self.h0 - self.g0) / T0
+        s = s0 + self.R * (self.a[:, 0] * np.log(T / T0) + self.a[:, 1:] @ ((T ** self.k[1:] - T0 ** self.k[1:]) / self.k[1:]))
+        return self.nu @ (self.h(T) - T * s + self.R * T * np.log(n * self.R * T / (V * float(L.P0)))) / (self.R * T)
+
+    def integrate(self, rate, heat, times):
+        def rhs(t, y):
+            xi, T = y
+            r = rate * (1 - np.exp(self.affinity(xi, T)))
+            n = np.array(N0) + self.nu * xi
+            return [r, (heat - r * (self.nu @ (self.h(T) - self.R * T))) / (n @ (self.cp(T) - self.R))]
+        out = solve_ivp(rhs, (0, times[-1]), [1e-9, FEED_T], method='Radau', rtol=1e-10, atol=1e-12, t_eval=times)
+        assert out.success
+        return out.y
+
+
+def test_independent_dynamic_integration_relaxes_to_the_rigid_state(rigid):
+    """A reversible rate from the unreacted feed: its long-time limit is the engine's equilibrated state."""
+    xi, T = _Kinetics().integrate(1., 0., [0, 40.])[:, -1]
+    assert abs(xi - _series(rigid['result'], 'extent(t)')[-1]) < 1e-8
+    assert abs(T - _series(rigid['result'], 'T__gas(t)')[-1]) < 1e-6
+
+
+def test_heated_rigid_region_follows_the_equilibrium_path(heated):
+    """dU/dt = Q: every sample is the independent root at U0 + Q t, and the fast-rate integration tends to it."""
+    times, U = heated['ejes'][0]['valores'], _series(heated, 'U__gas(t)')
+    xi, T = _series(heated, 'extent(t)'), _series(heated, 'T__gas(t)')
+    for i, t in enumerate(times):
+        assert abs(U[i] - (U0 + HEAT * t)) < 1e-6
+        reference = L.coupled_rigid_reference(L.RIGID, NU, N0, U[i], V)
+        assert abs(xi[i] - float(reference[0])) < 1e-11 and abs(T[i] - float(reference[1])) < 1e-8
+    assert T[-1] - T[0] > 5
+    # The lag of the kinetic model is of order (dxi/dt)/k, so it falls tenfold when k grows tenfold.
+    lag = [abs(_Kinetics().integrate(k, HEAT, [0, times[-1]])[1, -1] - T[-1]) for k in (1e3, 1e4)]
+    assert lag[1] < 1e-3 and lag[0] / lag[1] == pytest.approx(10, rel=.1)
+
+
+def test_runtime_and_certified_jacobian_against_independent_derivative(rigid):
+    """dg/dxi at fixed U and V: runtime value = derivative of the 50-digit constant-U,V affinity, inside the certificate;
+    neither the isothermal nor the isobaric (H, P) slope is that number."""
+    system = rigid['system']; block = system.algebraic_block
+    state = list(system.initial_state[:len(system.states)])
+    low, high = block.extent_proof['jacobianBounds'][0][0]
+    for xi in (.61, float(rigid['xi']), .74):
+        runtime = float(block._jacobian(0., *state, xi)[0][0])
+        independent = float(mp.diff(lambda x: L.rigid_affinity(L.RIGID, NU, N0, U0, V, x), mp.mpf(xi), h=mp.mpf('1e-12')))
+        assert abs(runtime - independent) <= 1e-9 * independent
+        assert 0 < low <= runtime <= high
+        n, T, _ = L.rigid_state(L.RIGID, NU, N0, U0, V, xi)
+        isothermal = float(sum(v * v / a for v, a in zip(NU, n)))
+        slope = sum(v * L.gas_enthalpy_molar(c, T) for c, v in zip(L.RIGID, NU))
+        capacity = mp.diff(lambda t: L.gas_internal_energy(L.RIGID, n, t), T, h=mp.mpf('1e-10')) + mp.fsum(n) * L.R
+        isobaric = isothermal - float(1 / mp.fsum(n)) + float(slope ** 2 / (L.R * T * T * capacity))
+        assert independent - isothermal > .1 and abs(independent - isobaric) > .004   # 1e5 times the agreement above
+
+
+# --- certificate ------------------------------------------------------------------------------------------
+def _provider(species=L.RIGID):
+    return ce.PackagePhase(mezclas.Sistema('unifac-original-public', species), 'vapor', anchor='gas')
+
+
+def _certify(nu, reference, extents, temperature=T_BOX, volume=V, species=L.RIGID):
+    return certify_extent(_provider(species), nu, [[v, v] for v in reference], extents, list(temperature), None, phase_id='vapor',
+                          standard_state='ideal_gas_P0', thermal=True, volume=[volume, volume])
+
+
+def _independent_jacobian(species, nu, n, T, volume):
+    """Jacobian of g(xi) at fixed U and V by implicit differentiation, with 50-digit differences of mu and U."""
+    mp.mp.dps = 50
+    n, T, h = [mp.mpf(v) for v in n], mp.mpf(T), mp.mpf('1e-15')
+    def g(shift, t):
+        m = [a + sum(x * row[i] for x, row in zip(shift, nu)) for i, a in enumerate(n)]
+        P = mp.fsum(m) * L.R * t / volume
+        return ([mp.fsum(v * L.gas_potential(c, t, P, a / mp.fsum(m)) for c, v, a in zip(species, row, m) if v) / (L.R * t) for row in nu],
+                L.gas_internal_energy(species, m, t))
+    axes = [[h * (i == j) for i in range(len(nu))] for j in range(len(nu))]
+    zero = [0] * len(nu)
+    central = lambda up, down: ([(a - b) / (2 * h) for a, b in zip(up[0], down[0])], (up[1] - down[1]) / (2 * h))
+    gT, UT = central(g(zero, T + h), g(zero, T - h))
+    columns = [central(g(e, T), g([-v for v in e], T)) for e in axes]
+    return [[float(column[0][a] - gT[a] * column[1] / UT) for column in columns] for a in range(len(nu))]
+
+
+@pytest.mark.parametrize('species, nu, reference, extents, volume', [
+    (L.RIGID, [NU], N0, [[.5, .8]], V),
+    # sum nu = +1 with an inert species: ethyl acetate + ethanol = water + 2 acetone
+    (['141-78-6', '64-17-5', '7732-18-5', '67-64-1', '108-88-3'], [[-1, -1, 1, 2, 0]], (1, 1, 0, 0, 2), [[.3, .8]], .5),
+    # two extents, sum nu = -1 and 0: the rigid case and 2 ethanol = 1-butanol + water
+    ([*L.RIGID, '64-17-5', '71-36-3'], [[*NU, 0, 0], [1, 0, 0, 0, -2, 1]], (1, 8, 4, 0, 2, 0), [[.4, .5], [.4, .5]], V)])
+def test_certificate_encloses_the_independent_jacobian_over_the_box(species, nu, reference, extents, volume):
+    proof = _certify(nu, reference, extents, volume=volume, species=species)
+    assert proof['certified'] and proof['heatCapacityBounds'][0] > 0 and proof['determinantBounds'][0] > 0
+    rng = np.random.default_rng(4)
+    for draw in [np.zeros(len(nu) + 1), np.ones(len(nu) + 1), *rng.random((4, len(nu) + 1))]:
+        xi = [lo + d * (hi - lo) for d, (lo, hi) in zip(draw, extents)]
+        T = T_BOX[0] + draw[-1] * (T_BOX[1] - T_BOX[0])
+        n = [a + sum(x * row[i] for x, row in zip(xi, nu)) for i, a in enumerate(reference)]
+        P = sum(n) * float(L.R) * T / volume
+        assert proof['pressureBox'][0] <= P <= proof['pressureBox'][1]
+        J = np.array(_independent_jacobian(species, nu, n, T, volume))
+        for a, row in enumerate(proof['jacobianBounds']):
+            for b, (low, high) in enumerate(row):
+                assert low - 1e-12 * abs(low) <= J[a, b] <= high + 1e-12 * abs(high)
+        assert proof['determinantBounds'][0] <= np.linalg.det(J) * (1 + 1e-12)
+
+
+@pytest.mark.parametrize('extents, temperature, volume, code, path', [
+    ([[0., .7]], T_BOX, V, 'reaction_amount_not_positive', 'equilibriumReactions.extents'),       # no acetone at xi = 0
+    ([[.6, 1.]], T_BOX, V, 'reaction_amount_not_positive', 'equilibriumReactions.extents'),       # no water at xi = 1
+    ([[.6, .75]], (380, 480), V, 'OUT_OF_DOMAIN', 'equilibriumReactions.box.T'),
+    ([[.6, .75]], T_BOX, .05, 'OUT_OF_DOMAIN', 'equilibriumReactions.box.P')])                    # about 0.8 MPa
+def test_certificate_fails_where_the_potentials_are_not_defined(extents, temperature, volume, code, path):
+    with pytest.raises(LoweringError) as caught:
+        _certify([NU], N0, extents, temperature, volume)
+    row = caught.value.diagnostics[0]
+    assert (row['code'], row['path']) == (code, path)
+
+
+def test_unproved_heat_capacity_exhausts_the_subdivision_and_is_rejected(monkeypatch):
+    """C_p bounds that do not exceed n R leave C_v unproved: the certificate fails instead of assuming it."""
+    honest = ce.heat_capacity_bounds
+
+    def weak(*args, **kwargs):
+        out = honest(*args, **kwargs)
+        return {**out, 'bounds': {'Cp': [1., out['bounds']['Cp'][1]]}}
+    monkeypatch.setattr(ce, 'heat_capacity_bounds', weak)
+    with pytest.raises(LoweringError) as caught:
+        _certify([NU], N0, [[.7, .7]], (400, 400))
+    assert caught.value.diagnostics[0]['code'] == 'reaction_index_not_certified'
+
+
+def test_rigid_certificate_is_limited_to_the_ideal_gas_package_vapour():
+    liquid = ce.PackagePhase(mezclas.Sistema('unifac-original-public', L.SPECIES, solo_liquido=True), 'liquido', anchor='liquid')
+    with pytest.raises(LoweringError) as caught:
+        certify_extent(liquid, [L.NU], [[1, 1], [1, 1], [0, 0], [0, 0]], [[.6, .65]], [340, 360], None, phase_id='liquido',
+                       standard_state='pure_liquid_TP', thermal=True, volume=[1e-4, 1e-4])
+    assert caught.value.diagnostics[0]['code'] == 'PROVIDER_UNSUPPORTED'
+
+
+# --- closure primitive ------------------------------------------------------------------------------------
+def test_vapour_state_at_fixed_volume(rigid):
+    n = [.316, 7.316, 2.632, 2.052]
+    U = float(L.gas_internal_energy(L.RIGID, n, 400))
+    state = bridge.vapour_at_volume('unifac-original', L.RIGID, n, V, U, anchor='gas')
+    assert abs(state['T'] - 400) < 1e-9 and state['V'] == V and state['single_phase_stable']
+    assert abs(state['P'] - sum(n) * float(L.R) * 400 / V) < 1e-7
+    capacity = mp.diff(lambda t: L.gas_internal_energy(L.RIGID, n, t), mp.mpf(400), h=mp.mpf('1e-10'))
+    assert abs(state['dU_dT'] - float(capacity)) < 1e-6 * float(capacity)
+    with pytest.raises(bridge.DerivedThermoError) as caught:      # above the package pressure range
+        bridge.vapour_at_volume('unifac-original', L.RIGID, n, .05, U, anchor='gas')
+    assert caught.value.code == 'OUT_OF_DOMAIN'
+    with pytest.raises(bridge.DerivedThermoError) as caught:      # a cubic equation of state has U(T, V)
+        bridge.vapour_at_volume(bridge.EOS_PAQUETES[0], ['7732-18-5', '64-17-5'], [1, 1], .1, U)
+    assert caught.value.code == 'UNSUPPORTED_STATE'
+
+
+# --- evidence and located rejections ----------------------------------------------------------------------
+def test_report_discloses_the_rigid_feed_and_the_certificate(rigid):
+    result = rigid['result']; derived = result['procedencia']['compilation']['derivedExecution']
+    row, = derived['feedInitialization']
+    assert (row['rigidVolumeSI'], row['feedTemperatureSI']) == (V, FEED_T)
+    assert abs(row['pressureSI'] - sum(N0) * float(L.R) * FEED_T / V) < 1e-8
+    assert abs(row['initialEnergySI'] - U0) <= 1e-12 * abs(U0) and 'another U(0)' in row['premise']
+    assert derived['dae']['temperatureBox'] == list(map(float, T_BOX)) and 'C_v' in derived['dae']['determinant']
+    assert derived['dae']['pressureBox'][0] <= float(rigid['P']) <= derived['dae']['pressureBox'][1]
+    assert derived['thermodynamicClosures'][0]['specification'] == 'UV'
+    assert leer_resultados(copy.deepcopy(result)) == result
+    Path('.tmp').mkdir(exist_ok=True)
+    Path('.tmp/f5-rigid-region-result.json').write_text(json.dumps(result), encoding='utf-8')   # frontend/verificar_equilibrium_reactions.mjs
+    bad = copy.deepcopy(result)
+    bad['procedencia']['compilation']['derivedExecution']['feedInitialization'][0]['rigidVolumeSI'] = 0
+    with pytest.raises(ErrorResultados, match='feedInitialization'):
+        leer_resultados(bad)
+
+
+def _rejection(model):
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(model)
+    row = caught.value.diagnostics[0]
+    return row['code'], row['path']
+
+
+def _edited(model, key, text):
+    model = copy.deepcopy(model)
+    model['datos'][key]['declaracion']['texto'] = text
+    return model
+
+
+def test_a_pressure_datum_beside_the_rigid_volume_is_rejected(rigid):
+    model = copy.deepcopy(rigid['datum'])
+    region = model['motores']['equilibriumReactions']['volumes']['gas']
+    model['motores']['derivedExecution']['parameters'][region['pressureId']] = 'gas.pressure'
+    assert _rejection(model) == ('reaction_rigid_volume_unsupported', 'volumenes.gas.frontera')
+
+
+def test_extent_box_reaching_a_zero_amount_is_not_admitted(rigid):
+    model = _edited(rigid['model'], 'extentlowerDataId', '0')
+    assert _rejection(model) == ('reaction_amount_not_positive', 'motores.equilibriumReactions.volumes.gas.extents')
+
+
+def test_unstable_or_mismatched_feed_is_located(rigid):
+    assert _rejection(_edited(rigid['model'], 'feedTemperature', '290')) == ('invalid_initial_domain', PATH)
+    assert _rejection(_edited(rigid['model'], 'feedTemperature', '5000')) == ('closure_out_of_domain', PATH)
+    model = copy.deepcopy(rigid['model'])
+    for i, value in enumerate((.5, 7.5, 3., 1.5), 1):            # the same conserved coordinates, half reacted
+        model['datos'][f'declared{i}'] = {**copy.deepcopy(model['datos']['initial0']), 'declaracion': {'texto': repr(value), 'unidad': 'mol'}}
+    model['datos']['declaredT'] = copy.deepcopy(model['datos']['feedTemperature'])
+    model['volumenes'][0]['inicial'] = {'cantidades': {'base': 'molar', 'datoIds': {str(i): f'declared{i}' for i in range(1, 5)}},
+                                        'energia': {'tipo': 'T', 'datoId': 'declaredT'}}
+    assert _rejection(model) == ('reaction_feed_inventory_mismatch', PATH)
+
+
+@pytest.mark.parametrize('package', bridge.EOS_PAQUETES)
+@pytest.mark.parametrize('phase, kind', [('liquido', 'liquid'), ('vapor', 'vapor')])
+def test_equation_of_state_rigid_region_names_the_missing_bounds(package, phase, kind):
+    region = SimpleNamespace(owner='gas', closure=SimpleNamespace(package=package, anchor='gas', single=True, kind=kind, spec='UV'))
+    entry = {'provider': 'package', 'packageId': package, 'anchor': 'gas', 'phaseId': phase}
+    volume = {'termodinamica': {'paqueteId': package}, 'frontera': {'tipo': 'rigida'}}
+    with pytest.raises(LoweringError) as error:
+        ReactionBlock._thermal_preconditions(region, None, volume, entry)
+    assert error.value.diagnostics[0]['code'] == 'PROVIDER_UNSUPPORTED'
+    assert error.value.diagnostics[0]['path'] == 'motores.equilibriumReactions.volumes.gas.packageId'
+
+
+def test_rigid_liquid_without_a_pressure_datum_stays_rejected():
+    """The package liquid is incompressible: V does not determine P, whether or not a pressure datum is bound."""
+    model = L.thermal_author('liquid', L.SPECIES, L.NU, (1, 1, 0, 0), 'unifac-original', 'liquid', 'liquid', 101325., 0.,
+                             (330, 370), (.61, .65), .64, rigid=True)
+    region = model['motores']['equilibriumReactions']['volumes']['liquid']
+    del model['motores']['derivedExecution']['parameters'][region['pressureId']]
+    assert _rejection(model) == ('reaction_rigid_liquid_ill_posed', 'volumenes.liquid.frontera')
