@@ -1,0 +1,382 @@
+"""Second-law balance and deduced equilibrium conditions (F5, 27 December 2026).
+
+Every deduction is authored with the shared recorded operations in
+`second_law_inputs.py`. The references are computed here, outside the Engine:
+
+(a) ideal-gas reaction A = 2 B at constant U, V and at constant P with heat:
+    entropy S(U,V,n) or S(H,P,n) of the mixture, differentiated numerically
+    along the process, minus the entropy received with the heat;
+(b) the composition of maximum entropy, found by direct maximisation of S;
+(c) heat through a wall: the local Fourier production k (T'/T)^2 integrated by
+    quadrature over the wall thickness.
+Run: python -m pytest tests/test_second_law.py
+"""
+import copy
+import math
+import sys
+import unittest
+from functools import lru_cache
+from pathlib import Path
+
+import sympy as sp
+from scipy.integrate import quad
+from scipy.optimize import brentq, minimize_scalar
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+
+import second_law_inputs as author
+from second_law_inputs import T as time, f
+from core.mathematics.dimensions import dimension
+from core.mathematics.errors import MathematicsError
+from core.mathematics.session import edit_history
+from core.modelo.equation_workbench import _known_unit, describe, ensure_executable
+
+NU = (-1, 2)
+
+
+@lru_cache(maxsize=None)
+def region(case):
+    """Each deduction is authored once; the tests read it and work on forks."""
+    if case == 'two reactions':
+        return author.reacting_region(True, True, ((-1, 2, 0), (-1, 0, 1)), ('real', 'real'))
+    d, out = author.reacting_region(*{'rigid adiabatic': (True, True), 'isobaric adiabatic': (False, True), 'isobaric heated': (False, False)}[case], (NU,))
+    out['condition'], out['normalized'] = author.equilibrium(d, out)
+    return d, out
+
+
+@lru_cache(maxsize=None)
+def wall():
+    return author.heat_through_wall()
+
+
+def fork(d, last):
+    """The same source with the history cut after operation `last`."""
+    other = copy.copy(d)
+    other.author = copy.copy(d.author)
+    other.author.definition = {**d.author.definition, 'operations': d.author.definition['operations'][:last], 'cursor': last}
+    other.author.refresh()
+    other.add, other.q = other.author.append, other.author.quantity
+    return other
+
+
+def number(key):
+    return int(key.split('.')[1])
+
+
+class IdealGas:
+    """A = 2 B with constant heat capacities; written without any Engine code."""
+    R, T0, P0 = 8.314462618, 298.15, 1e5
+    h0, s0, cp = (10000.0, 20000.0), (300.0, 200.0), (80.0, 45.0)
+
+    def h(self, i, T): return self.h0[i] + self.cp[i] * (T - self.T0)
+
+    def mu(self, i, T, P, n):
+        s = self.s0[i] + self.cp[i] * math.log(T / self.T0) - self.R * math.log(P * n[i] / sum(n) / self.P0)
+        return self.h(i, T) - T * s
+
+    def S(self, T, P, n):
+        return sum(n[i] * (self.h(i, T) - self.mu(i, T, P, n)) / T for i in (0, 1))
+
+    def T_from_H(self, H, n):
+        cp = sum(n[i] * self.cp[i] for i in (0, 1))
+        return self.T0 + (H - sum(n[i] * self.h0[i] for i in (0, 1))) / cp
+
+    def T_from_U(self, U, n):
+        cv = sum(n[i] * (self.cp[i] - self.R) for i in (0, 1))
+        return self.T0 + (U - sum(n[i] * (self.h0[i] - self.R * self.T0) for i in (0, 1))) / cv
+
+
+def n_at(xi): return (1.0 - xi, 0.5 + 2 * xi)
+
+
+class DeducedExpressions(unittest.TestCase):
+    def affinity_rate(self, matrix=(NU,), rates=('reactionRate',)):
+        mu = [f(f'mu_{i}__region') for i in range(1, len(matrix[0]) + 1)]
+        return -sum(f(r) * nu * m for r, row in zip(rates, matrix) for nu, m in zip(row, mu)) / f('T__region')
+
+    def test_production_is_affinity_times_rate_over_temperature(self):
+        for case in ('rigid adiabatic', 'isobaric adiabatic', 'isobaric heated'):
+            with self.subTest(case=case):
+                d, out = region(case)
+                production = d.equation(out['production'])
+                self.assertEqual(production.lhs, f('entropy_production_rate__region'))
+                self.assertEqual(sp.simplify(production.rhs - self.affinity_rate()), 0)
+                inequality = d.equation(out['inequality'])
+                self.assertIsInstance(inequality, sp.GreaterThan)
+                self.assertEqual((inequality.lhs, inequality.rhs), (production.rhs, 0))
+
+    def test_equilibrium_condition_is_the_stoichiometric_sum(self):
+        for case in ('rigid adiabatic', 'isobaric adiabatic', 'isobaric heated'):
+            with self.subTest(case=case):
+                d, out = region(case)
+                equation = d.equation(out['normalized'])
+                self.assertEqual(sp.expand(equation.lhs - equation.rhs - 2 * f('mu_2__region') + f('mu_1__region')), 0)
+
+    def test_two_reactions_give_one_condition_each(self):
+        d, out = region('two reactions')
+        self.assertEqual(sp.simplify(d.equation(out['production']).rhs - self.affinity_rate(((-1, 2, 0), (-1, 0, 1)), out['rates'])), 0)
+        mu = [f(f'mu_{i}__region') for i in (1, 2, 3)]
+        e = fork(d, d.author.definition['cursor'])
+        for index, expected in enumerate((2 * mu[1] - mu[0], mu[2] - mu[0])):
+            _, normalized = author.equilibrium(e, out, index)
+            equation = e.equation(normalized)
+            self.assertEqual(sp.expand(equation.lhs - equation.rhs - expected), 0)
+        # Naming one rate leaves the production of the other unexplained.
+        with self.assertRaises(MathematicsError) as caught:
+            author.equilibrium(e, out, 0, [out['sign'], out['directions'][0]])
+        self.assertEqual(caught.exception.code, 'production_other_process')
+
+    def test_entropy_row_carries_the_heat_only_when_there_is_heat(self):
+        S, sigma = sp.diff(f('S__region'), time), f('entropy_production_rate__region')
+        for case, received in (('rigid adiabatic', 0), ('isobaric adiabatic', 0), ('isobaric heated', f('energy_heat_rate__region') / f('T__region'))):
+            d, out = region(case)
+            row = d.equation(out['entropy'])
+            self.assertEqual(sp.simplify(row.lhs - row.rhs - (S - sigma - received)), 0, case)
+
+    def test_heat_through_a_wall(self):
+        d, out = wall()
+        Q, hot, cold = f('wallHeat'), f('T__hot'), f('T__cold')
+        for owner in ('hot', 'cold'):
+            self.assertEqual(d.equation(out['production'][owner]).rhs, 0)
+        self.assertEqual(sp.simplify(d.equation(out['production']['wall']).rhs - Q * (1 / cold - 1 / hot)), 0)
+        self.assertIsInstance(d.equation(out['inequality']), sp.GreaterThan)
+        condition = d.equation(out['condition'])
+        self.assertEqual(sp.solve(condition, cold), [hot])
+
+    def test_no_virtual_variation_and_every_result_descends_from_the_laws(self):
+        for case in ('rigid adiabatic', 'isobaric adiabatic', 'isobaric heated'):
+            d, out = region(case)
+            self.assertNotIn('state_variation', {o['kind'] for o in d.author.definition['operations']})
+            from core.mathematics.second_law import ancestry
+            found = ancestry(d.author.result.graph, out['normalized'])
+            for law in (out['law'], out['law'] + '.second-law', 'thermodynamics.region.fundamental', 'energy.region.local'):
+                self.assertIn(law, found, case)
+            self.assertTrue(any(k.startswith('matter.region.') for k in found), case)
+
+    def test_recorded_equations_have_consistent_units(self):
+        for d in (region('isobaric heated')[0], wall()[0]):
+            result = d.author.result
+            for key, node in result.graph.nodes.items():
+                if key.startswith('operation.') and isinstance(node.equation, sp.Equality):
+                    left, right = (dimension(side, result.units, _known_unit) for side in node.equation.args)
+                    if left is not None and right is not None:
+                        self.assertEqual(left, right, key)
+
+
+class IndependentNumbers(unittest.TestCase):
+    gas = IdealGas()
+
+    def engine_production(self, case, T, P, n, rate):
+        d, out = region(case)
+        values = {f('T__region'): T, f('reactionRate'): rate, **{f(f'mu_{i + 1}__region'): self.gas.mu(i, T, P, n) for i in (0, 1)}}
+        return float(d.equation(out['production']).rhs.subs(values))
+
+    def test_isolated_rigid_reactor(self):
+        g, V, rate = self.gas, 0.05, 1e-3
+        U = sum(n_at(0.3)[i] * (g.h(i, 400.0) - g.R * 400.0) for i in (0, 1))
+
+        def S(xi):
+            n = n_at(xi)
+            T = g.T_from_U(U, n)
+            return g.S(T, sum(n) * g.R * T / V, n)
+        for xi in (0.1, 0.3, 0.6):
+            n, step = n_at(xi), 1e-5
+            T = g.T_from_U(U, n)
+            reference = (S(xi + step) - S(xi - step)) / (2 * step) * rate
+            self.assertAlmostEqual(self.engine_production('rigid adiabatic', T, sum(n) * g.R * T / V, n, rate) / reference, 1, delta=1e-6)
+        best = minimize_scalar(lambda xi: -S(xi), bounds=(1e-6, 1 - 1e-6), method='bounded', options={'xatol': 1e-10}).x
+        self.assertTrue(0.01 < best < 0.99, best)
+        self.assertAlmostEqual(best, self.condition_root('rigid adiabatic', lambda n: (lambda T: (T, sum(n) * g.R * T / V))(g.T_from_U(U, n))), delta=1e-6)
+
+    def test_isobaric_reactor_with_and_without_heat(self):
+        g, P, rate, step = self.gas, 2e5, 1e-3, 1e-2
+        n0 = n_at(0.3)
+        T = 420.0
+        H = sum(n0[i] * g.h(i, T) for i in (0, 1))
+        for case, heat in (('isobaric adiabatic', 0.0), ('isobaric heated', 35.0)):
+            def S(t):
+                n = n_at(0.3 + rate * t)
+                return g.S(g.T_from_H(H + heat * t, n), P, n)
+            reference = (S(step) - S(-step)) / (2 * step) - heat / T
+            self.assertAlmostEqual(self.engine_production(case, T, P, n0, rate) / reference, 1, delta=1e-5)
+
+        def S_adiabatic(xi):
+            n = n_at(xi)
+            return g.S(g.T_from_H(H, n), P, n)
+        best = minimize_scalar(lambda xi: -S_adiabatic(xi), bounds=(1e-6, 1 - 1e-6), method='bounded', options={'xatol': 1e-10}).x
+        self.assertTrue(0.01 < best < 0.99, best)
+        self.assertAlmostEqual(best, self.condition_root('isobaric adiabatic', lambda n: (g.T_from_H(H, n), P)), delta=1e-6)
+
+    def condition_root(self, case, state):
+        d, out = region(case)
+        equation = d.equation(out['normalized'])
+        condition = sp.lambdify([f('mu_1__region'), f('mu_2__region')], equation.lhs - equation.rhs)
+
+        def residual(xi):
+            n = n_at(xi)
+            T, P = state(n)
+            return condition(*(self.gas.mu(i, T, P, n) for i in (0, 1)))
+        return brentq(residual, 1e-6, 1 - 1e-6, xtol=1e-13)
+
+    def test_wall_production_against_the_fourier_field(self):
+        d, out = wall()
+        k, A, L, hot, cold = 0.8, 2.0, 0.1, 360.0, 300.0
+        gradient = (cold - hot) / L
+        reference = quad(lambda x: A * k * (gradient / (hot + gradient * x)) ** 2, 0, L, epsabs=0, epsrel=1e-12)[0]
+        values = {f('wallHeat'): -k * A * gradient, f('T__hot'): hot, f('T__cold'): cold}
+        self.assertAlmostEqual(float(d.equation(out['production']['wall']).rhs.subs(values)) / reference, 1, delta=1e-10)
+
+
+class RejectedSteps(unittest.TestCase):
+    """What the kernel must not accept. Each case forks a finished deduction."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d, cls.out = region('rigid adiabatic')
+        cls.before_direction = number(cls.out['directions'][0]) - 1
+
+    def rejected(self, code, action):
+        with self.assertRaises(MathematicsError) as caught:
+            action()
+        if code is not None:
+            self.assertEqual(getattr(caught.exception, 'code', None), code, str(caught.exception))
+        return str(caught.exception)
+
+    def domain(self, e, **fields):
+        return e.thermo('declare_domain', self.out['production'], symbol=e.q(f('reactionRate')), reason='Test premise', **fields)
+
+    def test_a_one_sided_rate_never_gives_an_equality(self):
+        interval = {'domain': 'interval', 'upper': '1', 'lowerOpen': False, 'upperOpen': False}
+        for fields in ({'domain': 'nonnegative'}, {'domain': 'positive'}, {'domain': 'nonpositive'}, {**interval, 'lower': '0'}):
+            with self.subTest(**fields):
+                e = fork(self.d, self.before_direction)
+                direction = self.domain(e, **fields)
+                self.rejected('one_sided_direction', lambda: author.equilibrium(e, self.out, 0, [self.out['sign'], direction]))
+        e = fork(self.d, self.before_direction)
+        direction = self.domain(e, **{**interval, 'lower': '-1'})
+        author.equilibrium(e, self.out, 0, [self.out['sign'], direction])
+
+    def test_an_omitted_one_sided_premise_is_still_found(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        self.domain(e, domain='nonnegative')
+        self.rejected('one_sided_direction', lambda: author.equilibrium(e, self.out))
+
+    def test_the_equality_needs_the_law_and_the_direction(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        self.rejected('process_direction', lambda: author.equilibrium(e, self.out, 0, [self.out['sign']]))
+        self.rejected('production_inequality', lambda: author.equilibrium(e, self.out, 0, self.out['directions']))
+        self.rejected('inequality_premise', lambda: author.equilibrium(e, self.out, 0, [self.out['entropy'], *self.out['directions']]))
+        declared = e.thermo('declare_domain', self.out['production'], symbol=e.q(f('entropy_production_rate__region')), domain='nonnegative', reason='Declared by hand')
+        self.rejected('production_inequality', lambda: author.equilibrium(e, self.out, 0, [declared, *self.out['directions']]))
+
+    def test_an_inequality_is_not_an_equation(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        for key in (self.out['inequality'], self.out['sign'], self.out['law'] + '.second-law'):
+            for kind, fields in (('multiply', {'right': '-1'}), ('expand', {}), ('isolate', {'symbol': e.q(f('T__region'))}), ('volume_integrate', {})):
+                self.assertIn('not an equation to manipulate', self.rejected(None, lambda: e.thermo(kind, key, **fields)))
+            message = self.rejected(None, lambda: e.substitute(self.out['entropy'], key, f('entropy_production_rate__region')))
+            self.assertIn('not an equation to manipulate', message)
+
+    def test_the_inequality_needs_its_own_premise(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        self.rejected('inequality_premise', lambda: e.thermo('integrate_inequality', self.out['law'] + '.production', domains=self.out['directions']))
+        self.rejected('inequality_integral', lambda: e.thermo('integrate_inequality', self.out['law'] + '.inventory', domains=[self.out['law'] + '.second-law']))
+        self.rejected('inequality_quantity', lambda: e.thermo('apply_inequality', self.out['entropy'], domains=[self.out['sign']]))
+
+    def test_an_unreduced_production_gives_no_condition(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        row = e.thermo('isolate', self.out['entropy'], symbol=e.q(f('entropy_production_rate__region')))
+        self.rejected('production_not_reduced', lambda: e.thermo('equilibrium_condition', row, symbol=e.q(f('reactionRate')),
+                                                               domains=[self.out['sign'], *self.out['directions']], reason='Test'))
+
+    def test_a_production_that_is_not_linear_in_the_rate(self):
+        e = fork(self.d, self.before_direction)
+        e.add('declare_symbol', name='kinetic', unit='J*s/mol2')
+        relation = e.author.relation(e.q(f('mu_1__region')), '2*' + e.q(f('mu_2__region')) + '+kinetic*' + e.q(f('reactionRate')), 'Affinity proportional to the rate',
+                                     family='thermodynamics', kind='constitutive')
+        row = e.substitute(self.out['production'], relation, f('mu_1__region'))
+        direction = self.domain(e, domain='real')
+        self.rejected('production_not_linear', lambda: e.thermo('equilibrium_condition', row, symbol=e.q(f('reactionRate')),
+                                                              domains=[self.out['sign'], direction], reason='Test'))
+
+    def test_the_law_is_declared_once_with_its_own_region(self):
+        e = fork(self.d, number(self.out['law']))
+        self.rejected('entropy_balance_repeated', lambda: e.declare_law('region'))
+        e = fork(self.d, number(self.out['law']) - 1)
+        fields = {'symbol': e.q(f('S__region')), 'reason': 'Test'}
+        self.rejected('entropy_first_law', lambda: e.thermo('declare_entropy_balance', 'thermodynamics.region.fundamental', relation='matter.region.1.local', **fields))
+        self.rejected('entropy_inventory', lambda: e.thermo('declare_entropy_balance', 'thermodynamics.region.fundamental', relation='energy.region.local',
+                                                           symbol=e.q(f('U__region')), reason='Test'))
+        w, out = wall()
+        w = fork(w, number(out['law']['hot']) - 1)
+        self.rejected('entropy_first_law', lambda: w.thermo('declare_entropy_balance', 'thermodynamics.hot.fundamental', relation='energy.cold.local',
+                                                           symbol=w.q(f('S__hot')), reason='Test'))
+
+    def test_boundary_steps_need_a_boundary_flux_and_uniformity(self):
+        law = number(self.out['law'])
+        e = fork(self.d, law)
+        self.rejected('boundary_field_absent', lambda: e.thermo('close_boundary', self.out['law'], symbol=e.q(author.local('velocity_energy__region')), reason='Test'))
+        # The temperature leaves the integral only after its uniformity is recorded.
+        e = fork(self.d, number(self.out['closed']))
+        self.rejected('nothing_uniform', lambda: e.thermo('factor_uniform', self.out['closed']))
+        self.rejected('integral_absent', lambda: e.heat('region', self.out['closed'], True))
+
+    def test_a_virtual_variation_is_not_a_process(self):
+        e = fork(self.d, 0)
+        virtual = e.thermo('state_variation', 'thermodynamics.region.fundamental', symbol=e.q(f('V__region')), right='0', reason='Virtual, fixed volume')
+        self.rejected('virtual_variation', lambda: e.thermo('process_rate', virtual, symbol=e.q(time), reason='Test'))
+        self.rejected('no_state_differential', lambda: e.thermo('process_rate', self.first_law_row(e), symbol=e.q(time), reason='Test'))
+
+    @staticmethod
+    def first_law_row(e):
+        return next(k for k, n in e.author.source.nodes.items() if n.family == 'thermodynamics' and isinstance(n.equation, sp.Equality)
+                    and not n.equation.has(author_differential()))
+
+    def test_malformed_records(self):
+        e = fork(self.d, number(self.out['law']))
+        law = self.out['law']
+        good = [{'rate': e.q(f('S__region')), 'temperature': e.q(f('T__region'))}]
+        for kind, fields in (('close_boundary', {'symbol': 'x'}), ('substitute_integral', {}), ('integrate_inequality', {'domains': [law, law + '.flux']}),
+                             ('factor_uniform', {'surfaces': good}), ('partition_boundary', {'symbol': 'x', 'reason': 'r', 'surfaces': []}),
+                             ('partition_boundary', {'symbol': 'x', 'reason': 'r', 'surfaces': good * 2}),
+                             ('partition_boundary', {'symbol': 'x', 'reason': 'r', 'surfaces': [{'rate': 'x'}]})):
+            with self.subTest(kind=kind):
+                self.rejected(None, lambda: e.thermo(kind, law, **fields))
+        self.rejected('unknown_quantity', lambda: e.thermo('close_boundary', law, symbol='absent', reason='r'))
+
+
+def author_differential():
+    from core.mathematics.operators import StateDifferential
+    return StateDifferential
+
+
+class History(unittest.TestCase):
+    def test_product_path_undo_redo_and_changed_source(self):
+        d, out = region('rigid adiabatic')
+        a = d.author
+        model = copy.deepcopy(a.model)
+        model['motores']['equationWorkbench'] = a.definition
+        report = describe(model)
+        rows = {row['id']: row for row in report['equations']}
+        self.assertEqual(rows[out['normalized']]['family'], 'thermodynamics')
+        self.assertIn('geq', rows[out['inequality']]['latex'].replace(r'\ge ', r'\geq '))
+        self.assertFalse(report['execution']['supported'])
+        with self.assertRaises(MathematicsError):
+            ensure_executable(model)     # Solve never runs the earlier system in its place
+
+        def step(definition, kind):
+            return edit_history(a.source, a.selected, a.locations, a.units, definition, {'kind': kind}, require_same_family=True, unit_resolver=_known_unit)
+        undone = step(a.definition, 'undo')
+        self.assertEqual((undone['cursor'], undone['operations']), (a.definition['cursor'] - 1, a.definition['operations']))
+        self.assertEqual(step(undone, 'redo'), a.definition)
+
+        changed = copy.deepcopy(a.definition)
+        position = number(out['directions'][0]) - 1
+        changed['operations'][position]['domain'] = 'nonzero'
+        model['motores']['equationWorkbench'] = changed
+        with self.assertRaisesRegex(MathematicsError, 'changed'):
+            describe(model)              # the pinned premise of the condition is a different one
+
+
+if __name__ == '__main__':
+    unittest.main()
