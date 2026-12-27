@@ -12,7 +12,7 @@ const API = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8004") + "/mod
 export type TransporteModelo = (modelo: ModeloComun, signal?: AbortSignal) => Promise<unknown>;
 
 export const transporteHTTP: TransporteModelo = async (modelo, signal) => {
-  const tiempo = AbortSignal.timeout(600000);
+  const tiempo = AbortSignal.timeout(3600000);
   let r: Response;
   try {
     r = await fetch(`${API}/resolver`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ modelo, assessmentVersion:1 }), cache: "no-store", signal: signal ? AbortSignal.any([signal, tiempo]) : tiempo });
@@ -31,7 +31,7 @@ export const transporteHTTP: TransporteModelo = async (modelo, signal) => {
 export function inverseTransport(record:InverseSpecification):TransporteModelo {
   readInverseSpecification(record);
   return async(modelo,signal)=>{
-    const response=await fetch(`${API}/resolver`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modelo,inverseSpecification:record}),cache:'no-store',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(600000)]):AbortSignal.timeout(600000)});
+    const response=await fetch(`${API}/resolver`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({modelo,inverseSpecification:record}),cache:'no-store',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(3600000)]):AbortSignal.timeout(3600000)});
     const value=await response.json();if(!response.ok)throw responseError(value,response.status,'The inverse specification was rejected.');
     const result=leerResultados(value),report=result.procedencia.compilation;
     const data=Object.fromEntries(inverseDataIds(record).map(id=>[id,modelo.datos[id].declaracion]));
@@ -153,10 +153,10 @@ function readSessionResult<T extends { result?: unknown }>(value: T): T {
 }
 
 export async function startRunSession(modelo: ModeloComun, scheduled?: (RunSessionAction & { t: number })[], signal?: AbortSignal) {
-  return runSessionCall<{ sessionId: string; state: RunSessionStatus['state'] }>('start', { modelo, ...(scheduled?.length ? { scheduled } : {}) }, signal, 30000);
+  return runSessionCall<{ sessionId: string; state: RunSessionStatus['state'] }>('start', { modelo, ...(scheduled?.length ? { scheduled } : {}) }, signal, 300000);
 }
 export async function runSessionStatus(sessionId: string, signal?: AbortSignal) {
-  return readSessionResult(await runSessionCall<RunSessionStatus>('status', { sessionId }, signal, 30000));
+  return readSessionResult(await runSessionCall<RunSessionStatus>('status', { sessionId }, signal, 120000));
 }
 /** Run to `to`, then apply `actions` at that edge. Retrying with the same `seq` and body returns the same answer. */
 export async function advanceRunSession(sessionId: string, seq: number, to: number, actions?: RunSessionAction[], signal?: AbortSignal) {
