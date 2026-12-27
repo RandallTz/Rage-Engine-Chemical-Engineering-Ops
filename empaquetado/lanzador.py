@@ -149,6 +149,13 @@ def prueba(web, node, demostracion=False):
         except Exception as x:
             res.append(f"FALLO pythonnet (ventana) no carga: {type(x).__name__}: {x}")
 
+        # core/mezclas.py seeds the stability test of N >= 4 components with Sobol points. Without its data file SciPy
+        # only prints an ignored exception and returns degenerate points, so compare with the exact first values.
+        from scipy.stats import qmc
+        points = qmc.Sobol(d=3, scramble=False).random(4).tolist()
+        good = points == [[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [0.75, 0.25, 0.25], [0.25, 0.75, 0.75]]
+        res.append(f"{'' if good else 'FALLO '}Sobol sequence {'complete' if good else points}")
+
         def get(url):
             with urllib.request.urlopen(url, timeout=60) as r:
                 return r.status, r.read()

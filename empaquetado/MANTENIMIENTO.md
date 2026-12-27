@@ -27,7 +27,7 @@ frontend Next compilado, servido por un `node.exe` incluido. Funciona offline y 
    - Solo cambió Python (backend, `core/`): añadir `-SoloEmpaquetar`, que no recompila el frontend y es más rápido.
    - Cambió `requirements.txt`: el script lo detecta (hash) y reinstala el venv.
 3. El script construye la versión nueva aparte y la prueba sin ventana (`--prueba`: capacidades, páginas, un
-   diagrama T–xy, hielo). **Solo si la prueba pasa** reemplaza la aplicación; la anterior queda en
+   diagrama T–xy, hielo, compilación de los modelos de `models\`). **Solo si la prueba pasa** reemplaza la aplicación; la anterior queda en
    `SimuladorDR-anterior`.
 4. Revisar `VERSION.txt` (commit, fecha, versiones) y, si hubo cambios de interfaz, abrir la aplicación y probar
    lo nuevo.

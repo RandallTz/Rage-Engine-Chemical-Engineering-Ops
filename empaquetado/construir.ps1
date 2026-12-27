@@ -76,7 +76,7 @@ Push-Location $Salida
     --collect-submodules backend --collect-submodules core `
     --collect-submodules config --collect-submodules uvicorn `
     --collect-data thermo --collect-data chemicals --collect-data fluids --collect-data pint `
-    --collect-data plotly --collect-all webview `
+    --collect-data plotly --collect-data scipy.stats --collect-all webview `
     "$Repo\empaquetado\lanzador.py"
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "pyinstaller fallo" }
 Pop-Location
