@@ -237,6 +237,9 @@ def _source_graph(model,*,unbound=False):
             graph.nodes[prefix+'mass-compatibility'].kind='constraint';graph.nodes[prefix+'mass-compatibility'].dependent=True
             for key in ('mass-definition','mass-rate','mass-compatibility'):locations[prefix+key]=owner
             final.append(prefix+'mass-compatibility')
+    if model['motores'].get('reverseRates'):
+        from .reverse_rates import extend_graph
+        extend_graph(model,graph,locations,units)
     return graph,final,locations,units
 
 
@@ -307,6 +310,9 @@ def build(model,definition=None,*,unbound=False):
 
 def _source_findings(model):
     findings=[]
+    if model['motores'].get('reverseRates'):
+        from .reverse_rates import findings as reverse_rate_findings
+        findings.extend(reverse_rate_findings(model))
     from core.balances import momentum_derivation as momentum
     for owner,entry in model['motores'].get('momentumDerivation',{}).get('volumes',{}).items():
         state=replay(entry,momentum.fundamental,momentum.normalize)[-1]

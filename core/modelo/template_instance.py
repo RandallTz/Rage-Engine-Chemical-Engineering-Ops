@@ -25,7 +25,7 @@ class TemplateInstanceError(ValueError):
 # Any other field that names a volume, stream or exchange identity is rejected
 # (RI-2), because the identity map would leave it stale.
 _PHYSICAL_JOURNALS = ('materialDerivation', 'energyDerivation', 'thermodynamicDerivation',
-                      'momentumDerivation', 'kineticReactions')
+                      'momentumDerivation', 'kineticReactions', 'reverseRates')
 _REMAPPED_CHANGES = {'momentumDerivation': ('inletStreamId', 'outletStreamId')}
 
 # Source recipes whose rebinding has matched one uncached replay of the target
@@ -188,7 +188,7 @@ def _instantiate(source, *, identity_namespace=None):
         for prefix,mapping in [('volumen:',maps['volumes']),('corriente:',maps['streams']),('intercambio:',maps['exchanges'])]:
             if owner.startswith(prefix) and owner[len(prefix):] in mapping: datum['origen']['propietarioId']=prefix+mapping[owner[len(prefix):]]
     for name,journal in target['motores'].items():
-        if name in ('materialDerivation','energyDerivation','thermodynamicDerivation','momentumDerivation','kineticReactions'):
+        if name in ('materialDerivation','energyDerivation','thermodynamicDerivation','momentumDerivation','kineticReactions','reverseRates'):
             journal['volumes']={maps['volumes'][owner]:entry for owner,entry in journal['volumes'].items()}
             if name=='momentumDerivation':
                 for entry in journal['volumes'].values():

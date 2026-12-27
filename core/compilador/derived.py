@@ -503,12 +503,28 @@ class DerivedSystem(DerivedGraph):
             if unit is not None:declared[parameter] = unit
         return dimension(expression, declared, _known_unit) or {}
 
+    def _current_reverse_rates(self):
+        """Block a run whose reverse data no longer follow from the recorded equilibrium derivation."""
+        record = self.model['motores'].get('reverseRates')
+        if not record:
+            return
+        from core.balances.reverse_rate_equations import ReverseRateError
+        from core.modelo.reverse_rates import require_current
+        for owner in record['volumes']:
+            pressure = next((self.selection['parameters'].get(qid) for qid, q in self.quantities.items()
+                             if q == sp.Function('P__'+owner)(self.time)), None)
+            try:
+                require_current(self.model, owner, pressure)
+            except ReverseRateError as error:
+                raise LoweringError(error.code, str(error)) from error
+
     def _kinetic_declarations(self):
         """Lower declared roots only after recorded source substitutions.
 
         This is an explicit constitutive evaluator, not another balance/RHS.
         Source identities must occur in the selected conservation ancestry.
         """
+        DerivedSystem._current_reverse_rates(self)
         config = self.model['motores'].get('kineticReactions')
         if not config:
             return

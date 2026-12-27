@@ -21,7 +21,7 @@ FUNCIONES_DATO = ["inicial", "frontera", "geometria", "estudio", "parametro"]
 FRONTERAS = ["rigida", "presion_prescrita", "sin_relacion", "malla_1d"]
 SUPUESTOS_CIERRE = ["fase_no_evaluada", "u_lineal"]
 PROCEDENCIAS = ["documento_adimensional", "ensamblaje_v2", "hoja_motor_materia", "nuevo"]
-MOTORES = ["adimensionalizacion", "materialDerivation", "energyDerivation", "thermodynamicDerivation", "dynamicDefinition", "momentumDerivation", "hydraulicNetwork", "equationWorkbench", "derivedExecution", "kineticReactions", "equilibriumReactions"]
+MOTORES = ["adimensionalizacion", "materialDerivation", "energyDerivation", "thermodynamicDerivation", "dynamicDefinition", "momentumDerivation", "hydraulicNetwork", "equationWorkbench", "derivedExecution", "kineticReactions", "equilibriumReactions", "reverseRates"]
 
 
 class ErrorModelo(Exception):
@@ -223,6 +223,10 @@ def _read_model(dato, *, inspect_initialization):
         from .reaction_definition import read_definition
         try:read_definition(motores['kineticReactions'], m)
         except (ValueError, TypeError, KeyError) as error:_fallo('motores.kineticReactions', str(error))
+    if 'reverseRates' in motores:
+        from core.modelo.reverse_rates import read_definition
+        try:read_definition(motores['reverseRates'], m)
+        except (ValueError, TypeError, KeyError) as error:_fallo('motores.reverseRates', str(error))
     if 'equilibriumReactions' in motores:
         from .equilibrium_reactions import read_definition
         try:read_definition(motores['equilibriumReactions'],m)
