@@ -2,3 +2,4 @@
 # Order matters: the app-flow prerequisite writes .tmp/demo02-app-results, which result_charts reads.
 verificar_demo02_app_flow.mjs :: ../tests/test_demo02_app_prerequisites.py
 verificar_result_charts.mjs
+verificar_run_session.mjs   # live run sessions (Demo 0.3 C9); spawns Python to author its model

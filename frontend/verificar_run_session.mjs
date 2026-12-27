@@ -6,6 +6,7 @@
 // Usage: start a backend on a free port (never 8004 or 8005), for example
 //   python -m uvicorn backend.main:app --port 8031
 // then: RUN_SESSION_API=http://127.0.0.1:8031 node frontend/verificar_run_session.mjs
+// CI runs it in the http group (tools/ci/frontend_verifiers_http.txt), which sets NEXT_PUBLIC_API_URL.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,8 +15,8 @@ import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import ts from 'typescript';
 
-const api=process.env.RUN_SESSION_API;
-if(!api)throw new Error('Set RUN_SESSION_API to a backend you started on a free port (not 8004 or 8005).');
+const api=process.env.RUN_SESSION_API||process.env.NEXT_PUBLIC_API_URL;
+if(!api)throw new Error('Set RUN_SESSION_API or NEXT_PUBLIC_API_URL to a backend you started on a free port (not 8004 or 8005).');
 if(/:(8004|8005|3000)\b/.test(api))throw new Error('Use your own backend port, not 3000, 8004 or 8005.');
 process.env.NEXT_PUBLIC_API_URL=api;
 
