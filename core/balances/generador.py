@@ -90,6 +90,15 @@ def es_cero(e):
     return e["tipo"] == "numero" and e["valor"] == 0
 
 
+# Names shown in messages; the keys are identifiers of the common model.
+SOURCES = {"generacion": "generation", "consumo": "consumption"}
+MAGNITUDES = {
+    "tiempo": "time", "masa": "mass", "caudal_masico": "mass flow", "caudal_molar": "molar flow",
+    "tasa_volumetrica_masica": "mass rate per volume", "volumen": "volume", "temperatura": "temperature",
+    "energia": "energy", "potencia": "power", "capacidad_calorifica_especifica": "specific heat capacity",
+    "energia_especifica": "specific energy", "caudal_volumetrico": "volumetric flow", "densidad": "density",
+    "presion": "pressure", "cantidad": "amount", "adimensional": "dimensionless quantity",
+}
 DIM = {
     "tiempo": {"T": 1},
     "masa": {"M": 1}, "caudal_masico": {"M": 1, "T": -1}, "caudal_molar": {"N": 1, "T": -1},
@@ -111,12 +120,12 @@ class _Generador:
         self.m = (leer_modelo_comun if initialization else leer_modelo_inspeccion)(modelo)
         m = self.m
         if m["matematico"] is not None:
-            raise NoGenerable("el modelo ya trae sus ecuaciones escritas")
+            raise NoGenerable("the model already carries its written equations")
         if not m["volumenes"]:
-            raise NoGenerable("el modelo no tiene volúmenes")
+            raise NoGenerable("the model has no volumes")
         for v in m["volumenes"]:
             if v["termodinamica"]["tipo"] != "supuesto":
-                raise NoGenerable(f"volumen {v['id']}: su estado sale del equilibrio; lo ejecuta la entrada estructural del compilador")
+                raise NoGenerable(f"volume {v['id']}: its state comes from equilibrium; the structural compiler path executes it")
         self.comp = {c["id"]: c for c in m["componentes"]}
         self.vol = {v["id"]: v for v in m["volumenes"]}
         self.simbolos = [{"id": "t", "nombre": "t", "rol": "tiempo", "dimension": {"T": {"n": 1, "d": 1}}, "unidad": None,
@@ -133,7 +142,7 @@ class _Generador:
         """Declared datum -> (syntax tree, variables, unit, path), with its unit and names checked."""
         ruta = ruta or f"datos.{did}"
         if did not in self.m["datos"]:
-            raise NoGenerable(f"{ruta}: dato inexistente")
+            raise NoGenerable(f"{ruta}: unknown datum")
         d = self.m["datos"][did]["declaracion"]
         if not d["texto"].strip():
             raise NoGenerable(f"{ruta}: value not declared yet")
@@ -143,7 +152,7 @@ class _Generador:
             raise NoGenerable(f"{ruta}: {e}") from e
         esperada = {k: Fraction(v) for k, v in DIM[magnitud].items()}
         if u["dimension"] != esperada:
-            raise NoGenerable(f"{ruta}: la unidad {d['unidad']!r} ({un.dimension_texto(u['dimension'])}) no es de {magnitud} ({un.dimension_texto(esperada)})")
+            raise NoGenerable(f"{ruta}: unit {d['unidad']!r} ({un.dimension_texto(u['dimension'])}) is not a unit of {MAGNITUDES[magnitud]} ({un.dimension_texto(esperada)})")
         alias = {**self.alias_global, **(local or {})}
         try:
             arbol = ex.analizar(d["texto"], sorted(alias))
@@ -196,7 +205,7 @@ class _Generador:
             return {"tipo": "potencia", "base": args[0], "exponente": num(0.5)}
         if op in ("sin", "cos", "exp", "log", "abs", "min", "max"):
             return fun(op, *args)
-        raise NoGenerable(f"{ruta}: la función {op} no tiene traducción al árbol común (su derivada no existe en el cero)")
+        raise NoGenerable(f"{ruta}: function {op} has no translation into the common expression tree (its derivative does not exist at zero)")
 
     # --- símbolos ----------------------------------------------------------------------------
     def campo(self, sid, dim, unidad):
@@ -257,16 +266,16 @@ class _Generador:
             if v["balances"]["energia"]:
                 self._energia(v)
             elif v["termodinamica"]["supuesto"] == "u_lineal":
-                raise NoGenerable(f"volumen {v['id']}: declara u(T) sin balance de energía activo")
+                raise NoGenerable(f"volume {v['id']}: u(T) is declared without an active energy balance")
             if v["balances"]["momento"]:
-                raise NoGenerable(f"volumen {v['id']}: el balance de momento todavía no se genera")
+                raise NoGenerable(f"volume {v['id']}: the momentum balance is not generated yet")
         for s in m["corrientes"]:
             if s["mecanismo"] == "convectivo":
                 q = [self.caudal[(s["id"], c)] for c in s["componenteIds"]]
                 for i in range(len(q)):
                     for j in range(i + 1, len(q)):
                         self.restricciones.append({"expresion": prod(q[i], q[j]), "tipo": "no_negativo",
-                                                   "descripcion": f"corriente {s['id']}: una corriente convectiva lleva todos sus componentes en el mismo sentido"})
+                                                   "descripcion": f"stream {s['id']}: a convective stream carries all its components in the same direction"})
         return self._modelo()
 
     def _volumen_dato(self, v):
@@ -398,13 +407,13 @@ class _Generador:
                 tot = self.dato(mat["caudalId"], "caudal_masico" if mat["base"] == "masica" else "caudal_molar", local, f"{ruta}.caudalId")
                 q = prod(num(x * (1.0 if mat["base"] == "masica" else self._M(c, sid))), tot)
             else:
-                raise NoGenerable(f"corriente {sid}: el modo {mat['modo']} necesita el estado del donante (camino estructural)")
+                raise NoGenerable(f"stream {sid}: mode {mat['modo']} needs the donor state (structural path)")
             self.caudal[(sid, c)] = q
 
     def _M(self, c, sid):
         M = self.comp[c].get("masaMolar")
         if not M:
-            raise NoGenerable(f"corriente {sid}: caudal molar del componente {c} sin masa molar declarada")
+            raise NoGenerable(f"stream {sid}: the molar flow of component {c} has no declared molar mass")
         q = M.get("cantidad", M) if isinstance(M, dict) else {"valor": M, "unidad": "kg/mol"}
         return un.a_SI(float(q["valor"]), q["unidad"])
 
@@ -431,10 +440,10 @@ class _Generador:
                     continue
                 q = self.caudal[(s["id"], c)]
                 if not materia and not es_cero(q):
-                    raise NoGenerable(f"volumen {vid}: sin balance de materia la cantidad es constante, y la corriente {s['id']} la cambia; activa materia")
+                    raise NoGenerable(f"volume {vid}: without a matter balance the amount is constant, but stream {s['id']} changes it; activate matter")
                 if sin_transporte:
                     if not es_cero(q):
-                        raise NoGenerable(f"volumen {vid}: sus supuestos eliminan el transporte por la frontera y la corriente {s['id']} la atraviesa")
+                        raise NoGenerable(f"volume {vid}: its assumptions remove transport through the boundary, but stream {s['id']} crosses it")
                     continue
                 der.append(q if B > 0 else neg(q))
                 if s["desde"] is None or s["hasta"] is None:
@@ -449,19 +458,19 @@ class _Generador:
                     g = self._termino(v, f"{rol}.{c}", "tasa_volumetrica_masica", c)
                 elif uniforme[rol]:
                     if vid not in self.V:
-                        raise NoGenerable(f"volumen {vid}: una fuente uniforme por volumen necesita el volumen del dominio como dato")
+                        raise NoGenerable(f"volume {vid}: a uniform source per volume needs the domain volume as a datum")
                     g = prod(self._termino(v, f"{rol}.{c}", "tasa_volumetrica_masica", c), self.V[vid])
                 else:
                     g = self._termino(v, f"{rol}.{c}", "caudal_masico", c)
                 der.append(g if signo > 0 else neg(g))
                 self.exterior_m.setdefault(c, []).append(der[-1])
                 self.restricciones.append({"expresion": self._termino(v, f"{rol}.{c}", "tasa_volumetrica_masica" if uniforme[rol] else "caudal_masico", c),
-                                           "tipo": "no_negativo", "descripcion": f"volumen {vid}: {rol} es una tasa bruta no negativa"})
+                                           "tipo": "no_negativo", "descripcion": f"volume {vid}: {SOURCES[rol]} is a nonnegative gross rate"})
             if not materia:
                 der = []                       # sin balance de materia: la cantidad declarada es constante
                 self.exterior_m.pop(c, None)
             if not acumula:
-                raise NoGenerable(f"volumen {vid}: sin acumulación el balance es algebraico (estacionario): pendiente de los solvers")
+                raise NoGenerable(f"volume {vid}: without accumulation the balance is algebraic (steady), which this path does not solve yet")
             u = self.estado[(vid, c)]["id"]
             if self.forma[vid] != "mass" or fm.get("cantidadVolumen"):
                 der = [self._tasa_sustituida(v, c, graph, final, bindings, uniforme)]
@@ -499,11 +508,11 @@ class _Generador:
             if self.initialization:
                 ini = v["inicial"]
                 if ini.get("tipo") == "por_datos" or "cantidades" not in ini:
-                    raise NoGenerable(f"volumen {vid}: faltan las cantidades iniciales")
+                    raise NoGenerable(f"volume {vid}: the initial amounts are missing")
                 cant = ini["cantidades"]
                 did = cant["datoIds"].get(str(c))
                 if did is None:
-                    raise NoGenerable(f"volumen {vid}: falta la cantidad inicial del componente {c}")
+                    raise NoGenerable(f"volume {vid}: the initial amount of component {c} is missing")
                 bases = {"volume": ("volumetrica",), "density": ("densidad",)}.get(self.forma[vid], ("masica", "molar"))
                 if cant["base"] not in bases:
                     raise NoGenerable(f"volume {vid}: the initial basis {cant['base']} does not match the retained state ({', '.join(bases)})")
@@ -560,7 +569,7 @@ class _Generador:
     def _termino(self, v, clave, magnitud, c=None):
         did = v.get("terminos", {}).get(clave)
         if did is None:
-            raise NoGenerable(f"volumen {v['id']}: sus supuestos conservan el término {clave} y no tiene dato")
+            raise NoGenerable(f"volume {v['id']}: its assumptions keep the term {clave}, which has no datum")
         k = (v["id"], clave)
         if k not in self._cache:
             self._cache[k] = self.dato(did, magnitud, {**self.alias_global, **self._local(v, c)}, f"volumenes.{v['id']}.terminos.{clave}")
@@ -570,36 +579,36 @@ class _Generador:
     def _preparar_energia(self, v):
         vid, fe, t = v["id"], v["supuestos"]["energia"], v["termodinamica"]
         if fe is None:
-            raise NoGenerable(f"volumen {vid}: balance de energía activo sin su formulación")
+            raise NoGenerable(f"volume {vid}: the energy balance is active without its formulation")
         if t["supuesto"] != "u_lineal":
-            raise NoGenerable(f"volumen {vid}: el estado no se evalúa; declara u(T) (u_lineal) o un paquete termodinámico")
+            raise NoGenerable(f"volume {vid}: the state is not evaluated; declare u(T) (u_lineal) or a thermodynamic package")
         motivos = []
         if fe.get("forma") != "total":
-            motivos.append("la energía debe estar en forma total (Gauss, Reynolds y puertos)")
+            motivos.append("the energy balance must be in total form (Gauss, Reynolds and ports)")
         if fe.get("estacionario") or fe.get("sinAcumulacionTotal"):
-            motivos.append("sin acumulación el balance es algebraico (estacionario)")
+            motivos.append("without accumulation the balance is algebraic (steady)")
         if not fe.get("sinCinetica"):
-            motivos.append("la energía cinética no se ha declarado despreciable y u(T) no la contiene")
+            motivos.append("kinetic energy has not been declared negligible and u(T) does not contain it")
         if not fe.get("uniforme"):
-            motivos.append("U = m u(T) exige estado térmico uniforme")
+            motivos.append("U = m u(T) requires a uniform thermal state")
         if not (fe.get("monofasico") and fe.get("sinCambioFase")):
-            motivos.append("u(T) lineal exige régimen monofásico sin cambio de fase")
+            motivos.append("linear u(T) requires a single phase without phase change")
         if not fe.get("separarPresion"):
-            motivos.append("los esfuerzos deben separarse en presión y esfuerzo viscoso")
+            motivos.append("stresses must be split into pressure and viscous stress")
         if motivos:
-            raise NoGenerable(f"volumen {vid}: " + "; ".join(motivos))
+            raise NoGenerable(f"volume {vid}: " + "; ".join(motivos))
         p = t.get("parametros")
         if not p:
-            raise NoGenerable(f"volumen {vid}: u(T) sin sus parámetros (c, u_ref, T_ref, T_min, T_max)")
+            raise NoGenerable(f"volume {vid}: u(T) lacks its parameters (c, u_ref, T_ref, T_min, T_max)")
         c = self.constante(p["cId"], "capacidad_calorifica_especifica")
         uref = self.constante(p["uRefId"], "energia_especifica")
         Tref = self.constante(p["TRefId"], "temperatura")
         Tmin = self.constante(p["TMinId"], "temperatura")
         Tmax = self.constante(p["TMaxId"], "temperatura")
         if None in (c, uref, Tref, Tmin, Tmax):
-            raise NoGenerable(f"volumen {vid}: los parámetros de u(T) deben ser constantes")
+            raise NoGenerable(f"volume {vid}: the parameters of u(T) must be constant")
         if not c > 0 or not Tmax > Tmin:
-            raise NoGenerable(f"volumen {vid}: u(T) necesita c > 0 y T_max > T_min")
+            raise NoGenerable(f"volume {vid}: u(T) needs c > 0 and T_max > T_min")
         rho = self.dato(p["rhoId"], "densidad", {}) if p.get("rhoId") else None
         U = self.campo(f"U_{vid}", {"M": 1, "L": 2, "T": -2}, "J")
         mt = self.alias_global[f"m_total_{vid}"]
@@ -632,7 +641,7 @@ class _Generador:
             hacia = q if B > 0 else neg(q)                                         # positivo si entra a v
             otro = s["desde"] if B > 0 else s["hasta"]
             if P is None or e["rho"] is None:
-                raise NoGenerable(f"volumen {vid}: con corrientes, la energía de flujo necesita presión impuesta y densidad (p/rho)")
+                raise NoGenerable(f"volume {vid}: with streams, flow energy needs a prescribed pressure and a density (p/rho)")
             pv = div(P, e["rho"])
             h = lambda u_: suma(u_, pv) if entalpia else u_                       # noqa: E731
             h_v = h(self._u(vid, e["T"]))
@@ -641,14 +650,14 @@ class _Generador:
                 h_e = h(self._u(vid, self.dato(Te, "temperatura", {"t": sim("t")}))) if Te else None
             else:
                 if otro not in self.energia:
-                    raise NoGenerable(f"corriente {s['id']}: su otro extremo ({otro}) no tiene balance de energía")
+                    raise NoGenerable(f"stream {s['id']}: its other end ({otro}) has no energy balance")
                 ot = self.energia[otro]
                 h_e = h(self._u(otro, ot["T"]))
             entra, sale = fun("max", hacia, num(0)), fun("min", hacia, num(0))
             if h_e is None:
                 # Sin estado exterior declarado: la corriente solo puede sacar; si se invierte, el cálculo se detiene.
                 self.restricciones.append({"expresion": neg(hacia), "tipo": "no_negativo",
-                                           "descripcion": f"corriente {s['id']}: entra a {vid} y no tiene estado exterior declarado"})
+                                           "descripcion": f"stream {s['id']}: it enters {vid} and has no declared exterior state"})
                 E_s = prod(hacia, h_v)
                 h_don = h_v
             else:
@@ -660,13 +669,13 @@ class _Generador:
             der.append(E_s)
             if otro is None:
                 self.exterior_E.append(E_s)
-            self.observables += [{"id": f"corriente.{s['id']}.mdot", "nombre": f"Caudal · corriente {s['id']}", "unidadSI": "kg/s", "expresion": q},
-                                 {"id": f"corriente.{s['id']}.h", "nombre": f"Entalpía del donante · corriente {s['id']}", "unidadSI": "J/kg", "expresion": h_don},
-                                 {"id": f"corriente.{s['id']}.E", "nombre": f"Energía hacia {vid} · corriente {s['id']}", "unidadSI": "W", "expresion": E_s}]
-        for clave, activo, nombre in (("calor", not (fe.get("adiabatico") or fe.get("sinConduccionLocal")), "Calor hacia el volumen"),
-                                      ("trabajo_viscoso", not fe.get("sinTrabajoViscoso"), "Trabajo viscoso hacia el volumen"),
-                                      ("fuerzas", not fe.get("sinFuerzasVolumen"), "Trabajo de fuerzas de volumen"),
-                                      ("fuente", not fe.get("sinFuenteVolumetrica"), "Aporte volumétrico integrado")):
+            self.observables += [{"id": f"corriente.{s['id']}.mdot", "nombre": f"Flow · stream {s['id']}", "unidadSI": "kg/s", "expresion": q},
+                                 {"id": f"corriente.{s['id']}.h", "nombre": f"Donor enthalpy · stream {s['id']}", "unidadSI": "J/kg", "expresion": h_don},
+                                 {"id": f"corriente.{s['id']}.E", "nombre": f"Energy into {vid} · stream {s['id']}", "unidadSI": "W", "expresion": E_s}]
+        for clave, activo, nombre in (("calor", not (fe.get("adiabatico") or fe.get("sinConduccionLocal")), "Heat into the volume"),
+                                      ("trabajo_viscoso", not fe.get("sinTrabajoViscoso"), "Viscous work on the volume"),
+                                      ("fuerzas", not fe.get("sinFuerzasVolumen"), "Body-force work"),
+                                      ("fuente", not fe.get("sinFuenteVolumetrica"), "Integrated volumetric source")):
             if activo:
                 x = self._termino_e(v, clave, loc)
                 der.append(x)
@@ -674,38 +683,38 @@ class _Generador:
                 self.observables.append({"id": f"volumen.{vid}.{clave}", "nombre": nombre, "unidadSI": "W", "expresion": x})
         if not fija:
             if P is None or e["rho"] is None:
-                raise NoGenerable(f"volumen {vid}: la frontera móvil necesita presión impuesta y densidad para su trabajo p dV/dt")
+                raise NoGenerable(f"volume {vid}: the moving boundary needs a prescribed pressure and a density for its work p dV/dt")
             dm = suma(*[self._dmdt(v, c) for c in v["componenteIds"]])
             Wb = prod(P, div(dm, e["rho"]))
             der.append(neg(Wb))
             self.exterior_E.append(neg(Wb))
-            self.observables.append({"id": f"volumen.{vid}.trabajo_frontera", "nombre": "Trabajo de presión de la frontera", "unidadSI": "W", "expresion": Wb})
+            self.observables.append({"id": f"volumen.{vid}.trabajo_frontera", "nombre": "Boundary pressure work", "unidadSI": "W", "expresion": Wb})
         self.observables.append({"id": f"volumen.{vid}.T", "nombre": "Temperatura", "unidadSI": "K", "expresion": e["T"]})
-        self.observables.append({"id": f"volumen.{vid}.dUdt", "nombre": "Acumulación energética", "unidadSI": "W", "expresion": suma(*der)})
+        self.observables.append({"id": f"volumen.{vid}.dUdt", "nombre": "Energy accumulation", "unidadSI": "W", "expresion": suma(*der)})
         if e["rho"] is not None:
-            self.observables.append({"id": f"volumen.{vid}.V", "nombre": "Volumen ocupado", "unidadSI": "m^3", "expresion": div(self.alias_global[f"m_total_{vid}"], e["rho"])})
+            self.observables.append({"id": f"volumen.{vid}.V", "nombre": "Occupied volume", "unidadSI": "m^3", "expresion": div(self.alias_global[f"m_total_{vid}"], e["rho"])})
         elif vid in self.V:
-            self.observables.append({"id": f"volumen.{vid}.V", "nombre": "Volumen geométrico", "unidadSI": "m^3", "expresion": self.V[vid]})
+            self.observables.append({"id": f"volumen.{vid}.V", "nombre": "Geometric volume", "unidadSI": "m^3", "expresion": self.V[vid]})
         Uid = e["U"]["id"]
         self.ecuaciones.append({"id": f"energia.{vid}", "izquierda": {"tipo": "derivada", "expresion": sim(Uid), "respecto": "t", "orden": 1},
                                 "derecha": suma(*der)})
         if self.initialization:
             ini = v["inicial"].get("energia")
             if ini is None:
-                raise NoGenerable(f"volumen {vid}: falta la energía o la temperatura inicial")
+                raise NoGenerable(f"volume {vid}: the initial energy or temperature is missing")
             m0 = suma(*[self._inicial_masa(v, c) for c in v["componenteIds"]])
             U0 = self.dato(ini["datoId"], "energia", {}) if ini["tipo"] == "U" else prod(m0, self._u(vid, self.dato(ini["datoId"], "temperatura", {})))
             self.condiciones.append({"id": f"inicial.{Uid}", "tipo": "inicial", "dominioId": "it",
                                      "ecuacion": {"id": f"inicial.{Uid}.eq", "izquierda": sim(Uid), "derecha": U0}})
         self.restricciones.append({"expresion": suma(e["T"], num(-e["Tmin"])), "tipo": "no_negativo",
-                                   "descripcion": f"volumen {vid}: T >= T_min, dominio del supuesto u(T)"})
+                                   "descripcion": f"volume {vid}: T >= T_min, validity domain of the u(T) assumption"})
         self.restricciones.append({"expresion": suma(num(e["Tmax"]), neg(e["T"])), "tipo": "no_negativo",
-                                   "descripcion": f"volumen {vid}: T <= T_max, dominio del supuesto u(T)"})
+                                   "descripcion": f"volume {vid}: T <= T_max, validity domain of the u(T) assumption"})
 
     def _termino_e(self, v, clave, loc):
         did = v.get("terminos", {}).get(clave)
         if did is None:
-            raise NoGenerable(f"volumen {v['id']}: sus supuestos conservan el término de energía {clave} y no tiene dato")
+            raise NoGenerable(f"volume {v['id']}: its assumptions keep the energy term {clave}, which has no datum")
         return self.dato(did, "potencia", {**self.alias_global, **loc}, f"volumenes.{v['id']}.terminos.{clave}")
 
     def _dmdt(self, v, c):
@@ -725,7 +734,7 @@ class _Generador:
         for u, f in estados:
             a = self.campo(f"aux_{u}", *unidades[u])
             self._ec(a["id"], f, num(0))
-            self.verificaciones.append({"id": f"estado.{u}", "descripcion": f"{u}(t) - {u}(0) - integral de su balance",
+            self.verificaciones.append({"id": f"estado.{u}", "descripcion": f"{u}(t) - {u}(0) - integral of its balance",
                                         "expresion": suma(sim(u), neg(ini[u]), neg(a)), "escala": suma(fun("abs", sim(u)), fun("abs", a)), "tolerancia": 1e-7})
         # A volume or local-density state has its own balance above; only mass states add up across volumes.
         masas = {k: x for k, x in self.masa.items() if self.forma[k[0]] == "mass"}
@@ -733,14 +742,14 @@ class _Generador:
             ms = [masas[(v["id"], c)] for v in self.m["volumenes"] if (v["id"], c) in masas]
             a = self.campo(f"aux_global_{self.comp[c]['simbolo']}", {"M": 1}, "kg")
             self._ec(a["id"], suma(*self.exterior_m.get(c, [])), num(0))
-            self.verificaciones.append({"id": f"global.materia.{c}", "descripcion": f"sum_v m_{c} - sum_v m_{c}(0) - integral de lo que cruza la frontera del sistema",
+            self.verificaciones.append({"id": f"global.materia.{c}", "descripcion": f"sum_v m_{c} - sum_v m_{c}(0) - integral of what crosses the system boundary",
                                         "expresion": suma(*ms, *[neg(ini[x["id"]]) for x in ms], neg(a)),
                                         "escala": suma(*[fun("abs", x) for x in ms], fun("abs", a)), "tolerancia": 1e-7})
         if self.energia:
             Us = [e["U"] for e in self.energia.values()]
             a = self.campo("aux_global_E", {"M": 1, "L": 2, "T": -2}, "J")
             self._ec(a["id"], suma(*self.exterior_E), num(0))
-            self.verificaciones.append({"id": "global.energia", "descripcion": "sum_v U - sum_v U(0) - integral de lo que cruza la frontera del sistema",
+            self.verificaciones.append({"id": "global.energia", "descripcion": "sum_v U - sum_v U(0) - integral of what crosses the system boundary",
                                         "expresion": suma(*Us, *[neg(ini[x["id"]]) for x in Us], neg(a)),
                                         "escala": suma(*[fun("abs", x) for x in Us], fun("abs", a)), "tolerancia": 1e-7})
 

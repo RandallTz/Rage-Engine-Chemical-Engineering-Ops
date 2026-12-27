@@ -184,7 +184,7 @@ M.volumen("v1", [10, 10]); M.volumen("v2", [10, 10])
 M.corriente("s", "v1", "v2", ["0.1", "0.1*(5-t)"], mecanismo="convectivo")
 c = resolver(M.m)
 check("convectiva con un componente que se invierte: se detiene en t = 5 s",
-      c["estado"] == "parcial" and abs(c["ejes"][0]["valores"][-1] - 5) < 1e-6 and "mismo sentido" in c["procedencia"]["mensaje"], c["procedencia"].get("mensaje"))
+      c["estado"] == "parcial" and abs(c["ejes"][0]["valores"][-1] - 5) < 1e-6 and "same direction" in c["procedencia"]["mensaje"], c["procedencia"].get("mensaje"))
 
 
 # Energía
@@ -249,21 +249,21 @@ def rechaza(nombre, m, fragmento):
 M = Modelo(); M.volumen("v1", [1]); M.corriente("s", "v1", None, ["step(t-1)"])
 rechaza("función escalón: sin traducción al árbol común", M.m, "step")
 M = Modelo(); M.volumen("v1", [1], materia={"campo": {**MATERIA["campo"], "sinReaccion": False}})
-rechaza("término conservado por los supuestos y sin dato", M.m, "no tiene dato")
+rechaza("término conservado por los supuestos y sin dato", M.m, "has no datum")
 M = Modelo(); M.volumen("v1", [1], materia={"campo": {**MATERIA["campo"], "sinReaccion": False, "sinConsumo": True}, "generacionUniforme": True},
                        terminos={"generacion.1": M.dato("g", "1", "kg/(m^3*s)")})
-rechaza("fuente uniforme sin el volumen como dato", M.m, "volumen del dominio")
+rechaza("fuente uniforme sin el volumen como dato", M.m, "domain volume")
 M = Modelo(); M.volumen("v1", [1], materia={"fija": True, "campo": {**MATERIA["campo"], "sinConveccion": True}}); M.corriente("s", "v1", None, ["1"])
-rechaza("supuestos que eliminan el transporte con una corriente que lo atraviesa", M.m, "eliminan el transporte")
+rechaza("supuestos que eliminan el transporte con una corriente que lo atraviesa", M.m, "remove transport")
 M = Modelo(); M.volumen("v1", [1]); M.corriente("s", None, "v1", ["1"], base="molar")
-rechaza("caudal molar sin masa molar", M.m, "masa molar")
+rechaza("caudal molar sin masa molar", M.m, "molar mass")
 M = Modelo(); M.volumen("v1", [1]); M.corriente("s", None, "v1", ["1"]); M.m["datos"]["s.q.1"]["declaracion"]["unidad"] = "kg"
-rechaza("unidad que no es la de la magnitud del término", M.m, "no es de caudal_masico")
+rechaza("unidad que no es la de la magnitud del término", M.m, "is not a unit of mass flow")
 M = Modelo(); con_energia(M, "v1", 1, "293.15", extra={"materia": {"fija": True}, "terminos": {"calor": M.dato("Q", "1", "W")}})
 M.m["volumenes"][0]["supuestos"]["energia"]["monofasico"] = False
-rechaza("u(T) lineal sin declarar régimen monofásico", M.m, "monofásico")
+rechaza("u(T) lineal sin declarar régimen monofásico", M.m, "single phase")
 M = Modelo(); con_energia(M, "v1", 1, "293.15", extra={"terminos": {"calor": M.dato("Q", "1", "W")}}); M.corriente("s", None, "v1", ["1"], exterior=("300", "K"))
-rechaza("corrientes con energía sin presión ni densidad", M.m, "presión impuesta y densidad")
+rechaza("corrientes con energía sin presión ni densidad", M.m, "prescribed pressure and a density")
 M = Modelo(); M.volumen("v1", [1]); M.m["volumenes"][0]["supuestos"]["materia"]["cantidadVolumen"] = True
 rechaza("density-volume form without a volume or density datum", M.m, "needs the volume or the mean density")
 try:

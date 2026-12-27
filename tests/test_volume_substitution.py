@@ -157,7 +157,7 @@ MASS = {"i1": ("4", "kg"), "V": ("2", "m3"), "rho": ("2", "kg/m3"), "q_in": ("1"
     ({}, {**MASS, "V": ("0", "m3")}, "masica", {"volumenDatoId": "V"}, "must be positive"),
     ({}, {**MASS, "rho": ("-1", "kg/m3")}, "masica", {"densidadDatoId": "rho"}, "must be positive"),
     ({"densidadMediaConstante": True}, {**MASS, "rho": ("2+t", "kg/m3")}, "masica", {"densidadDatoId": "rho"}, "depends on time"),
-    ({}, {**MASS, "V": ("2", "kg")}, "masica", {"volumenDatoId": "V"}, "no es de volumen"),
+    ({}, {**MASS, "V": ("2", "kg")}, "masica", {"volumenDatoId": "V"}, "is not a unit of volume"),
     ({"invariantes": [True, False, False]}, MASS, "masica", {"volumenDatoId": "V"}, "local field restrictions"),
     (VOLUME, FLOWS, "masica", {}, "volumetric flows"),
     (VOLUME, {**FLOWS, "V": ("2", "m3")}, "volumetrica", {"volumenDatoId": "V"}, "does not take the volume"),
