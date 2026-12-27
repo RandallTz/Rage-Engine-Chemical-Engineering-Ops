@@ -256,7 +256,8 @@ class ReviewedStates(unittest.TestCase):
 
     def test_pure_plateau_in_a_rigid_volume(self):
         # 300 K: the saturation solve of the package alone does not reach its step tolerance at every low temperature
-        for package, cas, T in ((PR, TO, 380.0), (PR, TO, 300.0), (PR, WA, 330.0), (PSRK, ME, 350.0)):
+        for package, cas, T in ((PR, TO, 380.0), (PR, TO, 300.0), (PR, WA, 330.0), (PR, WA, 304.25), (PR, WA, 284.0),
+                                 (PR, TO, 591.4), (PSRK, ME, 350.0)):
             system = EOSSystem(package, (cas,))
             eos, reference = system.package._eos((0,)), Reference(system.package) if package == PR else None    # the PSRK reference is binary
             for q in (1e-9, 0.3, 0.9, 1 - 1e-7):
@@ -270,7 +271,7 @@ class ReviewedStates(unittest.TestCase):
                     for st in states:
                         self.assertTrue(st.certificate['certified'])
                         self.assertLess(abs(st.T - T), 1e-9)
-                        self.assertAlmostEqual(st.phases[0].beta, q, delta=1e-9)
+                        self.assertAlmostEqual(st.phases[0].beta, q, delta=1e-9 if T < 500 else 1e-7)
                     if reference is None:
                         continue
                     exact = reference.solve('UV', u, v, (2.0,), states[0].native)
@@ -293,6 +294,49 @@ class ReviewedStates(unittest.TestCase):
                     st = b.close_state(PR, (BZ, TO), liquid + vapour, spec, a, c)
                     self.assertLess(abs(st.T - T), 1e-9)
                     self.assertAlmostEqual(st.phases[0].beta, 0.4, delta=1e-6)
+
+    def test_ends_of_the_pure_plateau_are_named(self):
+        def rejected(cause, call):
+            with self.assertRaises(b.DerivedThermoError) as caught:
+                call()
+            self.assertEqual(caught.exception.detail.get('cause'), cause)
+            self.assertNotIn('needs a PH specification', str(caught.exception))
+            return caught.exception
+        # water under 1 kPa, the lower end of the pressure window: 283.11 K
+        system = EOSSystem(PR, (WA,))
+        eos = system.package._eos((0,))
+        with mock.patch.object(PaqueteEOS, 'estado', only_tp):                 # early: no bracketed flash
+            for q in (0.1, 0.4):
+                vapour, liquid = system._saturated(eos, 270.0, 1.0, 1.0)['phases']
+                u, v = (q * vapour[k] + (1 - q) * liquid[k] for k in ('u', 'v'))
+                error = rejected('outside_package_window', lambda: b.close_state(PR, (WA,), (1.0,), 'UV', u, v))
+                self.assertEqual(error.code, 'OUT_OF_DOMAIN')
+                self.assertAlmostEqual(error.detail['T_limit'], 283.1106, delta=1e-3)
+            # toluene between 0.9995 Tc and Tc
+            system = EOSSystem(PR, (TO,))
+            eos = system.package._eos((0,))
+            Tc = float(eos.Tc[0])
+            vapour, liquid = system._saturated(eos, 0.9995 * Tc, 1.0, 1.0)['phases']
+            u, v, h = (0.5 * (vapour[k] + liquid[k]) for k in ('u', 'v', 'h'))
+            rejected('near_critical_unresolved', lambda: b.close_state(PR, (TO,), (1.0,), 'UV', u + 20.0, v))
+            rejected('near_critical_unresolved', lambda: b.close_state(PR, (TO,), (1.0,), 'PH', 0.9998 * float(eos.Pc[0]), h))
+            rejected('near_critical_unresolved', lambda: b.state_at_temperature(PR, (TO,), (1.0,), 'UV', v, 0.9998 * Tc))
+            self.assertGreater(b.close_state(PR, (TO,), (1.0,), 'UV', u + 1000.0, v).T, Tc)
+
+    def test_isotherm_names_only_an_adjacent_cause(self):
+        for V in (1e4, 1e-5):           # beyond the ideal gas at the lowest pressure, and below the co-volume
+            with self.subTest(V=V), self.assertRaises(b.DerivedThermoError) as caught:
+                b.state_at_temperature(PR, (BZ, WA), (0.5, 0.5), 'UV', V, 320.0)
+            self.assertEqual(caught.exception.detail['cause'], 'outside_bracket')
+
+    def test_nearly_pure_state_at_a_temperature(self):
+        for species, n in (((BZ, TO), (5e-5, 1.0)), ((BZ, TO), (1e-7, 1.0)), ((BZ, TO), (1e-9, 1.0)), ((ME, ET, WA), (1e-6, 1e-6, 1.0))):
+            with self.subTest(species=species, n=n):
+                st = b.state_at_temperature(PR, species, n, 'UV', 0.01, 380.0)
+                self.assertTrue(st.certificate['certified'])
+                self.assertEqual(len(st.phases), 2)
+                self.assertLess(abs(st.T - 380.0), 1e-8)
+                self.assertLess(abs(st.V / 0.01 - 1), 1e-8)
 
     def test_state_at_a_temperature(self):
         for package, species, T, amounts in ((PR, (BZ, TO), 372.0, (1.0, 2.0)), (PR, (BZ, WA), 346.0, (0.81, 0.19)),

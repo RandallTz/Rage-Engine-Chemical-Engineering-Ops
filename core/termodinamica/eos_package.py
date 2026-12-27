@@ -351,8 +351,8 @@ class PaqueteEOS(pv.PaqueteMezcla):
                 "no_soportado", f"The {espec} specification ({a:.6g}, {b:.6g}) is not met by a state of {self.id} "
                 f"(residual {err / ref:.3g} relative): " + (
                     "a pure species inside its two-phase region needs a PH specification in this package."
-                    if np.count_nonzero(e.n) == 1 else "the search ended between two states, as it does when the "
-                    "two-phase temperature range is too narrow (a nearly pure mixture)."), cause="specification_not_met", especificacion=espec)
+                    if np.count_nonzero(e.n) == 1 and espec != "PH" else "the search ended between two states, as it does when the "
+                    "two-phase temperature range is too narrow (a pure or nearly pure substance)."), cause="specification_not_met", especificacion=espec)
 
     def _ph_secant(self, eos, P, H, z, seed):
         """Warm PH: secant on T from the previous state of the same volume, each step one certified TP flash

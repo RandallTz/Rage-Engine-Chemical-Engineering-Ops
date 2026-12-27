@@ -193,6 +193,20 @@ class PureVessel(unittest.TestCase):
         self.assertEqual([e['codigo'] for e in result['eventos']].count('desaparicion_fase'), 1)
 
 
+    def test_trace_and_cold_initial_states(self):
+        """1e-7 kg of a second species, and pure water below half its critical temperature."""
+        for species, m0, T0 in (((BZ, TO), (1e-7, 1.0), 360.0), ((BZ, WA), (0.0, 1.0), 300.0)):
+            with self.subTest(species=species):
+                data = dict(VESSEL, m0=m0, T0=T0, tf=2.0)
+                system = DerivedSystem(select('vessel', author('vessel', PR, species, data), data, 'rk45', samples=3))
+                self.assertEqual(sorted(system.closures[0].initial_signature), ['liquido-1', 'vapor-1'])
+                result = resolve_system(system)
+                self.assertEqual(result['estado'], 'resuelto')
+                T = closure_row(system, result, ('T',))
+                self.assertAlmostEqual(T[0], T0, delta=1e-6)
+                self.assertGreater(T[-1], T0 + 1)
+
+
 class SteadyDrum(unittest.TestCase):
     """The same deduced drum rows at zero rate (steady Transform) with an EOS package."""
 

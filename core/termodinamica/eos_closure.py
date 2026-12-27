@@ -50,6 +50,7 @@ ABSENT = 1e-10           # a phase fraction driven below this is removed
 STEP_TOL = 1e-9          # last relative step (quadratic convergence: the error left is its square)
 STABLE_ROOT = 1e-8       # relative volume difference between a published phase and the least-G root
 SAME_PHASE = 1e-6        # composition and volume distance below which a split is the trivial solution
+PLATEAU_TR = (0.36, 0.9995)     # T/Tc between which the Maxwell solve of a pure species converges
 NEARLY_PURE = 1e-4       # total share of the other species below which the pure plateau is a useful start
 _NUMERICAL_ERRORS = (np.linalg.LinAlgError, FloatingPointError, ZeroDivisionError)
 
@@ -123,6 +124,7 @@ class EOSSystem:
         self.T_rango = self.package.T_rango
         self.full = self.package._eos(range(len(self.cas)))
         self.esp = [_PureLiquidReference(self, i) for i in range(len(self.cas))]
+        self._windows = {}
         self.ideal = self.full.esp                       # ideal-gas records: h_ig, cp_ig
 
     def dominio(self, T, P):
@@ -501,14 +503,16 @@ class EOSSystem:
 
     # --- pure plateau ---------------------------------------------------------------------------------------
     def _plateau(self, eos, spec, a, b, n):
-        """Flash record of the pure species of `eos` on its saturation plateau at (P, H) or (U, V), or None outside."""
-        Tc = float(eos.Tc[0])
-        lo, hi = max(self.T_rango[0], 0.5 * Tc), min(self.T_rango[1], 0.999 * Tc)     # the package's Maxwell window
+        """Flash record of the pure species of `eos` on its saturation plateau at (P, H) or (U, V), or None outside the
+        plateau. A two-phase state beyond the ends of the resolved plateau returns which one: "below" or "critical"."""
+        lo, hi = self._plateau_window(eos)
         if spec == "PH":
             try:
                 pressure = lambda T: math.log(self._saturation(eos, T)["P"] / a)
-                if not lo < hi or pressure(lo) > 0 or pressure(hi) < 0:
+                if not lo < hi or pressure(lo) > 0:
                     return None
+                if pressure(hi) < 0:
+                    return "critical" if a < float(eos.Pc[0]) else None
                 T = brentq(pressure, lo, hi, xtol=1e-12, rtol=1e-14)
                 (vapour, liquid) = self._saturated(eos, T, 1.0, 1.0)["phases"]
             except cubic_eos.CubicOutOfScope:
@@ -523,12 +527,44 @@ class EOSSystem:
             st = self._saturated(eos, T, v, 1.0)
             return st["q"] * st["phases"][0]["u"] + (1 - st["q"]) * st["phases"][1]["u"] - u
         try:
-            if not lo < hi or excess(lo) > 0 or excess(hi) < 0:
+            if not lo < hi:
                 return None
+            for T, beyond, end in ((lo, excess(lo) > 0, "below"), (hi, excess(hi) < 0, "critical")):
+                if beyond:
+                    q = self._saturated(eos, T, v, 1.0)["q"]
+                    if end == "below" and q >= 1:            # vapour thinner than the saturated one at the lower end
+                        one = np.array([1.0])
+                        homogeneous = float(eos.esp[0].h_ig(T) - R * T - R * T * T * eos.gradient(T, v, one)[2])
+                        return end if homogeneous > u else None
+                    return end if 0 < q < 1 else None
             st = self._saturated(eos, brentq(excess, lo, hi, xtol=1e-12, rtol=1e-14), v, n)
         except cubic_eos.CubicOutOfScope:
             return None
         return st if 1e-12 < st["q"] < 1 - 1e-12 else None
+
+    def _plateau_window(self, eos):
+        """Temperatures of the plateau: from the lower limits of the package in T and in pressure to PLATEAU_TR[1] Tc."""
+        key = eos.cas
+        if key not in self._windows:
+            Tc = float(eos.Tc[0])
+            lo, hi = max(self.T_rango[0], PLATEAU_TR[0] * Tc), min(self.T_rango[1], PLATEAU_TR[1] * Tc)
+            pressure = lambda T: math.log(self._saturation(eos, T)["P"] / P_BOUNDS[0])
+            if lo < hi and pressure(lo) < 0 < pressure(hi):
+                lo = brentq(pressure, lo, hi, xtol=1e-10)
+            self._windows[key] = (lo, hi)
+        return self._windows[key]
+
+    def _plateau_error(self, eos, spec, end):
+        lo, hi = self._plateau_window(eos)
+        if end == "below":
+            return mz.FueraDeAlcance(
+                "fuera_de_dominio", f"The {spec} state of pure {eos.cas[0]} lies below T = {lo:.6g} K, where its saturation pressure "
+                f"reaches the lower end of the pressure window of {self.paquete.id} ({P_BOUNDS[0]:g} Pa) or T that of its "
+                "temperature window.", cause="outside_package_window", T_limit=lo)
+        return mz.FueraDeAlcance(
+            "no_soportado", f"The {spec} state of pure {eos.cas[0]} lies between T = {hi:.6g} K ({PLATEAU_TR[1]:g} Tc) and its critical "
+            f"temperature {float(eos.Tc[0]):.6g} K, where the saturation plateau is not resolved.",
+            cause="near_critical_unresolved", T_limit=hi)
 
     @staticmethod
     def _saturation(eos, T):
@@ -577,7 +613,7 @@ class EOSSystem:
         their K values there."""
         main = int(np.argmax(z))
         st = self._plateau(self.package._eos((idx[main],)), spec, a, b, float(z.sum()))
-        if st is None:
+        if not isinstance(st, dict):
             return None
         T, P, x = st["T"], st["P"], z / z.sum()
         q = st["phases"][0]["n"] / z.sum()
@@ -596,16 +632,50 @@ class EOSSystem:
         eos, z = self.package._eos(idx), n[idx]
         try:
             self.package._check_T(eos, T)
-            if len(idx) == 1 and T < 0.999 * float(eos.Tc[0]):
+            if len(idx) == 1 and PLATEAU_TR[0] <= T / float(eos.Tc[0]) <= PLATEAU_TR[1]:
                 st = self._saturated(eos, T, mech / float(z[0]), float(z[0]))
                 if 0 < st["q"] < 1:
                     return self._pure_state("TV", st, n, idx)
+            if len(idx) > 1 and 1.0 - z.max() / z.sum() < NEARLY_PURE:
+                e = self._nearly_pure_at(T, mech, n, idx)
+                if e is not None:
+                    return e
             P = self._isotherm(eos, T, mech, z)
         except cubic_eos.CubicOutOfScope as error:
             raise _located(error) from error
         e = self.package.estado("TP", T, P, n)
-        self.package._check_specification("TV", T, mech, e)
+        try:
+            self.package._check_specification("TV", T, mech, e)
+        except mz.FueraDeAlcance:
+            if len(idx) == 1 and PLATEAU_TR[1] < T / float(eos.Tc[0]) < 1:
+                raise self._plateau_error(eos, "TV", "critical") from None
+            raise
         return e
+
+    def _nearly_pure_at(self, T, V, n, idx):
+        """State of a nearly pure mixture at T and V inside the plateau of its main species, or None. The pressure range
+        of its two phases is too narrow for a search in P: the UV closure is solved for the energy that gives T, by
+        Newton with the analytic dT/dU, from the energy of the pure plateau."""
+        z = n[idx]
+        pure = self.package._eos((idx[int(np.argmax(z))],))
+        if not PLATEAU_TR[0] <= T / float(pure.Tc[0]) <= PLATEAU_TR[1]:
+            return None
+        st = self._saturated(pure, T, V / float(z.sum()), float(z.sum()))
+        if not 0 < st["q"] < 1:
+            return None
+        U, e = sum(p["n"] * p["u"] for p in st["phases"]), None
+        for _ in range(10):
+            try:
+                e = self.close("UV", U, V, n, seed=e)
+            except mz.FueraDeAlcance:
+                return None
+            if abs(e.T - T) < 1e-9:
+                return e
+            linear = self.sensitivities("UV", e)
+            if linear is None or not linear[0][0, len(n)] > 0:
+                return None
+            U += (T - e.T) / linear[0][0, len(n)]
+        return None
 
     def _isotherm(self, eos, T, V, z):
         """Pressure at which the certified state at T fills V. V decreases with P. Next to pressures without a
@@ -618,12 +688,19 @@ class EOSSystem:
                 known[x] = (None if st is None else math.log(sum(p["n"] * p["v"] for p in st["phases"]) / V), cause)
             return known[x][0]
         root = lambda lo, hi: math.exp(brentq(excess, lo, hi, xtol=1e-14, rtol=1e-14))
+        covolume = float(np.dot(z, eos.b))
+        if V <= covolume:
+            raise cubic_eos.CubicOutOfScope(f"The volume {V:.6g} m3 is not above the co-volume {covolume:.6g} m3 of the contents.",
+                                            cause="outside_bracket", T=T, V=V)
         grid = np.linspace(math.log(P_BOUNDS[0]), math.log(P_BOUNDS[1]), 25)
         values = [excess(float(x)) for x in grid]
         above = [i for i, g in enumerate(values) if g is not None and g > 0]
         below = [i for i, g in enumerate(values) if g is not None and g <= 0]
         if above and below and below[0] == above[-1] + 1:
             return root(grid[above[-1]], grid[below[0]])
+        # The root lies after the last larger volume and before the first smaller one: only what borders that interval
+        # is a cause.
+        causes = [known[float(x)][1] for x in grid] if not above and not below else []
         for ends, step in ((above[-1:], 1), (below[:1], -1)):
             for i in ends:
                 if not 0 <= i + step < len(grid) or values[i + step] is not None:
@@ -638,7 +715,8 @@ class EOSSystem:
                         return root(min(good, middle), max(good, middle))
                     else:
                         good = middle
-        cause = next((c for g, c in known.values() if g is None), "outside_bracket")
+                causes.append(known[bad][1])
+        cause = causes[0] if causes else "outside_bracket"
         raise cubic_eos.CubicOutOfScope(f"No pressure in [{P_BOUNDS[0]:g}, {P_BOUNDS[1]:g}] Pa gives a publishable state "
                                         f"of volume {V:.6g} m3 at T = {T:.6g} K.", cause=cause, T=T, V=V)
 
@@ -651,7 +729,10 @@ class EOSSystem:
         elif not b > 0:
             raise mz.FueraDeAlcance("no_soportado", "The volume of a UV closure must be positive.", cause="invalid_volume")
         if len(idx) == 1:
-            e = self._pure_state(spec, self._plateau(eos, spec, a, b, float(z[0])), n, idx)
+            plateau = self._plateau(eos, spec, a, b, float(z[0]))
+            if plateau == "below":
+                raise self._plateau_error(eos, spec, plateau)
+            e = self._pure_state(spec, plateau, n, idx) if isinstance(plateau, dict) else None
             if e is not None and self._meets(spec, a, b, e):
                 return e
         starts = []
@@ -676,6 +757,10 @@ class EOSSystem:
             e = self._solve(eos, spec, a, b, z, idx, *guess) if guess is not None else None
             if e is not None and self._meets(spec, a, b, e):
                 return e
+        if len(idx) == 1 and plateau == "critical":
+            homogeneous = self._isochore(eos, a, b, z) if spec == "UV" else None
+            if homogeneous is None or homogeneous[0] < float(eos.Tc[0]):
+                raise self._plateau_error(eos, spec, plateau)
         try:
             return self.package.estado(spec, a, b, n, semilla=seed)
         except _NUMERICAL_ERRORS as error:
