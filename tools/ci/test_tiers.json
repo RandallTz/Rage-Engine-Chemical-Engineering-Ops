@@ -127,6 +127,7 @@
       "test_template_instance.py",
       "test_v2_initialization.py",
       "test_eos_diagram_route.py",
+      "test_sle_diagram_route.py",
       "test_cubic_uv_window_speed.py"
     ],
     "group-10": [
@@ -324,6 +325,7 @@
     "test_psrk_mixture.py": 413.59,
     "test_cubic_uv_window_speed.py": 317.81,
     "test_eos_diagram_route.py": 75.48,
+    "test_sle_diagram_route.py": 9.2,
     "test_numeric_lowering.py": 356.0,
     "test_pure_isobaric_bracket.py": 6.37,
     "test_reaction_jacobian_bounds.py": 216.08,
