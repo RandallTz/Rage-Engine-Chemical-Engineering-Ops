@@ -382,6 +382,24 @@ class LocatedRejections(unittest.TestCase):
                       lambda: b.close_state(PSRK, (ME, ET), n, 'PH', 1e5, cold['H'] - 5 * cold['dH_dT']))
         self.rejected('OUT_OF_DOMAIN', 'outside_package_window', lambda: b.close_state(PR, (BZ, TO), n, 'PH', 6e7, 0.0))
 
+    def test_enthalpy_far_below_the_window_is_rejected_without_a_search(self):
+        with mock.patch.object(PaqueteEOS, 'estado', side_effect=AssertionError('the bracketed flash was called')):
+            for package, species in ((PSRK, (ME, TO)), (PR, (BZ, TO)), (PSRK, (CO2, TO))):
+                error = self.rejected('OUT_OF_DOMAIN', 'outside_package_window',
+                                      lambda: b.close_state(package, species, (30.0, 60.0), 'PH', 1e5, -3e7))
+                self.assertEqual(error.detail['T_limit'], EOSSystem(package, species).T_rango[0])
+
+    def test_no_state_of_the_window_is_below_the_quick_rejection(self):
+        for package, species in ((PR, (BZ, TO)), (PR, (BZ, WA)), (PSRK, (ME, TO)), (PSRK, (ME, ET)), (PSRK, (CO2, ET)), (PSRK, (CO2, TO))):
+            system = EOSSystem(package, species)
+            low = system.T_rango[0]
+            for x in (1e-3, 0.1, 0.5, 0.9, 0.999):
+                n = np.array([x, 1 - x])
+                for P in (1e3, 1e5, 5e6, 4e7):
+                    # the densest homogeneous phase at the cold end, with half the allowance to spare
+                    H = system.energy('H', 'liquido', low, P, n)
+                    system._reachable_enthalpy(P, H - 10 * 8.314462618 * low, n, (0, 1))
+
 
 if __name__ == '__main__':
     unittest.main()
