@@ -20,6 +20,7 @@ import { resolverModelo, type TransporteModelo } from '../../motores/modelo/serv
 import type { ConjuntoResultados } from '../../motores/resultados/contrato';
 import { selectedTransformedModel } from '../models/transformationSelection';
 import { importarHojaMotor } from '../adimensionalizacion/desdeMotor';
+import type { ExecutionPath } from './integrationMethods';
 import { igualdadProfunda } from '../adimensionalizacion/lecturaNucleo';
 
 export const MOTOR_ENGINE_COMUN = 'rage.compilador.explicito';
@@ -27,6 +28,8 @@ export type OpcionesResolver = { signal?: AbortSignal; progreso?: (v: number) =>
 
 /** ¿Resuelve esta hoja el Engine común? */
 export const resuelveEngineComun = (h: HojaMotor) => !!h.transformation || cabeEnBalances(h);
+/** The path whose methods Solve offers for this model. */
+export const executionPath = (h: HojaMotor): ExecutionPath => resuelveEngineComun(h) ? 'common' : 'browser';
 
 export async function resolverHojaEngine(h: HojaMotor, opciones: OpcionesResolver = {}): Promise<ResultadoMotor> {
   if(h.commonModel){opciones.signal?.throwIfAborted();const result=await resolverModelo(selectedDerivedModel(h),opciones.signal,opciones.transporte);opciones.signal?.throwIfAborted();return derivedResult(h,result);}

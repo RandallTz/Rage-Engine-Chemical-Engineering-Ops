@@ -7,9 +7,10 @@ import { factorUnidad } from './unidadesMotor';
 import type { MagnitudMotor } from './unidadesMotor';
 import type {DatoMateria,EvaluacionRegla,VariableNumerica} from './materiaEstado';
 import {analizarReglasEstado,concentracionConstante} from './reglasEstadoMateria';
+import type {IntegrationMethod} from './integrationMethods';
 
 export type DatoMotor=DatoMateria;
-export type ConfiguracionMotor={datos:Record<string,DatoMotor>;tiempo:DatoMotor;metodo:'rk45'|'euler_implicito';muestras:number;celdas:number;rtol:number;atol:number;frontera:'periodica'|'valores'|'sin_flujo'|'';cierre?:'densidad'|'volumen'|''};
+export type ConfiguracionMotor={datos:Record<string,DatoMotor>;tiempo:DatoMotor;metodo:IntegrationMethod;muestras:number;celdas:number;rtol:number;atol:number;frontera:'periodica'|'valores'|'sin_flujo'|'';cierre?:'densidad'|'volumen'|''};
 export const iniciarConfiguracion=():ConfiguracionMotor=>({datos:{},tiempo:{texto:'',unidad:'s'},metodo:'rk45',muestras:101,celdas:40,rtol:1e-6,atol:1e-9,frontera:''});
 export type CampoDato={id:string;nombre:string;simbolo:string;magnitud:MagnitudMotor;funcion:'inicial'|'dato'|'geometria';variables:string[];grupo:string};
 export type AnalisisMotor={modo:'temporal'|'1d'|null;campos:CampoDato[];bloqueos:string[];errores:Record<string,string>;pendientes:string[];gl:number;inicialesPendientes:number;definidas:number;totalDatos:number;totalIniciales:number;variables:number;ecuaciones:number;listo:boolean;evaluacionReglas?:EvaluacionRegla[]};
@@ -105,7 +106,7 @@ export function analizarMotor(f:FormulacionMateria,c:ConfiguracionMotor):Analisi
   if(modo==='1d'&&c.frontera&&!['periodica','valores','sin_flujo'].includes(c.frontera))errores.frontera='Condición de frontera no admitida.';
   if(necesitaCierre(f)&&!c.cierre)pendientes.push('cierre');
   if(necesitaCierre(f)&&c.cierre&&!['densidad','volumen'].includes(c.cierre))errores.cierre='Selecciona densidad o volumen.';
-  if(!['rk45','euler_implicito'].includes(c.metodo))errores.metodo='Método no admitido.';
+  if(!['rk45','bdf','euler_implicito'].includes(c.metodo))errores.metodo='Método no admitido.';
   if(modo==='1d'&&c.metodo!=='rk45')bloqueos.push('El método implícito está disponible solo para la ecuación temporal sin malla.');
   if(!Number.isInteger(c.celdas)||c.celdas<4||c.celdas>160)errores.celdas='Usa de 4 a 160 celdas.';
   if(!Number.isInteger(c.muestras)||c.muestras<2||c.muestras>201)errores.muestras='Usa de 2 a 201 muestras.';
