@@ -9,13 +9,17 @@ References are independent of the engine (tests/equilibrium_reaction_liquid_inpu
 thermo UNIFAC (binary64 excess, about 1e-13 attainable) and a 50-digit mpmath ideal-gas mixture.
 """
 import copy
+import json
+from pathlib import Path
 
 import mpmath as mp
 import pytest
 
 from core.compilador.derived import DerivedSystem, resolve_system, validate_selected_data
 from core.compilador.derived_graph import LoweringError
+from core.mezclas_datos import especie
 from core.modelo.derived_execution import read_definition
+from core.resultados.formato import leer_resultados
 import equilibrium_reaction_liquid_inputs as L
 
 LIQUID_P, GAS_P = 101325., 2e4
@@ -106,12 +110,14 @@ def _reinitialize(case, change):
     system = case['system']
     selection, data = system.selection, system.model['datos']
     system.selection, system.model['datos'] = copy.deepcopy(selection), copy.deepcopy(data)
+    volume = system.model['volumenes'][0]
+    declared = volume['inicial']
     try:
         change(system.selection, system.model['datos'])
         system._initial_conditions()
         return dict(system.initial_values), dict(system.initial_algebraic), dict(system.initial_closure)
     finally:
-        system.selection, system.model['datos'] = selection, data
+        system.selection, system.model['datos'], volume['inicial'] = selection, data, declared
         system._initial_conditions()
 
 
@@ -140,6 +146,74 @@ def test_the_feed_inventory_follows_the_initial_conserved_coordinates(liquid):
     states, _, _ = _reinitialize(liquid, change)
     reference = L.liquid_enthalpy(L.SPECIES, (1.0005, 1, 0, 0), LIQUID_FEED_T, LIQUID_P, 'original')
     assert abs(mp.mpf(float(states[system.closures[0].energy])) - reference) <= 1e-12 * abs(reference)
+
+
+# --- the inventory whose temperature is T_f ---------------------------------------------------------------
+MIXED_N0 = (.5, .5, .5, .5)   # a partly reacted feed with the conserved coordinates (1, 1, 0) of LIQUID_N0
+
+
+def test_report_discloses_the_inventory_taken_as_the_feed(liquid):
+    result = liquid['result']
+    report = result['procedencia']['compilation']
+    (row,), entry = report['derivedExecution']['feedInitialization'], liquid['model']['motores']['equilibriumReactions']['volumes']['liquid']
+    assert (row['volumeId'], row['temperatureDataId'], row['feedTemperatureSI'], row['pressureSI']) == ('liquid', 'feedTemperature', LIQUID_FEED_T, LIQUID_P)
+    assert [(i['quantityId'], i['species'], i['amountSI']) for i in row['referenceInventory']] == list(zip(entry['referenceIds'], L.SPECIES, LIQUID_N0))
+    assert row['initialEnergySI'] == _series(result, 'H__liquid(t)')[0]
+    assert 'taken as the actual feed' in row['premise']
+    assert row['premise'] in report['limits'] and 'T_f = 340 K' in report['limits']   # text shown by the existing compilation summary
+    # The strict result reader admits the coupled run and its record (the nonlinear evidence carries the compilation signature).
+    assert leer_resultados(copy.deepcopy(result)) == result
+    Path('.tmp').mkdir(exist_ok=True)
+    Path('.tmp/f5-feed-temperature-result.json').write_text(json.dumps(result), encoding='utf-8')   # frontend/verificar_equilibrium_reactions.mjs
+
+
+def test_a_partly_reacted_feed_is_not_distinguished_by_the_conserved_coordinates(liquid):
+    """Pinned limit: with no declared amounts, the run is that of the unreacted inventory, 8.7 K above the true root of
+    the feed (0.5, 0.5, 0.5, 0.5). The disclosed n_ref(0) is the only trace of it."""
+    H0 = float(L.liquid_enthalpy(L.SPECIES, MIXED_N0, LIQUID_FEED_T, LIQUID_P, 'original'))
+    _, T = L.coupled_liquid_reference(L.SPECIES, L.NU, MIXED_N0, H0, LIQUID_P, 'original', (.136, 341))
+    assert abs(float(T) - 341.3671546) < 1e-6
+    assert liquid['model']['volumenes'][0]['inicial'] == {'tipo': 'por_datos'}
+    assert 8.6 < _series(liquid['result'], 'T__liquid(t)')[0] - float(T) < 8.8
+    row, = liquid['result']['procedencia']['compilation']['derivedExecution']['feedInitialization']
+    assert [i['amountSI'] for i in row['referenceInventory']] == list(LIQUID_N0) != list(MIXED_N0)
+
+
+def _declare_amounts(system, amounts, base):
+    """The volume's own initial amounts (Model data), in mol or kg."""
+    data = system.model['datos']
+    for i, (cas, n) in enumerate(zip(L.SPECIES, amounts), 1):
+        value, unit = (n, 'mol') if base == 'molar' else (n * especie(cas).M, 'kg')
+        data['declared' + str(i)] = {**copy.deepcopy(data['initial0']), 'declaracion': {'texto': repr(float(value)), 'unidad': unit}}
+    return {'cantidades': {'base': base, 'datoIds': {str(i): 'declared' + str(i) for i in range(1, 5)}}}
+
+
+@pytest.mark.parametrize('base', ['molar', 'masica'])
+def test_declared_amounts_of_the_volume_expose_a_partly_reacted_feed(liquid, base):
+    system = liquid['system']
+
+    def declare(amounts):
+        def change(selection, data):
+            system.model['volumenes'][0]['inicial'] = _declare_amounts(system, amounts, base)
+        return change
+    assert _rejection(liquid, declare(MIXED_N0)) == ('reaction_feed_inventory_mismatch', PATH + 'liquid', 'initialization')
+    states, _, _ = _reinitialize(liquid, declare(LIQUID_N0))
+    assert abs(float(states[system.closures[0].energy]) - liquid['H0']) <= 1e-12 * abs(liquid['H0'])
+
+
+def test_feed_product_recorded_in_the_references_gives_the_actual_feed_state():
+    """The Model route for a feed with product: n_k = n_k0 + xi with n_ref_j = b_j - c_j n_k0, here (1, 1, 1, 1) mol."""
+    feed = (1, 1, 1, 1)
+    H0 = float(L.liquid_enthalpy(L.SPECIES, feed, LIQUID_FEED_T, LIQUID_P, 'original'))
+    xi, T = L.coupled_liquid_reference(L.SPECIES, L.NU, feed, H0, LIQUID_P, 'original', (.27, 341))
+    model = L.thermal_author('liquid', L.SPECIES, L.NU, (2, 2, 0, 0), 'unifac-original', 'liquid', 'liquid', LIQUID_P, 0.,
+                             (330, 370), (.24, .30), .275, product=1)
+    system = DerivedSystem(L.feed_temperature(model, 'liquid', LIQUID_FEED_T, (-3e6, 0)))
+    row, = system.report['derivedExecution']['feedInitialization']
+    assert [i['amountSI'] for i in row['referenceInventory']] == list(feed)
+    assert abs(row['initialEnergySI'] - H0) <= 1e-12 * abs(H0)
+    assert abs(float(next(iter(system.initial_algebraic.values()))) - float(xi)) < 1e-12
+    assert abs(float(system.initial_closure[system.closures[0].T]) - float(T)) < 1e-8
 
 
 # --- located rejections -----------------------------------------------------------------------------------

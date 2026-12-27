@@ -47,6 +47,23 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
   assert.deepEqual(read(s=>s.feedTemperatures={gas:datum}).feedTemperatures,{gas:datum});checks++;
   for(const value of [{},{gas:'unknownDatum'},{gas:340},[datum]]){assert.throws(()=>read(s=>s.feedTemperatures=value));checks++;}
   assert.throws(()=>read(s=>{s.version=3;delete s.dae;s.feedTemperatures={gas:datum};}),/version 4 only/);checks++;}
+// The coupled run of tests/test_f5_feed_temperature.py: thermal DAE evidence and the disclosed feed inventory.
+{const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-feed-temperature-result.json'),'utf8')),report=run.procedencia.compilation;
+  assert.deepEqual(leerResultados(run),run);checks++;
+  assert.deepEqual(readCompilationReport(structuredClone(report)),report);checks++;
+  for(const mutate of [d=>delete d.feedInitialization,d=>d.feedInitialization=[],d=>d.feedInitialization.push(d.feedInitialization[0]),d=>d.feedInitialization[0].extra=1,
+    d=>d.feedInitialization[0].volumeId='other',d=>d.feedInitialization[0].temperatureDataId='other',d=>d.feedInitialization[0].premise='',d=>d.feedInitialization[0].initialEnergySI=null,
+    d=>d.feedInitialization[0].referenceInventory=[],d=>d.feedInitialization[0].referenceInventory[0].amountSI=-1,d=>delete d.selection.feedTemperatures,
+    d=>delete d.dae.temperatureBox,d=>d.dae.heatCapacityBounds=[0,1],d=>d.dae.temperatureBox=[2,1],d=>d.dae.extra=1]){
+    const bad=structuredClone(report);mutate(bad.derivedExecution);assert.throws(()=>readCompilationReport(bad));checks++;}}
+// Solve panel: leaving version 4 drops the keys that only version 4 admits.
+{const {readDerivedExecution}=load(path.join(here,'motores/modelo/derivedExecution')),text=fs.readFileSync(path.join(here,'app/models/DerivedExecution.tsx'),'utf8');
+  const body=/aria-label="Algebraic method" value=\{draft\.version\} onChange=\{event=>\{const version=[^;]*;(.*?)setDraft\(next\);/.exec(text)[1];
+  const change=(draft,version)=>new Function('draft','version',ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';return next;')(draft,version);
+  const draft={...structuredClone(model.motores.derivedExecution),feedTemperatures:{gas:Object.keys(model.datos)[0]}};
+  for(const version of [1,2,3,5]){const next=change(structuredClone(draft),version);assert.ok(!('feedTemperatures' in next)&&!('dae' in next));checks++;}
+  assert.deepEqual(change(structuredClone(draft),4).feedTemperatures,draft.feedTemperatures);checks++;
+  assert.equal(readDerivedExecution(change(structuredClone(draft),3),model.datos).version,3);checks++;}
 const malformed=structuredClone(model.motores.equationWorkbench);
 delete malformed.operations.find(op=>op.kind==='state_variation').reason;
 assert.throws(()=>readEquationWorkbench(malformed));checks++;

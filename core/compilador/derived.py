@@ -550,6 +550,7 @@ class DerivedSystem(DerivedGraph):
 
     def _initial_conditions(self):
         feeds = self._feed_temperatures()
+        self.feed_initialization = []
         if self.is_dae and self.thermal_reaction:
             # The amounts at t0 are n_ref + N xi(0), and xi(0) depends on T(0):
             # a temperature datum would be the coupled equilibrium temperature,
@@ -1186,6 +1187,12 @@ class DerivedSystem(DerivedGraph):
                                 'through core.termodinamica.derived_bridge at every RHS evaluation, BDF Jacobian probe and event probe, seeded with its previous state.')
             report['limits'] = ('Package closures cover one vapour and one liquid candidate phase (a second liquid stops execution), the identity explicit selection '
                                 'and a prescribed pressure or rigid volume. Phase-set changes are located by the shared signature events.')
+        if self.feed_initialization:
+            report['derivedExecution']['feedInitialization'] = self.feed_initialization
+            report['limits'] += ''.join(' Initial energy of volume %s: H(0) = %.12g J = H(T_f = %.9g K, P = %.9g Pa, n_ref(0)), with n_ref(0) = [%s] mol. %s' % (
+                row['volumeId'], row['initialEnergySI'], row['feedTemperatureSI'], row['pressureSI'],
+                ', '.join('%s: %.9g' % (item['species'], item['amountSI']) for item in row['referenceInventory']), row['premise'])
+                for row in self.feed_initialization)
         if self.hydraulic_guards:
             report['derivedExecution']['runtimeConditions'].extend([
                 {'equationId': self.selection['states'][index]['equationId'], 'strict': False,
@@ -1500,6 +1507,7 @@ class DerivedSystem(DerivedGraph):
         if any(n < 0 for n in amounts) or not sum(amounts) > 0:
             self._reject_feed(owner, 'reaction_feed_inventory_invalid', 'The unreacted reference inventory must be nonnegative with a positive total: '
                               + ', '.join('%.9g' % n for n in amounts) + ' mol.')
+        self._declared_feed_inventory(closure, amounts)
         try:
             temperature = float(self._datum(data, {'Theta': 1}))
             energy = closure.initial_energy(amounts, mechanical, temperature)
@@ -1514,6 +1522,37 @@ class DerivedSystem(DerivedGraph):
             self._reject_feed(owner, 'invalid_initialization', 'The package closure does not reproduce the feed temperature of ' + owner + '.')
         initial[closure.energy] = sp.Float(energy, 17)
         pending.remove(closure.energy)
+        self.feed_initialization.append({
+            'volumeId': owner, 'temperatureDataId': data, 'feedTemperatureSI': temperature, 'pressureSI': float(mechanical),
+            'referenceInventory': [{'quantityId': qid, 'species': cas, 'amountSI': float(n)}
+                                   for qid, cas, n in zip(entry['referenceIds'], entry['species'], amounts)],
+            'energyQuantityId': self.ids[closure.energy], 'initialEnergySI': float(energy),
+            'premise': 'The reference inventory n_ref(0) (zero extent) is taken as the actual feed at T_f. A feed that already contains '
+                       'product has another H(0): record it in the reference amounts of the Model.'})
+
+    def _declared_feed_inventory(self, closure, amounts):
+        """Compare n_ref(0) with the volume's own declared initial amounts, when the Model has them.
+
+        The conserved coordinates alone cannot distinguish the unreacted inventory from a
+        partly reacted feed. `inicial: {tipo: "por_datos"}` declares no amounts."""
+        volume = next(v for v in self.model['volumenes'] if v['id'] == closure.owner)
+        declared = volume.get('inicial', {}).get('cantidades')
+        if declared is None:
+            return
+        molar = declared['base'] == 'molar'
+        feed = []
+        for component, molar_mass in zip(volume['componenteIds'], closure.molar_masses):
+            data = declared['datoIds'].get(str(component))
+            if data is None:
+                self._reject_feed(closure.owner, 'missing_initialization', 'The declared initial amounts of the volume do not include component '
+                                  + str(component) + '.')
+            value = float(self._datum(data, {'N': 1} if molar else {'M': 1}))
+            feed.append(value if molar else value / molar_mass)
+        if any(abs(a - b) > 1e-6 * sum(amounts) for a, b in zip(feed, amounts)):
+            text = lambda values: ', '.join('%.9g' % n for n in values)
+            self._reject_feed(closure.owner, 'reaction_feed_inventory_mismatch', 'The declared initial amounts of the volume, [' + text(feed)
+                              + '] mol, are not the reference inventory [' + text(amounts) + '] mol whose temperature is T_f. Record the actual feed in '
+                              'the reference amounts (n_k = n_k0 + xi for the extent species), or correct the declared amounts.')
 
     def _closure_admission(self):
         if not self.closures:
