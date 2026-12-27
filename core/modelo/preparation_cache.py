@@ -14,14 +14,17 @@ from threading import RLock
 from core.mathematics.preparation import enabled, preparation_policy
 
 _builds = OrderedDict()
+_sources = OrderedDict()
 _lock = RLock()
 _counts = {'hits':0,'misses':0}
 LIMIT = 8
+SOURCE_LIMIT = 4
 
 
 def clear():
     with _lock:
         _builds.clear()
+        _sources.clear()
         _counts.update(hits=0,misses=0)
 
 
@@ -46,6 +49,32 @@ def _key(model, definition, unbound, revision):
     recipe = hashlib.sha256(json.dumps([revision,model,definition,unbound],
         sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
     return (recipe,json.dumps(identity,sort_keys=True),frozenset(sp.assumptions.global_assumptions))
+
+
+def source_graph(model, unbound, build):
+    """Reuse the physical source graph while only the equation history changes.
+
+    `build` receives the model without its workbench history, so the source
+    cannot depend on it. The match is the exact text of everything else.
+    """
+    engines = {k:v for k,v in model['motores'].items() if k!='equationWorkbench'}
+    source = {**model,'motores':engines}
+    if not enabled():
+        return build(source)
+    key = (repr(source),bool(unbound),frozenset(sp.assumptions.global_assumptions))
+    def clone(value):
+        graph,final,locations,units = value
+        return copy.deepcopy(graph),list(final),dict(locations),dict(units)
+    with _lock:
+        if key in _sources:
+            _sources.move_to_end(key)
+            return clone(_sources[key])
+    result = build(source)
+    with _lock:
+        _sources[key] = clone(result)
+        while len(_sources)>SOURCE_LIMIT:
+            _sources.popitem(last=False)
+    return result
 
 
 def remember_verified_instance(model, result, revision):

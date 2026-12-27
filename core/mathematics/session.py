@@ -12,6 +12,7 @@ from .graph import math_latex,solve_unique
 from .dimensions import catalog,known_unit,dimension as infer_dimension,parse_expression
 from .contract import read_definition,FORMAT,keys
 from .provenance import input_ids,source_signatures
+from .replay_prefix import Prefix
 from .validity import finite
 
 
@@ -121,10 +122,14 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
     read_definition(definition)
     graph=copy.deepcopy(source);final=list(selected);locations=dict(owners);units=dict(declared_units)
     definition=copy.deepcopy(definition);introduced={};blocking=False;receipts=[]
+    # Operations of an identical, already verified prefix are not executed again.
+    prefix=Prefix(source,selected,owners,declared_units,definition['operations'][:definition['cursor']],require_same_family,unit_resolver)
+    done,state=prefix.start()
+    if state:graph,final,locations,units,introduced,blocking,receipts=state
     def _dimension(value,local_units):return infer_dimension(value,local_units,unit_resolver)
     def _known_unit(value,local_units):return unit_resolver(value,local_units)
     def _parse(text,quantities,conditions=None,units=None):return parse_expression(text,quantities,conditions,units,unit_resolver)
-    for index,op in enumerate(definition['operations'][:definition['cursor']]):
+    for index,op in enumerate(definition['operations'][done:definition['cursor']],done):
         key='operation.'+str(index+1);kind=op['kind'];quantities={**catalog(graph,units),**introduced};sources=op.get('sources',[])
         inputs=input_ids(op)
         if any(source not in graph.nodes for source in inputs):raise JournalError('An input equation changed or was removed. Undo this operation or rebuild from its law.')
@@ -457,4 +462,5 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
         receipts.append(OperationReceipt(key,recorded_signatures,before,after,conditions,branches=tuple(branch for id_ in created for branch in graph.nodes[id_].branches),
                                          calculated_input_signatures=signatures,signature_status=signature_status,
                                          validity_predicates=tuple(dict.fromkeys(p for id_ in created for p in graph.predicates_for(id_)))))
+    prefix.finish(done,(graph,final,locations,units,introduced,blocking,receipts))
     return ReplayResult(graph,final,locations,units,definition,blocking,introduced,tuple(receipts))
