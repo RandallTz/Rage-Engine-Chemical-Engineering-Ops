@@ -16,6 +16,21 @@ from scipy.optimize import brentq
 R, T0, P0 = 8.314462618, 298.15, 1e5
 
 
+def deduction_roots(model):
+    """{state quantity: ids of every recorded equation its selected rate row descends from}, over the replayed graph."""
+    from core.modelo.equation_workbench import build
+    nodes, out = build(model).graph.nodes, {}
+    for row in model['motores']['derivedExecution']['states']:
+        seen, pending = set(), [row['equationId']]
+        while pending:
+            key = pending.pop()
+            if key not in seen:
+                seen.add(key)
+                pending += nodes[key].inputs
+        out[row['quantityId']] = seen
+    return out
+
+
 class ReactingPhase:
     def __init__(self, package, kind, anchor='gas'):
         """package: a `PaqueteEOS`, read for parameters only; kind: 'liquid' or 'vapor'."""
@@ -151,13 +166,17 @@ class ReactingPhase:
         xi = brentq(lambda q: float(nu @ self.mu(T, P, n0 + q * nu)), lo + gap, hi - gap, xtol=1e-15, rtol=1e-14)
         return n0 + xi * nu
 
-    def batch(self, data, times, nu, rtol=1e-9):
+    def batch(self, data, times, nu, rtol=1e-9, isobaric=False):
         """DOP853 of the jacketed one-phase batch reactor with forward and reverse second-order rates at a prescribed pressure:
-        dn/dt = nu r V, dU/dt = UA (Tj - T), T from U(T, P, n). Returns (states, temperatures)."""
+        dn/dt = nu r V, dU/dt = UA (Tj - T), T from U(T, P, n), at the declared V; isobaric: dH/dt = UA (Tj - T), T from
+        H(T, P, n), with V = V(T, P, n) of the equation of state. Returns (states, temperatures)."""
         P, nu, last = data['P'], np.asarray(nu, dtype=float), [data['T0']]
 
+        def energy(T, n):
+            return float(n @ self.enthalpies(T, P, n)) if isobaric else self.internal_energy(T, P, n)
+
         def temperature(y):
-            f = lambda T: self.internal_energy(T, P, y[:4]) - y[4]
+            f = lambda T: energy(T, y[:4]) - y[4]
             T = last[0]
             for k in range(40):                                  # chord iterations on the last difference slope
                 if k % 8 == 0 and (k or len(last) == 1):
@@ -171,11 +190,12 @@ class ReactingPhase:
 
         def rhs(t, y):
             T = temperature(y)
-            c = y[:4] / data['V']
+            V = self.volume(T, P, y[:4]) if isobaric else data['V']
+            c = y[:4] / V
             k = lambda name, E: data[name] * math.exp(-data[E] / R * (1 / T - 1 / data['Tref']))
             rate = k('kf', 'E') * c[0] * c[1] - k('kr', 'Er') * c[2] * c[3]
-            return [*(nu * rate * data['V']), data['UA'] * (data['Tj'] - T)]
+            return [*(nu * rate * V), data['UA'] * (data['Tj'] - T)]
         n0 = np.asarray(data['n0'], dtype=float)
-        start = [*n0, self.internal_energy(data['T0'], P, n0)]
+        start = [*n0, energy(data['T0'], n0)]
         sol = solve_ivp(rhs, (0, times[-1]), start, method='DOP853', rtol=rtol, atol=[1e-12] * 4 + [1e-6], t_eval=times)
         return sol.y, np.array([temperature(y) for y in sol.y.T])
