@@ -62,6 +62,35 @@ class DerivedGraph:
         except (ValueError, units.ErrorUnidad) as error:
             raise LoweringError('invalid_data', key + ': ' + str(error)) from error
 
+    def _record_signs(self):
+        """Read |q| as q or -q where a recorded domain fixes the sign of q.
+
+        Every recorded domain of the graph is also a runtime condition of the
+        run, so the magnitude is never replaced outside its premise. Only the
+        rational solvers need it; the recorded equations keep their magnitude.
+        """
+        from core.mathematics.domains import recorded_signs
+        self._bound_data_domains()
+        for target, (value, _) in recorded_signs(self.graph.domains.values()).items():
+            self.replacements.setdefault(target, value)
+
+    def _bound_data_domains(self):
+        """Name the recorded domain that a bound datum leaves, before the datum enters any row."""
+        from core.mathematics.constants import si_magnitude
+        from core.mathematics.graph import math_latex
+        data = getattr(self, 'parameter_values', {})  # Dynamic systems bind a quantity to a datum symbol first.
+        for key, premise in self.graph.domains.items():
+            value = self.replacements.get(premise.quantity)
+            if value is None:
+                continue
+            value = si_magnitude(data.get(value, value))
+            if value.is_number and premise.allowed.contains(value) is sp.S.false:
+                error = LoweringError('steady_constraint_conflict' if self.selection['version'] == 5 else 'nonlinear_domain',
+                    f'The value {float(value):.12g} bound to {premise.quantity} violates its recorded domain {key}: '
+                    + math_latex(premise.expression, self.graph.names) + '.', key)
+                error.diagnostics[0]['equationIds'] = [key]
+                raise error
+
     def _expand(self, expression, replacements=None):
         replacements = self.replacements if replacements is None else replacements
         previous = expression

@@ -4,6 +4,7 @@ Expressions stay as SymPy objects on the server. No persisted text is evaluated.
 Each derived node retains its input equations, rule and explicit assumptions.
 """
 from dataclasses import dataclass,replace
+import re
 import sympy as sp
 from sympy.printing.latex import LatexPrinter
 from .errors import MathematicsError as JournalError
@@ -46,12 +47,59 @@ def solve_unique(equation,unknown,names=None):
     return solution,tuple(dict.fromkeys(conditions))
 
 
+# Commands that style the one letter or group after them; it is still a single base.
+_STYLES={'dot','ddot','bar','hat','tilde','vec','overline','mathbf','mathrm','mathsf','mathit','mathcal','mathbb','boldsymbol','operatorname','text'}
+
+
+def _one_base(name):
+    r"""True when an exponent can follow this display name without parentheses.
+
+    That is one letter, number, command letter, styled letter or group, with at most
+    one subscript: \dot m_{s1}, but not F(t), n^{L}, \Delta p or a fraction.
+    """
+    tokens=re.findall(r'\\[A-Za-z]+|\\.|\d+|\S',name)
+    def atom(i):
+        """Index after one atom, or None."""
+        if i>=len(tokens):return None
+        token=tokens[i]
+        if token=='{':
+            depth=0
+            for j in range(i,len(tokens)):
+                depth+=(tokens[j]=='{')-(tokens[j]=='}')
+                if depth==0:return j+1
+            return None
+        if token[0]=='\\':
+            if token[1:] in _STYLES:return atom(i+1)
+            return i+1 if token[1:].isalpha() and token not in (r'\left',r'\right') else None
+        return i+1 if token.isalnum() else None
+    end=atom(0)
+    if end is not None and end<len(tokens) and tokens[end]=='_':end=atom(end+1)
+    return end==len(tokens)
+
+
+def _powered(name,exponent):
+    return (name if _one_base(name) else r'\left('+name+r'\right)')+'^{'+exponent+'}'
+
+
 def math_latex(expression,names=None):
+    """LaTeX with display names. A named quantity keeps its exponent (finding N-1).
+
+    SymPy hands the exponent of a function power to the printer of the function, as the
+    argument `exp`. Neither a display name nor an operator's own `_latex` can print it,
+    so it is written here.
+    """
+    names=names or {}
     class NamedPrinter(LatexPrinter):
         def _print(self,expr,**kwargs):
-            if names and expr in names:return names[expr]
-            return super()._print(expr,**kwargs)
-    return NamedPrinter({'symbol_names':names or {}}).doprint(expression)
+            named=bool(names) and expr in names
+            if kwargs.get('exp') is not None and (named or hasattr(expr,'_latex')):
+                return _powered(names[expr] if named else super()._print(expr),kwargs['exp'])
+            return names[expr] if named else super()._print(expr,**kwargs)
+        def _helper_print_standard_power(self,expr,template):
+            # Powers of a named symbol or derivative take this path instead.
+            if expr.base in names:return _powered(names[expr.base],self._print(expr.exp))
+            return super()._helper_print_standard_power(expr,template)
+    return NamedPrinter({'symbol_names':names}).doprint(expression)
 
 
 @dataclass
@@ -135,6 +183,24 @@ class EquationGraph:
         self.nodes[id_]=EquationNode(premise.expression,'Convert interval endpoints to SI' if declaration else 'Declare '+domain+' domain','domain_assumption',inputs,
                                     (reason,math_latex(premise.expression,self.names)),self.nodes[source].family,'constraint')
         self.domains[id_]=premise
+
+    def specialize_signs(self,id_,source,domain_ids):
+        """Record |q| = q or -q on the recorded sign of q (for example a stated flow direction).
+
+        The sign premises stay typed predicates of the new row, so Solve enforces
+        them; outside them the reduced row is not the source law.
+        """
+        from .domains import sign_substitutions
+        if any(key not in self.domains for key in domain_ids):raise JournalError('Select recorded domain conditions, not arbitrary equations.')
+        equation=self.nodes[source].equation
+        replacements,used=sign_substitutions(equation,[self.domains[key] for key in domain_ids])
+        if not replacements:return source
+        inputs=tuple(key for key in domain_ids if self.domains[key] in used)
+        self.add(id_,equation.lhs.xreplace(replacements),equation.rhs.xreplace(replacements),
+                 'Apply the recorded sign of '+', '.join(math_latex(p.quantity,self.names) for p in used),'domain_case',(source,*inputs),
+                 family=self.nodes[source].family,predicates=tuple(p.expression for p in used))
+        self.nodes[id_].dependent=True
+        return id_
 
     def specialize_domains(self,id_,source,unknown,domain_ids):
         from .domains import singleton_substitutions

@@ -162,6 +162,12 @@ function signo(e: Expresion): { negativo: boolean; magnitud: Expresion } {
   }
   return { negativo: false, magnitud: e };
 }
+// One letter, command, styled letter or group with at most one subscript can carry an exponent as it is.
+// Any other name (F(t), n^{L}, \Delta p) needs parentheses; TeX rejects a second superscript.
+const GRUPO = String.raw`\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}`;
+const ATOMO = String.raw`(?:\\(?:dot|ddot|bar|hat|tilde|vec|overline|mathbf|mathrm|mathsf|mathit|mathcal|mathbb|boldsymbol|operatorname|text)\s*(?:${GRUPO}|\\[A-Za-z]+|[A-Za-z0-9])|\\[A-Za-z]+|[A-Za-z]|[0-9]+|${GRUPO})`;
+const BASE_SIMPLE = new RegExp(String.raw`^\s*${ATOMO}\s*(?:_\s*${ATOMO}\s*)?$`);
+const elevar = (nombre: string, exponente: string) => `${BASE_SIMPLE.test(nombre) ? nombre : `\\left(${nombre}\\right)`}^{${exponente}}`;
 export function latexExpresion(e: Expresion, labels: Record<string, string> = {}): string {
   const nombre = (id: string) => labels[id] ?? nombreLatex(id);
   function l(e: Expresion, contexto = 0): string {
@@ -206,10 +212,10 @@ export function latexExpresion(e: Expresion, labels: Record<string, string> = {}
         texto = `\\frac{${num}}{${den}}`;
         break;
       }
-      case "potencia": texto = `${l(e.base, 4)}^{${l(e.exponente)}}`; prioridad = 3; break;
+      case "potencia": texto = e.base.tipo === "simbolo" ? elevar(nombre(e.base.id), l(e.exponente)) : `${l(e.base, 4)}^{${l(e.exponente)}}`; prioridad = 3; break;
       case "funcion": texto = `\\operatorname{${e.nombre}}\\left(${e.argumentos.map(a => l(a)).join(", ")}\\right)`; break;
       case "llamada": texto = `${nombre(e.funcionId === "Dc" ? "D" : e.funcionId)}\\left(${e.argumentos.map(a => l(a)).join(", ")}\\right)`; break;
-      case "derivada": { const orden = e.orden === 1 ? "" : `^{${e.orden}}`; texto = `\\frac{\\partial${orden} ${l(e.expresion, 4)}}{\\partial ${nombre(e.respecto)}${orden}}`; prioridad = 3; break; }
+      case "derivada": { const orden = e.orden === 1 ? "" : `^{${e.orden}}`, variable = nombre(e.respecto); texto = `\\frac{\\partial${orden} ${l(e.expresion, 4)}}{\\partial ${e.orden === 1 ? variable : elevar(variable, String(e.orden))}}`; prioridad = 3; break; }
       default: {
         if (e.tipo === "divergencia") {
           texto = `\\nabla\\cdot\\left(${l(e.expresion, 1)}\\right)`;

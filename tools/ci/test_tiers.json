@@ -74,6 +74,7 @@
       "test_equilibrium_reaction_repairs.py",
       "test_explicit_initialization.py",
       "test_f3_affine_algebraic.py",
+      "test_constraint_diagnostics.py",
       "test_hydraulic_execution.py",
       "test_index_network_admission.py",
       "test_indexed_results.py",
@@ -165,6 +166,7 @@
       "test_diagram_liquid_liquid.py",
       "test_dynamic_definition.py",
       "test_f3_index1_dae.py",
+      "test_hydraulic_network.py",
       "test_indexed_execution_http.py",
       "test_lv_arclength_continuation.py",
       "test_m1_thermal_acceptance.py",
@@ -386,6 +388,8 @@
     "test_jacketed_reactor.py": 3000.0,
     "test_flowsheet_heat.py": 1450.0,
     "test_flowsheet_work.py": 130.0,
-    "test_rotor_dynamics.py": 660.0
+    "test_rotor_dynamics.py": 660.0,
+    "test_hydraulic_network.py": 885.0,
+    "test_constraint_diagnostics.py": 6.8
   }
 }

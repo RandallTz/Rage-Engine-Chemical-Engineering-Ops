@@ -228,6 +228,8 @@ class DerivedSystem(DerivedGraph):
         for q in self.closure_quantities:
             if q in self.replacements or q in self.states or q in self.algebraic_quantities:
                 raise LoweringError('competing_closure', 'A package closure output cannot also be a state, datum or authored reconstruction: ' + str(q))
+        if self.nonlinear and not self.model['motores'].get('equilibriumReactions'):
+            self._record_signs()
         self.runtime_replacements = dict(self.replacements)
         self.algebraic_block = None
         if self.algebraic_rows:
@@ -259,7 +261,14 @@ class DerivedSystem(DerivedGraph):
             try:
                 self.dae = IndexOne(self)
             except NonlinearError as error:
-                raise LoweringError(error.code, str(error)) from error
+                failure = LoweringError(error.code, str(error))
+                if getattr(error, 'dependent', None):
+                    from .constraint_diagnostics import annotate
+                    rows, columns = error.dependent
+                    annotate(failure.diagnostics[0], str(error) + ' The selected rows are dependent and leave quantities undetermined.',
+                             [self.algebraic_rows[i]['equationId'] for i in rows], [self.algebraic_rows[i]['quantityId'] for i in columns],
+                             [self.algebraic_quantities[i] for i in columns])
+                raise failure from error
         self.rates = {}
         self.runtime_rates = []
         for row, q in zip(self.selection['states'], self.states):
@@ -1073,16 +1082,17 @@ class DerivedSystem(DerivedGraph):
         self.scaled.domain_stop = lambda index, tau: self.domain_stop(index, tau*self.scaled.time_scale)
 
     def _validate_initial(self):
-        for function, strict, key, label in self.runtime_guards:
-            value = float(function(0.0, self.initial_state))
-            if not math.isfinite(value) or value < 0 or strict and value == 0:
-                raise LoweringError('invalid_initial_domain', 'Initial data violate a selected validity condition: ' + label + ' (equation ' + key + ').', key)
         try:
+            for function, strict, key, label in self.runtime_guards:
+                value = float(function(0.0, self.initial_state))
+                if not math.isfinite(value) or value < 0 or strict and value == 0:
+                    raise LoweringError('invalid_initial_domain', 'Initial data violate a selected validity condition: ' + label + ' (equation ' + key + ').', key)
             self.rhs(0.0, self.initial_state)
         except Detencion as error:
             failure = LoweringError(error.codigo, str(error))
             if self.nonlinear and getattr(error, 'diagnostics', None):
-                failure.diagnostics = [{**row, 'stage': 'initialization'} for row in error.diagnostics]
+                rows = getattr(error, 'located', [])  # Recorded domains that the initial point leaves.
+                failure.diagnostics = [{**row, 'stage': 'initialization', **({'equationIds': rows, 'equationId': rows[0]} if rows else {})} for row in error.diagnostics]
             raise failure from error
 
     def _physical_admission(self):
@@ -1182,7 +1192,8 @@ class DerivedSystem(DerivedGraph):
             used.add(key)
             for parent in self.graph.nodes[key].inputs:
                 visit(parent)
-        for row in self.selection['states']:
+        # A quasi-steady path (recorded zero inertia) is an algebraic row of the same path balance.
+        for row in [*self.selection['states'], *self.selection.get('algebraic', [])]:
             visit(row['equationId'])
         self.momentum_paths = []
         for volume in active:
@@ -1193,7 +1204,7 @@ class DerivedSystem(DerivedGraph):
             if state['form'] == 'hydraulic':
                 key = 'momentum.' + owner + '.path.pressure-form'
                 if key not in used:
-                    raise LoweringError('unsupported_momentum_regime', 'Select the differential row deduced from the path momentum balance of ' + owner + '; the flow of a reduced path is integrated, not prescribed.', key)
+                    raise LoweringError('unsupported_momentum_regime', 'Select the row deduced from the path momentum balance of ' + owner + '; the flow of a reduced path is solved, not prescribed.', key)
                 self.momentum_paths.append(owner)
             elif state['contactTorques']:
                 key = 'momentum.' + owner + '.rigid.rotor'
@@ -1392,6 +1403,7 @@ class DerivedSystem(DerivedGraph):
             except NonlinearError as error:
                 stop = Detencion(error.code, str(error))
                 stop.diagnostics = error.diagnostics
+                stop.located = getattr(error, 'located', [])
                 raise stop from error
         try:
             return self.algebraic_block.solve([f(t, state) for f in self.algebraic_forcing])
@@ -1810,6 +1822,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
     nonlinear_failure = None
     if system.nonlinear:
         solved = []
+        system.algebraic_block.forget()  # Published samples are solved again, never read from the integration.
         for t, row in zip(physical_times, values):
             try:
                 candidate = system.solve_algebraic(t, row)

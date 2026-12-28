@@ -17,6 +17,7 @@ from core.modelo.derived_execution import read_steady_definition
 from core.modelo.equation_workbench import build
 from core.resultados import conjunto, serie
 from core.solvers import nonlinear
+from .constraint_diagnostics import annotate, conflicting_rows, explain_singular, structural_blocks
 from .derived_graph import DerivedGraph, LoweringError, source_signature
 
 
@@ -101,6 +102,16 @@ class SteadySystem(DerivedGraph):
 
     def fail(self, code, message, key=None):
         raise LoweringError(code, message, key)
+
+    def fail_subset(self, code, message, rows, columns):
+        """Reject with the rows and unknowns that cause it, not with the whole selection."""
+        error = LoweringError(code, message)
+        annotate(error.diagnostics[0], message, [self.rows[i][0] for i in rows], [self.selection['unknowns'][i] for i in columns],
+                 [self.unknowns[i] for i in columns])
+        raise error
+
+    def structure(self):
+        return structural_blocks([[i for i, q in enumerate(self.unknowns) if row[1].has(q)] for row in self.rows], len(self.unknowns))
 
     def _datum(self, key, expected):
         if key not in self.model['datos']:
@@ -223,6 +234,8 @@ class SteadySystem(DerivedGraph):
         from .derived import DerivedSystem
         self.algebraic_quantities = [self._quantity(row['quantityId']) for row in self.selection['algebraic']]
         DerivedSystem._kinetic_declarations(self)
+        if not self.closures:
+            self._record_signs()
         self.zero_rates = {sp.diff(q, self.time): sp.S.Zero for q in self.states if isinstance(q, sp.core.function.AppliedUndef)}
         self.invariant_records = []
         for row in self.selection['states']:
@@ -258,9 +271,15 @@ class SteadySystem(DerivedGraph):
                 self.fail('steady_constraint_conflict', 'A specialized physical law is a nonzero constant.', key)
             self.rows.append((key, expression, self._unit(equation.lhs-equation.rhs)))
         if not self.rows or len(self.rows) != len(self.unknowns):
-            self.fail('steady_structure_mismatch', 'The independent residual block must be nonempty and square.')
-        if len({sp.srepr(sp.cancel(row[1])) for row in self.rows}) != len(self.rows):
-            self.fail('steady_structure_mismatch', 'Duplicate nonidentity rows cannot be silently removed.')
+            message = 'The independent residual block must be nonempty and square.'
+            if self.closures or not self.rows: self.fail('steady_structure_mismatch', message)
+            _, _, _, _, columns = self.structure()
+            if self.identities: message += ' Rows that became identities determine nothing: '+', '.join(self.identities)+'.'
+            self.fail_subset('steady_structure_mismatch', message+' Undetermined unknowns are named.', [], columns)
+        canonical = [sp.srepr(sp.cancel(row[1])) for row in self.rows]
+        if len(set(canonical)) != len(self.rows):
+            self.fail_subset('steady_structure_mismatch', 'Duplicate nonidentity rows cannot be silently removed.',
+                             [i for i, value in enumerate(canonical) if canonical.count(value) > 1], [])
         self.config = self.selection['nonlinear']
         self.seed = []; self.bounds = []; self.scales = []
         for qid, q in zip(self.selection['unknowns'], self.unknowns):
@@ -283,7 +302,11 @@ class SteadySystem(DerivedGraph):
         else:
             self.basis = self._proof_basis(expressions)
             if list(self.basis) == [1]:
-                self.fail('steady_constraint_conflict', 'The retained specialized rows are algebraically inconsistent.')
+                rows = conflicting_rows(self.polynomials, [*self.symbols, *self.exponentials.values()])
+                # An unknown may enter a row only through the exponent of a generator.
+                present = lambda row, q: self.polynomials[row].has(q) or any(exponent.has(q) and self.polynomials[row].has(e) for exponent, e in self.exponentials.items())
+                self.fail_subset('steady_constraint_conflict', 'The retained specialized rows are algebraically inconsistent; the named rows have no common solution.',
+                                 rows, [i for i, q in enumerate(self.symbols) if any(present(row, q) for row in rows)])
             edges = [[i for i, q in enumerate(self.symbols) if expression.has(q)] for expression in expressions]
         matched = {}
         def match(row, seen):
@@ -295,7 +318,10 @@ class SteadySystem(DerivedGraph):
                     return True
             return False
         if not all(match(i, set()) for i in range(len(edges))):
-            self.fail('steady_structure_mismatch', 'No complete equation/unknown structural matching exists.')
+            message = 'No complete equation/unknown structural matching exists.'
+            if self.closures: self.fail('steady_structure_mismatch', message)
+            _, rows, _, _, columns = self.structure()
+            self.fail_subset('steady_structure_mismatch', message+' The named rows share too few unknowns; the named quantities have too few rows.', rows, columns)
         if self.closures:
             self.residual, self.jacobian = self._closure_residual(expressions)
         else:
@@ -805,6 +831,9 @@ class SteadySystem(DerivedGraph):
             failure = LoweringError(error.code, str(error)); failure.diagnostics = [error.diagnostic]
             if error.variable is not None:
                 error.diagnostic['quantityIds'] = [self.selection['unknowns'][error.variable]]
+            if error.code == 'nonlinear_singular_jacobian' and not self.closures:
+                explain_singular(error.diagnostic, self.jacobian_expression, self.symbols, self.seed, self.bounds,
+                                 [row[0] for row in self.rows], self.selection['unknowns'], self.unknowns)
             locate(self.model, failure, 'solve')
             raise failure from error
         except LoweringError as error:

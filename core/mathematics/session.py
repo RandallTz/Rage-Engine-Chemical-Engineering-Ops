@@ -368,12 +368,20 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
         else:
             if op['symbol'] not in quantities:raise JournalError('The selected quantity changed. Select it again from the current equation graph.')
             symbol=quantities[op['symbol']]
-            case_source=None
+            case_source=None;branch_domains=False
             if kind in ('isolate','substitute') and op.get('domains'):
                 if any(id_ not in graph.domains for id_ in op['domains']):raise JournalError('Select recorded domain conditions, not arbitrary equations.')
                 source=op['relation'] if kind=='substitute' else sources[0]
-                case_source=graph.specialize_domains(key+'.case',source,symbol,op['domains'])
-                if case_source!=source:locations[case_source]=locations.get(source,'system')
+                # Opt-in per operation: a history recorded without the field replays
+                # with its original rows, identities and signatures.
+                signed=graph.specialize_signs(key+'.sign',source,op['domains']) if op.get('applySigns') else source
+                if signed!=source:locations[signed]=locations.get(source,'system')
+                elif op.get('applySigns'):raise JournalError('The selected domains fix the sign of no magnitude |q| in this equation.')
+                case_source=graph.specialize_domains(key+'.case',signed,symbol,op['domains'])
+                if case_source!=signed:locations[case_source]=locations.get(source,'system')
+                # Domains that only fix a sign (|q| = q) select no root branch: the
+                # signed row is then solved like any relation, with its guards.
+                branch_domains=signed==source or any(graph.domains[id_].quantity==symbol for id_ in op['domains'])
             if kind=='state_variation':
                 from .operators import StateDifferential
                 target=StateDifferential(symbol)
@@ -385,15 +393,15 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                 graph.substitute(key,sources[0],{target:value},'Apply the declared virtual state variation',assumptions=tuple(conditions))
                 blocking=True
             elif kind=='isolate':
-                if op.get('domains'):
+                if branch_domains:
                     solution,conditions,branches=graph.solve_in_domains(graph.nodes[case_source].equation,symbol,op['domains'])
                     graph.add(key,symbol,solution,'Isolate using recorded domain conditions','domain_isolation',(case_source,*op['domains']),conditions,op['family'])
                     graph.nodes[key].branches=branches
-                else:graph.isolate(key,sources[0],symbol,'Isolate the selected quantity')
+                else:graph.isolate(key,case_source or sources[0],symbol,'Isolate the selected quantity')
             elif kind=='substitute':
                 if op['relation'] not in graph.nodes:raise JournalError('The substitution relation does not exist.')
                 relation=graph.nodes[case_source or op['relation']].equation
-                if op.get('domains'):solution,nonzero,branches=graph.solve_in_domains(relation,symbol,op['domains'])
+                if branch_domains:solution,nonzero,branches=graph.solve_in_domains(relation,symbol,op['domains'])
                 else:solution,nonzero=solve_unique(relation,symbol,graph.names);branches=()
                 if not graph.nodes[sources[0]].equation.has(symbol):raise JournalError('The selected quantity does not occur in the input equation.')
                 a,b=_dimension(symbol,units),_dimension(solution,units)

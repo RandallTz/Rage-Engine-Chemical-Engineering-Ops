@@ -8,7 +8,12 @@ import sympy as sp
 from core.mathematics.constants import si_magnitude, UnitBasis
 from core.solvers.nonlinear import solve, NonlinearError
 from .compilador import temporal_method
+from .constraint_diagnostics import explain_domain, explain_singular
 from .explicito import SistemaExplicito
+
+
+# Enough for the published samples of one run, which are read once per observable.
+SOLVED_POINTS = 512
 
 
 class NonlinearBlock:
@@ -37,10 +42,11 @@ class NonlinearBlock:
         for expression in expressions:
             self.validate(expression)
         self.residual = sp.lambdify(self.arguments, expressions, modules='math', cse=True)
-        jacobian = sp.Matrix(expressions).jacobian(self.unknowns)
+        jacobian = self.jacobian_expression = sp.Matrix(expressions).jacobian(self.unknowns)
         self.jacobian = sp.lambdify(self.arguments, list(jacobian), modules='math', cse=True)
         self.conditions = []
         self.last = None
+        self.solved = {}
         self.calls = 0
         # Polynomial ideal reduction checks consequences of the retained rows;
         # it never supplies a root or an executable RHS.
@@ -78,14 +84,25 @@ class NonlinearBlock:
         for expr, strict, key, label in margins:
             value = si_magnitude(expr).subs(self.system.parameter_values)
             self.validate(value)
-            self.conditions.append((sp.lambdify(self.arguments, value, modules='math'), strict, key))
+            self.conditions.append((sp.lambdify(self.arguments, value, modules='math'), strict, key, label))
 
     def evaluate(self, t, state, stage='runtime'):
         args = [float(t), *map(float, state[:len(self.system.states)])]
+        # Every margin, rate and observable at one point asks for the same root, and the
+        # solve is a pure function of (t, state): its seed, bounds and tolerances are fixed.
+        point = tuple(args)
+        if stage == 'runtime' and point in self.solved:
+            z, norm = self.solved[point]
+            return z.copy(), norm
+        violated = []  # The recorded condition that rejected the latest trial, if any.
+        rejected = []  # The latest condition that rejected a trial of this solve, kept after later admissible trials.
         def admissible(z):
-            for function, strict, _ in self.conditions:
+            violated.clear()
+            for function, strict, key, label in self.conditions:
                 value = float(function(*args, *z))
                 if not math.isfinite(value) or value < 0 or strict and value == 0:
+                    violated.append((key, label))
+                    rejected[:] = violated
                     return False
             return True
         try:
@@ -97,17 +114,38 @@ class NonlinearBlock:
                               max_iterations=self.config['maxIterations'], max_backtracks=self.config['maxBacktracks'],
                               admissible=admissible)
         except NonlinearError as error:
+            blocked = getattr(error, 'blocked', None)
             if stage != 'initialization' and error.code == 'nonlinear_invalid_seed':
                 # The immutable seed was admitted at initialization. A changing
                 # differential state can make its coupled validity guard fail.
                 error = NonlinearError('nonlinear_domain', 'The current state is outside the admitted nonlinear domain.',
                                        **{k:v for k,v in error.diagnostic.items() if k not in ('code','message','terminationReason')})
             error.diagnostic.update(self.location(t, stage))
+            # A subclass that evaluates its own residual has no Jacobian expression to explain.
+            if error.code in ('nonlinear_domain', 'nonlinear_invalid_seed'):
+                explain_domain(error, blocked, violated, self.unknowns, self.system.graph, located=stage == 'initialization')
+            elif error.code in ('nonlinear_iteration_limit', 'nonlinear_line_search', 'nonlinear_stagnation') and rejected:
+                # A recorded domain held the iteration back at least once; report the fact, not a proved cause.
+                explain_domain(error, None, rejected, self.unknowns, self.system.graph, located=False,
+                               lead='Newton trial steps were rejected by the recorded condition')
+                error.located = []
+            if stage == 'initialization' and error.code in ('nonlinear_singular_jacobian', 'nonlinear_ill_conditioned') and type(self) is NonlinearBlock:
+                rows = self.system.algebraic_rows
+                explain_singular(error.diagnostic, self.jacobian_expression.subs(dict(zip(self.arguments, args))), self.unknowns, self.seed,
+                                 self.bounds, [r['equationId'] for r in rows], [r['quantityId'] for r in rows], self.unknowns)
             error.diagnostics = [error.diagnostic]
             raise error
         self.calls += 1
         self.last = {**detail, **self.location(t, stage)}
+        if stage == 'runtime':
+            if len(self.solved) >= SOLVED_POINTS:
+                self.solved.pop(next(iter(self.solved)))
+            self.solved[point] = (z.copy(), detail['residualNorm'])
         return z, detail['residualNorm']
+
+    def forget(self):
+        """Drop the reused roots, so that the next request of each point solves again."""
+        self.solved.clear()
 
     def location(self, t, stage):
         from core.modelo.equation_workbench import SOURCE_REVISION

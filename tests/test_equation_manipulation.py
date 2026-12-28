@@ -5,7 +5,8 @@ import sys
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import sympy as sp
-from core.modelo.equation_manipulation import EquationGraph
+from core.modelo.equation_manipulation import EquationGraph,math_latex
+from core.mathematics.operators import BoundaryTrace
 from core.modelo.operation_journal import JournalError
 from core.balances import momentum_derivation as momentum
 from core.balances.momentum_reductions import WALL_FLAGS,reduction_graphs
@@ -85,6 +86,55 @@ class EquationManipulationTests(unittest.TestCase):
             node=graph.nodes[row['id']]
             self.assertEqual(len(node.inputs),len(row['derivation']['beforeLatex']))
             self.assertTrue(all(source in graph.nodes for source in node.inputs))
+
+
+class NamedPowerTests(unittest.TestCase):
+    # Finding N-1: SymPy passes the exponent of a function power to the function printer, and a display name dropped it.
+    t,n,k=sp.symbols('t n k')
+    F=sp.Function('F')(t)
+
+    def printed(self,expression,name):
+        return math_latex(expression,{self.F:name})
+
+    def test_a_named_function_keeps_every_kind_of_exponent(self):
+        F,n,t=self.F,self.n,self.t
+        for expression,expected in (
+                (F**2,r'\dot m^{2}'),(F**-2,r'\frac{1}{\dot m^{2}}'),(1/F,r'\frac{1}{\dot m}'),(sp.sqrt(F),r'\sqrt{\dot m}'),
+                (F**sp.Rational(3,2),r'\dot m^{\frac{3}{2}}'),(F**sp.Rational(-2,3),r'\frac{1}{\dot m^{\frac{2}{3}}}'),
+                (F**n,r'\dot m^{n}'),(F**-n,r'\dot m^{- n}'),((F**n)**self.k,r'\left(\dot m^{n}\right)^{k}'),
+                (sp.Derivative(F,t)**2,r'\left(\frac{d}{d t} \dot m\right)^{2}'),(sp.Derivative(F**2,t),r'\frac{d}{d t} \dot m^{2}'),
+                (sp.sin(F)**2,r'\sin^{2}{\left(\dot m \right)}'),(self.k*F**2,r'k \dot m^{2}')):
+            with self.subTest(expression=str(expression)):
+                self.assertEqual(self.printed(expression,r'\dot m'),expected)
+
+    def test_parentheses_only_where_the_name_needs_them(self):
+        for name in ('m',r'\rho',r'\dot m_{s1}','p_1',r'\tau_{\mathrm{motor}}',r'\overline{p/\rho}_{s}',r'\bar u_k',r'\mathbf 1'):
+            for base in (self.F,sp.Symbol('F')):
+                self.assertEqual(math_latex(base**2,{base:name}),name+'^{2}')
+        for name in ('F(t)',r'n^{L}(t)','x^k_{1}',r'\Delta p_{\mathrm{drive}}',r'\frac{d\omega}{dt}',"r'"):
+            for base in (self.F,sp.Symbol('F')):
+                self.assertEqual(math_latex(base**2,{base:name}),r'\left('+name+r'\right)^{2}')
+
+    def test_an_operator_with_its_own_printer_can_be_raised(self):
+        # Before N-1 this raised TypeError.
+        x=sp.Symbol('x');field=sp.Function('u')(x)
+        self.assertEqual(math_latex(BoundaryTrace(field,x,sp.S.Zero)**2,{field:'u'}),r'\left(\left.u\right|_{x=0}\right)^{2}')
+
+    def test_expressions_without_names_print_as_sympy_does(self):
+        # Signed conditions contain the nameless text, so it must not change.
+        F,n=self.F,self.n
+        for expression in (F**2,F**-n,sp.Ne(F**2,0,evaluate=False),sp.Contains(F/3,sp.Interval.open(0,1),evaluate=False),sp.Symbol('a^b')**2):
+            self.assertEqual(math_latex(expression),sp.latex(expression))
+
+    def test_a_recorded_law_and_its_solution_show_the_square(self):
+        loss,resistance=sp.Function('loss')(self.t),sp.Symbol('R',positive=True)
+        graph=EquationGraph({self.F:r'\dot m(t)',loss:r'\Delta p(t)'})
+        graph.add('law',loss,resistance*self.F**2,'Quadratic loss')
+        graph.isolate('resistance','law',resistance,'Solve the resistance')
+        rows={row['id']:row for row in graph.rows()}
+        self.assertEqual(rows['law']['latex'],r'\Delta p(t) = R \left(\dot m(t)\right)^{2}')
+        self.assertEqual(rows['resistance']['latex'],r'R = \frac{\Delta p(t)}{\left(\dot m(t)\right)^{2}}')
+        self.assertEqual(rows['resistance']['derivation']['beforeLatex'],[rows['law']['latex']])
 
 
 if __name__=='__main__':unittest.main()

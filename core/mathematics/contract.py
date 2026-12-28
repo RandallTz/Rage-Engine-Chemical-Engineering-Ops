@@ -86,7 +86,7 @@ def read_definition(value):
     if value['format']!=FORMAT or type(value['version']) is not int or value['version']!=1:raise JournalError('Unsupported equation workbench version.')
     if not isinstance(value['operations'],list) or len(value['operations'])>400 or type(value['cursor']) is not int or not 0<=value['cursor']<=len(value['operations']):raise JournalError('Invalid equation operation history cursor.')
     for op in value['operations']:
-        keys(op,['kind','family'],['sources','symbol','relation','name','unit','left','right','reason','dependencies','relationKind','sourceSignatures','domain','domains','lower','upper','lowerOpen','upperOpen','endpointUnit','source','extensive','surfaces','held',*SPATIAL_FIELDS,*BOUNDARY_FIELDS,*CONDITION_FIELDS])
+        keys(op,['kind','family'],['sources','symbol','relation','name','unit','left','right','reason','dependencies','relationKind','sourceSignatures','domain','domains','lower','upper','lowerOpen','upperOpen','endpointUnit','source','extensive','surfaces','held','applySigns',*SPATIAL_FIELDS,*BOUNDARY_FIELDS,*CONDITION_FIELDS])
         if op['kind'] not in RULES or not isinstance(op['family'],str) or not op['family'].strip() or len(op['family'])>80:raise JournalError('Unknown equation operation or family.')
         for k in ['symbol','relation','name','unit','left','right','reason','endpointUnit']:
             if k in op and (not isinstance(op[k],str) or not op[k].strip() or len(op[k])>500):raise JournalError('Invalid equation operation text.')
@@ -111,6 +111,7 @@ def read_definition(value):
         if op.get('domain')=='interval':
             if any(field not in op for field in bounds) or any(not isinstance(op[field],str) or not op[field].strip() or len(op[field])>80 for field in ('lower','upper')) or any(type(op[field]) is not bool for field in ('lowerOpen','upperOpen')):raise JournalError('Interval endpoints and openness must be explicit.')
         elif any(field in op for field in bounds):raise JournalError('Endpoint fields belong only to interval domain declarations.')
+        if 'applySigns' in op and (op['applySigns'] is not True or op['kind'] not in ('isolate','substitute') or not op.get('domains')):raise JournalError('Recorded signs apply only to an isolation or substitution with selected domains.')
         if 'endpointUnit' in op and op.get('domain')!='interval':raise JournalError('Endpoint units belong only to interval declarations.')
         if any(field in op for field in SPATIAL_FIELDS) and op['kind']!='declare_spatial_domain':raise JournalError('Chart, coordinates, intervals and boundary parts belong only to spatial domain declarations.')
         if op['kind']=='declare_spatial_domain' and 'reason' in op and 'chart' in op and all(field in op for field in SPATIAL_FIELDS):read_spatial_domain(op)
