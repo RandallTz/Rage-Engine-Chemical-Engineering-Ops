@@ -181,6 +181,37 @@ def test_a_drive_that_may_depend_on_another_rotor_is_never_silent():
     assert clutch({ta: R, tb: A})['b', 'motor_torque'] == 1.
 
 
+def test_a_coupling_may_be_held_in_any_received_torque():
+    """Q-1 and Q-2: the body moment, or two motor torques of one datum with equal or opposite laws."""
+    ma, mb, oa, ob = fn('motor_torque', 'a'), tb, fn('other_torque', 'a'), fn('other_torque', 'b')
+    zero = {fn(n + '_torque', r): sp.S.Zero for n in ('motor', 'fluid', 'bearing') for r in 'ab'}
+    def clutch(work, laws, unbalanced=()):
+        rows = {**CLUTCH, **{r: S(r) + B(r) for r in unbalanced}}
+        return shares({W('clutch'): work, **{B(r): fn('omega', r) * fn('other_torque', r) for r in unbalanced}}, rows, rotors=('a', 'b'), laws={**zero, **laws}, unbalanced=unbalanced)
+    def wrong(*args):
+        with pytest.raises(LoweringError, match='drives it') as caught:
+            clutch(*args)
+        assert caught.value.diagnostics[0]['code'] == 'rotor_interface_power'
+    drive, half = {('a', 'motor_torque'): 1.}, stall / 2
+    for law in ({ta: SLIP, ob: ta}, {ta: half, ob: half}, {ta: stall, ob: stall}):                    # magnetic coupling
+        laws = {ma: stall, **law}
+        assert clutch(wa * ta - wb * ob, laws, ('b',)) == drive
+        assert clutch(sp.S.Zero, laws, ('b',)) == {**drive, ('a', 'fluid_torque'): 1., ('b', 'other_torque'): 1.}
+        wrong(wa * ta, laws, ('b',))
+    assert clutch(sp.S.Zero, {ma: stall, ob: k}, ('b',)) == {**drive, ('b', 'other_torque'): 1.}       # independent and published
+    for sign in (1, -1):                                                                              # two motors; -1: opposite axes
+        for laws in ({ma: -half, mb: sign * half}, {ma: -half, mb: -sign * ma}):
+            assert clutch(-wa * ma - wb * mb, laws) == {}
+            wrong(-wa * ma, laws)
+        assert clutch(sp.S.Zero, {ma: half, mb: sign * half}) == {**drive, ('b', 'motor_torque'): 1.}
+    # The real motor of `a` has the same torque as the coupling that it feeds.
+    assert clutch(wa * ta - wb * mb, {ma: stall, ta: stall, mb: stall}) == drive
+    wrong(wa * ta, {ma: stall, ta: stall, mb: stall})
+    pair = {ma: stall, oa: -stall, ob: stall}
+    assert clutch(-wa * oa - wb * ob, pair, ('a', 'b')) == drive
+    wrong(-wa * oa, pair, ('a', 'b'))
+
+
 a = sp.Abs(w)
 BRANCHES = [
     ({W('w'): k * w * a**1.85}, k * a**1.85, True), ({W('w'): k * w * a**1.86}, k * a**1.85, False),      # a decimal exponent

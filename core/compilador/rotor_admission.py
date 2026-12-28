@@ -15,9 +15,10 @@ other function are free generators of that identity, so it holds on every branch
 not proved, or cannot be resolved, is refused by name.
 
 The share s is the part of the power that crosses the outer boundary of the model.
-- Fluid, bearing and body-force moment: 0 <= s <= 1.
-- Motor: 0 <= s, without an upper limit, only when its torque is shown to be independent of every other rotor.
-  Otherwise it is a coupling: s <= 1, and no more than the share of the torque that drives it.
+- Fluid and bearing: 0 <= s <= 1.
+- Motor and body-force moment: external only when the torque is shown to be independent of every torque and speed of
+  the other rotors. Then 0 <= s, with the upper limit 1 for the body-force moment and none for a motor.
+  Otherwise it is a coupling: s <= 1, and no more than the share of each torque that drives it.
 A power that an algebraic row does not determine in closed form is refused, whatever it depends on.
 
 The run must also integrate the rows that were summed: the rate of each energy inventory and of each speed is
@@ -46,6 +47,9 @@ def refuse(message, key=None, code='rotor_interface_power'):
 
 
 def check(system, owner, state):
+    if getattr(system, 'algebraic_quantities', None) is None or getattr(system, 'rates', None) is None:
+        refuse('A steady run of the rigid rotor ' + owner + ' is not supported: its power check needs the integrated speed. Use derived time integration.',
+               'momentum.' + owner + '.rigid.rotor', 'rotor_steady_unsupported')
     for code, message in energy_findings(system.model, owner, state):
         refuse(message, 'momentum.' + owner + '.rigid.rotor', code)
     rotors = [v['id'] for v in system.model['volumenes'] if v['balances']['momento'] and 'momentum.' + v['id'] + '.rigid.contact-torques' in system.graph.nodes]
@@ -109,7 +113,7 @@ class Proof:
         self.torques = {(r, name): self.quantity(name, r) for r in rotors for name in TORQUES}
         self.kept = {*self.speeds.values(), *self.torques.values()}
         self.dummies, self.originals, self.opaque, self.absolute = {}, {}, {}, {}
-        self.signs = {}
+        self.signs, self.links = {}, {}
         for premise in system.graph.domains.values():      # every declared domain is enforced during the run
             for name in ('positive', 'negative', 'nonnegative', 'nonpositive'):
                 if premise.domain == name or premise.domain == 'interval' and premise.allowed.is_subset(
@@ -386,42 +390,60 @@ class Proof:
 
     # --- couplings -------------------------------------------------------------------------------------------------
 
-    def _drive(self, rotor):
-        """(coupled, delivered torques of other rotors that drive this one). External only if shown independent of every other rotor."""
-        torque = self.torques[rotor, 'motor_torque']
-        own = {self.speeds[rotor], torque}
-        reached, law = self.reach(torque), self.full(torque)
-        coupled = bool(reached & {q for (r, _), q in self.torques.items() if r != rotor} or reached & {q for r, q in self.speeds.items() if r != rotor})
-        drivers = []
-        for (other, name), q in self.torques.items():
-            if other == rotor or name not in DELIVERED:
-                continue
-            theirs = self.reach(q)
-            if q in reached or torque in theirs or not self.vanishes(law) and self.vanishes(law - self.full(q)):
-                drivers.append((other, name))
-            elif (theirs & reached) - own:
-                coupled = True                                   # a datum or a state feeds both torques
-        return coupled or bool(drivers), drivers
+    def _links(self, pair):
+        """(coupled, delivered, received) for a torque that a rotor receives.
+
+        `delivered` and `received` are the torques of other rotors that are the same coupling: one law names the other
+        torque, or the laws are equal or opposite. Any other shared torque, speed, datum or state only sets `coupled`.
+        """
+        if pair not in self.links:
+            rotor, torque = pair[0], self.torques[pair]
+            own, reached, law = {self.speeds[rotor], torque}, self.reach(torque), self.full(torque)
+            foreign = {q for (r, _), q in self.torques.items() if r != rotor} | {q for r, q in self.speeds.items() if r != rotor}
+            coupled, named, similar = bool(reached & foreign), [], []
+            for other, q in self.torques.items():
+                if other[0] == rotor:
+                    continue
+                theirs, value = self.reach(q), self.full(q)
+                if q in reached or torque in theirs:
+                    named.append(other)
+                elif not self.vanishes(law) and (self.vanishes(law - value) or self.vanishes(law + value)):
+                    similar.append(other)
+                elif (theirs & reached) - own:
+                    coupled = True                               # a datum or a state feeds both torques
+            delivered = [p for p in named if p[1] in DELIVERED] or [p for p in similar if p[1] in DELIVERED]
+            received = [p for p in named + similar if p[1] not in DELIVERED]
+            self.links[pair] = coupled or bool(named or similar), delivered, received
+        return self.links[pair]
+
+    def _drive(self, pair):
+        """(coupled, torques of other rotors that drive this one). External only if shown independent of every other rotor.
+
+        A received torque is the other side of the coupling only if nothing else drives it: the motor of a rotor may
+        have the same constant torque as the clutch that it feeds.
+        """
+        coupled, delivered, received = self._links(pair)
+        return coupled, delivered or [p for p in received if not self._links(p)[1] and self._links(p)[2] == [pair]]
 
     def _limit(self, pair, shares):
-        if pair[1] != 'motor_torque':
+        if pair[1] in DELIVERED:
             return 1, ''
-        coupled, drivers = self._drive(pair[0])
+        coupled, drivers = self._drive(pair)
         if not coupled:
-            return sp.oo, ''
+            return (sp.oo if pair[1] == 'motor_torque' else 1), ''      # the losses of a motor may enter the model
         if drivers:
-            top = min(1., max(shares[driver] for driver in drivers))
+            top = min(1., *(shares[driver] for driver in drivers))
             return top, ' because ' + ' and '.join('the ' + LABELS[name] + ' of ' + other for other, name in drivers) + ' drives it inside the model'
         return 1, ' because its law is not independent of the other rotors'
 
     def notices(self, shares):
-        """Silent only for a single motor that supplies its shaft power and contacts whose two sides are modelled."""
+        """Silent only for the external torques of a single rotor and for contacts whose two sides are modelled."""
         notices = []
         for pair, share in shares.items():
             (rotor, name), percent = pair, format(100 * share, '.4g') + ' %'
-            coupled = name == 'motor_torque' and self._drive(rotor)[0]
+            coupled = name not in DELIVERED and self._drive(pair)[0]
             external = not coupled and name not in DELIVERED
-            usual = abs(share - external) < 1e-12 and not (external and name == 'motor_torque' and len(self.rotors) > 1)
+            usual = abs(share - external) < 1e-12 and not (external and len(self.rotors) > 1)
             power = self.resolve(self.system.graph.nodes['momentum.' + rotor + '.mechanical.power'].equation.rhs, self.kept)
             zero = self.number(self.full(self.torques[pair])) == 0
             if usual or zero or abs(share) < 1e-12 and not power.has(self.torques[pair]):
@@ -429,13 +451,14 @@ class Proof:
             if name in DELIVERED:
                 text = percent + ' of the power of the ' + LABELS[name] + ' of ' + rotor + ' leaves the model: no volume receives it. If its other side is modelled, an interface relation is missing.'
             elif coupled:
-                text = percent + ' of the power of the motor torque of ' + rotor + ', whose law is not independent of another rotor, comes from outside the model. An interface relation may be missing.'
+                text = (percent + ' of the power of the ' + LABELS[name] + ' of ' + rotor + ' comes from outside the model, and its law is not independent of another rotor. '
+                        'Check that it is an external supply and not a coupling without its interface relation.')
             elif share < 1 - 1e-12:
                 text = percent + ' of the power of the ' + LABELS[name] + ' of ' + rotor + ' comes from outside the model: the modelled volumes supply the rest. Check that one of them drives the rotor.'
             elif share > 1 + 1e-12:
                 text = ('The model receives ' + percent + ' of the shaft power of the motor of ' + rotor + ' from outside. The part above 100 % enters other volumes: '
                         'a loss of the motor gives this result, and so does a wrong sign or factor.')
             else:
-                text = percent + ' of the shaft power of the motor of ' + rotor + ' comes from outside the model: its torque law is independent of the other rotors.'
+                text = percent + ' of the power of the ' + LABELS[name] + ' of ' + rotor + ' comes from outside the model: its torque law is independent of the other rotors.'
             notices.append({'code': 'rotor_contact_power', 'ownerId': rotor, 'torque': name, 'share': share, 'message': text})
         return notices

@@ -618,6 +618,68 @@ def test_a_dry_clutch_that_creates_energy_is_rejected(clutch, power):
     assert code(caught) == 'rotor_interface_power' and 'motor torque of driven' in str(caught.value) and 'fluid torque of driver drives it' in str(caught.value), caught.value
 
 
+def coupled_model(kind, power=None):
+    """The same clutch held in other torques; `power` replaces the power that the film receives."""
+    import rotor_clutch_inputs
+    model = copy.deepcopy(rotor_clutch_inputs.authored(kind)['model'])
+    if power:
+        q = names(build(leer_modelo_comun(copy.deepcopy(model))))
+        declared(model, ('No slip', ''))['right'] = power.format(**{n: q[n + '(t)'] for n in ('omega__driver', 'omega__driven', 'fluid_torque__driver', 'motor_torque__driver')})
+    return sign(model)
+
+
+def test_a_magnetic_coupling_drives_through_the_body_moment():
+    """Q-1: the moment of the body force on the driven rotor is the torque that the driver delivers."""
+    run = Run(coupled_model('magnetic'))
+    inventory = run['E__driver'] + run['E__driven'] + run['U__clutch']
+    work = integral(run, run['motor_torque__driver'] * run['omega__driver'])
+    assert work[-1] == pytest.approx(1272.27, abs=.02) and np.max(np.abs(inventory - inventory[0] - work)) < 1e-6 * work[-1]
+    assert run['U__clutch'][-1] == pytest.approx(409.6121, abs=1e-3)
+    assert contact_powers(run.result['procedencia']['compilation']) == EXTERNAL_DRIVE
+
+
+@pytest.mark.parametrize('kind, power, reason', [
+    ('magnetic', '{fluid_torque__driver}*{omega__driver}', 'fluid torque of driver drives it'),       # stored 1824.62 J at 0291508
+    ('magnetic', '-{fluid_torque__driver}*{omega__driver}', 'does not balance'),
+    ('motors', '-{motor_torque__driver}*{omega__driver}', 'motor torque of driver drives it'),        # called independent at 0291508
+    ('motors', '{motor_torque__driver}*{omega__driver}', 'does not balance')])
+def test_a_coupling_held_in_any_torque_is_bounded_by_its_driver(kind, power, reason):
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(coupled_model(kind, power))
+    assert code(caught) == 'rotor_interface_power' and reason in str(caught.value), caught.value
+
+
+def test_a_dry_clutch_written_as_two_motor_torques():
+    """Q-2: with both powers in the film the pair is a closed coupling: no motor work and no notice."""
+    model = coupled_model('motors')
+    model['datos'][model['estudio']['tiempoId']]['declaracion']['texto'] = '5.0'      # the clutch still slips; later the constant torque would reverse the slip
+    run = Run(sign(model))
+    inventory = run['E__driver'] + run['E__driven'] + run['U__clutch']
+    assert run['U__clutch'][-1] == pytest.approx(47.8125) and np.max(np.abs(inventory - inventory[0])) < 1e-6 * run['U__clutch'][-1]
+    assert contact_powers(run.result['procedencia']['compilation']) == {}
+
+
+def test_a_steady_run_of_a_rotor_is_refused_by_name(clutch):
+    """Q-4: it ended in an AttributeError at 0291508."""
+    from core.compilador.steady import SteadySystem
+    model = copy.deepcopy(clutch[0])
+    old = model['motores']['derivedExecution']
+    unit = {q['quantityId']: 'J' for q in old['states']}
+    unit.update({q: '1/s' for name, q in clutch[1].items() if name.startswith('omega__')})
+    data = lambda key, value, u: _datum(model, 'steady.' + key, value, u)
+    model['motores']['derivedExecution'] = {
+        **{k: old[k] for k in ('format', 'sourceSignature', 'timeId', 'states', 'parameters', 'reconstructions')}, 'version': 5, 'algebraic': [],
+        'unknowns': [r['quantityId'] for r in old['states']], 'invariants': {}, 'checks': [], 'nonlinear': {
+            'variables': {r['quantityId']: {k: data(f'{i}.{k}', v, unit[r['quantityId']]) for k, v in (('seedDataId', 1.), ('lowerDataId', -1e5), ('upperDataId', 1e5), ('scaleDataId', 1.))}
+                          for i, r in enumerate(old['states'])},
+            'residualScales': {r['equationId']: data(f'r{i}', 1., 'N*m' if unit[r['quantityId']] == '1/s' else 'W') for i, r in enumerate(old['states'])},
+            'residualTolerance': 1e-9, 'stepTolerance': 1e-9, 'maxIterations': 20, 'maxBacktracks': 20}}
+    model['estudio'] = {'tipo': 'steady', 'version': 1, 'metodoSolicitado': 'damped_newton'}
+    with pytest.raises(LoweringError, match='steady run of the rigid rotor') as caught:
+        SteadySystem(model)
+    assert code(caught) == 'rotor_steady_unsupported'
+
+
 def solved(clutch, power):
     """The film receives slipPower, a nonlinear algebraic unknown with its own row."""
     model, q, ids = clutch
