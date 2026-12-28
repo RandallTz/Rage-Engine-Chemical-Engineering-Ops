@@ -14,8 +14,9 @@ Honesty rules:
     solid cannot be checked there;
   - without a certified eutectic the branches run to the lower end of each record and the points beyond the crossing
     are rejected as metastable, never joined or completed;
-  - two neighbouring certified points are joined only when the liquids between them are stable; a liquid-liquid gap
-    between them is published as a `break` of the branch (the liquidus jumps there, at the uncomputed monotectic);
+  - two neighbouring certified points are joined unless the liquidus jumps between them across a liquid-liquid gap (at
+    the uncomputed monotectic), which is published as a `break`. A gap that lies wholly below the liquidus is not a
+    jump: the interval is bisected in T until the two cases separate; undecided continuity is also a `break`;
   - a phase-region label is published only at a state whose phases were verified; otherwise its omission is reported;
   - melting data are published with their sources; a species without a solid record is rejected, never estimated.
 
@@ -27,6 +28,7 @@ docs/contracts/thermodynamic-layer.md (section "Solid-liquid diagrams").
 import hashlib
 import json
 import math
+import re
 import time
 
 import numpy as np
@@ -45,7 +47,9 @@ T_UNITS = ("K", "degC", "degF")
 P_UNITS = ("Pa", "kPa", "MPa", "bar", "atm")
 MIN_POINTS, MAX_POINTS = 2, 60          # per branch
 BUDGET_SECONDS = 60.0                   # cooperative: checked before every point and region, not inside one
-CROSSING_SAMPLES = 41                   # liquids tested between two neighbouring points
+CROSSING_SAMPLES = 41                   # liquids tested between two saturated liquids
+CROSSING_DT = 1e-6                      # K: width at which a jump of the liquidus is accepted as located
+CAS = re.compile(r"[0-9]{2,7}-[0-9]{2}-[0-9]")     # ASCII digits only, whole string (used with fullmatch)
 FIELDS = ("revision", "requestId", "operation", "liquidModel", "components", "condition", "temperatureUnit", "points")
 STATUS_ORDER = ("invalid", "unsupported", "incomplete")
 
@@ -84,6 +88,15 @@ class _Reader:
         return True
 
 
+def _encodable(s):
+    """False for a string with a lone surrogate, which no UTF-8 response can carry."""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _integer(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -101,7 +114,7 @@ def _read_components(rd, comps):
         cid, ca = c["id"], c["identidadQuimica"]["cas"]
         if not _integer(cid) or cid < 1:
             rd.invalid(path + ".id", "A positive integer ID is required.")
-        elif not isinstance(ca, str) or not mt._cas_valido(ca):
+        elif not isinstance(ca, str) or not CAS.fullmatch(ca) or not mt._cas_valido(ca):
             rd.invalid(path + ".identidadQuimica.cas",
                        "Chemical identity without a valid CAS: a name does not identify a model.", [cid])
         else:
@@ -140,10 +153,12 @@ def _read(body, rd):
     if not isinstance(body, dict):
         rd.invalid("", "The body must be an object.")
         return "", None
-    rid = body.get("requestId") if isinstance(body.get("requestId"), str) else ""
+    rid = body.get("requestId")
+    rid = rid if isinstance(rid, str) and _encodable(rid) else ""
     for k in body:
         if k not in FIELDS:
-            rd.invalid(k, f"Field not accepted: {k}.")
+            shown = k.encode("utf-8", "backslashreplace").decode("utf-8")
+            rd.invalid(shown, f"Field not accepted: {shown}.")
     for k in FIELDS:
         if k not in body:
             rd.add("incomplete", "SLE_DIAG_INVALID_DATA", k, f"Missing {k}.")
@@ -151,7 +166,7 @@ def _read(body, rd):
     if "revision" in body and not (_integer(body["revision"]) and body["revision"] == REVISION):
         rd.add("invalid", "SLE_DIAG_REVISION", "revision", f"Revision {body['revision']!r} is not accepted; this is {REVISION}.")
     if "requestId" in body and not rid:
-        rd.invalid("requestId", "A non-empty request identifier is required.")
+        rd.invalid("requestId", "A non-empty request identifier of valid Unicode text is required.")
     if "operation" in body and body["operation"] != OPERATION:
         rd.invalid("operation", f"The only operation is {OPERATION}.")
     if "liquidModel" in body and rd.fields(body["liquidModel"], ("id", "version"), "liquidModel"):
@@ -285,25 +300,64 @@ class _Tracer:
         return {"componentId": self.q["ids"][i], "requested": self.q["points"], "points": points, "rejected": rejected,
                 "breaks": breaks}
 
+    def gap_between(self, i, T, xa, xb):
+        """Whether ln a_i decreases with x_i somewhere between two liquids at T: a binary liquid-liquid gap always
+        contains such a spinodal interval. A gap narrower than the sampling step is not seen."""
+        if xa == xb:
+            return False
+        lna = [math.log(x) + self.sle.lngamma(T, self.sle._x(i, x))[i]
+               for x in np.linspace(min(xa, xb), max(xa, xb), CROSSING_SAMPLES)]
+        return bool(np.min(np.diff(lna)) < 0.0)
+
     def crossing(self, i, a, b):
-        """(cause, message) when the liquids between two neighbouring points cross a liquid-liquid gap. A binary gap
-        always contains a spinodal interval, where ln a_i decreases with x_i; ln a_i is therefore sampled between the
-        two compositions at both temperatures. A gap narrower than the sampling step would not be seen."""
-        try:
-            self.check_time()
-        except _Budget:
-            return "budget_exhausted", "The time budget ended before the liquids between these points were checked."
+        """(cause, message) when the liquidus is not known to be continuous between two neighbouring points; None when
+        it is. An interval without a gap between its end compositions, at either end temperature, is continuous. A gap
+        there does not prove a jump, because it may lie below the liquidus: the interval is bisected with saturated
+        liquids. A continuous liquidus leaves only cleared intervals. A jump is proved by two distinct stable liquids
+        saturated at one temperature (to the certificate's tolerance), or by a gap at both ends of an interval of
+        CROSSING_DT."""
+        def jump(T, xa, xb):
+            return "liquid_liquid_gap", (
+                f"The liquidus jumps across a liquid-liquid gap at {T:.6g} K, from {max(xa, xb):.4g} to {min(xa, xb):.4g} "
+                f"mole fraction of {self.sle.solids[i].name} (solid-liquid-liquid equilibrium, not computed); the points are "
+                "not joined.")
         key = str(self.q["ids"][i])
-        xi = np.linspace(a["liquid"][key], b["liquid"][key], CROSSING_SAMPLES)
-        if xi[0] == xi[-1]:
-            return None
-        xi = np.sort(xi)
-        for T in (a["T"], b["T"]):
-            lna = [math.log(x) + self.sle.lngamma(T, self.sle._x(i, x))[i] for x in xi]
-            if np.min(np.diff(lna)) < 0.0:
-                return "liquid_liquid_gap", ("The liquidus jumps across a liquid-liquid gap between these two temperatures "
-                                             "(solid-liquid-liquid equilibrium, not computed); the points are not joined.")
+        pending = [(a["T"], a["liquid"][key], b["T"], b["liquid"][key])]
+        try:
+            while pending:
+                Ta, xa, Tb, xb = pending.pop()
+                self.check_time()
+                at_ends = [self.gap_between(i, T, xa, xb) for T in (Ta, Tb)]
+                if not any(at_ends):
+                    continue
+                if Ta - Tb <= CROSSING_DT:
+                    if all(at_ends):
+                        return jump(Tb, xa, xb)
+                    return "continuity_not_verified", (
+                        f"A liquid-liquid gap opens or closes at the liquidus near {Tb:.6g} K; its continuity between these "
+                        "points could not be decided, so they are not joined.")
+                Tm, xs = self.between(i, Ta, Tb)
+                if len(xs) > 1:
+                    return jump(Tm, xs[0], xs[-1])
+                xm = xs[0]
+                pending += [(Ta, xa, Tm, xm), (Tm, xm, Tb, xb)]
+        except _Budget:
+            return "budget_exhausted", "The time budget ended before the liquidus between these points was checked."
+        except NUMERICAL as err:
+            return "continuity_not_verified", ("The liquidus between these points could not be followed, so they are not "
+                                               f"joined. {_located(err)[1]}")[:400]
         return None
+
+    def between(self, i, Ta, Tb):
+        """(T, stable liquids saturated with solid i, ascending) at a temperature inside (Tb, Ta). Where no stable root
+        is resolved, another fraction of the interval is tried before giving up."""
+        for f in (0.5, 0.4, 0.6):
+            T = Ta + f * (Tb - Ta)
+            xs = [float(r["x"]) for r in self.sle.solubility_roots(i, T, self.P) if r["stable"]]
+            if xs:
+                return T, xs
+        raise mz.FueraDeAlcance("fuera_de_dominio", f"No stable saturated liquid was resolved near {T:.6g} K.",
+                                T_fuera=True, cause="liquid_liquid_instability")
 
     def regions(self, e):
         """One verified state per phase region of the simple-eutectic diagram; `omitted` names those not verified."""

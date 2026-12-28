@@ -8,12 +8,13 @@ The route adds no physics, so its numbers are compared with the core operation a
 4. Gaps: a Margules liquid with a liquid-liquid gap, a polymorph limit above the eutectic, an exhausted budget and a
    liquid model range that ends inside the diagram. Rejected points carry their cause and are never published.
 5. Structured rejections (HTTP 200, code, status and path), missing species data, units and strict JSON.
-Run: python tests/test_sle_diagram_route.py (about 8 s).
+Run: python tests/test_sle_diagram_route.py (about 20 s).
 """
 import asyncio
 import dataclasses
 import json
 import math
+import re
 from pathlib import Path
 import sys
 import unittest
@@ -22,7 +23,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import httpx
+import numpy as np
 from fastapi import FastAPI
+from scipy.optimize import brentq
 
 from backend import sle_diagrams as service
 from backend.api_modelo import router
@@ -40,7 +43,8 @@ app.include_router(router)
 def call(method, path, body=None):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
-            return await c.request(method, path, json=body, timeout=600)
+            return await c.request(method, path, timeout=600, headers={"Content-Type": "application/json"},
+                                   content=None if body is None else json.dumps(body))       # ASCII: keeps \\ud800
     r = asyncio.run(run())
     assert r.status_code == 200, r.text
 
@@ -62,6 +66,15 @@ def post(body):
 def with_system(liquid, solids=None):
     """The service on a test-owned liquid model and solid records."""
     return mock.patch.object(service, "build_system", lambda model, cas: SolidLiquidSystem(cas, liquid, solids))
+
+
+class Regular:
+    """Regular solution g^E = W x1 x2 with upper critical temperature Tc = W/(2R): ln gamma_i = (2 Tc/T) (1 - x_i)^2."""
+    def __init__(self, Tc):
+        self.Tc = Tc
+
+    def lngamma(self, T, x):
+        return np.array([2 * self.Tc / T * x[1] ** 2, 2 * self.Tc / T * x[0] ** 2])
 
 
 def dg_RT(s, T):
@@ -169,6 +182,44 @@ class Gaps(unittest.TestCase):
             out = post(req(points=21))
         self.assertEqual([b["breaks"] for b in out["branches"]], [[], []])
 
+    # Regular solution: the liquidus of benzene meets the gap only if it passes below the critical point (x = 1/2, Tc),
+    # that is, if ln(1/2) + 1/2 + dg_RT(Tc) < 0. The limit is a root of the closed form above, not an Engine number.
+    def touching(self):
+        return brentq(lambda T: math.log(0.5) + 0.5 + dg_RT(sd.REGISTRY[BZ], T), 240.0, 278.0, xtol=1e-12)
+
+    def test_submerged_gap_is_not_a_break(self):
+        """A gap wholly below the liquidus: ln a_i is not monotonic at the colder point, but nothing jumps (review F1)."""
+        limit = self.touching()
+        self.assertGreater(limit, 266.5)
+        for Tc, n in ((258.0, 2), (262.0, 5), (266.0, 25), (limit - 0.02, 25)):
+            with with_system(Regular(Tc)):
+                out = post(req(points=n))
+            self.assertEqual((out["status"], [b["breaks"] for b in out["branches"]]), ("ok", [[], []]), (Tc, n))
+
+    def test_jump_is_located_at_the_monotectic(self):
+        """Just above the limit there is one break, and its two points enclose the closed-form three-phase temperature:
+        the binodal ln(x/(1-x)) = (2 Tc/T)(2x - 1) meets the solid condition of benzene."""
+        limit = self.touching()
+        for Tc, n in ((limit + 0.05, 9), (267.0, 25), (285.0, 2), (285.0, 25)):
+            def solid(T):
+                f = lambda x: math.log(x / (1 - x)) - 2 * Tc / T * (2 * x - 1)
+                x = brentq(f, 0.5 + 1e-6, 1 - 1e-12, xtol=1e-15)
+                return math.log(x) + 2 * Tc / T * (1 - x) ** 2 + dg_RT(sd.REGISTRY[BZ], T)
+            T3 = brentq(solid, 255.0, min(Tc, 278.0) - 1e-4, xtol=1e-10)
+            with with_system(Regular(Tc)):
+                out = post(req(points=n))
+            b0, b1 = out["branches"]
+            self.assertEqual((len(b0["breaks"]), b1["breaks"], b0["rejected"]), (1, [], []), (Tc, n))
+            x, by_index = b0["breaks"][0], {p["index"]: p["T"] for p in b0["points"]}
+            self.assertEqual(x["cause"], "liquid_liquid_gap")
+            self.assertTrue(by_index[x["after"]] > T3 > by_index[x["after"] + 1])
+            self.assertAlmostEqual(float(re.search(r"at ([\d.]+) K", x["message"])[1]), T3, delta=2e-3)
+
+    def test_undecided_continuity_is_not_joined(self):
+        with with_system(Regular(267.0)), mock.patch.object(service._Tracer, "between", side_effect=ValueError("probe")):
+            out = post(req(points=9))
+        self.assertEqual([x["cause"] for x in out["branches"][0]["breaks"]], ["continuity_not_verified"])
+
     def test_polymorph_limit_above_the_eutectic(self):
         """Cyclohexane record ending at 240 K (ideal eutectic 214.4 K): no eutectic is invented below the limit."""
         solids = {BZ: sd.REGISTRY[BZ], CY: dataclasses.replace(sd.REGISTRY[CY], T_min=240.0)}
@@ -224,9 +275,9 @@ class Protocol(unittest.TestCase):
         self.assertEqual(len(post(req(cas=(TOL, ETOH)))["diagnostics"]), 2)
 
     def test_missing_liquid_groups(self):
-        fake = "1-1-1"
+        fake = "1234-56-6"                          # valid check digit, no registered substance
         record = dataclasses.replace(sd.REGISTRY[CY], cas=fake)
-        with mock.patch.dict(sd.REGISTRY, {fake: record}), mock.patch.object(service.mt, "_cas_valido", lambda c: True):
+        with mock.patch.dict(sd.REGISTRY, {fake: record}):
             out = post(req("unifac-original", (BZ, fake)))
         self.assertEqual((out["status"], out["diagnostics"][0]["code"], out["diagnostics"][0]["componentIds"]),
                          ("unsupported", "SLE_DIAG_NO_LIQUID_DATA", [2]))
@@ -242,7 +293,8 @@ class Protocol(unittest.TestCase):
         base = req()
         P = lambda v, u="Pa": {"condition": {"P": {"valor": v, "unidad": u}}}
         cases = [({"extra": 1}, "invalid", "extra"), ({"revision": 2}, "invalid", "revision"), ({"revision": True}, "invalid", "revision"),
-                 ({"requestId": ""}, "invalid", "requestId"), ({"operation": "ternary"}, "invalid", "operation"),
+                 ({"requestId": ""}, "invalid", "requestId"), ({"requestId": "\ud800"}, "invalid", "requestId"),
+                 ({"\udfff": 1}, "invalid", "\\udfff"), ({"operation": "ternary"}, "invalid", "operation"),
                  ({"liquidModel": {"id": "nrtl", "version": "1"}}, "unsupported", "liquidModel"),
                  ({"liquidModel": {"id": "ideal-solution"}}, "invalid", "liquidModel"),
                  (P(None), "incomplete", "condition.P.valor"), (P(-1.0), "invalid", "condition.P.valor"), (P(0), "invalid", "condition.P.valor"),
@@ -252,7 +304,9 @@ class Protocol(unittest.TestCase):
                  ({"points": 61}, "invalid", "points"), ({"points": 5.0}, "invalid", "points"),
                  ({"components": base["components"][:1]}, "unsupported", "components"), ({"components": 3}, "invalid", "components"),
                  ({"components": req(cas=(BZ, BZ))["components"]}, "invalid", "components"),
-                 ({"components": req(cas=(BZ, "71-43-3"))["components"]}, "invalid", "components.1.identidadQuimica.cas")]
+                 ({"components": req(cas=(BZ, "71-43-3"))["components"]}, "invalid", "components.1.identidadQuimica.cas"),
+                 ({"components": req(cas=(BZ, CY + "\n"))["components"]}, "invalid", "components.1.identidadQuimica.cas"),
+                 ({"components": req(cas=("\u0667\u0661-43-2", CY))["components"]}, "invalid", "components.0.identidadQuimica.cas")]
         for change, status, path in cases:
             out = post({**base, **change})
             self.assertEqual((out["status"], out["branches"], out["eutectic"]), (status, [], None), change if path != "condition.P.valor" else path)
