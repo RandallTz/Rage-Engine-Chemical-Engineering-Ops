@@ -345,6 +345,46 @@ class ReachabilityClassification(unittest.TestCase):
         points, failures = inverse_spec.refine_extrema(scan, samples, [], 1.1)
         self.assertEqual(inverse_spec.classify_unattainable(points, failures, 1.1, [0., 5.])['kind'], 'turning_point')
 
+    def test_fold_on_or_beside_a_bound_is_not_called_unattainable(self):
+        # b (2a - b) = a^2 is attained at b = a, which is the upper bound or just inside it.
+        for beyond in (0., 1e-8, 1e-6, 1e-4):
+            for a in np.random.default_rng(3).uniform(.5, 5, 40):
+                error = self.failure(lambda b: b*(2*a-b), lambda b: 2*a-2*b, a*a, .7*a, (0., a*(1+beyond)))
+                self.assertNotEqual(error.code, 'inverse_target_unattainable', (beyond, a))
+        error = self.failure(lambda b: b*(2.26-b), lambda b: 2.26-2*b, 1.2769+1e-9, .8, (0., 1.13))
+        self.assertEqual((error.code, error.diagnostic['reachability']['kind']), ('inverse_target_unattainable', 'bound'))
+
+    def test_target_within_the_output_error_of_a_bound(self):
+        # exp(b) on [0, a]: one unit in the last place above exp(a) is not evidence; 1e-12 relative is.
+        for a in np.random.default_rng(3).uniform(.5, 5, 40):
+            for excess, conclusive in ((2.3e-16, False), (1e-12, True)):
+                try:
+                    self.problem(math.exp, math.exp, math.exp(a)*(1+excess), .5*a, (0., a)).solve()
+                    self.assertFalse(conclusive)
+                except inverse_spec.InverseError as error:
+                    self.assertEqual(error.code == 'inverse_target_unattainable', conclusive, (a, excess, error.code))
+
+    def test_fold_at_a_bound_through_the_common_steady_system(self):
+        model, name = parameter_case([('u-b*(113/50-b)', '1')], {'u': ('1', 1, -50, 50, 1)}, {'b': ('1', '0.565')}, 'fold-bound')
+        for target, conclusive in (('1.2769', False), ('1.2770', True)):
+            record = specification(model, [('p', name('u'), target, '1', 1)], [(name('b'), '0.791', 0, '1.13', 1, '1')])
+            with self.assertRaises(LoweringError) as caught:
+                InverseSteadySystem(model, record).solve()
+            self.assertEqual(code(caught.exception) == 'inverse_target_unattainable', conclusive)
+            self.assertEqual(caught.exception.diagnostics[0]['reachability']['kind'], 'bound' if conclusive else 'inconclusive')
+
+    def test_plateau_costs_a_bounded_scan_and_is_not_a_turning_point(self):
+        for ripple in (0., 1e-13):
+            calls = [0]
+            def g(b):
+                calls[0] += 1
+                return math.tanh(20*b)+ripple*math.sin(1e5*b)
+            error = self.failure(g, lambda b: 20*(1-math.tanh(20*b)**2), 2., .05, (0., 5.))
+            self.assertEqual(error.code, 'inverse_target_unattainable')
+            self.assertEqual(error.diagnostic['reachability']['kind'], 'plateau')
+            self.assertIn('plateau', str(error))
+            self.assertLess(calls[0], 8000)
+
 
 ETHANOL, WATER = '64-17-5', '7732-18-5'
 P = 101325.
