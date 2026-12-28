@@ -9,9 +9,8 @@ _enabled = ContextVar('preparation_cache_enabled', default=True)
 
 
 def symbolic_context():
-    """SymPy's process settings that can change the result of the same recorded operation."""
-    return (frozenset(sp.assumptions.global_assumptions),global_parameters.evaluate,
-            global_parameters.distribute,global_parameters.exp_is_pow)
+    """SymPy's global assumptions, which can change the result of the same recorded operation."""
+    return frozenset(sp.assumptions.global_assumptions)
 
 
 def independent_graph(graph):
@@ -25,6 +24,17 @@ def independent_graph(graph):
 
 def enabled():
     return _enabled.get()
+
+
+def reuse_allowed():
+    """Whether a finished result may be kept or served.
+
+    SymPy's evaluation flags belong to one thread, but its internal cache is
+    shared: with two threads under different flags a result can be computed
+    from the other thread's terms. Nothing is reused under non-default flags.
+    """
+    return (enabled() and global_parameters.evaluate is True
+            and global_parameters.distribute is True and global_parameters.exp_is_pow is False)
 
 
 @contextmanager

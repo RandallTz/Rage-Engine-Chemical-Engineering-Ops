@@ -10,7 +10,7 @@ from dataclasses import replace
 import hashlib
 import json
 from threading import RLock
-from core.mathematics.preparation import enabled, independent_graph, preparation_policy, symbolic_context
+from core.mathematics.preparation import enabled, independent_graph, preparation_policy, reuse_allowed, symbolic_context
 
 _builds = OrderedDict()
 _sources = OrderedDict()
@@ -29,7 +29,7 @@ def clear():
 
 def evidence():
     with _lock:
-        return {'version':1,'selected':'cached' if enabled() else 'uncached',
+        return {'version':1,'selected':'cached' if reuse_allowed() else 'uncached',
                 'rule':'exact document/recipe/identity/revision match; bounded memory; independent graph copies',
                 'entries':len(_builds),**_counts}
 
@@ -59,7 +59,7 @@ def source_graph(model, unbound, build):
     source = dict(model)
     if 'motores' in model:
         source['motores'] = {k:v for k,v in model['motores'].items() if k!='equationWorkbench'}
-    if not enabled():
+    if not reuse_allowed():
         return build(source)
     key = (repr(source),bool(unbound),symbolic_context())
     def clone(value):
@@ -79,7 +79,7 @@ def source_graph(model, unbound, build):
 
 def remember_verified_instance(model, result, revision):
     """Internal alpha-renaming proof boundary, never populated from wire provenance."""
-    if not enabled():
+    if not reuse_allowed():
         return
     key = _key(model, result.definition, False, revision)
     with _lock:
@@ -89,7 +89,7 @@ def remember_verified_instance(model, result, revision):
 
 
 def replay_build(model, definition, unbound, revision, build):
-    if not enabled():
+    if not reuse_allowed():
         return build()
     key = _key(model, definition, unbound, revision)
     with _lock:
