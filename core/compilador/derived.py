@@ -509,12 +509,26 @@ class DerivedSystem(DerivedGraph):
         if not record:
             return
         from core.balances.reverse_rate_equations import ReverseRateError
-        from core.modelo.reverse_rates import require_current
+        from core.modelo.reverse_rates import require_charge, require_current
         for owner in record['volumes']:
             pressure = next((self.selection['parameters'].get(qid) for qid, q in self.quantities.items()
                              if q == sp.Function('P__'+owner)(self.time)), None)
             try:
                 require_current(self.model, owner, pressure)
+                if 'initialValues' not in self.selection:  # steady selection
+                    require_charge(self.model, owner, None)
+            except ReverseRateError as error:
+                raise LoweringError(error.code, str(error)) from error
+
+    def _reverse_rate_charge(self, initial):
+        """The derived reverse data belong to one charge: compare the amounts this run starts from."""
+        from core.balances.reverse_rate_equations import ReverseRateError
+        from core.modelo.reverse_rates import require_charge
+        components = {v['id']: v['componenteIds'] for v in self.model['volumenes']}
+        for owner in (self.model['motores'].get('reverseRates') or {}).get('volumes', {}):
+            values = {str(c): si_magnitude(self._expand(sp.Function(f'amount_{c}__{owner}')(self.time))).xreplace(initial) for c in components[owner]}
+            try:
+                require_charge(self.model, owner, {c: value for c, value in values.items() if value.is_number is True})
             except ReverseRateError as error:
                 raise LoweringError(error.code, str(error)) from error
 
@@ -655,6 +669,7 @@ class DerivedSystem(DerivedGraph):
             expected = self._datum(data, self._dim(q))
             if value.is_number is not True or not math.isclose(float(value), float(expected), rel_tol=1e-10, abs_tol=1e-10):
                 raise LoweringError('invalid_initialization', 'Initial reconstruction disagrees with its numerical datum: ' + qid)
+        self._reverse_rate_charge(initial)
 
     def _collect_conditions(self):
         self.margins = []

@@ -7,6 +7,7 @@ cursor and restore those declarations. The algebra is replayed from the current 
 """
 import copy
 import math
+import re
 
 import sympy as sp
 
@@ -16,8 +17,13 @@ from core.unidades import exact_conversion
 
 FORMAT = 'rage.reverse-rate-derivation'
 ROLES = {'rateConstant': 'kr', 'energy': 'Er'}
+TITLE = 'Derive the reverse rate constant and activation energy from equilibrium'
+NEGATIVE_ENERGY = ('The derived reverse activation energy is negative: the declared forward activation energy is below the reaction enthalpy. '
+                   'The reverse rate constant then falls as the temperature rises. Review the forward activation energy.')
 VALUE_TOLERANCE = 1e-12     # recorded value against the replayed deduction (double-precision text round trip)
 PACKAGE_TOLERANCE = 1e-8    # recorded package values against a fresh certified evaluation
+SLOPE_TOLERANCE = 1e-6      # charge-line slope, relative to R T: a 1 K central difference of two certified solutions
+CHARGE_TOLERANCE = 1e-10    # initial amounts of a run against the derivation charge, relative to the total charge
 
 
 def _text(value, where):
@@ -29,6 +35,24 @@ def _number(value, where, optional=False):
     if optional and value is None: return
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError('Expected a finite number: '+where)
+
+
+def _evidence(value):
+    """Types and signs of every recorded package value, displayed ones included."""
+    keys(value, ['Kc', 'KcUnit', 'Kx', 'Ka', 'Kgamma', 'reactionEnthalpy', 'chargeLineEnthalpy', 'equilibriumAmounts',
+                 'affinityResidual', 'vapourAssessed', 'provenance'])
+    for field in ('Kc', 'Kx', 'Ka', 'Kgamma', 'reactionEnthalpy', 'affinityResidual'): _number(value[field], field)
+    _number(value['chargeLineEnthalpy'], 'chargeLineEnthalpy', optional=True)
+    if min(value[k] for k in ('Kc', 'Kx', 'Ka', 'Kgamma')) <= 0: raise ValueError('An equilibrium quotient is positive.')
+    _text(value['KcUnit'], 'KcUnit')
+    if type(value['vapourAssessed']) is not bool: raise ValueError('Expected true or false: vapourAssessed')
+    if not isinstance(value['equilibriumAmounts'], list) or not value['equilibriumAmounts']: raise ValueError('Expected the equilibrium amounts.')
+    for amount in value['equilibriumAmounts']:
+        _number(amount, 'equilibriumAmounts')
+        if amount < 0: raise ValueError('An equilibrium amount cannot be negative.')
+    keys(value['provenance'], ['equilibrium', 'enthalpy', 'fingerprint', 'formation'])
+    for field in ('equilibrium', 'enthalpy', 'fingerprint'): _text(value['provenance'][field], field)
+    if not isinstance(value['provenance']['formation'], dict): raise ValueError('Expected the formation-data provenance.')
 
 
 def read_definition(value, model=None):
@@ -46,24 +70,24 @@ def read_definition(value, model=None):
         if not isinstance(entry['operations'], list) or not 1 <= len(entry['operations']) <= 100 or type(entry['cursor']) is not int or not 0 <= entry['cursor'] <= len(entry['operations']):
             raise ValueError('Invalid reverse-rate history cursor.')
         for index, op in enumerate(entry['operations'], 1):
-            keys(op, ['id', 'kind', 'title', 'forward', 'reverse', 'pressureDataId', 'inputs', 'evaluation', 'before', 'after'])
-            if op['kind'] != 'derive_reverse_rate' or op['id'] != f'step-{index}':
+            keys(op, ['id', 'kind', 'title', 'forward', 'reverse', 'pressureDataId', 'inputs', 'evaluation', 'before', 'after', 'notes'])
+            if op['kind'] != 'derive_reverse_rate' or op['id'] != f'step-{index}' or op['title'] != TITLE:
                 raise ValueError('Unknown or misnumbered reverse-rate operation.')
             for field in ('title', 'forward', 'reverse', 'pressureDataId'): _text(op[field], field)
             keys(op['inputs'], ['forwardRateConstant', 'forwardEnergy', 'referenceTemperature', 'pressure', 'reactingVolume', 'charge', 'species',
                                 'stoichiometry', 'elements', 'forwardOrders', 'reverseOrders', 'package'])
-            keys(op['evaluation'], ['Kc', 'KcUnit', 'Kx', 'Ka', 'Kgamma', 'reactionEnthalpy', 'chargeLineEnthalpy', 'equilibriumAmounts',
-                                    'affinityResidual', 'vapourAssessed', 'provenance'])
-            for field in ('Kc', 'Kx', 'Ka', 'Kgamma', 'reactionEnthalpy', 'affinityResidual'): _number(op['evaluation'][field], field)
-            _number(op['evaluation']['chargeLineEnthalpy'], 'chargeLineEnthalpy', optional=True)
-            if op['evaluation']['Kc'] <= 0: raise ValueError('An equilibrium quotient is positive.')
+            _evidence(op['evaluation'])
+            if not isinstance(op['notes'], list) or any(note != NEGATIVE_ENERGY for note in op['notes']) or len(op['notes']) > 1:
+                raise ValueError('Unknown reverse-rate note.')
             for moment in ('before', 'after'):
                 keys(op[moment], list(ROLES))
                 for role in ROLES:
                     keys(op[moment][role], ['dataId', 'texto', 'unidad'])
                     for field in ('dataId', 'texto', 'unidad'): _text(op[moment][role][field], field)
-            if any(op['before'][r]['dataId'] != op['after'][r]['dataId'] for r in ROLES):
-                raise ValueError('An operation writes the same two data before and after.')
+                    if not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', op[moment][role]['texto'].strip()):
+                        raise ValueError('A recorded rate datum is a finite real constant.')
+            if any(op['before'][r][field] != op['after'][r][field] for r in ROLES for field in ('dataId', 'unidad')):
+                raise ValueError('An operation writes the same two data, in the same units, before and after.')
     return value
 
 
@@ -88,6 +112,31 @@ def _derived_values(model, owner, op):
                                      'Kc': op['evaluation']['Kc'], 'dH': op['evaluation']['reactionEnthalpy']})
 
 
+def _notes(values):
+    return [NEGATIVE_ENERGY] if values['Er'] < 0 else []
+
+
+def _inconsistent(inputs, evidence):
+    """The identities that tie the recorded quotients and composition, without a package evaluation."""
+    nu = [float(sp.Rational(v)) for v in inputs['stoichiometry']]; amounts = evidence['equilibriumAmounts']; total = sum(amounts)
+    if len(amounts) != len(nu) or any(v and n <= 0 for v, n in zip(nu, amounts)): return True
+    logarithm = sum(v*math.log(n/total) for v, n in zip(nu, amounts) if v)
+    density = 0.0 if inputs['reactingVolume'] is None else math.log(total/float(sp.Rational(inputs['reactingVolume'])))
+    return (abs(math.log(evidence['Kx'])-logarithm) > PACKAGE_TOLERANCE or abs(math.log(evidence['Kc'])-logarithm-sum(nu)*density) > PACKAGE_TOLERANCE
+            or abs(math.log(evidence['Ka']/evidence['Kgamma'])-logarithm) > PACKAGE_TOLERANCE)
+
+
+def _differs(fresh, saved, scale):
+    """Recorded evidence, displayed values included, against a fresh evaluation."""
+    if any(fresh[k] != saved[k] for k in ('KcUnit', 'vapourAssessed', 'provenance')) or len(fresh['equilibriumAmounts']) != len(saved['equilibriumAmounts']): return True
+    if any(abs(math.log(fresh[k]/saved[k])) > PACKAGE_TOLERANCE for k in ('Kc', 'Kx', 'Ka', 'Kgamma')): return True
+    if abs(fresh['affinityResidual']-saved['affinityResidual']) > PACKAGE_TOLERANCE: return True
+    if any(abs(a-b) > PACKAGE_TOLERANCE*sum(fresh['equilibriumAmounts']) for a, b in zip(fresh['equilibriumAmounts'], saved['equilibriumAmounts'])): return True
+    if abs(fresh['reactionEnthalpy']-saved['reactionEnthalpy']) > PACKAGE_TOLERANCE*max(scale, abs(fresh['reactionEnthalpy'])): return True
+    slopes = (fresh['chargeLineEnthalpy'], saved['chargeLineEnthalpy'])
+    return slopes != (None, None) and (None in slopes or abs(slopes[0]-slopes[1]) > SLOPE_TOLERANCE*max(scale, abs(slopes[0])))
+
+
 def _in_unit(value, unit):
     return repr(float(sp.Float(value, 30)/sp.Rational(exact_conversion(unit)['factor'])))
 
@@ -110,6 +159,8 @@ def status(model, owner, recompute=False):
             reasons.append(f'The reverse law now reads another datum ({data_id}).')
         elif _declaration(model, data_id) != op['after'][role]:
             reasons.append(f'The derived datum {data_id} was edited by hand.')
+    if not reasons and _inconsistent(inputs, op['evaluation']):
+        reasons.append('The recorded package values contradict each other.')
     if reasons or not recompute:
         return ('stale' if reasons else 'current'), reasons
     try:
@@ -121,8 +172,10 @@ def status(model, owner, recompute=False):
         if abs(recorded-derived[name]) > VALUE_TOLERANCE*max(abs(derived[name]), 1.0 if name == 'Er' else 0.0):
             reasons.append(f"The recorded value of {op['after'][role]['dataId']} is not the result of the replayed deduction.")
     scale = 8.314462618*float(sp.Rational(inputs['referenceTemperature']))
-    if abs(math.log(fresh['Kc']/op['evaluation']['Kc'])) > PACKAGE_TOLERANCE or abs(fresh['reactionEnthalpy']-op['evaluation']['reactionEnthalpy']) > PACKAGE_TOLERANCE*max(scale, abs(fresh['reactionEnthalpy'])):
-        reasons.append('The installed package gives a different equilibrium quotient or reaction enthalpy.')
+    if _differs(fresh, op['evaluation'], scale):
+        reasons.append('The installed package gives other equilibrium values than the recorded ones.')
+    if op['notes'] != _notes(derived):
+        reasons.append('The recorded notes do not belong to the derived values.')
     return ('stale' if reasons else 'current'), reasons
 
 
@@ -144,6 +197,26 @@ def require_current(model, owner, pressure_data=None):
         reasons.append(f"The run uses the pressure datum {pressure_data}, not {op['pressureDataId']}.")
     if reasons:
         raise ReverseRateError('stale_reverse_rate', f'Volume {owner}: the recorded reverse-rate derivation is not current. '+' '.join(reasons), 'motores.reverseRates.volumes.'+owner)
+
+
+def require_charge(model, owner, amounts):
+    """Execution guard: a run starts from the derivation charge. `amounts` maps component ids to initial moles.
+
+    Compared by value, because a run selects its own initial data. A run without initial amounts (None) is refused:
+    a steady selection fixes the inventory by invariants, which this record does not know."""
+    op = active(model, owner)
+    if op is None: return
+    path = 'motores.reverseRates.volumes.'+owner
+    if amounts is None:
+        raise ReverseRateError('stale_reverse_rate', f'Volume {owner}: the derived reverse rate belongs to one initial charge, and this formulation declares no initial amounts.', path)
+    components = next(v for v in model['volumenes'] if v['id'] == owner)['componenteIds']
+    charge = [float(sp.Rational(v)) for v in op['inputs']['charge']]
+    for component, expected in zip(components, charge):
+        actual = amounts.get(str(component))
+        if actual is None or abs(float(actual)-expected) > CHARGE_TOLERANCE*sum(charge):
+            shown = 'an undetermined amount' if actual is None else f'{float(actual):.12g} mol'
+            raise ReverseRateError('stale_reverse_rate', f'Volume {owner}: the run starts from {shown} of component {component}, but the reverse rate was derived for '
+                                   f'{expected:.12g} mol. Use the same initial data, or change the declared charge and derive again.', path)
 
 
 def extend_graph(model, graph, locations, units):
@@ -186,11 +259,12 @@ def edit(model, action):
     if kind == 'derive':
         for field in ('forward', 'reverse', 'pressureDataId'): _text(action[field], field)
         inputs = admit(result, owner, action['forward'], action['reverse'], action['pressureDataId'])
-        op = {'id': f"step-{entry['cursor']+1}", 'kind': 'derive_reverse_rate', 'title': 'Derive the reverse rate constant and activation energy from equilibrium',
+        op = {'id': f"step-{entry['cursor']+1}", 'kind': 'derive_reverse_rate', 'title': TITLE,
               'forward': action['forward'], 'reverse': action['reverse'], 'pressureDataId': action['pressureDataId'], 'inputs': inputs, 'evaluation': package_values(inputs)}
         values = _derived_values(result, owner, op)
         op['before'] = {role: _declaration(result, data_id) for role, data_id in _targets(result, owner, action['reverse']).items()}
         op['after'] = {role: {**saved, 'texto': _in_unit(values[ROLES[role]], saved['unidad'])} for role, saved in op['before'].items()}
+        op['notes'] = _notes(values)
         write(op['after'])
         entry = {'operations': entry['operations'][:entry['cursor']]+[op], 'cursor': entry['cursor']+1}
     elif kind == 'undo':
@@ -200,13 +274,14 @@ def edit(model, action):
     elif kind == 'redo':
         if entry['cursor'] >= len(entry['operations']): raise ReverseRateError('nothing_to_redo', 'No undone reverse-rate derivation remains in this volume.')
         op = entry['operations'][entry['cursor']]
-        write(op['after']); entry = {**entry, 'cursor': entry['cursor']+1}
+        write(op['after'], expected=op['before']); entry = {**entry, 'cursor': entry['cursor']+1}
     else:
         raise ReverseRateError('invalid_action', 'Unknown reverse-rate action.')
     config['volumes'][owner] = entry
     result['motores']['reverseRates'] = config
     if kind == 'redo':
-        state, reasons = status(result, owner)
+        # A datum edited by hand since the undo was not overwritten above, so it is reported here and nothing changes.
+        state, reasons = status(result, owner, recompute=True)
         if state != 'current':
             raise ReverseRateError('stale_reverse_rate', 'This derivation cannot be redone: '+' '.join(reasons)+' Derive it again.')
     read_definition(config, result)

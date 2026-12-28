@@ -143,33 +143,51 @@ class Deduction(unittest.TestCase):
         self.assertEqual(units[results['symbols']['kr']], '(mol/m3)^-2/s')
         self.assertAlmostEqual(evaluate(graph, results, {'kf': 6.0, 'Ef': 10.0, 'Kc': 3.0, 'dH': 4.0})['kr'], 2.0, delta=1e-14)
 
-    def test_changing_mole_number(self):
-        # A = 2 B with first and second order: K_c carries mol/m3 and kr carries m3/(mol s). No admitted species
-        # combination exists for a real package, so the package is an ideal solution with constant potentials.
-        from test_kinetic_reactions import kinetic_case
-        model = kinetic_case(activation=20000, stoichiometry=('-1', '2'), molar_masses=(0.04, 0.02), atoms=(2, 1))
-        rows = reactions(model)
-        rows.append({'id': 'back', 'stoichiometry': {'1': '1', '2': '-2'}, 'orders': {'2': 2}, 'rateConstantDataId': 'back', 'arrhenius': dict(rows[0]['arrhenius'])})
-        model['datos']['back'] = copy.deepcopy(model['datos']['rateConstant']); model['datos']['back']['declaracion'] = {'texto': '1', 'unidad': 'm3/(mol*s)'}
-        graph, units, results = deduce(model, 'cell', 'conversion', 'back')
-        s = results['symbols']
-        self.assertEqual((units[s['kr']], units[next(q for q in units if str(q).startswith('equilibrium_quotient'))]), ('(mol/m3)^-1/s', '(mol/m3)^1'))
-        K, n0, V = 0.7, 2.0, 0.5   # K_x = x_B^2/x_A
-        xi = n0*math.sqrt(K/(K+4)); n = np.array([n0-xi, 2*xi]); x = n/n.sum()
-        self.assertAlmostEqual(x[1]**2/x[0], K, delta=1e-12)
-        inputs = {'package': {'id': 'unifac-dortmund', 'anchor': 'gas', 'liquidOnly': False}, 'species': ['a', 'b'], 'referenceTemperature': '300', 'pressure': '100000',
-                  'charge': ['2', '0'], 'stoichiometry': ['-1', '2'], 'elements': [[2, 1]], 'reactingVolume': '1/2'}
-        solved = {'moles': n.tolist(), 'certificate': {'phase_stability': {'stable': True, 'vapour_assessed': True}, 'max_reaction_residual': 0.0}}
-        with mock.patch('core.mezclas.Sistema'), mock.patch('core.reactions.chemical_equilibrium.PackagePhase'), \
-             mock.patch('core.reactions.chemical_equilibrium.solve_extents', return_value=solved), \
-             mock.patch('core.reactions.chemical_equilibrium.evaluate_reactions', return_value={'lnK': [math.log(K)], 'ln_a': np.log(x).tolist()}), \
-             mock.patch('core.termodinamica.derived_bridge.reaction_enthalpy', return_value={'dH': [5000.0], 'fingerprint': 'ideal'}):
-            values = admission.package_values(inputs)
-        Kc = (n[1]/V)**2/(n[0]/V)
-        self.assertAlmostEqual(values['Kc']/Kc, 1, delta=1e-13); self.assertEqual(values['KcUnit'], '(mol/m3)^1')
-        derived = evaluate(graph, results, {'kf': 0.1, 'Ef': 20000.0, 'Kc': values['Kc'], 'dH': values['reactionEnthalpy']})
-        self.assertAlmostEqual(0.1*n[0]/V, derived['kr']*(n[1]/V)**2, delta=1e-13)   # zero net rate at that state
-        self.assertEqual(derived['Er'], 15000.0)
+    def test_rows_hold_literally_at_the_fixed_composition(self):
+        # Reviewer finding F2: x* is a constant of the rows, and the Gibbs-Helmholtz derivative is taken there.
+        prefix = 'reaction.cell.reverse-rate.hydrolysis.'
+        for c in '1234':
+            scale, law = self.graph.nodes[prefix+'scale-potential.'+c].equation, self.graph.nodes[prefix+'gibbs-helmholtz.'+c]
+            fraction = next(q for q in scale.rhs.free_symbols if str(q).startswith('reference_equilibrium_fraction'))
+            self.assertFalse(fraction.has(sp.Function)); self.assertIn('fixed composition', ' '.join(law.assumptions))
+            closed = self.graph.nodes[prefix+'scale-slope-closed.'+c]
+            self.assertEqual(closed.rule, 'substitution'); self.assertTrue(closed.dependent)
+        for name in ('detailed-balance', 'slope-evaluated', 'chemical-equilibrium', 'equilibrium-quotient'):
+            self.assertIn('frozen', ' '.join(self.graph.nodes[prefix+name].assumptions).lower(), name)
+
+
+def mole_change():
+    """3 acetone = benzene + 3 methanol: admitted species with sum(nu) = +1. An algebra case, not a chemical claim."""
+    model = blank(); m = model['motores']
+    model['componentes'] = [{**c, 'identidadQuimica': {'cas': cas}} for c, cas in zip(model['componentes'], ('67-64-1', '71-43-2', '67-56-1'))]
+    volume = model['volumenes'][0]; volume['componenteIds'] = [1, 2, 3]; volume['inicial']['cantidades']['datoIds'].pop('4')
+    entry = m['kineticReactions']['volumes']['cell']; entry['molarMassDataIds'].pop('4')
+    entry['elements'] = {'C': {'1': 3, '2': 6, '3': 1}, 'H': {'1': 6, '2': 6, '3': 4}, 'O': {'1': 1, '2': 0, '3': 1}}
+    entry['reactions'][0].update(stoichiometry={'1': '-3', '2': '1', '3': '3'}, orders={'1': 3})
+    entry['reactions'][1].update(stoichiometry={'1': '3', '2': '-1', '3': '-3'}, orders={'2': 1, '3': 3})
+    for key, value, unit in (('molarMass1', '0.05807914', None), ('molarMass2', '0.07811184', None), ('molarMass3', '0.03204186', None), ('rateTemperature', '310', None),
+                             ('initial2', '0', None), ('forwardRate', '1e-9', '(mol/m3)^-2/s'), ('reverseRate', '1', '(mol/m3)^-3/s')):
+        model['datos'][key]['declaracion'].update(texto=value, **({'unidad': unit} if unit else {}))
+    for name in ('derivedExecution', 'equationWorkbench'): m.pop(name, None)
+    return leer_modelo_comun(model)
+
+
+class ChangingMoleNumber(unittest.TestCase):
+    def test_package_equilibrium_with_a_mole_change(self):
+        from core import mezclas
+        from core.reactions import chemical_equilibrium as ce
+        derived = leer_modelo_comun(reverse_rates.edit(mole_change(), DERIVE)); op = reverse_rates.active(derived, 'cell'); values = op['evaluation']
+        self.assertEqual((values['KcUnit'], op['after']['rateConstant']['unidad'], op['notes']), ('(mol/m3)^1', '(mol/m3)^-3/s', [reverse_rates.NEGATIVE_ENERGY]))   # Delta_r H exceeds Ef here
+        # Reference: Gibbs minimisation, then K_c from the moles and the declared 0.65 L.
+        phase = ce.PackagePhase(mezclas.Sistema('unifac-dortmund-public', op['inputs']['species'], solo_liquido=True), 'liquido', anchor='liquid')
+        nu, A = np.array([-3., 1, 3]), np.array(op['inputs']['elements'], dtype=float)
+        n = np.array(ce.minimise_gibbs(phase, [nu], np.array([5., 0, 0]), 310., 101325., A)['moles']); V = 0.65e-3
+        reference = float(np.prod((n/V)**nu))
+        self.assertAlmostEqual(values['Kc']/reference, 1, delta=1e-6); self.assertAlmostEqual(values['Kc']/1.3957e-13, 1, delta=1e-4)
+        kr = float(op['after']['rateConstant']['texto']); self.assertAlmostEqual(kr/7164.8, 1, delta=1e-4)
+        self.assertAlmostEqual(kr*(n[1]/V)*(n[2]/V)**3/(1e-9*(n[0]/V)**3), 1, delta=1e-6)   # zero net rate
+        self.assertAlmostEqual(float(op['after']['energy']['texto']), 50000-values['reactionEnthalpy'], delta=1e-8)
+        self.assertEqual(reverse_rates.status(derived, 'cell', recompute=True), ('current', []))
 
 
 class RecordedOperation(unittest.TestCase):
@@ -200,7 +218,15 @@ class RecordedOperation(unittest.TestCase):
         self.assertAlmostEqual(self.values['reactionEnthalpy'], frozen, delta=1e-2)
         self.assertGreater(abs(self.values['chargeLineEnthalpy']-self.values['reactionEnthalpy']), 5)
         self.assertLess(abs(self.values['chargeLineEnthalpy']-self.values['reactionEnthalpy']), 20)
-        # Exact at Tref; elsewhere the two constants leave a small error that grows with distance.
+        # The published Gibbs-Helmholtz rows, evaluated with the package potentials of the fixed mixture x*, give Delta_r H.
+        graph, _, _ = deduce(self.derived, 'cell', 'esterification', 'hydrolysis'); enthalpies = []
+        for i, c in enumerate('1234'):
+            row = graph.nodes['reaction.cell.reverse-rate.hydrolysis.gibbs-helmholtz.'+c].equation.rhs
+            slope = next(iter(row.atoms(sp.Derivative))); theta = slope.variables[0]
+            at = lambda t: float(phase.mu(t, P, n)[i])
+            enthalpies.append(float(row.xreplace({slope: sp.Float((at(T+.05)-at(T-.05))/.1)}).xreplace({slope.expr: sp.Float(at(T)), theta: sp.Float(T)})))
+        self.assertAlmostEqual(float(nu @ enthalpies), self.values['reactionEnthalpy'], delta=1e-2)
+        # K at Tref is exact; elsewhere the two constants leave a small error that grows with distance.
         kinetic = lambda t: math.log(self.values['Kc'])-self.values['reactionEnthalpy']/ce.R*(1/t-1/T)
         line = lambda t: float(nu @ np.log(np.array(ce.solve_extents(phase, [nu], np.array([5., 5, 0, 0]), t, P, A)['moles'])))
         errors = [abs(kinetic(t)-line(t)) for t in (340., 350., 380.)]
@@ -228,6 +254,11 @@ class RecordedOperation(unittest.TestCase):
         back = reverse_rates.edit(again, UNDO)
         self.assertEqual(text(back, 'reverseRate'), text(self.derived, 'reverseRate'))
         self.assertEqual(reverse_rates.status(back, 'cell')[0], 'stale')
+        # So does redo: it refuses instead of overwriting a value typed after the undo.
+        typed = copy.deepcopy(undone); typed['datos']['reverseRate']['declaracion']['texto'] = '7e-8'
+        with self.assertRaises(ReverseRateError) as caught: reverse_rates.edit(typed, REDO)
+        self.assertEqual(caught.exception.code, 'stale_reverse_rate'); self.assertIn('edited by hand', str(caught.exception))
+        self.assertEqual(text(typed, 'reverseRate'), '7e-8')
         # A later manual edit is user data; undo keeps it.
         manual = copy.deepcopy(self.derived); manual['datos']['reverseRate']['declaracion']['texto'] = '5e-8'
         kept = reverse_rates.edit(manual, UNDO)
@@ -243,8 +274,8 @@ class RecordedOperation(unittest.TestCase):
         reverse_rates.require_current(self.derived, 'cell', 'cell.pressure')
         def tampered(m):
             op = m['motores']['reverseRates']['volumes']['cell']['operations'][0]
-            op['evaluation']['Kc'] *= 2; half = repr(float(op['after']['rateConstant']['texto'])/2)
-            op['after']['rateConstant']['texto'] = half; m['datos']['reverseRate']['declaracion']['texto'] = half
+            op['evaluation']['reactionEnthalpy'] += 100; lower = repr(float(op['after']['energy']['texto'])-100)
+            op['after']['energy']['texto'] = lower; m['datos']['reverseActivation']['declaracion']['texto'] = lower
         cases = [('forward rate constant', lambda m: m['datos']['forwardRate']['declaracion'].update(texto='3e-7')),
                  ('initial charge', lambda m: m['datos']['initial1']['declaracion'].update(texto='6')),
                  ('pressure', lambda m: m['datos']['cell.pressure']['declaracion'].update(texto='200000')),
@@ -256,6 +287,32 @@ class RecordedOperation(unittest.TestCase):
             with self.subTest(message), self.assertRaises(ReverseRateError) as caught: reverse_rates.require_current(model, 'cell')
             self.assertEqual(caught.exception.code, 'stale_reverse_rate'); self.assertIn(message, str(caught.exception))
         with self.assertRaises(ReverseRateError): reverse_rates.require_current(self.derived, 'cell', 'anotherPressure')
+
+    def test_displayed_evidence_is_protected(self):
+        evidence = lambda m: m['motores']['reverseRates']['volumes']['cell']['operations'][0]['evaluation']
+        def scaled(m): evidence(m).update(equilibriumAmounts=[2*v for v in evidence(m)['equilibriumAmounts']])
+        def activity(m): evidence(m).update(Ka=2*evidence(m)['Ka'], Kgamma=2*evidence(m)['Kgamma'])
+        for mutate in (lambda m: evidence(m).update(Kx=1.0), lambda m: evidence(m).update(Ka=2.0), activity, scaled, lambda m: evidence(m).update(chargeLineEnthalpy=0.0),
+                       lambda m: evidence(m).update(chargeLineEnthalpy=None), lambda m: evidence(m).update(KcUnit='mol'), lambda m: evidence(m).update(vapourAssessed=True),
+                       lambda m: evidence(m)['provenance'].update(fingerprint='other'), lambda m: evidence(m).update(affinityResidual=1.0),
+                       lambda m: m['motores']['reverseRates']['volumes']['cell']['operations'][0].update(notes=[reverse_rates.NEGATIVE_ENERGY])):
+            model = copy.deepcopy(self.derived); mutate(model); model = leer_modelo_comun(model)
+            with self.assertRaises(ReverseRateError) as caught: reverse_rates.require_current(model, 'cell')
+            self.assertEqual(caught.exception.code, 'stale_reverse_rate')
+
+    def test_run_charge(self):
+        charge = {'1': 5, '2': 5.0, '3': 0, '4': sp.Integer(0)}
+        reverse_rates.require_charge(self.derived, 'cell', charge); reverse_rates.require_charge(self.source, 'cell', None)
+        for amounts in ({**charge, '1': 10}, {**charge, '4': 1e-6}, {'1': 5, '2': 5, '3': 0}, None):
+            with self.assertRaises(ReverseRateError) as caught: reverse_rates.require_charge(self.derived, 'cell', amounts)
+            self.assertEqual(caught.exception.code, 'stale_reverse_rate')
+
+    def test_negative_activation_energy_is_noted_not_refused(self):
+        model = copy.deepcopy(self.source); model['datos']['activation']['declaracion']['texto'] = '-5000'
+        derived = leer_modelo_comun(reverse_rates.edit(model, DERIVE)); op = reverse_rates.active(derived, 'cell')
+        self.assertLess(float(op['after']['energy']['texto']), 0); self.assertEqual(op['notes'], [reverse_rates.NEGATIVE_ENERGY])
+        self.assertEqual(reverse_rates.active(self.derived, 'cell')['notes'], [])
+        reverse_rates.require_current(derived, 'cell')
 
     def test_worksheet_keeps_laws_and_history_when_the_pair_changes(self):
         from core.modelo.equation_workbench import describe_for_authoring
@@ -274,7 +331,11 @@ class RecordedOperation(unittest.TestCase):
         entry = lambda m: record(m)['volumes']['cell']
         for mutate in (lambda m: record(m).update(version=2), lambda m: record(m).update(extra=1), lambda m: entry(m).update(cursor=2), lambda m: entry(m).update(cursor=True),
                        lambda m: entry(m)['operations'][0].update(kind='formula'), lambda m: entry(m)['operations'][0]['evaluation'].update(Kc=-1.0),
-                       lambda m: entry(m)['operations'][0]['evaluation'].update(Kx='3'), lambda m: entry(m)['operations'][0]['after']['energy'].update(dataId='other'),
+                       lambda m: entry(m)['operations'][0]['evaluation'].update(Kx='3'),
+                       lambda m: entry(m)['operations'][0]['evaluation'].update(equilibriumAmounts='junk'), lambda m: entry(m)['operations'][0]['evaluation'].update(provenance='junk'),
+                       lambda m: entry(m)['operations'][0]['evaluation'].update(KcUnit=7), lambda m: entry(m)['operations'][0]['evaluation'].update(vapourAssessed='yes'),
+                       lambda m: entry(m)['operations'][0]['before']['rateConstant'].update(texto='junk'), lambda m: entry(m)['operations'][0].update(title='Other'),
+                       lambda m: entry(m)['operations'][0].update(notes=['anything']), lambda m: entry(m)['operations'][0]['after']['energy'].update(dataId='other'),
                        lambda m: record(m)['volumes'].update(missing=entry(m))):
             model = copy.deepcopy(self.derived); mutate(model)
             with self.assertRaises(ErrorModelo) as caught: leer_modelo_comun(model)
@@ -305,6 +366,15 @@ class LongTimeEquilibrium(unittest.TestCase):
         edited = copy.deepcopy(model); edited['datos']['forwardRate']['declaracion']['texto'] = '2e-7'
         with self.assertRaises(LoweringError) as caught: DerivedSystem(edited)
         self.assertEqual(caught.exception.diagnostics[0]['code'], 'stale_reverse_rate')
+        # Finding F1: the run may select other initial data than the declared charge; it is compared by value.
+        rebound = copy.deepcopy(model); initial = rebound['motores']['derivedExecution']['initialValues']
+        quantity = next(q for q, key in initial.items() if key == 'initial1')
+        for amount, admitted in (('10', False), ('5.0', True)):
+            rebound['datos']['newcharge'] = copy.deepcopy(rebound['datos']['initial1']); rebound['datos']['newcharge']['magnitud'] = 'newcharge'
+            rebound['datos']['newcharge']['declaracion']['texto'] = amount; initial[quantity] = 'newcharge'
+            if admitted: DerivedSystem(rebound); continue
+            with self.assertRaises(LoweringError) as caught: DerivedSystem(rebound)
+            self.assertEqual(caught.exception.diagnostics[0]['code'], 'stale_reverse_rate'); self.assertIn('10 mol of component 1', str(caught.exception))
         result = resolve_system(DerivedSystem(model))
         self.assertEqual(result['estado'], 'resuelto')
         row = next(r for r in result['verificaciones'] if r['id'] == 'reactions.equilibrium_limit.cell')
