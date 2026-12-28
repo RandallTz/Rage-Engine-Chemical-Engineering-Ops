@@ -35,7 +35,13 @@ export type LvBranch={id:string;kind:LvBranchKind;points:LvPoint[];segments:LvSe
 /** `located`: solved on the branch. `bracketed`: it lies between the two named points and its position was not solved.
  * `below_resolution`: a sign change smaller than the solver resolves (flat branch); not an extremum. */
 export type LvTurningPoint={variable:'temperature'|'pressure';extremum:'minimum'|'maximum';status:'located'|'bracketed'|'below_resolution';
-  located:boolean;excursion:number;resolution:number;compositionGap:number};
+  located:boolean;
+  /** d ln(variable)/ds at the traced points on each side; opposite signs. */
+  slopes:[number,number];
+  /** Located: the smaller change of ln(variable) on its two sides. Otherwise: the most the weaker slope allows. */
+  excursion:number;resolution:number;
+  /** Largest |x - y| over the named points. */
+  compositionGap:number};
 export type LvMark={id:string;branchId:string;pointIds:string[];description:string}&(
   |{kind:'pure_end';componentId:number}|{kind:'start'|'interruption'}|{kind:'domain_limit';bound:string}
   |{kind:'azeotrope'|'turning_point';turningPoint:LvTurningPoint}
@@ -113,7 +119,7 @@ function branch(b:LvBranch,ids:string[],s:LvRequest,limit:number){
   });
 }
 
-function mark(m:LvMark,branches:Map<string,LvBranch>,ids:string[]){
+function mark(m:LvMark,branches:Map<string,LvBranch>,ids:string[],operation:LvOperation){
   const where=`mark ${m?.id}`,b=branches.get(m?.branchId);
   if(!object(m)||!text(m.id)||!b||!text(m.description)||!Array.isArray(m.pointIds)||!m.pointIds.length)fail(where);
   const points=m.pointIds.map(id=>b.points.find(p=>p.id===id)??fail(`${where}: point`));
@@ -128,6 +134,17 @@ function mark(m:LvMark,branches:Map<string,LvBranch>,ids:string[]){
     if(!object(t)||!['temperature','pressure'].includes(t.variable)||!['minimum','maximum'].includes(t.extremum)||!['located','bracketed','below_resolution'].includes(t.status)||![t.excursion,t.resolution,t.compositionGap].every(finite)||t.resolution<=0)fail(`${where}: turning point`);
     if(t.located!==(t.status==='located')||(t.status==='below_resolution')!==(t.excursion<=t.resolution))fail(`${where}: located contradicts its status`);
     if(!t.located)count=2;
+    if(operation!=='envelope'&&t.variable!==(operation==='isobaric'?'temperature':'pressure'))fail(`${where}: the slice fixes this variable`);
+    // The published end slopes have opposite signs, and their order is the kind of extremum.
+    if(!Array.isArray(t.slopes)||t.slopes.length!==2||!t.slopes.every(finite)||t.slopes[0]===0||t.slopes[1]===0||(t.slopes[0]<0)===(t.slopes[1]<0)||(t.extremum==='minimum')!==(t.slopes[0]<0))fail(`${where}: extremum contradicts its slopes`);
+    if(Math.max(...points.flatMap(p=>ids.map(id=>Math.abs(p.liquid[id]-p.vapor[id]))))!==t.compositionGap)fail(`${where}: composition gap`);
+    const steps=b.points.filter(p=>p.origin!=='turning_point'&&p.origin!=='stability_boundary'),key=t.variable==='temperature'?'T' as const:'P' as const,sign=t.extremum==='minimum'?1:-1;
+    if(t.located){
+      const p=points[0],after=steps.findIndex(q=>q.s>p.s);
+      if(p.origin!=='turning_point'||after<1)fail(`${where}: this point was not solved as a turning point`);
+      if([steps[after-1],steps[after]].some(q=>sign*(q[key]-p[key])/p[key]<-t.resolution))fail(`${where}: its neighbours contradict the extremum`);
+      if(operation!=='envelope'&&m.kind==='turning_point'&&p.certificate.state==='certified'&&t.compositionGap<=1e-6)fail(`${where}: an azeotrope published as a plain turning point`);
+    }else if(points.length===2&&(steps.indexOf(points[0])<0||steps.indexOf(points[1])!==steps.indexOf(points[0])+1))fail(`${where}: the interval does not join consecutive points`);
     if(m.kind==='azeotrope'&&(!t.located||points[0].certificate.state!=='certified'||t.compositionGap>1e-6||ids.length!==2||ids.some(id=>Math.abs(points[0].liquid[id]-points[0].vapor[id])>1e-6)))fail(`${where}: not a certified azeotrope`);
   }else if(m.kind==='stability_boundary'){
     count=2;const q=m.stabilityBoundary;
@@ -167,7 +184,7 @@ export function readLvBranches(raw:unknown,s:LvRequest):LvResponse{
   }
   const byId=new Map(r.branches.map(b=>[b.id,b]));
   if(byId.size!==r.branches.length||new Set(r.marks.map(m=>m.id)).size!==r.marks.length)fail('duplicate identifiers');
-  for(const m of r.marks)mark(m,byId,ids);
+  for(const m of r.marks)mark(m,byId,ids,s.operation);
   for(const b of r.branches){
     const kinds=r.marks.filter(m=>m.branchId===b.id&&['pure_end','domain_limit','interruption'].includes(m.kind)&&m.pointIds[0]===b.points[b.points.length-1].id).map(m=>m.kind);
     if(kinds.length!==1||kinds[0]!==(b.end.kind==='pure_component'?'pure_end':b.end.kind==='domain_limit'?'domain_limit':'interruption'))fail(`branch ${b.id}: its end is not marked`);

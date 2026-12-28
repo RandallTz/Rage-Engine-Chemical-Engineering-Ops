@@ -129,6 +129,16 @@ reject(WB,'unstable without competitor',r=>{const p=r.branches[0].points.find(q=
 reject(EN,'another feed',r=>{r.condition.composition['1']=.31;r.condition.composition['2']=.29;});
 reject(EN,'point of another feed',r=>{const z=r.branches[0].points[2].liquid;z['1']+=.01;z['2']-=.01;});
 reject('bracketed','bracket with one point',r=>{r.marks.find(m=>m.turningPoint).pointIds.pop();});
+const EP='ethanol-water P-xy',turning=r=>r.marks.find(m=>m.turningPoint);
+reject('bracketed','bracket relabelled located',r=>{const m=turning(r);m.pointIds.pop();m.turningPoint.status='located';m.turningPoint.located=true;});
+reject('bracketed','bracket over other points',r=>{const m=turning(r),p=r.branches[0].points;m.pointIds=[p[0].id,p[p.length-1].id];});
+reject(EW,'pressure on an isobaric slice',r=>{turning(r).turningPoint.variable='pressure';});
+reject(EP,'temperature on an isothermal slice',r=>{turning(r).turningPoint.variable='temperature';});
+for(const c of [EW,EP])reject(c,'minimum and maximum exchanged',r=>{const t=turning(r).turningPoint;t.extremum=t.extremum==='minimum'?'maximum':'minimum';});
+for(const c of [EW,EP])reject(c,'exchanged with its slopes',r=>{const t=turning(r).turningPoint;t.extremum=t.extremum==='minimum'?'maximum':'minimum';t.slopes=t.slopes.map(v=>-v);});
+reject(EW,'false composition gap',r=>{turning(r).turningPoint.compositionGap=1e-7;});
+reject(EW,'azeotrope downgraded',r=>{turning(r).kind='turning_point';});
+reject(EW,'slopes missing',r=>{delete turning(r).turningPoint.slopes;});
 reject('budget','interruption hidden',r=>{r.status='complete';});
 reject('no time','empty without a cause',r=>{r.failures=[];});
 reject('outside the domain','rejection without its diagnostic',r=>{r.diagnostics=[];});

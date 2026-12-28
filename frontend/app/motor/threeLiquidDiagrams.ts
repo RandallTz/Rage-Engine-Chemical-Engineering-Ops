@@ -18,7 +18,9 @@ export type TernaryThreeLiquidResult=Omit<LiquidLiquid,'operation'|'branches'>&{
 export type TernaryThreeLiquidResponse=(MulticomponentRejection&{operation:'ternary_three_liquid'})|TernaryThreeLiquidResult;
 
 function fail(message:string):never{throw new Error(`Incompatible multicomponent diagram: ${message}.`);}
-const LIQUIDS:ThreeLiquidId[]=['liquid-1','liquid-2','liquid-3'],PAIRS=[[0,1],[0,2],[1,2]];
+const LIQUIDS:ThreeLiquidId[]=['liquid-1','liquid-2','liquid-3'],PAIRS=[[0,1],[0,2],[1,2]],ORDERS=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+/** Contract limits (section 6f): distance of a branch end to its side, and of two triangles that are the same. */
+const SIDE_DISTANCE=1e-4,SAME_TRIANGLE=1e-6;
 function triangle(t:ThreeLiquidTriangle,ids:string[]){
   if(!t||typeof t.id!=='string'||!t.id||!['flash_seed','branch_end'].includes(t.origin)||!Array.isArray(t.phases)||t.phases.length!==3||t.phases.some((p,k)=>p.id!==LIQUIDS[k]||p.kind!=='liquid'))fail(`triangle ${t?.id}`);
   for(const p of t.phases)checkComposition(p.composition,ids,`triangle ${t.id}/${p.id}`);
@@ -37,15 +39,17 @@ export function readTernaryThreeLiquid(raw:unknown,s:TernaryLiquidLiquidRequest)
     if(!Array.isArray(t.sides)||t.sides.length!==3||t.sides.some((q,k)=>JSON.stringify(q.liquids)!==JSON.stringify(PAIRS[k].map(i=>LIQUIDS[i]))||!Array.isArray(q.branchEnds)))fail(`triangle ${t.id} sides`);
     for(const q of t.sides)for(const e of q.branchEnds){
       const b=r.branches.find(x=>x.id===e.branchId),end=b?.ends.find(x=>x.side===e.side);
-      if(!b||!end||!('triangleId' in end)||end.triangleId!==t.id||!Number.isFinite(e.distance)||e.distance<0)fail(`triangle ${t.id}: branch end`);
+      if(!b||!end||!('triangleId' in end)||end.triangleId!==t.id||!Number.isFinite(e.distance)||e.distance<0||e.distance>SIDE_DISTANCE)fail(`triangle ${t.id}: branch end`);
       // The published tie line must really lie on the side it is attached to.
       const tie=r.tieLines.find(x=>x.id===b.tieLineIds[e.side==='start'?0:b.tieLineIds.length-1])!,side=q.liquids.map(id=>t.phases.find(p=>p.id===id)!.composition);
       const gap=(x:Record<string,number>,y:Record<string,number>)=>Math.max(...ids.map(id=>Math.abs(x[id]-y[id]))),[u,v]=tie.phases.map(p=>p.composition);
-      if(Math.min(Math.max(gap(u,side[0]),gap(v,side[1])),Math.max(gap(u,side[1]),gap(v,side[0])))>e.distance+1e-12)fail(`triangle ${t.id}: a branch end off its side`);
+      if(Math.abs(Math.min(Math.max(gap(u,side[0]),gap(v,side[1])),Math.max(gap(u,side[1]),gap(v,side[0])))-e.distance)>1e-12)fail(`triangle ${t.id}: a branch end off its side`);
     }
   }
   for(const b of r.branches)for(const e of b.ends)if('triangleId' in e&&!byId.get(e.triangleId)!.sides.some(q=>q.branchEnds.some(x=>x.branchId===b.id&&x.side===e.side)))fail(`branch ${b.id}: the triangle does not name its end`);
   for(const t of r.uncertifiedTriangles){triangle(t,ids);if(t.certificate.status!=='fail')fail(`triangle ${t.id}: certified but published apart`);}
+  const all=[...r.triangles,...r.uncertifiedTriangles];
+  all.forEach((t,n)=>{for(const q of all.slice(0,n))if(ORDERS.some(o=>o.every((k,i)=>ids.every(id=>Math.abs(t.phases[i].composition[id]-q.phases[k].composition[id])<SAME_TRIANGLE))))fail(`triangle ${t.id} repeats ${q.id}`);});
   return r;
 }
 export const prepareThreeLiquidRequest=(c:ContextoMuestraEquilibrio,T:CantidadEstado,P:CantidadEstado,resolution:PerfilResolucion,requestId:string)=>prepareTernaryRequest(c,T,P,resolution,requestId);

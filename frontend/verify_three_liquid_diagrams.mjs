@@ -77,6 +77,9 @@ reject('analytic','unnamed branch end',r=>{r.triangles[0].sides[0].branchEnds=[]
 reject('analytic','end on another side',r=>{const s=r.triangles[0].sides;[s[0].branchEnds,s[1].branchEnds]=[s[1].branchEnds,s[0].branchEnds];});
 reject('analytic','missing triangle',r=>{r.triangles=[];});
 reject('analytic','duplicate triangle',r=>{r.triangles.push(r.triangles[0]);});
+for(const o of [[0,2,1],[1,2,0]])reject('uncertified','the same triangle in another order',r=>{const t=structuredClone(r.uncertifiedTriangles[0]);t.id='lll-u2';t.phases=o.map((k,i)=>({...t.phases[k],id:`liquid-${i+1}`}));r.uncertifiedTriangles.push(t);});
+reject('analytic','a branch end beyond the contract distance',r=>{r.triangles[0].sides[0].branchEnds[0].distance=1e-3;});
+reject('analytic','a false distance within the contract',r=>{r.triangles[0].sides[0].branchEnds[0].distance+=1e-6;});
 reject('analytic','status',r=>{r.status='no_coexistence';});
 reject('uncertified','uncertified as equilibrium',r=>{r.triangles=r.uncertifiedTriangles;r.uncertifiedTriangles=[];});
 reject('uncertified','certificate relabelled',r=>{r.uncertifiedTriangles[0].certificate.status='pass';});
