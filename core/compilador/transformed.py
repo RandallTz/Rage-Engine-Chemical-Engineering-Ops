@@ -55,6 +55,8 @@ def with_equations(model):
 
 
 class TransformedSystem:
+    passes_tangent_zero = True
+
     def __init__(self, model):
         model = with_equations(leer_modelo_comun(model))
         self.model = leer_modelo_comun(model)
@@ -233,8 +235,7 @@ def resolve_transformed(model):
                           max_step=system.tf / (study["muestras"] - 1), h_min=1e-10 / system.time_scale,
                           metodo=system.physical.metodo)
     end = trajectory.t_fin
-    times = sorted({float(t) for t in np.linspace(0, system.tf, study["muestras"]) if t <= end} | {end})
-    rows = [trajectory.y(t) for t in times]
+    times, rows = trajectory.sample(float(t) for t in np.linspace(0, system.tf, study["muestras"]) if t <= end)
     physical_times = [t * system.time_scale for t in times]
     physical_rows = [row[:system.size] * system.state_scales for row in rows]
     series = []

@@ -13,6 +13,7 @@ from core.compilador import NoSoportado, resolver
 from core.compilador.report import compilation_report
 from core.modelo import ErrorModelo, leer_modelo_comun, relaciones
 from core.modelo import desde_ensamblaje_v2
+from core.solvers import Detencion
 from core.termodinamica import NoSoportado as CapaNoSoportada, variables
 from core.termodinamica.descripcion import describir
 
@@ -376,6 +377,10 @@ def resolver_modelo(cuerpo: Any = Body(...)):
             detail = error.detail if isinstance(error.detail, dict) else {'mensaje': error.detail}
             raise HTTPException(error.status_code, {**detail, 'assessment': assessment}) from error
         raise
+    except Detencion as error:
+        # A stop outside the published trajectory is an answer about the model, never a server failure.
+        raise HTTPException(422, {'codigo': error.codigo, 'mensaje': error.mensaje, 'diagnostics': [],
+                                 **({'assessment': assessment} if assessment is not None else {})}) from error
     except (NoSoportado, CapaNoSoportada) as e:
         raise HTTPException(422, {"codigo": "no_soportado", "mensaje": str(e), "diagnostics": _located_diagnostics(e),
                                  **({'assessment': assessment} if assessment is not None else {})}) from e

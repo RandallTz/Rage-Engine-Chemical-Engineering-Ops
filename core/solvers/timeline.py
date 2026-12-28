@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .integrador import DomainViolation, Trayectoria, integrar, pasos
+from .integrador import REFINE_LIMIT, DomainViolation, Trayectoria, _within_tolerance, integrar, pasos
 
 COMPLETED, OPERATOR_STOP, SOLVER_STOP = 'completed', 'operator_stop', 'solver_stop'
 
@@ -68,6 +68,7 @@ class TimelineRun:
         self.jumps = []               # (t*, state before, state after) for each applied action
         self.termination = None       # {'reason', 'tEnd'} once the run has ended
         self._done = []               # closed segments (truncated trajectories)
+        self._refinements = 0         # restarts of the original run that led to this one
         self._used = 0                # steps taken by closed segments (the budget is cumulative)
         self._pending = []
         for item in sorted(scheduled, key=lambda a: a.t):
@@ -308,15 +309,20 @@ class TimelineRun:
 
         def refine(index, requested, failure):
             start, end, dense = combined.tramos[index]
+            value = _within_tolerance(self.sistema, requested, getattr(dense, 'raw', dense)(min(requested, end)),
+                                      self._options['rtol'], self._options['atol'])
+            if value is not None:
+                return value
             initial = np.array(dense(start), dtype=float)
             step = (end - start) / 2
-            if step < h_min or start + step == start:
+            if self._refinements >= REFINE_LIMIT or step < h_min or start + step == start:
                 raise DomainViolation(self.sistema, failure.index, start, end - start)
             # Replay the recorded actions after `start`; never rebuild the suffix without them.
             later = [a for a in actions if a.t > start]
             options = dict(self._options, max_step=min(self._options['max_step'], step))
             try:
                 replacement = TimelineRun(self.sistema, initial, horizon, start_time=start, scheduled=later, **options)
+                replacement._refinements = self._refinements + 1
                 replacement.advance(termination['tEnd'])
                 if termination['reason'] == OPERATOR_STOP and not replacement.finished:
                     replacement.stop()

@@ -1698,8 +1698,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
     runtime = system.scaled if system.scaled is not None else system
     time_scale = system.scaled.time_scale if system.scaled is not None else 1
     if rows is None:
-        times = sorted({float(t) for t in requested_times if t <= trajectory.t_fin} | {trajectory.t_fin})
-        raw = [trajectory.y(t) for t in times]
+        times, raw = trajectory.sample(float(t) for t in requested_times if t <= trajectory.t_fin)
     else:
         times = [float(t) for t, _ in rows]
         raw = [row for _, row in rows]

@@ -2917,6 +2917,11 @@ No other scientific calculation was found under `app/models`: `DerivedSolve.tsx`
 - A server rejection or an unavailable service ends in an error with its reason. Nothing falls back to the browser solver.
 - Evidence: `frontend/verificar_volume_substitution.mjs` (250 checks) runs the complete Solve path on 14 cases and compares the values Solve shows with the analytic solutions and with the old browser solver at the same times (largest relative difference 4e-11). It covers L and kg/L, zero initial volume, depletion, V(t) and a gross rate reaching zero, BDF, missing data and an unavailable service, and counts the calls to the browser compiler and solver (none). Checked in the app on own ports: a saved implicit Euler explained and blocked, a volume run with BDF, a density run that stops at depletion, and the message with the API stopped.
 
+- Independent review of `f7a60a5` (28 December 2026) and its repairs, re-check pending:
+  - S1, an integrator defect older than this change: a state that touches zero and rises again could spend minutes in nested restarts and end in HTTP 500. The reproducer (V0 = 8 L, inflow t L/s, outflow 4 L/s, 21 samples) now gives V(10) = 18 L without a restart. Touching is accepted within the declared tolerance; other cases stop at a located instant with the partial result. A crossing and return between two accepted steps without a sample inside is still not detected, as before; it needs its own item, because the check changes accepted trajectories.
+  - S2: the browser solver ran `step(...)` in the data of volume and density sheets; Python refuses it, so a saved model that uses it needs an edit. The common tree has no such function and this path has no restart at a known instant; the time inputs of a run session apply only to derived models. The message proposes a short ramp with `min` and `max`, and Solve lists `step` only for the formulations the browser still solves.
+  - S3 and S4: a missing value in a published series and an incomplete JSON answer are refused with their reason.
+
 **What the browser solver still covers:** 1D fields, and temporal sheets with state rules (`reglasEstado`, for example a constant concentration declared as a rule). Python has no form for either.
 
 **Remaining under `frontend/app/motor` (not modified; each needs the user's decision):**

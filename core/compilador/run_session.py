@@ -28,6 +28,7 @@ import numpy as np
 
 from core import unidades as un
 from core.resultados.formato import leer_resultados
+from core.solvers.integrador import DomainViolation
 from core.solvers.timeline import TimelineError, make_action
 
 MAX_SESSIONS = 2
@@ -306,7 +307,11 @@ class RunSession:
                         if t <= trajectory.t_fin and t not in action_times} | {trajectory.t_fin})
         rows = {}
         for t in times:
-            rows.setdefault(t, []).append(trajectory.y(t))
+            try:
+                rows.setdefault(t, []).append(trajectory.y(t))
+            except DomainViolation as error:
+                self._abort('domain_violation', error.mensaje, 'result')
+                raise SessionError(422, 'domain_violation', error.mensaje, 'result') from error
         for t in action_times:
             same = [j for j in jumps if j[0] == t]
             rows[t] = [same[0][1], same[-1][2]]

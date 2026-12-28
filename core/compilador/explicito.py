@@ -82,6 +82,8 @@ def _valor_SI(dato, ruta, dim):
 
 
 class SistemaExplicito:
+    passes_tangent_zero = True      # a state may touch its bound and return (core/solvers/integrador.py)
+
     def __init__(self, modelo, *, _structure_only=False):
         from core.modelo.lector import leer_modelo_inspeccion
         self.modelo = (leer_modelo_inspeccion if _structure_only else leer_modelo_comun)(modelo)
@@ -362,8 +364,7 @@ def resolver_explicito(modelo):
     tray = integrar(sis, y0, sis.tf, rtol=est["rtol"], atol=sis.atol, max_step=sis.tf / (muestras - 1), metodo=sis.metodo)
     t_fin = tray.t_fin
     ts = [x for x in np.linspace(0.0, sis.tf, muestras) if x <= t_fin * (1 + 1e-12)]
-    ts = sorted(set(ts) | {t_fin})
-    filas = [tray.y(t) for t in ts]
+    ts, filas = tray.sample(ts)
     series = [serie(f"campo.{c}", c, sis.unidades[c], ["t"], [float(y[k]) for y in filas], propietarioId=f"campo:{c}")
               for k, c in enumerate(sis.campos)]
     for oid, nombre, unidad, f in sis.observables:

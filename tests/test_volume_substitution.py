@@ -72,6 +72,81 @@ def test_volume_state_does_not_need_the_density(method):
     assert next(s for s in result["series"] if s["id"] == "campo.V_v")["unidadSI"] in ("m^3", "m**3", "m3")
 
 
+def touching(base="volumetrica", start="8", samples=21, rtol=1e-6, atol=1e-9, method="rk45", inflow="t", outflow="4"):
+    """V or m = 0.5 (t - 4)^2 [L or kg] for the default data: it touches zero at 4 s and grows again."""
+    unit = "L" if base == "volumetrica" else "kg"
+    m = model(VOLUME if unit == "L" else {"cantidadVolumen": False},
+              {"i1": (start, unit), "q_in": (inflow, unit + "/s"), "q_out": (outflow, unit + "/s")}, base, method=method)
+    m["estudio"].update(muestras=samples, rtol=rtol, atol={"cantidad": atol})
+    return m
+
+
+def restarts(monkeypatch):
+    import core.solvers.integrador as solver
+    calls, original = [], solver.integrar
+    monkeypatch.setattr(solver, "integrar", lambda *a, **k: calls.append(1) or original(*a, **k))
+    return calls
+
+
+@pytest.mark.parametrize("method", ["rk45", "bdf"])
+@pytest.mark.parametrize("samples,rtol,atol", [(21, 1e-6, 1e-9), (21, 1e-9, 1e-13), (101, 1e-6, 1e-9)])
+@pytest.mark.parametrize("base,field,unit", [("volumetrica", "campo.V_v", 1e-3), ("masica", "campo.m_A_v", 1.)])
+def test_state_that_touches_zero_and_returns_is_solved(monkeypatch, base, field, unit, samples, rtol, atol, method):
+    calls = restarts(monkeypatch)
+    result = resolver(touching(base, samples=samples, rtol=rtol, atol=atol, method=method))
+    times, values = result["ejes"][0]["valores"], states(result)[field]
+    assert result["estado"] == "resuelto" and len(times) == samples and times[-1] == 10
+    assert min(values) >= 0 and values[-1] == pytest.approx(18 * unit, rel=1e-5)
+    assert max(abs(v - .5 * unit * (t - 4) ** 2) for t, v in zip(times, values)) <= 1e-6 * 18 * unit
+    assert len(calls) <= 8
+
+
+@pytest.mark.parametrize("samples", [2, 21, 101])
+def test_flat_touch_is_not_a_depletion(samples):
+    m = touching(start="8.1", samples=samples, rtol=1e-8, atol=1e-12, inflow="0.4*max(t-3,0)^3", outflow="0.4*max(3-t,0)^3")
+    result = resolver(m)
+    assert result["estado"] == "resuelto" and not result["eventos"]
+    assert states(result)["campo.V_v"][-1] == pytest.approx(1e-4 * 7 ** 4, rel=1e-6)
+
+
+@pytest.mark.parametrize("base", ["volumetrica", "masica"])
+@pytest.mark.parametrize("dip", [.02, .3])
+def test_state_that_crosses_zero_still_stops_there(monkeypatch, base, dip):
+    calls = restarts(monkeypatch)
+    result = resolver(touching(base, start=repr(8 - dip), samples=101))
+    stop, values = 4 - math.sqrt(2 * dip), next(iter(states(result).values()))
+    assert result["estado"] == "parcial" and result["eventos"][0]["codigo"] == "agotamiento"
+    assert result["ejes"][0]["valores"][-1] == pytest.approx(stop, abs=1e-6) and min(values) >= 0
+    assert len(calls) <= 8
+
+
+def test_dense_output_restarts_are_bounded_and_end_in_a_located_stop(monkeypatch):
+    """When no restart finds the crossing, the prefix is published up to it instead of an exception."""
+    import core.solvers.integrador as solver
+    monkeypatch.setattr(solver, "REFINE_LIMIT", 0)
+    result = resolver(touching(start="7.95", samples=11, rtol=1e-6, atol=1e-9))
+    assert result["estado"] == "parcial" and result["eventos"][-1]["codigo"] == "agotamiento"
+    assert result["ejes"][0]["valores"][-1] == pytest.approx(4 - math.sqrt(.1), abs=1e-3)
+    assert result["eventos"][-1]["valor"] == result["ejes"][0]["valores"][-1]
+
+
+def test_a_domain_violation_never_leaves_the_api_as_a_server_error(monkeypatch):
+    from fastapi import HTTPException
+    from backend import api_modelo
+    from core.solvers.integrador import DomainViolation
+
+    class System:
+        def describir_dominio(self, index):
+            return "V_v"
+
+    def violated(_):
+        raise DomainViolation(System(), 0, 4.)
+    monkeypatch.setattr(api_modelo, "resolver", violated)
+    with pytest.raises(HTTPException) as caught:
+        api_modelo.resolver_modelo({"modelo": touching()})
+    assert caught.value.status_code == 422 and "V_v" in caught.value.detail["mensaje"]
+
+
 def test_volume_state_with_volume_dependent_outflow():
     data = {**FLOWS, "q_out": ("0.1*V", "m3/s")}
     check(model(VOLUME, data, "volumetrica"), "campo.V_v", lambda t: .03 + .07 * math.exp(-.1 * t))

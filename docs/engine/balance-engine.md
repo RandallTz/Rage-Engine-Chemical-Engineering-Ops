@@ -52,7 +52,7 @@ General: there are no branches by equipment, operation or substance. Each term a
 
 ## 3. Restrictions (watched domain)
 
-The calculation stops at the instant one would be violated, located by bisection (`core/solvers/integrador.py`). It is never clipped.
+The calculation stops at the instant one would be violated, located by bisection (`core/solvers/integrador.py`). It is never clipped. A state that only touches its bound and moves away again is not a stop: a value outside the bound by no more than the declared `atol + rtol*|y|` is moved inside and the run continues. A larger excursion found while reading the samples restarts the integration with half the step at most 8 times and then ends in a partial result at the located crossing. A crossing and return that lies entirely between two accepted steps and contains no sample is not detected.
 
 | Restriction | Why |
 |---|---|
