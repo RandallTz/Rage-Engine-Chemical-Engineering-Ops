@@ -2,7 +2,7 @@
 import math
 import numpy as np
 import sympy as sp
-from core.mathematics.numeric_lowering import lambdify_numeric
+from core.mathematics.numeric_lowering import lambdify_checked, lambdify_numeric
 from core.mathematics.constants import si_magnitude
 from core.reactions import chemical_equilibrium as chemistry
 from core.solvers.nonlinear import NonlinearError
@@ -726,7 +726,7 @@ class ReactionBlock(NonlinearBlock):
         for expr,strict,key,label in margins:
             value=si_magnitude(expr).subs(self.system.parameter_values)
             self._validate_condition(value)
-            self.conditions.append((sp.lambdify(self.condition_arguments,value,modules='math'),strict,key,label))
+            self.conditions.append((lambdify_checked(self.condition_arguments,value,modules='math'),strict,key,label))
 
     def _validate_condition(self,expression):
         if expression in self.condition_arguments or expression.is_Number:

@@ -147,7 +147,7 @@ class _SourceDocument(_Generador):
             letter = "Q" if s["materia"]["base"] == "volumetrica" else "F"
             for c in s["componenteIds"]:
                 self._role(f"corrientes.{s['id']}.materia.caudalIds.{c}",
-                           f"{letter}{role[0] if role == 'entrada' else 's'}{s['id'].split('.')[-1]}{self.suffix[c] if letter == 'F' else ''}", c, role)
+                           f"{letter}{role[0] if role == 'entrada' else 's'}{str(s['id']).split('.')[-1]}{self.suffix[c] if letter == 'F' else ''}", c, role)
         self.occupied, self.values, self.descriptions = {"t"}, {}, {}
         self.constants, self.read, self.places, self.terms = {}, {}, {}, []
 

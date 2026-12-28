@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 import sympy as sp
-from core.mathematics.numeric_lowering import lambdify_numeric
+from core.mathematics.numeric_lowering import lambdify_checked, lambdify_numeric
 
 from core import unidades as units
 from core.mathematics.constants import si_magnitude
@@ -610,7 +610,7 @@ class SteadySystem(DerivedGraph):
         import mpmath
         variables = [*self.symbols, *(self.closures.symbols if self.closures else [])]
         with mpmath.workdps(50):
-            return float(sp.lambdify([variables], expression, modules='mpmath')([mpmath.mpf(v) for v in point]))
+            return float(lambdify_checked([variables], expression, modules='mpmath')([mpmath.mpf(v) for v in point]))
 
     def audit_graph(self):
         active = {v['id']: v['balances'] for v in self.model['volumenes']}

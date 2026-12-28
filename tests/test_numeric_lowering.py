@@ -4,13 +4,17 @@ A declared 0.0007000000000000001 became an exact rational whose integers exceed 
 lambdify printed Python ints and numpy rejected the object array. The rounded 0.0007 solved.
 """
 import copy
+import re
 import unittest
+from pathlib import Path
 
 import numpy as np
+import pytest
 import sympy as sp
 
 from core.compilador.steady import SteadySystem
-from core.mathematics.numeric_lowering import float_constants, lambdify_numeric
+from core.mathematics.numeric_lowering import float_constants, lambdify_checked, lambdify_numeric
+from core.compilador.derived_graph import LoweringError
 from test_steady_package_closure import steady_selection
 
 
@@ -49,3 +53,31 @@ class LongDigitDatumOnShippedFixture(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+X = sp.Symbol("x")
+PAYLOAD = "v[0]if(ran.append(1)or(1))else(0)"
+
+
+@pytest.mark.parametrize("make", [lambda name: sp.Symbol(name), lambda name: sp.Function(name)(X),
+                                  lambda name: sp.exp(X + sp.Symbol(name)) + sp.Function("exp2")(X)])
+@pytest.mark.parametrize("name", [PAYLOAD, "exp", "missing"])
+@pytest.mark.parametrize("nest", [lambda e: e, lambda e: [X, [e]], lambda e: sp.Matrix([X, e])])
+def test_an_unbound_name_never_reaches_generated_source(make, name, nest):
+    """A name of the model document that is not an argument is refused, never written into executed source."""
+    with pytest.raises(LoweringError, match="without a value or an equation") as error:
+        lambdify_numeric([X], nest(make(name)), "numpy")
+    assert error.value.diagnostics[0]["code"] == "unbound_quantity"
+
+
+def test_arguments_may_have_any_name():
+    t = sp.Symbol("t")
+    state, odd = sp.Function(PAYLOAD)(t), sp.Symbol(PAYLOAD)
+    assert lambdify_checked([[state], odd], state + 2 * odd, "math")([1.0], 2.0) == 5.0
+
+
+def test_core_has_one_unchecked_call():
+    root = Path(__file__).resolve().parents[1] / "core"
+    calls = [p.name for p in sorted(root.rglob("*.py")) for line in p.read_text(encoding="utf-8").splitlines()
+             if re.search(r"(?<!`)\b(sp|sympy)\.lambdify\(|import .*\blambdify\b", line)]
+    assert calls == ["numeric_lowering.py"]

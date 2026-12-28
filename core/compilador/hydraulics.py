@@ -45,16 +45,18 @@ def material_requirements(volume, path):
 def scalar_functions():
     """Numerical functions from the same symbolic laws published in Model."""
     import sympy as sp
+
+from core.mathematics.numeric_lowering import lambdify_checked
     s,relations,_=momentum.reduced_relations()
     wall=relations['laminarLoss'][1]
     rate=sp.solve(sp.Eq(*relations['inertance']),s['massFlowRate'])[0].subs(s['loss'],wall)
     drop=relations['pressureDrop'][1].subs(s['loss'],wall)
     geometry=[s[k] for k in ['L','A','rho','mu','drive','g','z1','z2']]
     return {
-        'inertance':sp.lambdify((s['L'],s['A']),sp.diff(relations['inertance'][0],s['massFlowRate']),'math'),
-        'resistance':sp.lambdify((s['L'],s['A'],s['rho'],s['mu']),sp.diff(wall,s['massFlow']),'math'),
-        'rate':sp.lambdify((s['p1'],s['p2'],s['massFlow'],*geometry),rate,'math'),
-        'drop':sp.lambdify((s['massFlow'],s['massFlowRate'],*geometry),drop,'math'),
+        'inertance':lambdify_checked((s['L'],s['A']),sp.diff(relations['inertance'][0],s['massFlowRate']),'math'),
+        'resistance':lambdify_checked((s['L'],s['A'],s['rho'],s['mu']),sp.diff(wall,s['massFlow']),'math'),
+        'rate':lambdify_checked((s['p1'],s['p2'],s['massFlow'],*geometry),rate,'math'),
+        'drop':lambdify_checked((s['massFlow'],s['massFlowRate'],*geometry),drop,'math'),
     }
 
 
@@ -155,8 +157,8 @@ class HydraulicSystem:
             import sympy as sp
             s,_,_=momentum.reduced_relations()
             port_z,surface_z,floor_z,height,section,mass,surface_p=relations['symbols']
-            pressure_function=sp.lambdify((mass,section,s['rho'],s['g'],floor_z,port_z,surface_p),relations['pressure'].rhs,'math')
-            height_function=sp.lambdify((mass,section,s['rho']),relations['height'].rhs,'math')
+            pressure_function=lambdify_checked((mass,section,s['rho'],s['g'],floor_z,port_z,surface_p),relations['pressure'].rhs,'math')
+            height_function=lambdify_checked((mass,section,s['rho']),relations['height'].rhs,'math')
             self.storages[owner]={'index':index,'area':area,'surface':p,'floor':z,'pressure':pressure_function,'height':height_function}
             from core.balances.material_equations import equation_graph
             material,final,bindings=equation_graph(model,owner,volumes[owner]['supuestos']['materia'])
@@ -199,7 +201,7 @@ class HydraulicSystem:
                     if binding[0]=='stream' and binding[1] in (path['inletStreamId'],path['outletStreamId']):substitutions[field]=q
             expression=expression.xreplace(substitutions)
             if expression.atoms(sp.Function) or expression.free_symbols-set(arguments):raise NoSoportado('The derived material graph retains an unbound source or boundary quantity.')
-            storage['rate']=sp.lambdify(arguments,expression,'math')
+            storage['rate']=lambdify_checked(arguments,expression,'math')
         est=model['estudio']
         if not est or est['tipo']!='temporal':raise NoSoportado('Reduced hydraulics requires a time study.')
         self.tf=datum(est['tiempoId'],'s','Final time')

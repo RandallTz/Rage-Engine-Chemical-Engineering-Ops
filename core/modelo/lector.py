@@ -10,6 +10,7 @@ Validation rules are not duplicated.
 
 import hashlib
 import json
+import re
 
 from core.adimensionalizacion import lector as adim
 
@@ -57,6 +58,21 @@ def _texto(v, ruta):
         _fallo(ruta, "Text required")
 
 
+_IDENTIDAD = re.compile(r"[\w.-]{1,128}")
+
+
+def _identidad(v, ruta):
+    """An identity is an integer (the worksheet and revision-2 documents number their streams) or a plain name.
+
+    The equations name their quantities after it, so it carries no spaces, brackets, quotes or operators.
+    """
+    if isinstance(v, int) and not isinstance(v, bool):
+        return
+    _texto(v, ruta)
+    if not _IDENTIDAD.fullmatch(v):
+        _fallo(ruta, "An identity uses only letters, digits, '_', '-' and '.' (128 characters at most)")
+
+
 def _lista(v, ruta):
     if not isinstance(v, list):
         _fallo(ruta, "Expected a list")
@@ -78,13 +94,15 @@ def _numero(v, ruta):
         _fallo(ruta, "Finite number required")
 
 
-def _unicos(items, ruta, clave="id"):
+def _unicos(items, ruta, clave="id", propietario=True):
     vistos = set()
     for i, x in enumerate(items):
         k = _obj(x, f"{ruta}[{i}]").get(clave)
         if k is None:
             _fallo(f"{ruta}[{i}].{clave}", "Required")
-        if isinstance(k, bool) or not isinstance(k, (str, int)):
+        if propietario:
+            _identidad(k, f"{ruta}[{i}].{clave}")
+        elif isinstance(k, bool) or not isinstance(k, (str, int)):
             _fallo(f"{ruta}[{i}].{clave}", "An identity must be text or an integer")
         if k in vistos:
             _fallo(f"{ruta}[{i}].{clave}", f"Duplicate identity: {k!r}")
@@ -202,7 +220,7 @@ def _read_model(dato, *, inspect_initialization):
             if m["matematico"] is None:
                 _fallo(clave, "Declarations must reference mathematical-model variables")
             xs = _lista(m[clave], clave)
-            _unicos(xs, clave)
+            _unicos(xs, clave, propietario=False)
             for i, x in enumerate(xs):
                 o = _claves(x, f"{clave}[{i}]", campos, ["tolerancia"])
                 _obj(o["expresion"], f"{clave}[{i}].expresion")
@@ -325,7 +343,7 @@ def _read_template(m):
     for i, value in enumerate(ports):
         r = f"template.ports[{i}]"
         p = _claves(value, r, ["id", "volumeId", "direction", "kind", "boundary", "variables"], ["donorPhase", "exteriorState"])
-        _texto(p["id"], r + ".id")
+        _identidad(p["id"], r + ".id")
         if p["id"] in seen:
             _fallo(r + ".id", "Duplicate port identity")
         seen.add(p["id"])
@@ -577,7 +595,7 @@ def _extremo(v, ids_vol, ruta):
 def _leer_corriente(c, r, ids_comp, ids_vol, lec):
     o = _claves(c, r, ["id", "desde", "hasta", "componenteIds", "mecanismo", "materia"],
                 ["estadoExterior", "extraccion", "constante"])
-    _texto(o["id"], r + ".id")
+    _identidad(o["id"], r + ".id")
     _extremo(o["desde"], ids_vol, r + ".desde")
     _extremo(o["hasta"], ids_vol, r + ".hasta")
     if o["desde"] is None and o["hasta"] is None:
@@ -617,7 +635,7 @@ def _leer_corriente(c, r, ids_comp, ids_vol, lec):
 
 def _leer_intercambio(q, r, ids_vol, lec):
     o = _claves(q, r, ["id", "desde", "hasta", "ley"], ["temperaturaFronteraId"])
-    _texto(o["id"], r + ".id")
+    _identidad(o["id"], r + ".id")
     _extremo(o["desde"], ids_vol, r + ".desde")
     _extremo(o["hasta"], ids_vol, r + ".hasta")
     ley = _obj(o["ley"], r + ".ley")

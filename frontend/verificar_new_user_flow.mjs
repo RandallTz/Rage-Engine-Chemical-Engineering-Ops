@@ -215,8 +215,8 @@ function findElement(node,test){
   const split=error=>renderToStaticMarkup(createElement(AssessmentText,{error})).split('<details>');
   const [plain,details]=split(staleFlowsheet());ok(!plain.includes('stale_')&&details.includes('stale_flowsheet_execution'),details);ok(!details.includes('HTTP'),'the interface found it, not the API');
   await assert.rejects(solveFlowsheet({commonModel:{flowsheet:{}}}),error=>error.code==='stale_flowsheet_execution');checks++;
-  const text='volumen v1: falta la energía o la temperatura inicial',error=responseError({detail:text},422,'fallback'),[shown,technical]=split(error);
-  ok(!SPANISH.test(error.message)&&!shown.includes('falta')&&technical.includes(text)&&technical.includes('HTTP 422'),technical);
+  const text='volume v1: the initial energy or temperature is missing',error=responseError({detail:text},422,'fallback'),[shown,technical]=split(error);
+  ok(!SPANISH.test(error.message)&&error.message==='Region v1: the initial energy or temperature is missing. Enter it in Solve.'&&!shown.includes('volume v1')&&technical.includes(text)&&technical.includes('HTTP 422'),technical);
   // A rejected attempt stores the sentence and the detail; the original is read back from the detail.
   ok(split(new ModelDiagnosticError(error.message,422,error.detail))[1].includes(text),'a stored attempt keeps the original');
   for(const file of ['FlowsheetWorkspace','CompilationPanel'])ok(/flowsheetStale&&(<>[\s\S]{0,260})?<AssessmentText error=\{staleFlowsheet\(\)\}/.test(fs.readFileSync(path.join(here,`app/models/${file}.tsx`),'utf8')),`${file} shows the stale code under Technical details`);

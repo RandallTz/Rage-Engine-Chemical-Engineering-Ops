@@ -5,6 +5,8 @@ import json
 import numpy as np
 import sympy as sp
 
+from core.mathematics.numeric_lowering import lambdify_checked
+
 from core.mathematics.constants import si_magnitude, UnitBasis
 from core.solvers.nonlinear import solve, NonlinearError
 from .compilador import temporal_method
@@ -41,9 +43,9 @@ class NonlinearBlock:
         expressions = [si_magnitude(e).subs(system.parameter_values) for e in residuals]
         for expression in expressions:
             self.validate(expression)
-        self.residual = sp.lambdify(self.arguments, expressions, modules='math', cse=True)
+        self.residual = lambdify_checked(self.arguments, expressions, modules='math', cse=True)
         jacobian = self.jacobian_expression = sp.Matrix(expressions).jacobian(self.unknowns)
-        self.jacobian = sp.lambdify(self.arguments, list(jacobian), modules='math', cse=True)
+        self.jacobian = lambdify_checked(self.arguments, list(jacobian), modules='math', cse=True)
         self.conditions = []
         self.last = None
         self.solved = {}
@@ -84,7 +86,7 @@ class NonlinearBlock:
         for expr, strict, key, label in margins:
             value = si_magnitude(expr).subs(self.system.parameter_values)
             self.validate(value)
-            self.conditions.append((sp.lambdify(self.arguments, value, modules='math'), strict, key, label))
+            self.conditions.append((lambdify_checked(self.arguments, value, modules='math'), strict, key, label))
 
     def evaluate(self, t, state, stage='runtime'):
         args = [float(t), *map(float, state[:len(self.system.states)])]

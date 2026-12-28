@@ -167,7 +167,7 @@ MATERIAL = ("volumenes", 0, "supuestos", "materia")
     (_set(("datos", "tf", "declaracion", "texto"), "1e308*1e308"), "datos.tf"),
     (_set(("datos", "q_in", "declaracion", "texto"), "1e308*1e308"), "corrientes.in"),
     (_set(("datos", "q_in", "declaracion", "texto"), "log(0)*V"), "corrientes.in"),
-    (_set(("corrientes", 0, "id"), 7), r"corrientes\[0\].id"),
+    (_set(("corrientes", 0, "id"), []), r"corrientes\[0\].id"),
     (_set(("volumenes", 0, "componenteIds"), [[]]), r"volumenes\[0\].componenteIds\[0\]"),
     (_set((*MATERIAL, "campo"), None), "volumenes.v.supuestos.materia.campo"),
     (_set((*MATERIAL, "fija"), "no"), "volumenes.v.supuestos.materia.fija"),
@@ -177,17 +177,48 @@ MATERIAL = ("volumenes", 0, "supuestos", "materia")
 ])
 def test_malformed_requests_are_located(change, place):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
+    import asyncio
+    import httpx
     from backend.api_modelo import router
     app = FastAPI(); app.include_router(router)
-    client = TestClient(app, raise_server_exceptions=False)
     m = CASES["volume"][0]()
-    assert client.post("/modelo/source-document", json={"modelo": m}).status_code == 200
+
+    def post(route):      # httpx transport: the pinned Starlette TestClient does not accept the pinned httpx
+        async def send():
+            transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                return await client.post("/modelo/" + route, json={"modelo": m})
+        return asyncio.run(send())
+
+    assert post("source-document").status_code == 200
     change(m)
     for route in ("source-document", "resolver", "compilation"):
-        answer = client.post("/modelo/" + route, json={"modelo": m})
+        answer = post(route)
         assert answer.status_code == 422, (route, answer.text)
-    assert re.search(place, client.post("/modelo/source-document", json={"modelo": m}).json()["detail"]["message"])
+    assert re.search(place, post("source-document").json()["detail"]["message"])
+
+
+def test_stream_and_heat_identities_are_text_or_integers():
+    """The worksheet and revision-2 documents number their streams; only malformed identities are rejected."""
+    from core.modelo.lector import _identidad
+    for value in ("in", 1, 0):
+        _identidad(value, "corrientes[0].id")
+    for value in ("", "  ", True, 1.5, None, [], {}):
+        with pytest.raises(ErrorModelo, match="Text required"):
+            _identidad(value, "corrientes[0].id")
+    m = CASES["volume"][0]()
+    m["corrientes"][0]["id"] = 7
+    assert source_document(m)["format"] == "rage.source-document"
+
+
+@pytest.mark.parametrize("collection", ["volumenes", "corrientes", "componentes"])
+@pytest.mark.parametrize("name", ["v[0]if(exec('x=1'))else(0)", "Tank 1", "T1:3", "a,b", "v\n", "v" * 129])
+def test_an_identity_is_a_plain_name(collection, name):
+    """Equations name their quantities after these identities, so an imported one may not carry an expression."""
+    m = CASES["volume"][0]()
+    m[collection][0]["id"] = name
+    with pytest.raises(ErrorModelo, match="An identity uses only letters"):
+        leer_modelo_comun(m)
 
 
 def test_route():

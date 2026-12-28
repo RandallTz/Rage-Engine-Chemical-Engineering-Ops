@@ -275,7 +275,7 @@
     "test_demo01_flash.py": 1721.8,
     "test_demo01_reactor.py": 230.17,
     "test_demo02_app_prerequisites.py": 8.73,
-    "test_demo02_column.py": 42.4,
+    "test_demo02_column.py": 1500,
     "test_demo02_cstr.py": 3460.98,
     "test_demo02_drum.py": 2066.48,
     "test_derived_execution.py": 197.19,
