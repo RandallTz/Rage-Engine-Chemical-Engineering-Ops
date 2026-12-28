@@ -33,8 +33,9 @@ def _text(value, where):
 
 def _number(value, where, optional=False):
     if optional and value is None: return
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise ValueError('Expected a finite number: '+where)
+    try: finite = type(value) in (int, float) and math.isfinite(value)
+    except OverflowError: finite = False   # an integer beyond double precision
+    if not finite: raise ValueError('Expected a finite number: '+where)
 
 
 def _evidence(value):
@@ -84,7 +85,8 @@ def read_definition(value, model=None):
                 for role in ROLES:
                     keys(op[moment][role], ['dataId', 'texto', 'unidad'])
                     for field in ('dataId', 'texto', 'unidad'): _text(op[moment][role][field], field)
-                    if not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', op[moment][role]['texto'].strip()):
+                    number = op[moment][role]['texto'].strip()
+                    if not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', number) or not math.isfinite(float(number)):
                         raise ValueError('A recorded rate datum is a finite real constant.')
             if any(op['before'][r][field] != op['after'][r][field] for r in ROLES for field in ('dataId', 'unidad')):
                 raise ValueError('An operation writes the same two data, in the same units, before and after.')
@@ -120,16 +122,19 @@ def _inconsistent(inputs, evidence):
     """The identities that tie the recorded quotients and composition, without a package evaluation."""
     nu = [float(sp.Rational(v)) for v in inputs['stoichiometry']]; amounts = evidence['equilibriumAmounts']; total = sum(amounts)
     if len(amounts) != len(nu) or any(v and n <= 0 for v, n in zip(nu, amounts)): return True
-    logarithm = sum(v*math.log(n/total) for v, n in zip(nu, amounts) if v)
-    density = 0.0 if inputs['reactingVolume'] is None else math.log(total/float(sp.Rational(inputs['reactingVolume'])))
-    return (abs(math.log(evidence['Kx'])-logarithm) > PACKAGE_TOLERANCE or abs(math.log(evidence['Kc'])-logarithm-sum(nu)*density) > PACKAGE_TOLERANCE
-            or abs(math.log(evidence['Ka']/evidence['Kgamma'])-logarithm) > PACKAGE_TOLERANCE)
+    if not math.isfinite(total): return True
+    # Differences of logarithms: a quotient of two admitted numbers may overflow or vanish.
+    log = math.log
+    logarithm = sum(v*(log(n)-log(total)) for v, n in zip(nu, amounts) if v)
+    density = 0.0 if inputs['reactingVolume'] is None else log(total)-log(float(sp.Rational(inputs['reactingVolume'])))
+    return (abs(log(evidence['Kx'])-logarithm) > PACKAGE_TOLERANCE or abs(log(evidence['Kc'])-logarithm-sum(nu)*density) > PACKAGE_TOLERANCE
+            or abs(log(evidence['Ka'])-log(evidence['Kgamma'])-logarithm) > PACKAGE_TOLERANCE)
 
 
 def _differs(fresh, saved, scale):
     """Recorded evidence, displayed values included, against a fresh evaluation."""
     if any(fresh[k] != saved[k] for k in ('KcUnit', 'vapourAssessed', 'provenance')) or len(fresh['equilibriumAmounts']) != len(saved['equilibriumAmounts']): return True
-    if any(abs(math.log(fresh[k]/saved[k])) > PACKAGE_TOLERANCE for k in ('Kc', 'Kx', 'Ka', 'Kgamma')): return True
+    if any(abs(math.log(fresh[k])-math.log(saved[k])) > PACKAGE_TOLERANCE for k in ('Kc', 'Kx', 'Ka', 'Kgamma')): return True
     if abs(fresh['affinityResidual']-saved['affinityResidual']) > PACKAGE_TOLERANCE: return True
     if any(abs(a-b) > PACKAGE_TOLERANCE*sum(fresh['equilibriumAmounts']) for a, b in zip(fresh['equilibriumAmounts'], saved['equilibriumAmounts'])): return True
     if abs(fresh['reactionEnthalpy']-saved['reactionEnthalpy']) > PACKAGE_TOLERANCE*max(scale, abs(fresh['reactionEnthalpy'])): return True

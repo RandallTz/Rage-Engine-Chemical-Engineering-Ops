@@ -300,6 +300,16 @@ class RecordedOperation(unittest.TestCase):
             with self.assertRaises(ReverseRateError) as caught: reverse_rates.require_current(model, 'cell')
             self.assertEqual(caught.exception.code, 'stale_reverse_rate')
 
+    def test_degenerate_evidence_is_stale_not_an_error(self):
+        """Finding N3: admitted numbers whose quotient or sum leaves double precision."""
+        for change in ({'equilibriumAmounts': [1e-320, 1e308, 1., 1.]}, {'equilibriumAmounts': [1e308]*4}, {'Ka': 1e-300, 'Kgamma': 1e300}, {'Ka': 1e300, 'Kgamma': 1e-300}):
+            model = copy.deepcopy(self.derived); model['motores']['reverseRates']['volumes']['cell']['operations'][0]['evaluation'].update(change)
+            model = leer_modelo_comun(model)
+            with self.subTest(change):
+                self.assertEqual(reverse_rates.status(model, 'cell')[0], 'stale')
+                with self.assertRaises(ReverseRateError) as caught: reverse_rates.require_current(model, 'cell')
+                self.assertEqual(caught.exception.code, 'stale_reverse_rate')
+
     def test_run_charge(self):
         charge = {'1': 5, '2': 5.0, '3': 0, '4': sp.Integer(0)}
         reverse_rates.require_charge(self.derived, 'cell', charge); reverse_rates.require_charge(self.source, 'cell', None)
@@ -332,6 +342,7 @@ class RecordedOperation(unittest.TestCase):
         for mutate in (lambda m: record(m).update(version=2), lambda m: record(m).update(extra=1), lambda m: entry(m).update(cursor=2), lambda m: entry(m).update(cursor=True),
                        lambda m: entry(m)['operations'][0].update(kind='formula'), lambda m: entry(m)['operations'][0]['evaluation'].update(Kc=-1.0),
                        lambda m: entry(m)['operations'][0]['evaluation'].update(Kx='3'),
+                       lambda m: entry(m)['operations'][0]['evaluation'].update(Kx=10**400), lambda m: entry(m)['operations'][0]['after']['energy'].update(texto='1e400'),
                        lambda m: entry(m)['operations'][0]['evaluation'].update(equilibriumAmounts='junk'), lambda m: entry(m)['operations'][0]['evaluation'].update(provenance='junk'),
                        lambda m: entry(m)['operations'][0]['evaluation'].update(KcUnit=7), lambda m: entry(m)['operations'][0]['evaluation'].update(vapourAssessed='yes'),
                        lambda m: entry(m)['operations'][0]['before']['rateConstant'].update(texto='junk'), lambda m: entry(m)['operations'][0].update(title='Other'),
@@ -341,6 +352,14 @@ class RecordedOperation(unittest.TestCase):
             with self.assertRaises(ErrorModelo) as caught: leer_modelo_comun(model)
             self.assertIn('motores.reverseRates', str(caught.exception))
 
+    def test_number_beyond_double_precision_is_located(self):
+        """Finding N2: a JSON integer has no size limit."""
+        from fastapi import HTTPException
+        from backend.api_modelo import reverse_rate
+        model = copy.deepcopy(self.derived); model['motores']['reverseRates']['volumes']['cell']['operations'][0]['evaluation']['Kx'] = 10**400
+        with self.assertRaises(HTTPException) as caught: reverse_rate({'modelo': model, 'action': UNDO})
+        self.assertEqual(caught.exception.status_code, 422); self.assertIn('Kx', str(caught.exception.detail)); self.assertIn('motores.reverseRates', str(caught.exception.detail))
+
     def test_http_handler(self):
         from fastapi import HTTPException
         from backend.api_modelo import reverse_rate
@@ -348,6 +367,77 @@ class RecordedOperation(unittest.TestCase):
         self.assertEqual((report['model'], report['derivation']['state'], len(report['derivation']['results'])), (self.derived, 'current', 2))
         with self.assertRaises(HTTPException) as caught: reverse_rate({'modelo': self.source, 'action': {**DERIVE, 'reverse': 'esterification'}})
         self.assertEqual(caught.exception.detail['diagnostics'][0]['code'], 'reaction_pair')
+
+
+def equipment_template():
+    """The derived closed reactor as recorded equipment: no stream crosses it, and its jacket heat is a port."""
+    from core.compilador.derived import source_signature
+    model = reverse_rates.edit(blank(), DERIVE)
+    model['motores']['derivedExecution']['sourceSignature'] = source_signature(model)
+    model['template'] = {
+        'format': 'rage.model-template', 'version': 1, 'id': 'batch-reactor', 'templateVersion': '1', 'equipment': True,
+        'recipe': {'journals': [k for k in model['motores'] if k in ('materialDerivation', 'energyDerivation', 'thermodynamicDerivation', 'equationWorkbench')]},
+        'momentumPremise': {'kind': 'prescribed_flows', 'reason': 'Closed charge: no stream crosses the vessel.'},
+        'ports': [{'id': 'jacket', 'volumeId': 'cell', 'direction': 'inlet', 'kind': 'heat', 'boundary': {'type': 'term', 'id': 'calor'},
+                   'variables': {'power': {'unitSI': 'W'}}}]}
+    return leer_modelo_comun(model)
+
+
+def two_reactors(template, second, horizon='40000', samples=21, method='bdf'):
+    """Two instances of one template in a flowsheet; `second` holds the data values of the second instance."""
+    time = template['estudio']['tiempoId']; model = copy.deepcopy(template); model.pop('template')
+    datum = model['datos'][time]; datum['declaracion']['texto'] = horizon
+    model.update(id='two-reactors', nombre='Two reactors', volumenes=[], corrientes=[], intercambios=[], motores={}, matematico=None, datos={time: datum})
+    model['estudio'].update(muestras=samples, metodoSolicitado=method)
+    data = {key: {'texto': value, 'unidad': template['datos'][key]['declaracion']['unidad']} for key, value in second.items()}
+    model['flowsheet'] = {'format': 'rage.flowsheet', 'version': 1, 'id': 'plant', 'templates': {'batch': template},
+                          'instances': [{'id': 'A', 'template': 'batch', 'data': {}}, {'id': 'B', 'template': 'batch', 'data': data}],
+                          'connections': [], 'exposures': [{'id': 'heat'+i, 'instance': i, 'port': 'jacket'} for i in 'AB'], 'recycles': []}
+    return leer_modelo_comun(model)
+
+
+class TemplateInstances(unittest.TestCase):
+    """Finding N1: renaming evaluated the premise C_1 C_2 != 0 to true, so the instance differed from its own replay."""
+
+    @classmethod
+    def setUpClass(cls): cls.template = equipment_template()
+
+    def test_instance_keeps_the_premise_and_the_record(self):
+        from core.modelo.equation_workbench import build
+        from core.modelo.template_instance import instantiate_template
+        response = instantiate_template(self.template); model = response['model']; maps = response['provenance']['identityMap']
+        owner = maps['volumes']['cell']
+        self.assertNotEqual(owner, 'cell'); self.assertEqual(list(model['motores']['reverseRates']['volumes']), [owner])
+        self.assertEqual(reverse_rates.status(model, owner, recompute=True), ('current', []))
+        key = maps['equations']['reaction.cell.reverse-rate.hydrolysis.mass-action-quotient']
+        premises = [p for p in build(model).graph.nodes[key].predicates if isinstance(p, sp.Ne)]
+        self.assertEqual(len(premises), 1); self.assertIn('frozen_state_concentration_1__'+owner, str(premises[0]))
+
+    def test_network_refuses_another_charge_or_forward_rate(self):
+        from core.compilador.derived import LoweringError
+        from core.compilador.flowsheet_network import prepare
+        for data, message in (({'initial1': '10'}, 'initial charge'), ({'forwardRate': '2e-7'}, 'forward rate constant')):
+            with self.subTest(message), self.assertRaises(LoweringError) as caught: prepare(two_reactors(self.template, data), 'dynamic')
+            self.assertEqual(caught.exception.diagnostics[0]['code'], 'stale_reverse_rate'); self.assertIn(message, str(caught.exception))
+
+    def test_network_run_ends_at_the_package_equilibrium(self):
+        """Two instances that start at different temperatures end at the recorded equilibrium amounts of their common charge.
+
+        The bound 1e-6 mol is 1e-7 of the 10 mol charge, the bound of the single-vessel run below."""
+        from core.compilador.flowsheet_network import resolve, selection_for
+        model = two_reactors(self.template, {'cell.temperature': '330'})
+        result = resolve(model, selection_for(model, 'dynamic'))
+        self.assertEqual(result['estado'], 'resuelto')
+        series = {row['id']: row for row in result['series']}
+        expected = reverse_rates.active(self.template, 'cell')['evaluation']['equilibriumAmounts']
+        starts = []
+        for stage in result['indexedNetwork']['stages']:
+            rows = [series[key] for key in stage['seriesIds']]
+            amounts = {row['nombre'].split('__')[0]: row['valores'] for row in rows if row['nombre'].startswith('amount_')}
+            self.assertEqual(sorted(amounts), [f'amount_{c}' for c in (1, 2, 3, 4)], [row['nombre'] for row in rows])
+            for c, value in enumerate(expected, 1): self.assertAlmostEqual(amounts[f'amount_{c}'][-1], value, delta=1e-6)
+            starts.append(next(row['valores'][0] for row in rows if row['nombre'].startswith('T__')))
+        self.assertAlmostEqual(starts[1], 330, delta=1e-6); self.assertNotAlmostEqual(starts[0], 330, delta=1)
 
 
 class LongTimeEquilibrium(unittest.TestCase):
@@ -389,5 +479,5 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--publish']:
         from core.modelo.equation_workbench import describe_for_authoring
         model = leer_modelo_comun(reverse_rates.edit(blank(), DERIVE))
-        print(json.dumps({'source': blank(), 'model': model, 'development': describe_for_authoring(model)}))
+        print(json.dumps({'source': blank(), 'model': model, 'development': describe_for_authoring(model), 'note': reverse_rates.NEGATIVE_ENERGY}))
     else: unittest.main()
