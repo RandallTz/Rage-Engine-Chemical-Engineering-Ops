@@ -306,7 +306,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             for created_id in created:locations[created_id]=locations.get(sources[0],'system')
         elif kind in second_law.RULES:
             # F5 (27 December 2026): entropy balance, boundary premises and typed inequalities.
-            second_law.replay(graph,key,op,quantities,units,locations,_dimension,definition['operations'])
+            final.extend(second_law.replay(graph,key,op,quantities,units,locations,_dimension,definition['operations']))
             if kind not in ('factor_uniform','substitute_integral'):blocking=True
         elif kind in ('multiply','divide'):
             conditions=[];factor=_parse(op['right'],quantities,conditions,units);_dimension(factor,units)
@@ -437,6 +437,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                 graph.add(key,equation.lhs.xreplace({symbol:replacement}).doit(),equation.rhs.xreplace({symbol:replacement}).doit(),
                           'Apply the condition and evaluate derivatives','substitution',(sources[0],condition),(op['reason'],),op['family'],predicates=guards)
                 blocking=True
+        second_law.recheck(graph,key,definition['operations'][:index+1],quantities,locations)
         if key in graph.nodes:
             # New conditional deductions need numerical enforcement before
             # they may accompany a run of the selected formulation.

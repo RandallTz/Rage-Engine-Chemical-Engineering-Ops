@@ -29,8 +29,11 @@ def local(name):
     return sp.Function(name)(*XYZ, T)
 
 
-def region_source(owners=('region',), count=4, rigid=True, adiabatic=True, reacting=True):
-    """Closed regions whose component and energy balances come from the physical journals."""
+def region_source(owners=('region',), count=4, rigid=True, adiabatic=True, reacting=True, omit=(), feed=False):
+    """Closed regions whose component and energy balances come from the physical journals.
+
+    `omit` leaves out first-law assumptions and `feed` adds a material stream;
+    both serve the tests of refused regions."""
     model = thermal_source(owners)
     model.update(id='second-law', nombre='Second-law deduction (test)')
     model['componentes'] = [{'id': i, 'nombre': 'Component ' + str(i), 'simbolo': 'C' + str(i)} for i in range(1, count + 1)]
@@ -43,7 +46,7 @@ def region_source(owners=('region',), count=4, rigid=True, adiabatic=True, react
         for action in ('start', *(() if reacting else ('no_reaction',)), *(('fixed_boundary',) if rigid else ()), 'integrate', 'total',
                        'impermeable_remainder', *(('uniform_generation', 'uniform_consumption') if reacting else ())):
             matter = material.edit_journal(matter, owner, {'kind': action})
-        for action in (*FIRST_LAW, *(('adiabatic',) if adiabatic else ()), *(() if rigid else ('prescribed_pressure',))):
+        for action in (*(a for a in FIRST_LAW if a not in omit), *(('adiabatic',) if adiabatic else ()), *(() if rigid else ('prescribed_pressure',))):
             first = energy.edit_journal(first, owner, {'kind': action})
         volume['supuestos']['materia'] = material.replay_volume(matter['volumes'][owner])[-1]
         volume['supuestos']['energia'].update(replay(first['volumes'][owner], energy.fundamental, energy.normalize)[-1])
@@ -52,6 +55,9 @@ def region_source(owners=('region',), count=4, rigid=True, adiabatic=True, react
                 'declaracion': {'texto': '100000', 'unidad': 'Pa'}, 'origen': {'propietarioId': 'volumen:' + owner, 'ruta': 'pressure'}}
             del model['datos'][owner + '.volume']
             volume['frontera'] = {'tipo': 'presion_prescrita', 'presionId': owner + '.pressure'}
+    if feed:
+        model['corrientes'] = [{'id': 'feed', 'desde': None, 'hasta': owners[0], 'componenteIds': list(range(1, count + 1)), 'mecanismo': 'convectivo',
+                                'constante': False, 'materia': {'modo': 'por_componente', 'base': 'masica', 'caudalIds': {}}}]
     model['motores'].update(materialDerivation=matter, energyDerivation=first)
     return leer_modelo_comun(model)
 
@@ -191,7 +197,7 @@ def equilibrium(d, out, index=0, domains=None):
     return condition, d.thermo('multiply', condition, right='-1*' + d.q(f('T__region')))
 
 
-def heat_through_wall():
+def heat_through_wall(swapped=False, contacts_first=True):
     """Two uniform rigid regions exchange heat Q through a steady wall; the wall produces the entropy."""
     d = Deduction(region_source(('hot', 'cold', 'wall'), 1, True, False, reacting=False))
     q = d.q
@@ -201,7 +207,7 @@ def heat_through_wall():
     Q, hot_face, cold_face = f('wallHeat'), f('hotFace'), f('coldFace')
     out = {'law': {}, 'entropy': {}, 'production': {}, 'sign': {}}
     # Contact: the outward heat of the wall at each face enters the neighbouring region.
-    contact = {'hot': d.author.relation(q(f('energy_heat_rate__hot')), 'hotFace', 'Shared face: heat leaving the wall enters the hot region', family='energy'),
+    contact = {} if not contacts_first else {'hot': d.author.relation(q(f('energy_heat_rate__hot')), 'hotFace', 'Shared face: heat leaving the wall enters the hot region', family='energy'),
                'cold': d.author.relation(q(f('energy_heat_rate__cold')), 'coldFace', 'Shared face: heat leaving the wall enters the cold region', family='energy')}
     out['contact'] = contact
     given = d.author.relation('hotFace', '-wallHeat', 'Define Q as the heat that the wall receives from the hot region', family='energy', kind='definition')
@@ -223,7 +229,8 @@ def heat_through_wall():
     # Wall: two faces at the temperatures of the neighbours, no storage.
     out['law']['wall'], current = d.integrate_law('wall')
     out['wall_open'] = current
-    surfaces = [{'rate': q(hot_face), 'temperature': q(f('T__hot'))}, {'rate': q(cold_face), 'temperature': q(f('T__cold'))}]
+    temperatures = ('T__cold', 'T__hot') if swapped else ('T__hot', 'T__cold')
+    surfaces = [{'rate': q(face), 'temperature': q(f(name))} for face, name in zip((hot_face, cold_face), temperatures)]
     flux = q(local('heat_flux_energy__wall'))
     reason = 'The wall touches only the two regions, at their temperatures'
     current = d.thermo('partition_boundary', current, symbol=flux, surfaces=surfaces, reason=reason)

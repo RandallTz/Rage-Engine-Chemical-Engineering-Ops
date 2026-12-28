@@ -276,6 +276,145 @@ class RejectedSteps(unittest.TestCase):
         self.rejected('process_direction', lambda: e.thermo('equilibrium_condition', self.out['production'], symbol=e.q(potential),
                                                           domains=[self.out['sign'], free], reason='Test'))
 
+    def condition(self, e, source=None, rate='reactionRate', domains=None):
+        return e.thermo('equilibrium_condition', source or self.out['production'], symbol=e.q(f(rate)),
+                        domains=domains or [self.out['sign'], *self.out['directions']], reason='Test')
+
+    def restrictions(self):
+        """Recorded facts that fix, or restrict the sign of, the reaction rate (review F1)."""
+        r, n1 = f('reactionRate'), f('n_1__region')
+
+        def positive_law(e):
+            e.add('declare_symbol', name='kf', unit='mol/s')
+            law = e.author.relation(e.q(r), 'kf', 'Irreversible rate law', kind='constitutive', family='thermodynamics')
+            e.thermo('declare_domain', law, symbol='kf', domain='positive', reason='Rate constant')
+
+        def hidden_law(e):
+            e.add('declare_symbol', name='kc', unit='1/s')
+            e.author.relation(e.q(r), 'kc*' + e.q(n1), 'First-order rate law', kind='constitutive')
+
+        def coupled(e):
+            e.add('declare_function', name='otherRate', unit='mol/s', dependencies=[e.q(time)])
+            e.author.relation('otherRate', '2*' + e.q(r), 'Second extent')
+            e.author.relation('otherRate', '0*' + e.q(r), 'Second extent is zero')
+
+        def constant_amount(e):
+            e.add('declare_symbol', name='amount', unit='mol')
+            e.author.relation(e.q(n1), 'amount', 'Constant amount')
+        return {'zero rate': (lambda e: e.thermo('zero', self.out['production'], symbol=e.q(r), reason='No catalyst'), 'rate_restricted'),
+                'positive law': (positive_law, 'rate_restricted'), 'kinetic law': (hidden_law, 'rate_restricted'), 'two extents': (coupled, 'rate_restricted'),
+                'constant amount': (constant_amount, 'rate_restricted'),
+                'zero amount rate': (lambda e: e.add('zero', family='matter', sources=[self.out['components'][0]], symbol=e.q(sp.diff(n1, time)), reason='Steady amount'), 'rate_restricted'),
+                'one-sided domain': (lambda e: self.domain(e, domain='nonnegative'), 'one_sided_direction'),
+                'one-sided amount source': (lambda e: self.source_domain(e), 'one_sided_direction')}
+
+    def source_domain(self, e):
+        g = f('g__region__1')
+        source = next(k for k, n in e.author.result.graph.nodes.items() if k.startswith('operation.') and isinstance(n.equation, sp.Equality) and n.equation.lhs == f('c__region__1'))
+        return e.add('declare_domain', sources=[source], symbol=e.q(f('c__region__1')), domain='nonnegative', reason='Consumption only')
+
+    def test_a_restricted_rate_gives_no_condition_whatever_the_order(self):
+        for name, (record, code) in self.restrictions().items():
+            with self.subTest(name=name, order='before the condition'):
+                e = fork(self.d, number(self.out['directions'][0]))
+                record(e)
+                self.rejected(code, lambda: self.condition(e))
+            with self.subTest(name=name, order='after the condition'):
+                e = fork(self.d, number(self.out['directions'][0]))
+                self.condition(e)
+                self.rejected(code, lambda: record(e))
+
+    def test_a_harmless_relation_leaves_the_condition(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        self.condition(e)
+        e.add('declare_function', name='density', unit='mol/(m3*s)', dependencies=[e.q(time)])
+        e.add('declare_symbol', name='size', unit='m3')
+        e.author.relation('density', e.q(f('reactionRate')) + '/size', 'Rate per volume', kind='definition')
+        self.condition(e)
+        # A heat-transfer law fixes the heat, not the reaction rate.
+        d, out = region('isobaric heated')
+        e = fork(d, d.author.definition['cursor'])
+        e.add('declare_symbol', family='energy', name='conductance', unit='W/K')
+        e.add('declare_symbol', family='energy', name='bath', unit='K')
+        e.author.relation(e.q(f('energy_heat_rate__region')), 'conductance*(bath-' + e.q(f('T__region')) + ')', 'Heating jacket', family='energy', kind='constitutive')
+        author.equilibrium(e, out)
+
+    def test_coupled_rates_give_only_the_condition_of_the_overall_reaction(self):
+        d, out = region('two reactions')
+        e = fork(d, d.author.definition['cursor'])
+        relation = e.author.relation(e.q(f('reactionRate2')), '-1*' + e.q(f('reactionRate1')), 'Coupled steps', kind='constitutive', family='thermodynamics')
+        for index in (0, 1):
+            self.rejected('rate_restricted', lambda: author.equilibrium(e, out, index))
+        row = e.substitute(out['production'], relation, f('reactionRate2'))
+        condition = e.equation(self.condition(e, row, 'reactionRate1', [out['sign'], out['directions'][0]]))
+        self.assertEqual(sp.simplify(condition.lhs * f('T__region') - f('mu_3__region') + 2 * f('mu_2__region')), 0)
+
+    def test_an_alias_of_a_state_quantity_is_not_a_rate(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        e.add('declare_function', family='thermodynamics', name='affinity', unit='J/mol', dependencies=[e.q(time)])
+        relation = e.author.relation(e.q(f('mu_1__region')), 'affinity+2*' + e.q(f('mu_2__region')), 'Define the affinity', kind='definition', family='thermodynamics')
+        row = e.substitute(self.out['production'], relation, f('mu_1__region'))
+        free = e.thermo('declare_domain', row, symbol=e.q(f('affinity')), domain='real', reason='Test')
+        self.rejected('rate_restricted', lambda: self.condition(e, row, 'affinity', [self.out['sign'], free]))
+
+    def test_the_law_needs_a_closed_region_without_volumetric_source(self):
+        for code, fields in (('volumetric_source', {'omit': ('no_volume_source',)}), ('open_region', {'feed': True})):
+            with self.subTest(code=code):
+                e = author.Deduction(author.region_source(('region',), 2, **fields))
+                self.rejected(code, lambda: e.declare_law('region'))
+
+    def test_only_the_recorded_law_gives_the_sign(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        inventory = 'matter.region.1.inventory'
+        density = author.local('rho__region__1')
+        premise = e.add('declare_domain', sources=[inventory], symbol=e.q(density), domain='nonnegative', reason='A density')
+        self.rejected('inequality_premise', lambda: e.add('integrate_inequality', sources=[inventory], domains=[premise]))
+        by_hand = e.thermo('declare_domain', self.out['production'], symbol=e.q(f('entropy_production_rate__region')), domain='nonnegative', reason='By hand')
+        self.rejected('inequality_premise', lambda: e.thermo('apply_inequality', self.out['production'], domains=[by_hand]))
+
+    def test_one_partition_per_flux(self):
+        e = fork(self.d, number(self.out['closed']))
+        for name, unit in (('R1', 'W'), ('R2', 'W'), ('Ta', 'K'), ('Tb', 'K')):
+            e.add('declare_function', family='thermodynamics', name=name, unit=unit, dependencies=[e.q(time)])
+        flux = e.q(author.local('heat_flux_energy__region'))
+
+        def surfaces(*rows):
+            return [{'rate': e.q(f(rate)), 'temperature': e.q(f(temperature))} for rate, temperature in rows]
+
+        def energy(rows):
+            return e.add('partition_boundary', family='energy', sources=['energy.region.adiabatic-boundary'], symbol=flux, surfaces=rows, reason='Test')
+        e.thermo('partition_boundary', self.out['closed'], symbol=flux, surfaces=surfaces(('R1', 'Ta'), ('R2', 'Tb')), reason='Test')
+        self.assertEqual({p.domain for p in e.author.result.graph.domains.values() if p.quantity in (f('Ta'), f('Tb'))}, {'positive'})
+        self.rejected('partition_conflict', lambda: energy(surfaces(('R1', 'Tb'))))
+        energy(surfaces(('R2', 'Tb'), ('R1', 'Ta')))
+
+    def test_wall_surfaces_have_the_temperature_of_the_region_in_contact(self):
+        self.rejected('contact_temperature', lambda: author.heat_through_wall(swapped=True))
+
+    def test_a_contact_recorded_after_the_partition_is_checked(self):
+        d, out = wall()
+        cut = number(out['production']['wall'])
+        e = fork(d, cut)
+        first = number(out['contact']['hot'])
+        e.author.definition['operations'] = d.author.definition['operations'][:cut]
+        self.assertEqual(e.author.definition['operations'][first - 1]['kind'], 'declare_relation')
+        # A second contact that sends the cold face into the hot region contradicts its temperature.
+        self.rejected('contact_temperature', lambda: e.author.relation(e.q(f('energy_heat_rate__hot')), 'coldFace', 'Wrong contact', family='energy'))
+
+    def test_a_uniform_vector_stays_inside_the_boundary_integral(self):
+        e = fork(self.d, number(self.out['closed']))
+        row = e.thermo('change_dependencies', self.out['closed'], symbol=e.q(author.local('heat_flux_energy__region')), dependencies=[e.q(time)], reason='Uniform flux')
+        self.rejected('nothing_uniform', lambda: e.thermo('factor_uniform', row))
+
+    def test_positive_temperature_and_premises_are_current_rows(self):
+        result, law = self.d.author.result, self.out['law']
+        for key, quantity in ((law + '.temperature', author.local('T__region')), (law + '.region-temperature', f('T__region'))):
+            self.assertEqual((result.graph.domains[key].quantity, result.graph.domains[key].domain), (quantity, 'positive'))
+        for suffix in ('', '.flux', '.inventory', '.production', '.second-law', '.temperature', '.region-temperature'):
+            self.assertIn(law + suffix, result.selected)
+        closing = next(k for k, n in result.graph.nodes.items() if n.title.startswith('Boundary premise'))
+        self.assertIn(closing, result.selected)
+
     def test_an_inequality_is_not_an_equation(self):
         e = fork(self.d, number(self.out['directions'][0]))
         for key in (self.out['inequality'], self.out['sign'], self.out['law'] + '.second-law'):
@@ -287,7 +426,7 @@ class RejectedSteps(unittest.TestCase):
     def test_the_inequality_needs_its_own_premise(self):
         e = fork(self.d, number(self.out['directions'][0]))
         self.rejected('inequality_premise', lambda: e.thermo('integrate_inequality', self.out['law'] + '.production', domains=self.out['directions']))
-        self.rejected('inequality_integral', lambda: e.thermo('integrate_inequality', self.out['law'] + '.inventory', domains=[self.out['law'] + '.second-law']))
+        self.rejected('inequality_premise', lambda: e.thermo('integrate_inequality', self.out['law'] + '.inventory', domains=[self.out['law'] + '.second-law']))
         self.rejected('inequality_quantity', lambda: e.thermo('apply_inequality', self.out['entropy'], domains=[self.out['sign']]))
 
     def test_an_unreduced_production_gives_no_condition(self):
@@ -296,14 +435,14 @@ class RejectedSteps(unittest.TestCase):
         self.rejected('production_not_reduced', lambda: e.thermo('equilibrium_condition', row, symbol=e.q(f('reactionRate')),
                                                                domains=[self.out['sign'], *self.out['directions']], reason='Test'))
 
-    def test_a_production_that_is_not_linear_in_the_rate(self):
+    def test_a_rate_proportional_to_its_affinity_is_fixed_by_the_state(self):
         e = fork(self.d, self.before_direction)
         e.add('declare_symbol', name='kinetic', unit='J*s/mol2')
         relation = e.author.relation(e.q(f('mu_1__region')), '2*' + e.q(f('mu_2__region')) + '+kinetic*' + e.q(f('reactionRate')), 'Affinity proportional to the rate',
                                      family='thermodynamics', kind='constitutive')
         row = e.substitute(self.out['production'], relation, f('mu_1__region'))
         direction = self.domain(e, domain='real')
-        self.rejected('production_not_linear', lambda: e.thermo('equilibrium_condition', row, symbol=e.q(f('reactionRate')),
+        self.rejected('rate_restricted', lambda: e.thermo('equilibrium_condition', row, symbol=e.q(f('reactionRate')),
                                                               domains=[self.out['sign'], direction], reason='Test'))
 
     def test_the_law_is_declared_once_with_its_own_region(self):
