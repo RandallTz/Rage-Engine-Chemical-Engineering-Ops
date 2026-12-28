@@ -430,6 +430,12 @@ class RigidVapourClosure(PackageClosure):
     def applies(system, volume):
         q = lambda name: sp.Function(name + '__' + volume['id'])(system.time)
         policy = volume['termodinamica'].get('politica') or {}
+        if (policy.get('cantidad') == 'monofasico' and policy.get('tiposPermitidos') == ['vapor']
+                and volume['frontera'].get('tipo') == 'rigida' and q('V') not in system.parameter_symbols):
+            from .reaction_extent import reject
+            reject('reaction_rigid_volume_unsupported', 'The boundary of ' + volume['id'] + ' is rigid, so its volume V(t) must be bound to the boundary datum'
+                   + (' and the pressure must not have one' if q('P') in system.parameter_symbols else '') + ': P = n R T / V is an output of the region.',
+                   'volumenes.' + volume['id'] + '.frontera')
         return (policy.get('cantidad') == 'monofasico' and q('V') in system.parameter_symbols
                 and q('P') not in system.parameter_symbols)
 

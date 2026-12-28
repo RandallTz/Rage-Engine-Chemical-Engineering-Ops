@@ -89,6 +89,12 @@ class ReactionBlock(NonlinearBlock):
                     reject('reaction_thermal_coupling_unsupported','The rigid coupled region needs its positive volume datum.','volumenes.'+self.owner+'.frontera')
                 self.mechanical=float(volume_value)
                 declared=float(system._datum(volume['frontera']['datoId'],{'L':3}))
+                # The fixed-boundary balances use the constant symbol V, the closure uses V(t): one physical volume.
+                symbol=system.parameter_symbols.get(sp.Symbol('V__'+self.owner,positive=True))
+                constant=self.mechanical if symbol is None else float(system.parameter_values[symbol])
+                if not math.isclose(constant,declared,rel_tol=1e-12):
+                    reject('inconsistent_physical_binding','The constant volume of the fixed-boundary balances is bound to '+repr(constant)+' m3, but the '
+                           'rigid volume of the boundary is '+repr(declared)+' m3. Bind both volume quantities to the boundary datum.','volumenes.'+self.owner+'.frontera')
                 if not math.isclose(self.mechanical,declared,rel_tol=1e-12):
                     reject('inconsistent_physical_binding','The volume bound in the selection, '+repr(self.mechanical)+' m3, is not the rigid volume '
                            'of the boundary, '+repr(declared)+' m3.','volumenes.'+self.owner+'.frontera')
@@ -764,6 +770,12 @@ class ReactionBlock(NonlinearBlock):
                 if stage!='initialization' and error.code=='nonlinear_invalid_seed':
                     error=NonlinearError('nonlinear_domain','The current state is outside the admitted nonlinear domain.',
                                          **{k:v for k,v in error.diagnostic.items() if k not in ('code','message','terminationReason')})
+                if error.code=='nonlinear_domain':
+                    box='; '.join(system_id+' in ['+repr(float(lo))+', '+repr(float(hi))+'] mol' for system_id,(lo,hi) in zip(self.declaration['extentIds'],self.bounds))
+                    error=NonlinearError(error.code,'The equilibrium of '+self.owner+' was not reached inside the declared extent box: '+box+'. '
+                        +('The feed may react to an extent outside it; ' if stage=='initialization' else 'The state may have left it; ')
+                        +'review the box and the initial energy or feed temperature. Solver: '+str(error),
+                        **{k:v for k,v in error.diagnostic.items() if k not in ('code','message','terminationReason')})
                 error.diagnostic.update(self.location(t,stage))
             error.diagnostics=[error.diagnostic]
             raise error
