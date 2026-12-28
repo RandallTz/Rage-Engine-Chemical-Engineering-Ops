@@ -39,7 +39,7 @@ Para Codex: nada que hacer para usar esta versión de prueba. Los cambios de §4
 | Ruta dinámica | `app/motor/hojas/[id]/{estado,resolver,resultados}`: el `id` lo crea el usuario en el navegador | `output: 'export'` (estático) no puede generar IDs desconocidos: hace falta un pequeño cambio de ruta (§4) o servir Next con Node |
 | URL del backend | `process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000'` en varios archivos, y **`localhost:8004`** en `calcularReactor` | Se fija en tiempo de compilación; hay que unificarla (§4) |
 | Persistencia | 15 archivos usan IndexedDB o localStorage | Los datos dependen del **origen** (esquema + host + puerto). El .exe debe usar siempre el mismo origen o el usuario «pierde» sus hojas |
-| Backend | FastAPI 0.104 + uvicorn 0.24, CORS `*`. Python 3.12.10 con versiones fijadas en `requirements.txt` | Empaquetable con PyInstaller |
+| Backend | FastAPI 0.104 + uvicorn 0.24, only pages of this computer may call it (`backend/origins.py`; `RAGE_ALLOWED_ORIGINS` adds others). Python 3.12.10 con versiones fijadas en `requirements.txt` | Empaquetable con PyInstaller |
 | Dependencias Python pesadas | scipy 121 MB, chemicals 73 MB, numpy 32 MB, thermo 30 MB; además matplotlib, plotly y python-ternary, que `backend.main` **importa al cargar** | ~350–450 MB desempaquetado; thermo y chemicals llevan tablas de datos que hay que incluir |
 | Arranque | `import backend.main` tarda 2.5 s en caliente | Hace falta una pantalla de espera; en frío (antivirus, disco), más |
 

@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -170,6 +171,14 @@ def prueba(web, node, demostracion=False):
         res.append(f"capacidades {st}: {modelos}")
         st, b = get(api + "/motor/ensamblajes/capacidades?revision=2")
         res.append(f"capacidades v2 {st}: componentesMaximos {json.loads(b)['componentesMaximos']}")
+        # Only the application's own window may call the engine; any other page is refused (backend/origins.py).
+        for origin, expected in ((f"http://{HOST}:{PUERTO_WEB}", 200), ("https://example.com", 403)):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(api + "/salud", headers={"Origin": origin}), timeout=60) as r:
+                    st = r.status
+            except urllib.error.HTTPError as x:
+                st = x.code
+            res.append(f"{'' if st == expected else 'FALLO '}origin {origin} {st}")
         st, b = get(api + "/motor/catalogo")
         cat = json.loads(b)
         res.append(f"catalogo {st}: {len(cat['sustancias'])} sustancias, {len(cat['paquetes'])} paquetes")

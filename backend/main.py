@@ -9,6 +9,7 @@ Documentacion automatica interactiva en /docs una vez corriendo.
 """
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from backend.origins import OriginGuard, allowed_pattern
 from backend.api_adimensionalizacion import router as router_adimensionalizacion
 from backend.api_unidades import router as router_unidades
 from backend.api_modelo import router as router_modelo
@@ -23,15 +24,14 @@ app.include_router(router_adimensionalizacion)
 app.include_router(router_unidades)
 app.include_router(router_modelo)
 
-# Abierto por ahora (sin lista de origenes fija) porque el frontend
-# todavia no tiene un dominio de despliegue definitivo -- restringir a
-# la URL real de Vercel una vez exista.
+# Only the application's own pages may call this API (backend/origins.py). The guard is added last, so it runs first.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=allowed_pattern(),
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(OriginGuard, pattern=allowed_pattern())
 
 
 @app.get("/salud")

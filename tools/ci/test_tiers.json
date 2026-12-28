@@ -37,6 +37,7 @@
     "validar_capa_unifac.py": 2891
   },
   "pytest_fast": [
+    "test_local_api_guard.py",
     "test_test_slot.py",
     "test_catalog_species_domains.py",
     "test_state_derivative.py",
@@ -247,6 +248,7 @@
     }
   },
   "pytest_measured_seconds": {
+    "test_local_api_guard.py": 4,
     "test_reverse_rate.py": 1100.0,
     "test_assessment_roundtrip.py": 9.59,
     "test_run_timeline_results.py": 2.5,

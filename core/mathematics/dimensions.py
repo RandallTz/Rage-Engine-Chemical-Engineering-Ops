@@ -103,7 +103,8 @@ def dimension(expression,units,unit_resolver=known_unit):
     raise JournalError('A quantity has no declared dimension. Declare its unit before introducing this relation.')
 
 
-_REJECTIONS=[(r'Variable no admitida: (\S+?)\. .*',r'Unknown quantity \1. Use a declared name or insert a listed quantity.'),
+_REJECTIONS=[(r'(The name (?:pi|e) is ambiguous: .*)',r'\1'),
+    (r'Variable no admitida: (\S+?)\. .*',r'Unknown quantity \1. Use a declared name or insert a listed quantity.'),
     (r'Falta un valor o expresión\.','An expression is required.'),(r'La expresión es demasiado larga\.','The expression is longer than 500 characters.'),
     (r'Símbolo no permitido en «(.*)»\.',r'Unsupported text at "\1".'),(r'Demasiadas operaciones\.','The expression has more than 200 operations.'),
     (r'Expresión incompleta\.','The expression is incomplete.'),(r'Falta cerrar el paréntesis\.','A parenthesis is not closed.'),

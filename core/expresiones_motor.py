@@ -74,6 +74,8 @@ def analizar(texto, variables):
                 raise ErrorExpresion("Número no finito.")
             return nodo(("num", v))
         if tok in ("pi", "e"):
+            if tok in variables:
+                raise ErrorExpresion(f"The name {tok} is ambiguous: it is a declared quantity and also the constant {tok}. Rename the quantity.")
             return nodo(("num", math.pi if tok == "pi" else math.e))
         if tok in FUNCIONES:
             if tomar() != "(":

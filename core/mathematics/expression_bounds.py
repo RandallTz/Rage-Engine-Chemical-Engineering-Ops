@@ -23,7 +23,7 @@ _LITERAL = re.compile(r'(?<![A-Za-z0-9_.])((?:\d+(?:\.\d*)?|\.\d+))(?:[eE][+-]?\
 
 class _AnyName:
     def __contains__(self, name):
-        return True
+        return name not in ('pi', 'e')     # the constants; a quantity with that name is refused by the parser
 
 
 def _power_terms(terms, exponent):
