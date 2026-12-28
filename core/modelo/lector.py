@@ -59,6 +59,7 @@ def _texto(v, ruta):
 
 
 _IDENTIDAD = re.compile(r"[\w.-]{1,128}")
+_CORRIENTE = re.compile(r"[^()\[\]{}]{1,128}")
 
 
 def _identidad(v, ruta):
@@ -71,6 +72,15 @@ def _identidad(v, ruta):
     _texto(v, ruta)
     if not _IDENTIDAD.fullmatch(v):
         _fallo(ruta, "An identity uses only letters, digits, '_', '-' and '.' (128 characters at most)")
+
+
+def _identidad_corriente(v, ruta):
+    """A stream identity stays free text, as published templates allow, but it cannot contain a call or an index."""
+    if isinstance(v, int) and not isinstance(v, bool):
+        return
+    _texto(v, ruta)
+    if not _CORRIENTE.fullmatch(v):
+        _fallo(ruta, "A stream identity has no parentheses, brackets or braces (128 characters at most)")
 
 
 def _lista(v, ruta):
@@ -94,14 +104,14 @@ def _numero(v, ruta):
         _fallo(ruta, "Finite number required")
 
 
-def _unicos(items, ruta, clave="id", propietario=True):
+def _unicos(items, ruta, clave="id", regla=_identidad):
     vistos = set()
     for i, x in enumerate(items):
         k = _obj(x, f"{ruta}[{i}]").get(clave)
         if k is None:
             _fallo(f"{ruta}[{i}].{clave}", "Required")
-        if propietario:
-            _identidad(k, f"{ruta}[{i}].{clave}")
+        if regla:
+            regla(k, f"{ruta}[{i}].{clave}")
         elif isinstance(k, bool) or not isinstance(k, (str, int)):
             _fallo(f"{ruta}[{i}].{clave}", "An identity must be text or an integer")
         if k in vistos:
@@ -195,7 +205,7 @@ def _read_model(dato, *, inspect_initialization):
         _leer_volumen(v, f"volumenes[{i}]", ids_comp, ids_paq, lec)
 
     cors = _lista(m["corrientes"], "corrientes")
-    _unicos(cors, "corrientes")
+    _unicos(cors, "corrientes", regla=_identidad_corriente)
     for i, c in enumerate(cors):
         _leer_corriente(c, f"corrientes[{i}]", ids_comp, ids_vol, lec)
 
@@ -220,7 +230,7 @@ def _read_model(dato, *, inspect_initialization):
             if m["matematico"] is None:
                 _fallo(clave, "Declarations must reference mathematical-model variables")
             xs = _lista(m[clave], clave)
-            _unicos(xs, clave, propietario=False)
+            _unicos(xs, clave, regla=None)
             for i, x in enumerate(xs):
                 o = _claves(x, f"{clave}[{i}]", campos, ["tolerancia"])
                 _obj(o["expresion"], f"{clave}[{i}].expresion")
@@ -595,7 +605,7 @@ def _extremo(v, ids_vol, ruta):
 def _leer_corriente(c, r, ids_comp, ids_vol, lec):
     o = _claves(c, r, ["id", "desde", "hasta", "componenteIds", "mecanismo", "materia"],
                 ["estadoExterior", "extraccion", "constante"])
-    _identidad(o["id"], r + ".id")
+    _identidad_corriente(o["id"], r + ".id")
     _extremo(o["desde"], ids_vol, r + ".desde")
     _extremo(o["hasta"], ids_vol, r + ".hasta")
     if o["desde"] is None and o["hasta"] is None:

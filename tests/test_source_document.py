@@ -211,13 +211,26 @@ def test_stream_and_heat_identities_are_text_or_integers():
     assert source_document(m)["format"] == "rage.source-document"
 
 
-@pytest.mark.parametrize("collection", ["volumenes", "corrientes", "componentes"])
+@pytest.mark.parametrize("collection", ["volumenes", "componentes"])
 @pytest.mark.parametrize("name", ["v[0]if(exec('x=1'))else(0)", "Tank 1", "T1:3", "a,b", "v\n", "v" * 129])
 def test_an_identity_is_a_plain_name(collection, name):
     """Equations name their quantities after these identities, so an imported one may not carry an expression."""
     m = CASES["volume"][0]()
     m[collection][0]["id"] = name
     with pytest.raises(ErrorModelo, match="An identity uses only letters"):
+        leer_modelo_comun(m)
+
+
+@pytest.mark.parametrize("name,accepted", [("v[0]if(exec('x=1'))else(0)", False), ("f(x)", False), ("a{b}", False), ("s" * 129, False),
+                                           ("re\\turn 'a'", True), ("retour \u00e9", True)])
+def test_a_stream_identity_is_free_text_without_calls(name, accepted):
+    from core.modelo.lector import _identidad_corriente
+    if accepted:
+        _identidad_corriente(name, "corrientes[0].id")
+        return
+    m = CASES["volume"][0]()
+    m["corrientes"][0]["id"] = name
+    with pytest.raises(ErrorModelo, match="no parentheses, brackets or braces"):
         leer_modelo_comun(m)
 
 
