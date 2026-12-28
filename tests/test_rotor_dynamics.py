@@ -416,7 +416,7 @@ def declared(model, reason):
 
 
 def names(replayed):
-    return {str(q): key for key, q in {**catalog(replayed.graph, replayed.units), **replayed.introduced}.items()}
+    return {str(q): key for key, q in [*replayed.introduced.items(), *catalog(replayed.graph, replayed.units).items()]}
 
 
 def another_first_law(model, replayed, owner, actions):
@@ -540,7 +540,7 @@ def test_the_shear_stress_form_of_the_brake_power_is_admitted(document, replayed
     assert DerivedSystem(sign(model)).contact_powers == []
 
 
-def test_two_rotors_and_a_slipping_clutch(document):
+def test_two_rotors_and_a_slipping_clutch():
     """omega_a - omega_b = s + (s0 - s) exp(-r t), J_a omega_a + J_b omega_b = L0 + M t, and the film stores k slip^2."""
     import rotor_clutch_inputs as clutch
     clutched, d = clutch.authored(), clutch.CLUTCH_DATA
@@ -557,7 +557,7 @@ def test_two_rotors_and_a_slipping_clutch(document):
               *(np.max(np.abs(run['U__' + owner])) for owner in ('driver', 'driven'))]
     print('\nclutch: |d omega| %.2g and %.2g 1/s, |dU film| %.2g J of %.2f J, |U rotors| %.2g and %.2g J' % (*errors[:3], heat[-1], *errors[3:]))
     assert max(errors[:2]) < 1e-6 and max(errors[2:]) < 1e-6 * heat[-1]
-    assert 'contactPowers' not in run.result['procedencia']['compilation']['derivedExecution']
+    assert contact_powers(run.result['procedencia']['compilation']) == EXTERNAL_DRIVE
     row = lambda model: next(o for o in model['motores']['equationWorkbench']['operations'] if o['kind'] == 'declare_relation' and o['reason'].startswith('No slip at both'))
     for change in (lambda right: '-(' + right + ')', lambda right: right.replace('-', '+')):
         model = copy.deepcopy(clutched['model'])
@@ -567,7 +567,99 @@ def test_two_rotors_and_a_slipping_clutch(document):
         assert code(caught) == 'rotor_interface_power', caught.value
     model = copy.deepcopy(clutched['model'])
     row(model)['right'] = '0*(' + row(model)['right'] + ')'
-    assert [(n['ownerId'], n['torque'], n['share']) for n in DerivedSystem(sign(model)).contact_powers] == [('driver', 'fluid_torque', 1.), ('driven', 'motor_torque', 1.)]
+    assert contact_powers(DerivedSystem(sign(model)).report) == {**EXTERNAL_DRIVE, ('driver', 'fluid_torque'): 1., ('driven', 'motor_torque'): 1.}
+
+
+# Cases of the third check (P-1 and P-3), each run through the whole Engine.
+EXTERNAL_DRIVE = {('driver', 'motor_torque'): 1.}          # with several rotors, an external motor is published
+CLUTCH_POWER = '{ta}*{wa}-{tb}*{wb}'
+
+
+def contact_powers(report):
+    return {(n['ownerId'], n['torque']): n['share'] for n in report['derivedExecution'].get('contactPowers', [])}
+
+
+@pytest.fixture(scope='module')
+def clutch():
+    import rotor_clutch_inputs
+    model = rotor_clutch_inputs.authored()['model']
+    q = names(build(leer_modelo_comun(copy.deepcopy(model))))
+    ids = {'ta': q['fluid_torque__driver(t)'], 'tb': q['motor_torque__driven(t)'], 'wa': q['omega__driver(t)'], 'wb': q['omega__driven(t)']}
+    return model, q, ids
+
+
+def dry(clutch, power):
+    """A dry clutch at its slipping limit: the constant torque driveTorque/2 on both faces."""
+    model, q, ids = clutch
+    model = copy.deepcopy(model)
+    declared(model, ('Viscous clutch', ''))['right'] = 'driveTorque/2'
+    declared(model, ('No slip', ''))['right'] = power.format(**ids)
+    del model['motores']['derivedExecution']['parameters'][q['slipCoefficient']]
+    return sign(model)
+
+
+def test_a_dry_clutch_with_a_constant_torque(clutch):
+    from rotor_clutch_inputs import CLUTCH_DATA as d
+    run = Run(dry(clutch, CLUTCH_POWER))
+    wa, wb, half = run['omega__driver'], run['omega__driven'], d['torque'] / 2
+    assert np.max(np.abs(wa - d['driver0'] - half / d['driverInertia'] * run.t)) < 1e-6 and np.max(np.abs(wb - d['driven0'] - half / d['drivenInertia'] * run.t)) < 1e-6
+    inventory = run['E__driver'] + run['E__driven'] + run['U__clutch']
+    work = integral(run, d['torque'] * wa)
+    assert work[-1] == pytest.approx(1912.5) and np.max(np.abs(inventory - inventory[0] - work)) < 1e-6 * work[-1]
+    assert np.max(np.abs(run['U__clutch'] - integral(run, half * (wa - wb)))) < 1e-6 * work[-1]
+    assert contact_powers(run.result['procedencia']['compilation']) == EXTERNAL_DRIVE
+
+
+@pytest.mark.parametrize('power', ['{ta}*{wa}', '{ta}*{wa}+{tb}*{wb}'], ids=['driver-face-only', 'both-faces-added'])
+def test_a_dry_clutch_that_creates_energy_is_rejected(clutch, power):
+    """At eeaca22 these stored 2160 J and 2407.5 J from 1912.5 J of motor work, the first without any notice."""
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(dry(clutch, power))
+    assert code(caught) == 'rotor_interface_power' and 'motor torque of driven' in str(caught.value) and 'fluid torque of driver drives it' in str(caught.value), caught.value
+
+
+def solved(clutch, power):
+    """The film receives slipPower, a nonlinear algebraic unknown with its own row."""
+    model, q, ids = clutch
+    model = copy.deepcopy(model)
+    declared(model, ('No slip', ''))['right'] = 'slipPower'
+    prepend(model, {'kind': 'declare_function', 'family': 'energy', 'name': 'slipPower', 'unit': 'W', 'dependencies': [q['t']]}, relation('slipPower', power.format(**ids)))
+    for operation in model['motores']['equationWorkbench']['operations']:
+        operation.pop('sourceSignatures', None)
+    bare = copy.deepcopy(model)
+    del bare['motores']['derivedExecution']
+    unknown = next(k for k, value in build(leer_modelo_comun(bare)).introduced.items() if str(value) == 'slipPower(t)')
+    datum = lambda key, value: _datum(model, 'slipPower.' + key, value, 'W')
+    model['motores']['derivedExecution'].update(version=3, algebraic=[{'quantityId': unknown, 'equationId': 'operation.2'}], nonlinear={
+        'variables': {unknown: {'seedDataId': datum('seed', 1.), 'lowerDataId': datum('lower', -1e5), 'upperDataId': datum('upper', 1e5), 'scaleDataId': datum('scale', 30.)}},
+        'residualScales': {'operation.2': datum('residual', 30.)}, 'residualTolerance': 1e-10, 'stepTolerance': 1e-12, 'maxIterations': 30, 'maxBacktracks': 20})
+    return sign(model)
+
+
+def test_a_power_solved_by_its_own_row_is_resolved_before_the_proof(clutch):
+    run = Run(solved(clutch, CLUTCH_POWER))
+    inventory = run['E__driver'] + run['E__driven'] + run['U__clutch']
+    work = integral(run, run['motor_torque__driver'] * run['omega__driver'])
+    assert run['U__clutch'][-1] == pytest.approx(409.6121, abs=1e-3) and np.max(np.abs(inventory - inventory[0] - work)) < 1e-6 * work[-1]
+    assert contact_powers(run.result['procedencia']['compilation']) == EXTERNAL_DRIVE    # eeaca22 said that all the power left
+
+
+@pytest.mark.parametrize('power', ['-({ta}*{wa}-{tb}*{wb})', '5*({ta}*{wa}-{tb}*{wb})'], ids=['reversed', 'fivefold'])
+def test_a_wrong_power_solved_by_its_own_row_is_rejected(clutch, power):
+    """At eeaca22 the film ended at -409.6 J and at 2048 J, with the notices of the correct model."""
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(solved(clutch, power))
+    assert code(caught) == 'rotor_interface_power' and 'does not balance' in str(caught.value), caught.value
+
+
+def test_a_heat_written_with_the_stored_energy_of_the_rotor_is_rejected(document, replayed):
+    """P-4 in the Engine: with U = 0, 4 c E/J is 2 c omega^2."""
+    q = names(replayed)
+    model = copy.deepcopy(document['model'])
+    declared(model, BEARING_HEAT)['right'] += '-4*bearingCoefficient*' + q[f'E__{ROTOR}(t)'] + '/' + q[f'J__{ROTOR}(t)']
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(sign(model))
+    assert code(caught) == 'rotor_interface_power' and 'does not balance' in str(caught.value), caught.value
 
 
 # The rigid-rotor momentum journal against the energy of the same volume (review finding F-1).
