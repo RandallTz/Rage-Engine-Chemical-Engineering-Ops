@@ -18,7 +18,7 @@ from dataclasses import replace
 import hashlib
 import json
 from threading import RLock
-from core.mathematics.preparation import enabled, independent_graph, preparation_policy, symbolic_context
+from core.mathematics.preparation import enabled, independent_graph, preparation_policy, reuse_allowed, symbolic_context
 
 _builds = OrderedDict()
 _lock = RLock()
@@ -40,7 +40,7 @@ def clear():
 
 def evidence():
     with _lock:
-        return {'version':1,'selected':'cached' if enabled() else 'uncached',
+        return {'version':1,'selected':'cached' if reuse_allowed() else 'uncached',
                 'rule':'exact document/recipe/identity/revision match; bounded memory; independent graph copies',
                 'entries':len(_builds),**_counts,'structures':{'entries':len(_structures.kept),**_structure_counts}}
 
@@ -323,7 +323,7 @@ def source_graph(model, unbound, build):
     source = dict(model)
     if 'motores' in model:
         source['motores'] = {k:v for k,v in model['motores'].items() if k!='equationWorkbench'}
-    if not enabled():
+    if not reuse_allowed():
         return build(source)
     # Inside an observed replay, a kept source graph repeats its reads in the outer log.
     outer = source['datos']._log if isinstance(source.get('datos'),_Data) else None
@@ -359,7 +359,7 @@ def _plain(value):
 
 def remember_verified_instance(model, result, revision):
     """Internal alpha-renaming proof boundary, never populated from wire provenance."""
-    if not enabled():
+    if not reuse_allowed():
         return
     key = _key(model, result.definition, False, revision)
     with _lock:
@@ -378,7 +378,7 @@ def kept_replay(model, revision):
 
 
 def replay_build(model, definition, unbound, revision, build):
-    if not enabled():
+    if not reuse_allowed():
         return build(model)
     key = _key(model, definition, unbound, revision)
     with _lock:
