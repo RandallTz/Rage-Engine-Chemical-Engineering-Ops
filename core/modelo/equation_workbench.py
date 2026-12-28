@@ -329,6 +329,13 @@ def _unsigned_findings(definition):
             if input_ids(op) and 'sourceSignatures' not in op]
 
 
+def _state_quantities(graph,quantities):
+    """Identities of the state quantities of each equation, so that the editor never parses an expression."""
+    from core.mathematics.state_derivative import state_quantities
+    identity={q:id_ for id_,q in quantities.items()}
+    return {key:sorted(identity[q] for q in state_quantities(node.equation) if q in identity) for key,node in graph.nodes.items()}
+
+
 def describe(model,definition=None,*,unbound=False):
     graph,final,locations,units,definition,blocking,introduced=build(model,definition,unbound=unbound)
     quantities={**catalog(graph,units),**introduced}
@@ -341,8 +348,9 @@ def describe(model,definition=None,*,unbound=False):
 
 
 def _describe_report(model,definition,unbound,graph,final,locations,units,quantities,blocking,unsigned):
+    held=_state_quantities(graph,quantities)
     return {'format':'rage.equation-workbench-report','version':1,'modelId':model['id'],'definition':definition,'findings':_source_findings(model)+unsigned,**({'draft':True} if unbound else {}),
-            'equations':[{**row,'ownerId':locations.get(row['id'],'system'),'current':row['id'] in final} for row in graph.rows()],
+            'equations':[{**row,'ownerId':locations.get(row['id'],'system'),'current':row['id'] in final,'stateQuantityIds':held[row['id']]} for row in graph.rows()],
             'quantities':[{'id':id_,'input':'q_'+str(index+1),'latex':math_latex(s,graph.names),'unit':_known_unit(s,units),'coordinate':isinstance(s,sp.Symbol),'name':str(s)} for index,(id_,s) in enumerate(quantities.items())],
             'execution':{'supported':not (blocking or unbound),'reason':unsigned[0]['message'] if unsigned else 'Symbolic authoring with the unbound component index i. Operations can be recorded; physical components and supported numerical lowering are required before Solve.' if unbound else 'Derived consequences retain their physical premises.' if not blocking else 'A new physical condition or relation is recorded. General constraint/closure compilation is a Model capability finding; Solve cannot silently run the earlier system.'}}
 

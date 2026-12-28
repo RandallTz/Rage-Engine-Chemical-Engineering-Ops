@@ -107,7 +107,13 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
   for(const good of [row,{...row,held:[]}]){readEquationWorkbench(history(good));checks++;}
   const {held,reason,...bare}=row;
   for(const bad of [{...bare,reason},{...bare,held},{...row,held:['x2','x2']},{...row,held:[1]},{...row,held:'x2'},{...row,sources:['a','b']},{...row,kind:'differentiate'}]){assert.throws(()=>readEquationWorkbench(history(bad)));checks++;}
+  // The premise is an identity in the state coordinates; a result without its proof intervals says what to do.
+  assert.ok(report.derivedExecution.proofConditions.some(row=>row.kind==='state_identity'&&row.latex.includes('HoldsForState')));checks++;
+  {const bad=structuredClone(report);bad.derivedExecution.proofConditions[0].kind='identity';assert.throws(()=>readCompilationReport(bad));checks++;}
+  for(const key of ['pressureBox','temperatureBox','heatCapacityBounds']){const old=structuredClone(report);delete old.derivedExecution.dae[key];assert.throws(()=>readCompilationReport(old),/This saved result lacks its proof intervals\. Run the model again\./);checks++;}
   const controls=fs.readFileSync(path.join(here,'app/models/EquationWorkbenchPanel.tsx'),'utf8');
+  // Held quantities come from the selected equation, as Python names them, and a new operation or variable clears them.
+  assert.ok(controls.includes('stateQuantityIds')&&controls.includes('setKind(value);setHeld([])')&&controls.includes('setSymbol(e.target.value);setHeld([])'));checks++;
   assert.ok(controls.includes('Partial derivative at held quantities')&&controls.includes('they are not constant in time'));checks++;}
 const malformed=structuredClone(model.motores.equationWorkbench);
 delete malformed.operations.find(op=>op.kind==='state_variation').reason;
