@@ -83,8 +83,13 @@ What the test does not do:
   the Jacobian). Its thresholds are judgements and not bounds: a tenth of the spread
   and six samples for a kink, 12 spreads or one per cent for the Jacobian. The line
   follows the signs of the weakest direction. Rounding that it does not show is not
-  counted: a large term that is almost constant along it, or a noisy patch narrower
-  than a few samples.
+  counted: a large term that is almost constant along it, a noisy patch narrower
+  than a few samples, or a kink inside the samples of a double root.
+- A double root at which an unknown is zero, or far below its declared scale, is
+  often certified when the terms of its row are 1e3 or more times the row scale,
+  because the sampled line scales with the unknown. Measured: 252 of 640 constructed
+  cases, for example (H + x^2) - H, y - 1 - x with H = 683.3356492604006 from the seed
+  (0.22326728857069186, 1.223267288570692) in the box [-1, 1] x [-1, 3].
 - The rows are assumed to be smooth over the sampled segment. A kink on one side of
   z (a phase boundary of a package closure) is recognised, and the smooth side is
   used. A regular root at a kink itself, between two kinks that
