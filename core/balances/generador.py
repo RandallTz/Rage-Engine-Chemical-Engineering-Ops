@@ -223,6 +223,9 @@ class _Generador:
             return {"tipo": "potencia", "base": args[0], "exponente": num(0.5)}
         if op in ("sin", "cos", "exp", "log", "abs", "min", "max"):
             return fun(op, *args)
+        if op == "step":
+            raise NoGenerable(f"{ruta}: step is not available in this calculation, which has no restart at the instant of the jump. "
+                              "Write a short ramp instead, for example min(1, max(0, (t - 2)/0.01)) for a jump at t = 2 s")
         raise NoGenerable(f"{ruta}: function {op} has no translation into the common expression tree (its derivative does not exist at zero)")
 
     # --- símbolos ----------------------------------------------------------------------------

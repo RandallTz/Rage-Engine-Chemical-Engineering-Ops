@@ -163,6 +163,11 @@ for (const [k, [name, , reason]] of rejected.entries()) {
   const { error } = answers[cases.length + k];
   ok(error && reason.test(error.mensaje), `${name}: located rejection (${JSON.stringify(error ?? "solved")})`);
 }
+// A state series with a missing value is refused: it never becomes a gap in a solved result.
+for (const k of [0, 8]) for (const id of [`campo.${cases[k].field[0]}_dominio`, `campo.aux_${cases[k].field[0]}_dominio`]) {
+  const broken = structuredClone(answers[k].ok); broken.series.find(s => s.id === id).valores[2] = null;
+  await assert.rejects(() => resolverHojaEngine(cases[k].h, { transporte: async () => broken }), new RegExp(`no value for the series ${id} at sample 3`)); n++;
+}
 // A rejected model and an unavailable service end in an error; the browser never answers instead.
 {
   const volume = cases[0].h, density = cases[8].h; browserCalls = 0;
@@ -173,6 +178,7 @@ for (const [k, [name, , reason]] of rejected.entries()) {
     for (const h of [volume, density]) for (const [failure, reason] of [
       [async () => { throw new TypeError("fetch failed"); }, /calculation service is not available \(fetch failed\)\. Nothing was calculated/],
       [async () => new Response("", { status: 503 }), /calculation service is not available \(HTTP 503\)\. Nothing was calculated/],
+      [async () => new Response('{"formato": "rage.resu', { status: 200, headers: { "Content-Type": "application/json" } }), /answer of the calculation service is incomplete or unreadable \(HTTP 200\)\. No result was accepted/],
     ]) { globalThis.fetch = failure; await assert.rejects(() => resolverHojaEngine(h), reason); n++; }
   } finally { globalThis.fetch = original; }
   ok(browserCalls === 0, "no failure falls back to the browser solver");

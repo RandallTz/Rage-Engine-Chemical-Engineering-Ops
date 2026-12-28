@@ -147,6 +147,13 @@ def test_a_domain_violation_never_leaves_the_api_as_a_server_error(monkeypatch):
     assert caught.value.status_code == 422 and "V_v" in caught.value.detail["mensaje"]
 
 
+def test_step_is_refused_with_a_ramp_that_works():
+    with pytest.raises(NoSoportado, match=r"caudalIds.*step is not available.*ramp"):
+        resolver(touching(inflow="step(t-2)", outflow="0"))
+    result = resolver(touching(inflow="min(1, max(0, (t - 2)/0.01))", outflow="0", samples=101, rtol=1e-8, atol=1e-12))
+    assert states(result)["campo.V_v"][-1] == pytest.approx((8 + 8 - .005) * 1e-3, rel=1e-6)
+
+
 def test_volume_state_with_volume_dependent_outflow():
     data = {**FLOWS, "q_out": ("0.1*V", "m3/s")}
     check(model(VOLUME, data, "volumetrica"), "campo.V_v", lambda t: .03 + .07 * math.exp(-.1 * t))

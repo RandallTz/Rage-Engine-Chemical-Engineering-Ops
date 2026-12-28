@@ -103,8 +103,13 @@ function idsEstados(h: HojaMotor, s: StateIdentity): string[] {
 
 export function resultadoDesdeComun(h: HojaMotor, s: StateIdentity, c: ConjuntoResultados): ResultadoMotor {
   const serie = new Map(c.series.map(x => [x.id, x.valores as (number | null)[]]));
-  const valor = (id: string) => { const v = serie.get(id); if (!v) throw new Error(`The server did not publish the series ${id}.`); return v.map(x => x ?? NaN); };
   const ids = idsEstados(h, s), t = c.ejes[0].valores, fin = t.length - 1;
+  // A sample without a finite number is a broken answer, never a gap in a solved result.
+  const finitos = (id: string, v: (number | null)[]) => v.map((x, k) => {
+    if (typeof x !== 'number' || !Number.isFinite(x)) throw new Error(`The server published no value for the series ${id} at sample ${k + 1} (t = ${t[k]} s). The result was not accepted; run the model again.`);
+    return x;
+  });
+  const valor = (id: string) => { const v = serie.get(id); if (!v) throw new Error(`The server did not publish the series ${id}.`); return finitos(id, v); };
   const estados = ids.map(valor);
   // Cierre del presupuesto integrado (como el solver local): cambio del estado menos la integral de su balance, al final.
   const conservacion = ids.map((id, i) => { const aux = valor(id.replace('campo.', 'campo.aux_')); return estados[i][fin] - estados[i][0] - aux[fin]; });
@@ -131,7 +136,7 @@ export function resultadoDesdeComun(h: HojaMotor, s: StateIdentity, c: ConjuntoR
   if (balancesHoja(h).energia) {
     const e = s as SistemaEnergia;
     const cero = t.map(() => 0);
-    const opc = (id: string) => serie.get(id)?.map(x => x ?? NaN) ?? cero;     // término que los supuestos eliminan: cero
+    const opc = (id: string) => { const v = serie.get(id); return v ? finitos(id, v) : cero; };     // término que los supuestos eliminan: cero
     const de = (id: string): number[] => {
       if (id.startsWith('m_')) return valor(ids[0]);
       const p = /^(mdot|h|E)_(\d+)$/.exec(id);

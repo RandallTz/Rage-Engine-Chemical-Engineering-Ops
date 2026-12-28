@@ -394,7 +394,7 @@ def _stop_inside(sistema, tray, index, requested):
 
 def _detener_dominio(sistema, tray, k, t):
     nombre = sistema.describir_dominio(k) if hasattr(sistema, "describir_dominio") else f"variable {k}"
-    tray.detenida = Detencion("agotamiento", f"{nombre} abandonaría su dominio (no negativo) en t = {t:.12g}: la trayectoria se detiene antes")
+    tray.detenida = Detencion("agotamiento", f"{nombre} would leave its nonnegative domain at t = {t:.12g}: the trajectory stops before it")
     tray.detenida.index = k
     tray.eventos.append(("agotamiento", t, None, None, tray.detenida.mensaje))
 
@@ -605,14 +605,14 @@ def _integrar(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, meto
             step_size = r.step_size
             paso_max = min(paso_max, max(step_size if step_size is not None and np.isfinite(step_size) else r.h_abs, h_min)) / 4
             if paso_max < h_min:
-                tray.detenida = Detencion("no_convergente", f"una evaluación falla con paso {paso_max:.3g}: {e}")
+                tray.detenida = Detencion("no_convergente", f"an evaluation fails with step {paso_max:.3g}: {e}")
                 tray.eventos.append(("no_convergente", t_a, firma, None, str(e)))
                 tray.t_fin, tray.y_fin = t_a, y_a
                 return tray
             r = _rk(sistema, t_a, y_a, t_final, rtol, atol, paso_max, metodo, first_step=paso_max)
             continue
         if r.status == "failed":
-            tray.detenida = Detencion("no_convergente", "el integrador no pudo avanzar")
+            tray.detenida = Detencion("no_convergente", "the integrator could not advance")
             break
         # Check the accepted endpoint before any model validation or event call.
         if _fuera(sistema, r.t, r.y):
