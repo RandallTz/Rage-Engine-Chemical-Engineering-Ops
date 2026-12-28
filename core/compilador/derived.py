@@ -1639,6 +1639,9 @@ def _closure_publication(system, times, values):
             value = max([c['residual'] / c['scale'] for c in certificates] or [0.])
             verifications.append({'id': 'thermodynamics.closure.' + closure.owner, 'valor': value, 'tolerancia': 1e-9,
                 'descripcion': 'Single-phase package temperature reconstruction: |E(T) - E| / max(|E|, 1 J) at published samples; stability of the declared phase was tested at every evaluation.'})
+            from .derived_closure import declared_volume_row
+            row = declared_volume_row(closure, [sample[index][1] for sample in rows])
+            verifications.extend([row] if row else [])
         else:
             value = max([c['ratio'] for c in certificates] or [0.])
             verifications.append({'id': 'thermodynamics.closure.' + closure.owner, 'valor': value if all(c['certified'] for c in certificates) else max(value, 2.),
