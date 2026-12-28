@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np
 import sympy as sp
+from scipy.optimize import brentq
 
 import hydraulic_network_inputs as author
 import hydraulic_network_reference as reference
@@ -239,6 +240,31 @@ class QuasiSteadyNetworkTests(NetworkCase):
         self.assertEqual((found['code'], found['stage']), ('nonlinear_domain', 'initialization'))
         premise = self.session.result.graph.domains[found['equationId']]
         self.assertEqual((str(premise.quantity), premise.domain), ('drive__feedline(t)', 'nonnegative'))
+
+    def test_reaching_the_pump_limit_midway_names_the_pressure_rise(self):
+        # Finding N-2. As this tank empties, the flow grows until the pump curve reaches zero during the run.
+        data = copy.deepcopy(self.data)
+        data['supplyPressure'] += 1.4e5
+        data['mass0'] = 250.
+        model = self.changed(pressure__supply=data['supplyPressure'])
+        model['datos']['initial.m__tank__1(t)']['declaracion']['texto'] = '250.0'
+        self.assertGreater(reference.rise(data, reference.quasi_steady_flows(data, 250.)[0]), 0)
+        result = resolver(model)
+        self.assertEqual(result['estado'], 'parcial')
+        premise = next(key for key, row in self.session.result.graph.domains.items()
+                       if (str(row.quantity), row.domain) == ('drive__feedline(t)', 'nonnegative'))
+        failure = result['procedencia']['nonlinearDiagnostics']['failures'][0]
+        self.assertIn('recorded condition ' + premise + ':', failure['message'])
+        self.assertIn(failure['message'], result['procedencia']['mensaje'])
+        # Every published sample is on the curve, and the zero of the curve lies before the next sample.
+        limit = brentq(lambda m: reference.rise(data, reference.quasi_steady_flows(data, m)[0]), 150., 250.)
+        time = np.asarray(result['ejes'][0]['valores'], dtype=float)
+        mass = np.asarray(next(row['valores'] for row in result['series'] if row['nombre'] == NAMES['mass']), dtype=float)
+        step = self.data['tf'] / (int(model['estudio']['muestras']) - 1)
+        separate = reference.quasi_steady(data, np.append(time, time[-1] + step))['mass']
+        np.testing.assert_allclose(mass, separate[:-1], rtol=2e-7)
+        self.assertGreater(mass[-1], limit)
+        self.assertLess(separate[-1], limit)
 
 
 class InertialNetworkTests(NetworkCase):

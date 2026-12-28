@@ -95,12 +95,14 @@ class NonlinearBlock:
             z, norm = self.solved[point]
             return z.copy(), norm
         violated = []  # The recorded condition that rejected the latest trial, if any.
+        rejected = []  # The latest condition that rejected a trial of this solve, kept after later admissible trials.
         def admissible(z):
             violated.clear()
             for function, strict, key, label in self.conditions:
                 value = float(function(*args, *z))
                 if not math.isfinite(value) or value < 0 or strict and value == 0:
                     violated.append((key, label))
+                    rejected[:] = violated
                     return False
             return True
         try:
@@ -122,6 +124,11 @@ class NonlinearBlock:
             # A subclass that evaluates its own residual has no Jacobian expression to explain.
             if error.code in ('nonlinear_domain', 'nonlinear_invalid_seed'):
                 explain_domain(error, blocked, violated, self.unknowns, self.system.graph, located=stage == 'initialization')
+            elif error.code in ('nonlinear_iteration_limit', 'nonlinear_line_search', 'nonlinear_stagnation') and rejected:
+                # A recorded domain held the iteration back at least once; report the fact, not a proved cause.
+                explain_domain(error, None, rejected, self.unknowns, self.system.graph, located=False,
+                               lead='Newton trial steps were rejected by the recorded condition')
+                error.located = []
             if stage == 'initialization' and error.code in ('nonlinear_singular_jacobian', 'nonlinear_ill_conditioned') and type(self) is NonlinearBlock:
                 rows = self.system.algebraic_rows
                 explain_singular(error.diagnostic, self.jacobian_expression.subs(dict(zip(self.arguments, args))), self.unknowns, self.seed,

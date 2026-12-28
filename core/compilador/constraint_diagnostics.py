@@ -105,7 +105,7 @@ def recorded_origin(key, label, graph):
     return key
 
 
-def explain_domain(error, blocked, violated, unknowns, graph, located):
+def explain_domain(error, blocked, violated, unknowns, graph, located, lead='Violated recorded condition'):
     """Name the bound and the recorded domain that stopped a solve; `located` also points the row identity at them."""
     rows, text = [], ''
     if blocked is not None:
@@ -117,7 +117,7 @@ def explain_domain(error, blocked, violated, unknowns, graph, located):
     elif violated:
         rows = [recorded_origin(*violated[0], graph)]
         label = math_latex(graph.domains[rows[0]].expression, graph.names) if rows[0] in graph.domains else violated[0][1]
-        text = f' Violated recorded condition {rows[0]}: {label}.'
+        text = f' {lead} {rows[0]}: {label}.'
     error.diagnostic['message'] += text
     error.args = (error.diagnostic['message'],)
     error.located = rows
