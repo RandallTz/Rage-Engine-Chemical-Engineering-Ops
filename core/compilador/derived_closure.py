@@ -447,6 +447,20 @@ class RigidVapourClosure(PackageClosure):
         self.outputs = [quantity for quantity, _ in self.output_map]
         self.pressure_relation = self._deduced_pressure()
 
+    def check_pressure_row(self, key):
+        """A recorded row between P, V, T and the amounts only must hold for the executed P = n R T/V."""
+        equation = self.system.graph.nodes[key].equation
+        quantities = equation.atoms(sp.core.function.AppliedUndef)
+        if self.P not in quantities or not quantities <= {self.P, self.V, self.T, *self.amounts}:
+            return
+        data = {q: self.system.parameter_values[s] for q, s in self.system.parameter_symbols.items() if q != self.V}
+        T, V, *n = [sp.Rational(v) for v in (353, 3)] + [sp.Rational(i + 2, 7) for i in range(len(self.amounts))]
+        point = {self.T: T, self.V: V, self.P: sum(n) * sp.Rational(repr(bridge.R)) * T / V, **dict(zip(self.amounts, n))}
+        left, right = (float(si_magnitude(side.xreplace(point)).xreplace(data)) for side in equation.args)
+        if abs(left - right) > 1e-12 * max(abs(left), abs(right)):
+            raise LoweringError('pressure_relation_mismatch', 'Volume ' + self.owner + ': the recorded relation ' + key + ' is not satisfied by P = n R T/V '
+                                'with the gas constant of the package closure (' + repr(bridge.R) + ' J/(mol K)), which this rigid vapour region executes.', key)
+
     def _deduced_pressure(self):
         """The recorded P = f(T, V, n) deduced from the package potential, or None when the Model has none."""
         from core.mathematics.validity import HoldsForState

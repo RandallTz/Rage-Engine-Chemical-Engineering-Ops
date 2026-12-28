@@ -22,7 +22,7 @@ from scipy.integrate import solve_ivp
 
 from core import mezclas
 from core.compilador.derived import DerivedSystem, resolve_system
-from core.compilador.derived_graph import LoweringError
+from core.compilador.derived_graph import LoweringError, source_signature
 from core.compilador.reaction_block import ReactionBlock
 from core.compilador.reaction_extent import certify_extent
 from core.reactions import chemical_equilibrium as ce
@@ -305,8 +305,10 @@ def test_report_discloses_the_rigid_feed_and_the_certificate(rigid):
                           *[('dae', lambda d, keys=keys: [d['dae'].pop(k) for k in keys]) for keys in (boxes, *((k,) for k in boxes))],
                           ('dae', lambda d: d['dae'].update(pressureBox=[2., 1.]))]:
         bad = copy.deepcopy(result); change(bad['procedencia']['compilation']['derivedExecution'])
-        with pytest.raises(ErrorResultados, match=match):
+        with pytest.raises(ErrorResultados, match=match) as caught:
             leer_resultados(bad)
+        if any(k not in bad['procedencia']['compilation']['derivedExecution']['dae'] for k in boxes):
+            assert 'This saved result lacks its proof intervals. Run the model again.' in str(caught.value)
 
 
 def _rejection(model):
@@ -418,6 +420,18 @@ def test_pressure_is_deduced_from_the_package_potential_and_equals_the_executed_
     assert _series(result, 'extent(t)') == _series(rigid['result'], 'extent(t)')
     assert leer_resultados(copy.deepcopy(result)) == result
     Path('.tmp/f5-rigid-pressure-result.json').write_text(json.dumps(result), encoding='utf-8')   # frontend/verificar_equilibrium_reactions.mjs
+
+
+@pytest.mark.parametrize('undone', range(1, 10))
+def test_an_unfinished_pressure_deduction_is_admitted_by_the_same_proof(deduced, undone):
+    """Undo keeps true rows, so the region still runs; the report names a deduced pressure only when P is isolated."""
+    model = copy.deepcopy(deduced['model']); model['motores']['equationWorkbench']['cursor'] -= undone
+    model['motores']['derivedExecution']['sourceSignature'] = source_signature(model)
+    system = DerivedSystem(model)
+    assert 'pressureRelationId' not in system.closures[0].describe()
+    assert float(system.initial_closure[system.closures[0].P]) == float(deduced['system'].initial_closure[deduced['system'].closures[0].P])
+    kinds = [row['kind'] for row in system.proof_conditions if 'HoldsForState' in row['latex']]
+    assert set(kinds) == ({'state_identity'} if undone <= 3 else set())
 
 
 def test_the_deduction_leaves_the_earlier_history_unchanged(rigid, deduced):

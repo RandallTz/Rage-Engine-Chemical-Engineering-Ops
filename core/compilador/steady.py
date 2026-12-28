@@ -11,7 +11,7 @@ from core import unidades as units
 from core.mathematics.constants import si_magnitude
 from core.mathematics.dimensions import catalog, parse_expression
 from core.mathematics.graph import math_latex, solve_unique
-from core.mathematics.validity import HoldsOnInterval
+from core.mathematics.validity import HoldsForState, HoldsOnInterval
 from core.modelo import leer_modelo_comun
 from core.modelo.derived_execution import read_steady_definition
 from core.modelo.equation_workbench import build
@@ -453,7 +453,7 @@ class SteadySystem(DerivedGraph):
             if predicate in seen or predicate is sp.S.true: continue
             seen.add(predicate)
             if isinstance(predicate, HoldsOnInterval):
-                self.proof_conditions.append({'equationId': key, 'kind': 'interval_identity', 'latex': math_latex(predicate, self.graph.names)})
+                self.proof_conditions.append({'equationId': key, 'kind': 'state_identity' if isinstance(predicate, HoldsForState) else 'interval_identity', 'latex': math_latex(predicate, self.graph.names)})
                 continue
             value = si_magnitude(self._expand(predicate).doit())
             if value.free_symbols & bound or any(f.args != (self.time,) for f in value.atoms(sp.core.function.AppliedUndef)):

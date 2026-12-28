@@ -16,7 +16,7 @@ from core.mathematics.constants import UnitBasis, si_magnitude
 from core.mathematics.dimensions import catalog, dimension, parse_expression
 from core.mathematics.graph import math_latex, solve_unique
 from core.mathematics.linear_system import ConstantAffineBlock, AffineBlockError
-from core.mathematics.validity import HoldsOnInterval
+from core.mathematics.validity import HoldsForState, HoldsOnInterval
 from core.solvers.nonlinear import NonlinearError
 from .nonlinear_block import NonlinearBlock, NonlinearRuntime
 from core.modelo import leer_modelo_comun
@@ -676,7 +676,7 @@ class DerivedSystem(DerivedGraph):
                 if source is None:
                     raise LoweringError('unsupported_identity_premise', 'An interval identity has no replayed source equation.', key)
                 self.proof_conditions.append({'equationId': key, 'sourceEquationId': source,
-                    'kind': 'interval_identity', 'latex': math_latex(predicate, self.graph.names)})
+                    'kind': 'state_identity' if isinstance(predicate, HoldsForState) else 'interval_identity', 'latex': math_latex(predicate, self.graph.names)})
                 continue
             value = si_magnitude(self._expand(predicate))
             # Local-coordinate premises belong to the already replayed physical

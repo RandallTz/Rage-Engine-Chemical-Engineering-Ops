@@ -194,6 +194,8 @@ def _thermal_proof_evidence(provenance):
     expected = {'temperatureBox', 'heatCapacityBounds'} if rigid or '/ C_p)' in determinant else set()
     expected |= {'pressureBox'} if rigid else set()
     boxes = {key: dae[key] for key in ('temperatureBox', 'heatCapacityBounds', 'pressureBox') if key in dae}
+    if expected - set(boxes):
+        _fallo('procedencia.compilation.derivedExecution.dae', 'This saved result lacks its proof intervals. Run the model again.')
     if set(boxes) != expected or any(not isinstance(box, list) or len(box) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in box)
                                      or not 0 < box[0] <= box[1] for box in boxes.values()):
         _fallo('procedencia.compilation.derivedExecution.dae', 'The certified determinant needs exactly its own proof intervals.')
