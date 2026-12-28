@@ -147,8 +147,9 @@ def _instantiate(source, *, identity_namespace=None):
             args=tuple(a.xreplace({**symbols,**functions}) for a in q.args)
             functions[q]=(sp.Function(name, **q.func._kwargs) if name!=q.func.__name__ else q.func)(*args)
         replacements={**symbols,**functions}
-        if isinstance(value,sp.Equality):
-            return sp.Eq(value.lhs.xreplace(replacements),value.rhs.xreplace(replacements),evaluate=False)
+        # Renaming is structural: evaluating here would drop a recorded premise that the new names prove again.
+        if isinstance(value,sp.core.relational.Relational):
+            return value.func(value.lhs.xreplace(replacements),value.rhs.xreplace(replacements),evaluate=False)
         return value.xreplace(replacements)
 
     def equation_id(key):

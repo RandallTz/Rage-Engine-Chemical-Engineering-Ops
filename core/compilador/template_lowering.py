@@ -86,8 +86,8 @@ class IdentityBinding:
             args = tuple(a.xreplace({**symbols, **functions}) for a in q.args)
             functions[q] = (sp.Function(name, **q.func._kwargs) if name != q.func.__name__ else q.func)(*args)
         mapping = {**symbols, **functions, **getattr(self,'parameters',{})}
-        if isinstance(value, sp.Equality):
-            return sp.Eq(value.lhs.xreplace(mapping), value.rhs.xreplace(mapping), evaluate=False)
+        if isinstance(value, sp.core.relational.Relational):   # structural, as in template_instance
+            return value.func(value.lhs.xreplace(mapping), value.rhs.xreplace(mapping), evaluate=False)
         return value.xreplace(mapping)
 
     def bind(self, value):
