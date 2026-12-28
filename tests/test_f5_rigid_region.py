@@ -238,9 +238,27 @@ def test_unproved_heat_capacity_exhausts_the_subdivision_and_is_rejected(monkeyp
         out = honest(*args, **kwargs)
         return {**out, 'bounds': {'Cp': [1., out['bounds']['Cp'][1]]}}
     monkeypatch.setattr(ce, 'heat_capacity_bounds', weak)
-    with pytest.raises(LoweringError) as caught:
-        _certify([NU], N0, [[.7, .7]], (400, 400))
-    assert caught.value.diagnostics[0]['code'] == 'reaction_index_not_certified'
+    for extents, temperature in (([[.7, .7]], (400, 400)), ([[.6, .75]], T_BOX)):   # a point box, and a box that splits to the depth limit
+        with pytest.raises(LoweringError) as caught:
+            _certify([NU], N0, extents, temperature)
+        row = caught.value.diagnostics[0]
+        assert row['code'] == 'reaction_index_not_certified' and 'C_v' in row['message'] and row['path'] == 'equilibriumReactions.heatCapacity'
+    assert 'depth limit 20' in row['message']
+
+
+def test_heat_capacity_not_proved_on_the_whole_box_is_proved_after_splitting():
+    """3 acetone = water + toluene + 2 methanol over a wide box: C_v > 0 only follows after subdivision."""
+    species = ['67-64-1', '7732-18-5', '108-88-3', '67-56-1']; nu, n0, box, volume = [-3, 1, 1, 2], (3, 0, 0, 0), (.05, .95), 1.
+    proof = _certify([nu], n0, [list(box)], (330, 450), volume, species)
+    assert proof['certified'] and 'split' in proof and proof['heatCapacityBounds'][0] > 0
+    for xi in (box[0], .5, box[1]):
+        n = [a + v * xi for a, v in zip(n0, nu)]
+        for T in (330., 390., 450.):
+            h = mp.mpf('1e-8')
+            Cv = (L.gas_internal_energy(species, n, T + h) - L.gas_internal_energy(species, n, T - h)) / (2 * h)
+            assert proof['heatCapacityBounds'][0] <= Cv <= proof['heatCapacityBounds'][1]
+            J = _independent_jacobian(species, [nu], n, T, volume)[0][0]
+            assert proof['jacobianBounds'][0][0][0] <= J <= proof['jacobianBounds'][0][0][1]
 
 
 def test_rigid_certificate_is_limited_to_the_ideal_gas_package_vapour():
@@ -281,10 +299,14 @@ def test_report_discloses_the_rigid_feed_and_the_certificate(rigid):
     assert leer_resultados(copy.deepcopy(result)) == result
     Path('.tmp').mkdir(exist_ok=True)
     Path('.tmp/f5-rigid-region-result.json').write_text(json.dumps(result), encoding='utf-8')   # frontend/verificar_equilibrium_reactions.mjs
-    bad = copy.deepcopy(result)
-    bad['procedencia']['compilation']['derivedExecution']['feedInitialization'][0]['rigidVolumeSI'] = 0
-    with pytest.raises(ErrorResultados, match='feedInitialization'):
-        leer_resultados(bad)
+    boxes = ('pressureBox', 'temperatureBox', 'heatCapacityBounds')
+    for match, change in [('feedInitialization', lambda d: d['feedInitialization'][0].update(rigidVolumeSI=0)),
+                          ('feedInitialization', lambda d: d['feedInitialization'][0].pop('rigidVolumeSI')),
+                          *[('dae', lambda d, keys=keys: [d['dae'].pop(k) for k in keys]) for keys in (boxes, *((k,) for k in boxes))],
+                          ('dae', lambda d: d['dae'].update(pressureBox=[2., 1.]))]:
+        bad = copy.deepcopy(result); change(bad['procedencia']['compilation']['derivedExecution'])
+        with pytest.raises(ErrorResultados, match=match):
+            leer_resultados(bad)
 
 
 def _rejection(model):
@@ -305,6 +327,31 @@ def test_a_pressure_datum_beside_the_rigid_volume_is_rejected(rigid):
     region = model['motores']['equilibriumReactions']['volumes']['gas']
     model['motores']['derivedExecution']['parameters'][region['pressureId']] = 'gas.pressure'
     assert _rejection(model) == ('reaction_rigid_volume_unsupported', 'volumenes.gas.frontera')
+
+
+def test_the_rigid_volume_must_be_bound_once_and_to_the_boundary_datum(rigid):
+    parameters = rigid['datum']['motores']['derivedExecution']['parameters']
+    bound = [key for key, data in parameters.items() if data == 'gas.rigidVolume']
+    model = copy.deepcopy(rigid['datum']); selected = model['motores']['derivedExecution']['parameters']
+    volume_id = next(k for k in bound if str(rigid['system'].quantities[k]) == 'V__gas(t)'); constant_id, = set(bound) - {volume_id}
+    # The pressure bound in place of the volume.
+    del selected[volume_id]; selected[model['motores']['equilibriumReactions']['volumes']['gas']['pressureId']] = 'gas.pressure'
+    assert _rejection(model) == ('reaction_rigid_volume_unsupported', 'volumenes.gas.frontera')
+    # Either volume quantity bound to another datum.
+    for key in (volume_id, constant_id):
+        model = copy.deepcopy(rigid['datum'])
+        model['datos']['otherVolume'] = {**copy.deepcopy(model['datos']['gas.rigidVolume']), 'declaracion': {'texto': '5', 'unidad': 'm3'}}
+        model['motores']['derivedExecution']['parameters'][key] = 'otherVolume'
+        assert _rejection(model) == ('inconsistent_physical_binding', 'volumenes.gas.frontera')
+
+
+def test_a_feed_equilibrium_outside_the_extent_box_names_the_box(rigid):
+    model = _edited(_edited(rigid['model'], 'extentlowerDataId', '0.6'), 'extentupperDataId', '0.65')   # the equilibrium is at 0.684
+    model = _edited(model, 'extentseedDataId', '0.62')
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(model)
+    row = caught.value.diagnostics[0]
+    assert row['code'] == 'nonlinear_domain' and row['stage'] == 'initialization' and '[0.6, 0.65] mol' in row['message'] and 'declared extent box' in row['message']
 
 
 def test_extent_box_reaching_a_zero_amount_is_not_admitted(rigid):
