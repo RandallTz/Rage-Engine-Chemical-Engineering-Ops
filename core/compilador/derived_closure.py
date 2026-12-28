@@ -453,7 +453,7 @@ class RigidVapourClosure(PackageClosure):
         potentials: (mu_i, its recorded right-hand side or None). Each standard potential is replaced by its
         own smooth function of T, because a true consequence holds for any mu_i0(T). Then G_pkg = sum mu_i n_i,
         V = n R T/P with the gas constant of the closure, S = -dG/dT, H = G + T S and U = H - P V are explicit
-        functions of (T, P, n), and both sides of every row are evaluated with 50 digits."""
+        functions of (T, P, n), and both sides of every row are evaluated with 50 digits at two states."""
         system = self.system
         T, P = sp.symbols('T P', positive=True)
         n = [sp.Symbol('amount_' + str(i), positive=True) for i in range(len(self.amounts))]
@@ -472,15 +472,16 @@ class RigidVapourClosure(PackageClosure):
         V, S = total * R * T / P, -sp.diff(G, T)
         state.update({self.V: V, q('G'): G, q('S'): S, q('H'): G + T * S, q('U'): G + T * S - P * V,
                       sp.Function('G_package__' + self.owner)(T, P, *n): G})
-        point = {T: sp.Integer(353), P: sp.Integer(70123), **{x: sp.Rational(i + 2, 7) for i, x in enumerate(n)}}
+        points = [{T: sp.Integer(353), P: sp.Integer(70123), **{x: sp.Rational(i + 2, 7) for i, x in enumerate(n)}},
+                  {T: sp.Integer(431), P: sp.Integer(260417), **{x: sp.Rational(11, 3 * i + 5) for i, x in enumerate(n)}}]
         for key in keys:
             equation = system.graph.nodes[key].equation
             terms = [term for side, sign in zip(equation.args, (1, -1)) for term in sp.Add.make_args(sign * exact(side).xreplace(state).doit())]
-            values = [sp.N(term.subs(point), 50) for term in terms]
-            if not all(v.is_number and v.is_finite for v in values):
+            states = [[sp.N(term.subs(point), 50) for term in terms] for point in points]
+            if not all(v.is_number and v.is_finite for values in states for v in values):
                 raise LoweringError('package_relation_unsupported', 'Volume ' + self.owner + ': the recorded relation ' + key + ' contains a quantity outside the ideal-gas state '
                                     '(T, P, V, the amounts, G, S, H, U and the chemical potentials), so this rigid vapour region cannot prove it. Undo that operation to run the region.', key)
-            if abs(sum(values)) > 1e-12 * max(abs(v) for v in values):
+            if any(abs(sum(values)) > 1e-12 * max(abs(v) for v in values) for values in states):
                 if equation.atoms(sp.core.function.AppliedUndef) <= {self.P, self.V, self.T, *self.amounts}:
                     raise LoweringError('pressure_relation_mismatch', 'Volume ' + self.owner + ': the recorded relation ' + key + ' is not satisfied by P = n R T/V '
                                         'with the gas constant of the package closure (' + repr(bridge.R) + ' J/(mol K)), which this rigid vapour region executes.', key)
