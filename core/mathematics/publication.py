@@ -283,7 +283,7 @@ def to_matematico(graph, rows, units, time=None, model_id='spatial-model', revis
     fields, parameters, coordinates, calls = {}, {}, {}, {}
     probe = _Translator('', (), time, declared)
     for row in spatial:
-        for atom in graph.nodes[row].equation.atoms(AppliedUndef):
+        for atom in sorted(graph.nodes[row].equation.atoms(AppliedUndef), key=sp.srepr):   # published in this order
             name = atom.func.__name__
             if not probe.is_field(atom):
                 if name in fields or (name in calls and len(calls[name].args) != len(atom.args)):
@@ -296,19 +296,19 @@ def to_matematico(graph, rows, units, time=None, model_id='spatial-model', revis
                 raise PublicationError(row + ': the field ' + name + ' occurs with different arguments (' + str(fields[name]) + ' and ' + str(atom) + '); restate it on one set of coordinates first.', 'field_arguments', row)
             fields[name] = atom
         equation = graph.nodes[row].equation
-        for symbol in equation.free_symbols:
+        for symbol in sorted(equation.free_symbols, key=sp.srepr):
             if symbol == time:
                 continue
             if is_coordinate(symbol, time, declared):
                 coordinates[str(symbol)] = symbol
-        for atom in equation.atoms(AppliedUndef):
+        for atom in sorted(equation.atoms(AppliedUndef), key=sp.srepr):
             for argument in atom.args if probe.is_field(atom) else ():
                 if isinstance(argument, sp.Symbol) and argument != time and is_coordinate(argument, time, declared):
                     coordinates[str(argument)] = argument
-        for atom in equation.atoms(BoundaryTrace, NormalDerivative):
+        for atom in sorted(equation.atoms(BoundaryTrace, NormalDerivative), key=sp.srepr):
             if isinstance(atom.args[1], sp.Symbol) and atom.args[1] != time:
                 coordinates[str(atom.args[1])] = atom.args[1]
-        for symbol in equation.free_symbols:
+        for symbol in sorted(equation.free_symbols, key=sp.srepr):
             if symbol != time and str(symbol) not in coordinates and not is_coordinate(symbol, time, declared):
                 parameters[str(symbol)] = symbol
     for atom in (*fields.values(), *calls.values()):

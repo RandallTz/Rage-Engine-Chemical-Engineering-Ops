@@ -120,6 +120,9 @@ def _restore(cls, state):
                 raise ValueError('Unknown entry point.')
             value = MethodType(getattr(DerivedSystem, value['boundMethod']), system)
         system.__dict__[name] = value
+    missing = {'lowered', 'algebraic_block', 'hydraulic_guards', 'states', 'time', 'rates'} - set(system.__dict__)
+    if missing or any(sp.Derivative(q, system.time) not in system.rates for q in system.states):
+        raise ValueError('The stored plan is not complete.')
     return system, closures
 
 

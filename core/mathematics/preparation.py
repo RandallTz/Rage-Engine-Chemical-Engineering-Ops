@@ -48,14 +48,22 @@ def reuse_allowed():
     return enabled() and default_flags()
 
 
-def reused(maxsize):
-    """`lru_cache` for a preparation function, bypassed under non-default SymPy flags."""
+def reused(maxsize, replays=False):
+    """`lru_cache` for a preparation function, bypassed under non-default SymPy flags.
+
+    `replays`: the function replays recorded histories. Its result then also depends on the global
+    assumptions, and the uncached policy computes it again.
+    """
     def decorate(function):
-        cached = lru_cache(maxsize=maxsize)(function)
+        @lru_cache(maxsize=maxsize)
+        def cached(context, *args):
+            return function(*args)
 
         @wraps(function)
         def wrapper(*args):
-            return cached(*args) if default_flags() else function(*args)
+            if not default_flags() or replays and not enabled():
+                return function(*args)
+            return cached(symbolic_context() if replays else None, *args)
         wrapper.cache_info, wrapper.cache_clear = cached.cache_info, cached.cache_clear
         return wrapper
     return decorate
@@ -66,7 +74,7 @@ def preparation_policy(*, cached, proofs=False):
     """`cached=False` replays every operation. With `proofs=True` that replay still executes every
     operation and check, but an identical pure question (same expression, premises and SymPy
     context) is answered once. The plain uncached policy, the reference, replays and proves
-    everything again; only the pure one-expression helpers under `reused` keep their values."""
+    everything again; only the pure helpers under `reused` keep their values."""
     token = _enabled.set(bool(cached))
     second = _proofs.set(bool(proofs))
     try:

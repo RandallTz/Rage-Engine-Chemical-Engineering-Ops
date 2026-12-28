@@ -5,7 +5,7 @@ import json
 import re
 from core.mathematics.preparation import reused
 
-@reused(maxsize=32)
+@reused(maxsize=32, replays=True)
 def _replayed_stage(source_json, namespace):
     from .template_instance import instantiate_template
     return instantiate_template(json.loads(source_json), identity_namespace=namespace)

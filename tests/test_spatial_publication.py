@@ -18,7 +18,9 @@ v2 document. Independent references (nothing below uses the kernel):
 """
 import copy
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -100,6 +102,31 @@ def slab_model(declare, conditions):
     symbols(s, **declare)
     rows = conditions(s, key, region)
     return s, key, region, rows
+
+
+def published_blocks():
+    """The block of every fixture of this module."""
+    found = {}
+    for name, case in sorted(globals().items()):
+        if isinstance(case, type) and issubclass(case, unittest.TestCase) and 'setUp' in vars(case):
+            instance = case()
+            instance.setUp()
+            if hasattr(instance, 'block'):
+                found[name] = instance.block
+    return found
+
+
+class ProcessOrderTest(unittest.TestCase):
+    def test_every_process_publishes_the_same_order(self):
+        """Sets of expressions follow the hash seed of the process; the published lists and their signature must not."""
+        code = "import json, sys; sys.path[:0] = sys.argv[1:]; import test_spatial_publication as t; print(json.dumps(t.published_blocks()))"
+        folders = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+        running = [subprocess.Popen([sys.executable, '-c', code, *folders], stdout=subprocess.PIPE, text=True, encoding='utf-8',
+                                    env={**os.environ, 'PYTHONHASHSEED': seed, 'PYTHONUTF8': '1'}) for seed in ('1', '3')]
+        first, second = (process.communicate()[0] for process in running)
+        self.assertEqual([process.returncode for process in running], [0, 0])
+        self.assertTrue(json.loads(first))
+        self.assertEqual(first, second)
 
 
 class SlabDirichletTest(unittest.TestCase):

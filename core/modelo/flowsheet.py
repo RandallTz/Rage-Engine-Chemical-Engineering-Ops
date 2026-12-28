@@ -468,7 +468,7 @@ def read_layout(model):
     return layout
 
 
-@reused(maxsize=32)
+@reused(maxsize=32, replays=True)
 def _replayed(source_json, namespace):
     from .template_instance import instantiate_template
     return instantiate_template(json.loads(source_json), identity_namespace=namespace)

@@ -51,20 +51,21 @@ def test_a_request_without_origin_is_served():
     assert call("GET", "/salud").status_code == 200
 
 
-@pytest.mark.parametrize("host", ["example.com", "evil.example:8317", "127.0.0.1.example.com:8317", "localhost.example.com", "example.com.", "a@b:1:2", "[::1].example.com"])
+@pytest.mark.parametrize("host", ["example.com", "evil.example:8317", "127.0.0.1.example.com:8317", "localhost.example.com", "example.com.", "a@b:1:2", "[::1].example.com",
+                                  "evil%2eexample", "evil@x", "[abc]", "2130706433", "", ":80", "evil."])
 def test_an_internet_name_pointed_at_this_computer_is_refused(host):
     for path in ("/salud", "/motor/catalogo"):
         assert call("GET", path, headers={"Host": host}).status_code == 403
 
 
-@pytest.mark.parametrize("host", ["localhost:8004", "127.0.0.1:8317", "[::1]:8317", "192.168.1.20:8004", "backend:8000", "LOCALHOST"])
+@pytest.mark.parametrize("host", ["localhost:8004", "127.0.0.1:8317", "[::1]:8317", "192.168.1.20:8004", "backend:8000", "LOCALHOST", "localhost.", "localhost.:8317"])
 def test_this_computer_and_its_addresses_are_served(host):
     assert call("GET", "/salud", headers={"Host": host}).status_code == 200
 
 
 def test_listed_hosts_are_added():
     listed = allowed_hosts("API.example.com, ")
-    assert host_admitted("api.example.com:443", listed) and not host_admitted("other.example.com", listed)
+    assert host_admitted("api.example.com.:443", listed) and host_admitted("api.example.com:443", listed) and not host_admitted("other.example.com", listed)
 
 
 def test_listed_origins_are_added():

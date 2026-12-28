@@ -29,11 +29,13 @@ def allowed_hosts(extra=None):
 
 
 def host_admitted(host, listed=frozenset()):
-    match = re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[^:\[\]]*)(:[0-9]{1,5})?", host)
+    match = re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(:[0-9]{1,5})?", host)
     if not match:
         return False
     name = match[1].strip("[]").lower()
-    if "." not in name and ":" not in name or name in listed:
+    if "." in name[1:-1] and name.endswith("."):
+        name = name[:-1]
+    if name in listed or name == "localhost." or not set("[.:") & {*name, match[1][0]} and not name.isdigit():
         return True
     try:
         ipaddress.ip_address(name)
