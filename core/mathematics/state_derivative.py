@@ -88,18 +88,24 @@ def _alone(equation):
 
 
 def _path(rows, start, goal, fixed):
-    """The first chain of relations that joins two quantities without passing through a fixed one."""
-    visited, pending = {start}, [(start, ())]
+    """The first chain of relations that joins two quantities without passing through a fixed one.
+
+    A row is (key, quantities, determined). A relation that merely determines some quantities
+    (`determined` is not None) says nothing about the others among themselves: every step through
+    it starts or ends at a determined quantity."""
+    visited, pending = set(), [(start, ())]
     while pending:
         current, path = pending.pop(0)
-        for key, quantities in rows:
+        for key, quantities, determined in rows:
             if current not in quantities or key in path:
                 continue
-            if goal in quantities:
+            reached = quantities if determined is None or current in determined else determined
+            if goal in reached:
                 return path + (key,)
-            for other in sorted(quantities - visited - fixed, key=str):
-                visited.add(other)
-                pending.append((other, path + (key,)))
+            for other in sorted(reached - fixed - {start, current}, key=str):
+                if (other, key) not in visited:
+                    visited.add((other, key))
+                    pending.append((other, path + (key,)))
     return None
 
 
@@ -121,26 +127,19 @@ def _recorded(graph, source, operations):
         yield key, node.equation, kind
 
 
-def _substituted(expression, values):
-    """Replace defined quantities, also inside rates, until none is left (one pass per definition at most)."""
-    for _ in values:
-        if not any(expression.has(q) for q in values):
-            break
-        expression = expression.xreplace(values).doit()
-    return expression
-
-
 def _reduced(rows, first, function, definition, variable, kept):
-    """Eliminate every quantity that is free to follow the variable, and return the relations that remain.
+    """Eliminate every quantity that is free to follow the variable; return (what remains, determining rows).
 
     A relation that is the only one to contain such a quantity merely determines it. When the
     quantity occurs elsewhere, its definition is substituted there: first the definitions named in
     `first`, then other explicit ones, then relations linear in it. What remains restricts the kept
-    quantities (coordinates and held parameters) themselves."""
+    quantities (coordinates and held parameters) themselves. A used relation is returned with the
+    quantities it determines, because a balance may restrict those."""
     def follows(q):
         return q != function and q not in kept and (is_state_quantity(q) or any(
             a == variable or isinstance(a, sp.Symbol) or isinstance(a, AppliedUndef) and follows(a) for a in q.args))
 
+    used = []
     residual = {key: equation.lhs - equation.rhs for key, equation in rows}
     if definition is not None:
         residual = {key: expression.xreplace({function: definition}).doit() for key, expression in residual.items()}
@@ -163,18 +162,19 @@ def _reduced(rows, first, function, definition, variable, kept):
         for key, expression in residual.items():
             for q in expression.atoms(AppliedUndef):
                 occurs.setdefault(q, []).append(key)
-        single = {keys[0] for q, keys in occurs.items() if len(keys) == 1 and follows(q)}
+        single = {q: keys[0] for q, keys in occurs.items() if len(keys) == 1 and follows(q)}
         if single:
             # One at a time: two relations may each hold the only occurrence of a different quantity.
-            del residual[min(single)]
+            key = min(single.values())
+            used.append((key, residual.pop(key).atoms(AppliedUndef), {q for q, where in single.items() if where == key}))
             continue
         choice = min(definitions(), key=lambda item: item[0], default=None)
         if choice is None:
-            return residual
+            return residual, used
         (_, key, _), q, expression, slope = choice
         value = q - expression / slope
         value = value.xreplace({q: sp.S.Zero}) if not slope.has(q) else value
-        del residual[key]
+        used.append((key, residual.pop(key).atoms(AppliedUndef), {q}))
         residual = {other: item.xreplace({q: value}).doit() if item.has(q) else item for other, item in residual.items()}
 
 
@@ -209,32 +209,29 @@ def _links(graph, source, variable, independent, parameters, function, operation
     are not a chain by themselves, but they are eliminated from every other relation, and what then
     restricts a parameter together with the variable is a link. A definition or law between rates takes
     part in that elimination like the relation it differentiates. A balance only restricts the motion, so
-    nothing is eliminated with it: the substituted definitions are written into it and it stays a link."""
+    nothing is eliminated with it. It stays a link, and the relations used in the elimination stay
+    in the same set of rows, each joined only through the quantities that it determines."""
     fixed = independent - {variable}
     ancestry = _ancestry(graph, source)
     selected = graph.nodes[source].equation
     present = selected.atoms(AppliedUndef)
     rows = list(_recorded(graph, source, operations))
     resolved = {key for key, equation, _ in rows if key in ancestry and any(q == function or q not in present for q, _ in _alone(equation))}
-    recorded = [(key, equation.atoms(AppliedUndef)) for key, equation, _ in rows if key not in resolved]
+    recorded = [(key, equation.atoms(AppliedUndef), None) for key, equation, _ in rows if key not in resolved]
     found = {q: path for q in parameters if (path := _path(recorded, q, variable, fixed))}
     if found or not resolved or not parameters:
         return found
     definition = next((right for left, right in _alone(selected) if left == function), None)
-    balance = lambda key, equation: _has_rate(equation) and graph.nodes[key].kind == 'balance'
-    state = [(key, equation) for key, equation, kind in rows if kind not in RESTRICTED and not _typed(equation) and not balance(key, equation)]
-    values = {q: right for key, equation, _ in rows if key in resolved for q, right in _alone(equation) if q == function or q not in present}
+    motion = {key for key, equation, kind in rows if _has_rate(equation) and not _typed(equation) and (kind in RESTRICTED or graph.nodes[key].kind == 'balance')}
+    state = [(key, equation) for key, equation, kind in rows if key not in motion and kind not in RESTRICTED and not _typed(equation)]
+    residual, remaining = _reduced(state, resolved, function, definition, variable, independent | parameters)
+    remaining += [(key, equation.atoms(AppliedUndef), None) for key, equation, _ in rows if key in motion]
     if definition is not None:
-        values[function] = definition
-    remaining = []
-    for key, equation, kind in rows:
-        if (balance(key, equation) or kind in RESTRICTED and _has_rate(equation)) and not _typed(equation) and any(equation.has(q) for q in values):
-            expression = _substituted(equation.lhs - equation.rhs, values)
-            remaining.append((key, expression.atoms(AppliedUndef) - {q for q in parameters if expression.has(q) and not _varies(expression, q)}))
-    for key, expression in _reduced(state, resolved, function, definition, variable, independent | parameters).items():
+        remaining.append((source, present, {function}))
+    for key, expression in residual.items():
         # Dependent relations cancel here, so a consistent model leaves no parameter.
         cancelled = {q for q in parameters if expression.has(q) and not _varies(expression, q)}
-        remaining.append((key, expression.atoms(AppliedUndef) - cancelled))
+        remaining.append((key, expression.atoms(AppliedUndef) - cancelled, None))
     return {q: path for q in parameters if (path := _path(remaining, q, variable, fixed))}
 
 

@@ -82,7 +82,13 @@ def _graph(names):
     add('work-scale', W, X * n * b * P0)
     add('scale-rate', sp.Derivative(P, t), P0 * sp.Derivative(X, t))
     add('free-rate', sp.Derivative(W, t), n * b * sp.Derivative(P, t) + R * T * Y * n / tau)
+    add('scale-balance', sp.Derivative(P, t), P0 * sp.Derivative(X, t), 'balance')
+    for kind in ('definition', 'balance'):
+        add('work-by-' + kind, sp.Derivative(W, t), X * n * b * P0 / tau, kind)
+        add('pressure-by-' + kind, sp.Derivative(P, t), X * P0 / tau, kind)
+    add('scale-other', sp.Derivative(X, t), Y / tau, 'balance')
     add('energy-balance', sp.Derivative(U, t), -P * sp.Derivative(V, t), 'balance')
+    add('pressure-slope', H, tau * n * b * sp.Derivative(P, t))
     add('history', pkg, P * sp.Integral(W, t) / (tau * P0) + n * g0 + n * R * T * sp.log(P / P0), 'constitutive')
     add('state-integral', pkg, n * R * sp.Integral(theta / T0, (theta, T0, T)) + n * R * T * sp.log(P / P0), 'constitutive')
     for name in names.split():
@@ -307,7 +313,10 @@ def _resolved_work(laws):
     return author, author.append('substitute', sources=[row], relation='work-law', symbol=author.id(W))
 
 
-@pytest.mark.parametrize('laws,named', [('work-rate', 'work-rate'), ('work-balance', 'work-balance'), ('work-scale scale-rate', 'scale-rate')])
+@pytest.mark.parametrize('laws,named', [('work-rate', 'work-rate'), ('work-balance', 'work-balance'), ('work-scale scale-rate', 'scale-rate'),
+                                         ('work-scale scale-balance', 'scale-balance'), ('work-by-definition pressure-by-definition', 'by-definition'),
+                                         ('work-by-definition pressure-by-balance', 'pressure-by-balance'), ('work-by-balance pressure-by-definition', 'work-by-balance'),
+                                         ('work-by-balance pressure-by-balance', 'work-by-balance, pressure-by-balance')])
 def test_a_rate_of_a_substituted_quantity_is_a_link(laws, named):
     author, row = _resolved_work(laws)
     with pytest.raises(MathematicsError) as caught:
@@ -315,7 +324,7 @@ def test_a_rate_of_a_substituted_quantity_is_a_link(laws, named):
     assert caught.value.code == 'state_derivative_dependent' and 'V(t) is linked to P(t) by ' in str(caught.value) and named in str(caught.value)
 
 
-@pytest.mark.parametrize('laws', ['', 'free-rate', 'energy-balance'])
+@pytest.mark.parametrize('laws', ['', 'free-rate', 'work-scale scale-other', 'energy-balance'])
 def test_a_rate_that_only_determines_another_quantity_is_not_a_link(laws):
     if laws == 'energy-balance':   # no substituted definition occurs in it, and nothing joins g0 to P
         author, row = _substituted(laws)
@@ -323,6 +332,24 @@ def test_a_rate_that_only_determines_another_quantity_is_not_a_link(laws):
         return
     author, row = _resolved_work(laws)
     assert sp.simplify(author.equation(author.partial(row, P, [V, *CLOSED])).rhs - n * R * T / P) == 0
+
+
+@pytest.mark.parametrize('extra', ['', 'rate'])
+def test_a_declared_rate_of_a_later_quantity_is_a_link(extra):
+    """W = V P0 is substituted; W = fill n b P0 and d(fill)/dt = (dP/dt)/P0 then tie V to P."""
+    author = Author('choice-g full-work work-law scale-other pressure-slope'); i = author.id
+    author.append('declare_function', name='fill', unit='1', dependencies=[i(t)]); fill = sp.Function('fill')(t)
+    _declare(author, i(W), '*'.join((i(fill), i(n), i(b), i(P0))))
+    if extra:
+        author.append('declare_rate', symbol=i(fill), right=i(sp.Derivative(P, t)) + '/' + i(P0), reason='Recorded rate')
+    row = author.append('substitute', sources=['full-work'], relation='choice-g', symbol=i(G))
+    row = author.append('substitute', sources=[row], relation='work-law', symbol=i(W))
+    if not extra:
+        assert author.partial(row, P, [V, *CLOSED])
+        return
+    with pytest.raises(MathematicsError) as caught:
+        author.partial(row, P, [V, *CLOSED])
+    assert caught.value.code == 'state_derivative_dependent' and 'V(t) is linked to P(t) by ' in str(caught.value) and 'operation.2, operation.3' in str(caught.value)
 
 
 def _declare(author, left, right):
