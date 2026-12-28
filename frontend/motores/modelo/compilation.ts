@@ -33,12 +33,12 @@ export type TemporalCompilationReport = {
   materialDerivation?: { volumeId: string; origin: 'recorded' | 'reviewed_rebuild'; operationIds: string[]; signature: string; relationIds: string[] }[];
 };
 
-function readFeedInitialization(value:unknown,feeds:Record<string,string>|undefined){
+function readFeedInitialization(value:unknown,feeds:Record<string,string>|undefined,rigidVolumes:Set<string>){
   if(value===undefined&&feeds===undefined)return;
   const exact=(row:unknown,keys:string[])=>!!row&&typeof row==='object'&&Object.keys(row).length===keys.length&&keys.every(key=>Object.hasOwn(row,key));
   const text=(v:unknown)=>typeof v==='string'&&!!v;
   if(!feeds||!Array.isArray(value)||value.length!==Object.keys(feeds).length||new Set(value.map(row=>row?.volumeId)).size!==value.length
-    ||value.some(row=>!exact(row,['volumeId','temperatureDataId','feedTemperatureSI','pressureSI','referenceInventory','energyQuantityId','initialEnergySI','premise',...(row&&typeof row==='object'&&Object.hasOwn(row,'rigidVolumeSI')?['rigidVolumeSI']:[])])
+    ||value.some(row=>!exact(row,['volumeId','temperatureDataId','feedTemperatureSI','pressureSI','referenceInventory','energyQuantityId','initialEnergySI','premise',...(rigidVolumes.has(row?.volumeId)?['rigidVolumeSI']:[])])
       ||Object.hasOwn(row,'rigidVolumeSI')&&!(Number.isFinite(row.rigidVolumeSI)&&row.rigidVolumeSI>0)
       ||!text(row.volumeId)||!Object.hasOwn(feeds,row.volumeId)||feeds[row.volumeId]!==row.temperatureDataId||!text(row.energyQuantityId)||!text(row.premise)
       ||!(Number.isFinite(row.feedTemperatureSI)&&row.feedTemperatureSI>0)||!(Number.isFinite(row.pressureSI)&&row.pressureSI>0)||!Number.isFinite(row.initialEnergySI)
@@ -65,8 +65,10 @@ export function readCompilationReport(value: unknown): CompilationReport {
         ||derived.inactiveBranches.zeroBindings.some(row=>!row||typeof row.equationId!=='string'||typeof row.quantity!=='string')
         ||derived.inactiveBranches.rows.some(row=>!row||typeof row.equationId!=='string'||!['inactive_rate','inactive_premise','inactive_row'].includes(row.kind)||typeof row.latex!=='string')))throw new Error('Invalid derived execution report.');
     readDerivedExecution(derived.selection);
-    readFeedInitialization(derived.feedInitialization,derived.selection.feedTemperatures);
     if(derived.thermodynamicClosures!==undefined)readThermodynamicClosures(derived.thermodynamicClosures);
+    // A feed of a fixed-volume region names its volume, and no other feed does: the summary labels U(0) or H(0) by it.
+    const rigidVolumes=new Set((derived.thermodynamicClosures??[]).filter(c=>c.mode==='single_phase'&&c.specification==='UV').map(c=>c.volumeId));
+    readFeedInitialization(derived.feedInitialization,derived.selection.feedTemperatures,rigidVolumes);
     if(derived.version!==derived.selection.version||derived.version===1&&derived.algebraicBlock!==undefined||derived.version===2&&!derived.algebraicBlock)throw new Error('Algebraic block version mismatch.');
     if(derived.version===3||derived.version===4){
       const block=derived.nonlinearBlock;
@@ -81,8 +83,10 @@ export function readCompilationReport(value: unknown): CompilationReport {
       const d=derived.dae;
       // A thermally coupled equilibrium region also publishes the temperature interval and Cp bounds of its proof.
       // A rigid region (single-phase UV closure) adds the pressure interval that follows from its volume; the heat capacity is then C_v.
-      const rigid=Boolean(derived.thermodynamicClosures?.some(c=>c.mode==='single_phase'&&c.specification==='UV'));
-      const thermal:('temperatureBox'|'heatCapacityBounds'|'pressureBox')[]=['temperatureBox','heatCapacityBounds',...(rigid?['pressureBox' as const]:[])],coupled=thermal.some(k=>d[k]!==undefined);
+      // The certified determinant names the heat capacity it divides by, so it decides which intervals are required.
+      const determinant=String(d.determinant),rigid=determinant.includes('/ C_v)');
+      if(rigid&&!rigidVolumes.size)throw new Error('Invalid thermal index-one evidence.');
+      const thermal:('temperatureBox'|'heatCapacityBounds'|'pressureBox')[]=['temperatureBox','heatCapacityBounds',...(rigid?['pressureBox' as const]:[])],coupled=rigid||determinant.includes('/ C_p)');
       if(coupled&&(!derived.thermodynamicClosures||thermal.some(k=>!Array.isArray(d[k])||d[k]!.length!==2||!d[k]!.every(Number.isFinite)||!(d[k]![0]>0)||d[k]![0]>d[k]![1])))throw new Error('Invalid thermal index-one evidence.');
       if(Object.keys(d).length!==8+(coupled?thermal.length:0)||Object.keys(d).some(k=>![...(coupled?thermal:[]),'index','determinant','determinantBounds','proof','method','initialization','driftTolerance','stateBounds'].includes(k))||d.index!==1||typeof d.determinant!=='string'||!d.determinant||typeof d.proof!=='string'||d.method!=='scipy_bdf_nested_newton'||d.initialization!=='fixed_differential_states'||report.method!=='BDF'||d.driftTolerance!==derived.selection.dae!.driftTolerance||!Array.isArray(d.determinantBounds)||d.determinantBounds.length!==2||d.determinantBounds.some(v=>typeof v!=='string'||!v)||!d.stateBounds||Object.keys(d.stateBounds).sort().join('|')!==derived.selection.states.map(r=>r.quantityId).sort().join('|')||Object.values(d.stateBounds).some(v=>!Array.isArray(v)||v.length!==2||v.some(x=>typeof x!=='string'||!x)))throw new Error('Invalid index-one compilation evidence.');
     }

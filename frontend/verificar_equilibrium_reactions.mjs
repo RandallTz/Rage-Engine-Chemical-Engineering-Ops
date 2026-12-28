@@ -54,7 +54,7 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
   for(const mutate of [d=>delete d.feedInitialization,d=>d.feedInitialization=[],d=>d.feedInitialization.push(d.feedInitialization[0]),d=>d.feedInitialization[0].extra=1,
     d=>d.feedInitialization[0].volumeId='other',d=>d.feedInitialization[0].temperatureDataId='other',d=>d.feedInitialization[0].premise='',d=>d.feedInitialization[0].initialEnergySI=null,
     d=>d.feedInitialization[0].referenceInventory=[],d=>d.feedInitialization[0].referenceInventory[0].amountSI=-1,d=>delete d.selection.feedTemperatures,
-    d=>delete d.dae.temperatureBox,d=>d.dae.heatCapacityBounds=[0,1],d=>d.dae.temperatureBox=[2,1],d=>d.dae.extra=1]){
+    d=>delete d.dae.temperatureBox,d=>{delete d.dae.temperatureBox;delete d.dae.heatCapacityBounds;},d=>d.feedInitialization[0].rigidVolumeSI=1,d=>d.dae.heatCapacityBounds=[0,1],d=>d.dae.temperatureBox=[2,1],d=>d.dae.extra=1]){
     const bad=structuredClone(report);mutate(bad.derivedExecution);assert.throws(()=>readCompilationReport(bad));checks++;}}
 // The feed premise is visible in the existing summary, not inside its closed provenance section.
 {const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-feed-temperature-result.json'),'utf8')),React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
@@ -75,6 +75,7 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
   assert.deepEqual(leerResultados(run),run);checks++;
   assert.deepEqual(readCompilationReport(structuredClone(report)),report);checks++;
   for(const mutate of [d=>delete d.dae.pressureBox,d=>d.dae.pressureBox=[2,1],d=>d.dae.pressureBox=[0,1],d=>d.feedInitialization[0].rigidVolumeSI=0,d=>d.feedInitialization[0].rigidVolumeSI=null,
+    d=>delete d.feedInitialization[0].rigidVolumeSI,d=>{for(const k of ['pressureBox','temperatureBox','heatCapacityBounds'])delete d.dae[k];},d=>delete d.dae.temperatureBox,
     d=>d.thermodynamicClosures[0].specification='PH']){const bad=structuredClone(report);mutate(bad.derivedExecution);assert.throws(()=>readCompilationReport(bad));checks++;}
   const Summary=load(path.join(here,'app/models/CompilationSummary')).default,html=renderToStaticMarkup(React.createElement(Summary,{report}));
   assert.ok(html.includes('U(0) = ')&&html.includes('rigid volume 4 m³')&&!html.includes('H(0) = '));checks++;
