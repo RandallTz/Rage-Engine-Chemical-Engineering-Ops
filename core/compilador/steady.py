@@ -630,7 +630,7 @@ class SteadySystem(DerivedGraph):
             # Preserve uncancelled denominator guards from both sides and expansions.
             expressions = (node.equation.lhs, node.equation.rhs, self._expand(node.equation.lhs), self._expand(node.equation.rhs)) if isinstance(node.equation, sp.Equality) else (node.equation,)
             for expression in expressions:
-                predicates.extend((sp.Ne(power.base, 0, evaluate=False), key) for power in expression.atoms(sp.Pow) if power.exp.is_negative)
+                predicates.extend((sp.Ne(power.base, 0, evaluate=False), key) for power in sorted(expression.atoms(sp.Pow), key=sp.srepr) if power.exp.is_negative)
         predicates.extend((premise.expression, key) for key, premise in self.graph.domains.items())
         physical = {p for key, node in self.graph.nodes.items() if not key.startswith('operation.') for p in node.predicates}
         bound = {p.args[1] for p in physical if isinstance(p, HoldsOnInterval) and p.args[1] != self.time}
