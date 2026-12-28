@@ -15,6 +15,7 @@ import copy
 import math
 import sys
 import unittest
+from unittest import mock
 from functools import lru_cache
 from pathlib import Path
 
@@ -298,6 +299,51 @@ class RejectedSteps(unittest.TestCase):
             e.author.relation('otherRate', '2*' + e.q(r), 'Second extent')
             e.author.relation('otherRate', '0*' + e.q(r), 'Second extent is zero')
 
+        def local_law(e):
+            e.add('declare_symbol', name='kl', unit='1/s')
+            e.author.relation(e.q(author.local('c__region__1')), 'kl*' + e.q(author.local('rho__region__1')), 'Local first-order law', kind='constitutive')
+
+        def aliased_law(e):
+            e.add('declare_symbol', name='kc', unit='1/s')
+            for name in ('first', 'second'):
+                e.add('declare_function', name=name, unit='mol/s', dependencies=[e.q(time)])
+            e.author.relation('first', 'kc*' + e.q(n1), 'Rate law', kind='constitutive')
+            e.author.relation('second', '2*first', 'Alias')
+            e.author.relation('second', '2*' + e.q(r), 'Alias of the rate')
+
+        def state_function(e):
+            e.add('declare_function', name='law', unit='mol/s', dependencies=[e.q(n1)])
+            e.author.relation(e.q(r), 'law', 'Unspecified rate law', kind='constitutive')
+
+        def constant_rate(e):
+            e.add('declare_symbol', name='rc', unit='mol/s')
+            e.author.relation(e.q(r), 'rc', 'Constant rate')
+
+        def hidden_chain(e):
+            e.add('declare_function', name='stored', unit='mol*s', dependencies=[e.q(time)])
+            e.add('declare_symbol', name='level', unit='mol*s')
+            e.add('declare_symbol', name='outflow', unit='mol')
+            e.add('declare_rate', symbol=e.q(f('stored')), right=e.q(n1) + '-outflow', reason='Integrator')
+            e.author.relation('stored', 'level', 'Integrator at rest')
+
+        def square_root(e):
+            e.add('declare_function', name='root', unit='mol/s', dependencies=[e.q(time)])
+            e.add('declare_symbol', name='scale', unit='mol/s')
+            e.author.relation('root', 'scale*sqrt(' + e.q(r) + '/scale)', 'Square root of the rate')
+
+        def gas_state(e):
+            # n_1 + n_2 = P V/(R T) is constant, while A = 2 B changes it: found from three relations together.
+            for name, unit in (('Rg', 'J/(mol*K)'), ('Tb', 'K'), ('Pb', 'Pa')):
+                e.add('declare_symbol', family='thermodynamics', name=name, unit=unit)
+            for left, right in ((e.q(f('T__region')), 'Tb'), (e.q(f('P__region')), 'Pb'),
+                                (e.q(f('P__region')) + '*' + e.q(f('V__region')), '(' + e.q(n1) + '+' + e.q(f('n_2__region')) + ')*Rg*' + e.q(f('T__region')))):
+                e.author.relation(left, right, 'Gas state', kind='constitutive', family='thermodynamics')
+
+        def reversible(e):
+            for name in ('kf', 'kr'):
+                e.add('declare_symbol', name=name, unit='1/s')
+            e.author.relation(e.q(r), 'kf*' + e.q(n1) + '-kr*' + e.q(f('n_2__region')), 'Reversible law', kind='constitutive')
+
         def constant_amount(e):
             e.add('declare_symbol', name='amount', unit='mol')
             e.author.relation(e.q(n1), 'amount', 'Constant amount')
@@ -305,6 +351,17 @@ class RejectedSteps(unittest.TestCase):
                 'positive law': (positive_law, 'rate_restricted'), 'kinetic law': (hidden_law, 'rate_restricted'), 'two extents': (coupled, 'rate_restricted'),
                 'constant amount': (constant_amount, 'rate_restricted'),
                 'zero amount rate': (lambda e: e.add('zero', family='matter', sources=[self.out['components'][0]], symbol=e.q(sp.diff(n1, time)), reason='Steady amount'), 'rate_restricted'),
+                'zero local consumption': (lambda e: e.add('zero', family='matter', sources=['matter.region.1.local'], symbol=e.q(author.local('c__region__1')), reason='No catalyst'), 'rate_restricted'),
+                'one-sided local consumption': (lambda e: e.add('declare_domain', family='matter', sources=['matter.region.1.local'], symbol=e.q(author.local('c__region__1')),
+                                                                domain='nonnegative', reason='Irreversible'), 'one_sided_direction'),
+                'steady local density': (lambda e: e.add('change_dependencies', family='matter', sources=['matter.region.1.inventory'], symbol=e.q(author.local('rho__region__1')),
+                                                         dependencies=[e.q(x) for x in author.XYZ], reason='Steady'), 'field_not_supported'),
+                'local law of the source': (local_law, 'field_not_supported'), 'kinetic law through an alias': (aliased_law, 'rate_restricted'),
+                'rate as a function of the state': (state_function, 'rate_restricted'), 'constant rate': (constant_rate, 'rate_restricted'),
+                'integrated amount kept constant': (hidden_chain, 'rate_restricted'), 'square root of the rate': (square_root, 'one_sided_direction'),
+                'reversible rate law': (reversible, 'rate_restricted'),
+                'isothermal ideal gas at constant pressure': (gas_state, 'rate_restricted'),
+                'no entropy production': (lambda e: e.thermo('declare_domain', self.out['production'], symbol=e.q(f('entropy_production_rate__region')), domain='zero', reason='Reversible'), 'rate_restricted'),
                 'one-sided domain': (lambda e: self.domain(e, domain='nonnegative'), 'one_sided_direction'),
                 'one-sided amount source': (lambda e: self.source_domain(e), 'one_sided_direction')}
 
@@ -318,11 +375,19 @@ class RejectedSteps(unittest.TestCase):
             with self.subTest(name=name, order='before the condition'):
                 e = fork(self.d, number(self.out['directions'][0]))
                 record(e)
-                self.rejected(code, lambda: self.condition(e))
+                message = self.rejected(code, lambda: self.condition(e))
+                if code == 'rate_restricted':
+                    self.assertIn('not supported', message)
             with self.subTest(name=name, order='after the condition'):
                 e = fork(self.d, number(self.out['directions'][0]))
                 self.condition(e)
                 self.rejected(code, lambda: record(e))
+
+    def test_a_premise_recorded_on_the_condition_row_is_a_premise(self):
+        e = fork(self.d, number(self.out['directions'][0]))
+        condition = self.condition(e)
+        row = e.thermo('multiply', condition, right=e.q(f('reactionRate')))
+        self.rejected('rate_restricted', lambda: e.thermo('zero', row, symbol=e.q(f('reactionRate')), reason='Frozen'))
 
     def test_a_harmless_relation_leaves_the_condition(self):
         e = fork(self.d, number(self.out['directions'][0]))
@@ -330,6 +395,18 @@ class RejectedSteps(unittest.TestCase):
         e.add('declare_function', name='density', unit='mol/(m3*s)', dependencies=[e.q(time)])
         e.add('declare_symbol', name='size', unit='m3')
         e.author.relation('density', e.q(f('reactionRate')) + '/size', 'Rate per volume', kind='definition')
+        self.condition(e)
+        # An extent, a heat release and the constant total mass follow the rate; they do not restrict it.
+        r = e.q(f('reactionRate'))
+        e.add('declare_function', name='extent', unit='mol', dependencies=[e.q(time)])
+        e.add('declare_symbol', name='initial', unit='mol')
+        e.add('declare_rate', symbol=e.q(f('extent')), right=r, reason='Extent of reaction')
+        e.author.relation(e.q(f('n_1__region')), 'initial-extent', 'Amount from the extent')
+        e.add('declare_function', name='heatOfReaction', unit='J/mol', dependencies=[e.q(time)])
+        e.add('declare_function', name='release', unit='W', dependencies=[e.q(time)])
+        e.author.relation('release', '-heatOfReaction*' + r, 'Heat release')
+        e.add('declare_symbol', name='totalMass', unit='kg')
+        e.author.relation(e.q(f('m_total__region')), 'totalMass', 'Closed region')
         self.condition(e)
         # A heat-transfer law fixes the heat, not the reaction rate.
         d, out = region('isobaric heated')
@@ -356,6 +433,34 @@ class RejectedSteps(unittest.TestCase):
         row = e.substitute(self.out['production'], relation, f('mu_1__region'))
         free = e.thermo('declare_domain', row, symbol=e.q(f('affinity')), domain='real', reason='Test')
         self.rejected('rate_restricted', lambda: self.condition(e, row, 'affinity', [self.out['sign'], free]))
+
+    def test_a_constant_is_not_a_process_rate(self):
+        # Review N2: a constant symbol for the rate, or for the affinity.
+        cases = [('mol/s', 'reactionRate', 'rc'), ('J/mol', 'mu_1__region', 'rc+2*' + self.d.q(f('mu_2__region')))]
+        for unit, quantity, right in cases:
+            with self.subTest(quantity=quantity):
+                e = fork(self.d, number(self.out['directions'][0]))
+                e.add('declare_symbol', family='thermodynamics', name='rc', unit=unit)
+                relation = e.author.relation(e.q(f(quantity)), right, 'Alias', kind='definition', family='thermodynamics')
+                row = e.substitute(self.out['production'], relation, f(quantity))
+                free = e.thermo('declare_domain', row, symbol='rc', domain='real', reason='Test')
+                self.rejected('process_direction', lambda: e.thermo('equilibrium_condition', row, symbol='rc', domains=[self.out['sign'], free], reason='Test'))
+
+    def test_sources_that_create_mass_give_no_condition(self):
+        # Review N4: a component that appears from nothing; and A = 2 B without a relation between the molar masses.
+        d, out = author.reacting_region(True, True, ((0, 1),), ('real',))
+        self.assertIn('reactionRate', self.rejected('mass_not_conserved', lambda: author.equilibrium(d, out)))
+        with mock.patch.object(author.Deduction, 'conserve_mass', lambda *_: None):
+            d, out = author.reacting_region(True, True, (NU,), ('real',))
+        self.rejected('mass_not_conserved', lambda: author.equilibrium(d, out))
+        d.author.relation('molarMass1', '2*molarMass2', 'Mass conservation', kind='constraint')
+        author.equilibrium(d, out)
+        self.rejected('mass_not_conserved', lambda: d.author.relation('molarMass1', '3*molarMass2', 'Another ratio', kind='constraint'))
+
+    def test_a_heat_flux_is_not_closed_as_material(self):
+        d, out = region('isobaric heated')
+        e = fork(d, number(out['closed']))
+        self.rejected('boundary_field', lambda: e.thermo('close_boundary', out['closed'], symbol=e.q(author.local('heat_flux_energy__region')), reason='Closed'))
 
     def test_the_law_needs_a_closed_region_without_volumetric_source(self):
         for code, fields in (('volumetric_source', {'omit': ('no_volume_source',)}), ('open_region', {'feed': True})):
@@ -387,9 +492,33 @@ class RejectedSteps(unittest.TestCase):
         self.assertEqual({p.domain for p in e.author.result.graph.domains.values() if p.quantity in (f('Ta'), f('Tb'))}, {'positive'})
         self.rejected('partition_conflict', lambda: energy(surfaces(('R1', 'Tb'))))
         energy(surfaces(('R2', 'Tb'), ('R1', 'Ta')))
+        # Review N3: the same flux recorded as uniform in space keeps its partition.
+        row = e.add('change_dependencies', family='energy', sources=['energy.region.adiabatic-boundary'], symbol=flux, dependencies=[e.q(time)], reason='Uniform')
+        self.rejected('partition_conflict', lambda: e.add('partition_boundary', family='energy', sources=[row], symbol=e.q(f('heat_flux_energy__region')),
+                                                          surfaces=surfaces(('R1', 'Tb')), reason='Test'))
 
     def test_wall_surfaces_have_the_temperature_of_the_region_in_contact(self):
         self.rejected('contact_temperature', lambda: author.heat_through_wall(swapped=True))
+        d, out = wall()
+        cut = next(i for i, op in enumerate(d.author.definition['operations']) if op['kind'] == 'partition_boundary')
+
+        def split(names, *aliases, record_late=False):
+            e = fork(d, cut)
+
+            def record():
+                for alias, target in aliases:
+                    e.author.relation(alias, e.q(f(target)), 'Surface temperature', family='thermodynamics')
+            for alias, _ in aliases:
+                e.add('declare_function', family='thermodynamics', name=alias, unit='K', dependencies=[e.q(time)])
+            if not record_late:
+                record()
+            return e.thermo('partition_boundary', out['wall_open'], symbol=e.q(author.local('heat_flux_energy__wall')), reason='Test',
+                            surfaces=[{'rate': e.q(f(rate)), 'temperature': e.q(f(name))} for rate, name in zip(('hotFace', 'coldFace'), names)])
+        # Review N3: aliases do not hide the swap, and a correct alias is recognised.
+        self.rejected('contact_temperature', lambda: split(('Tx', 'Ty'), ('Tx', 'T__cold'), ('Ty', 'T__hot')))
+        self.rejected('contact_temperature', lambda: split(('Tx', 'Ty'), ('Tx', 'T__hot'), ('Ty', 'T__cold'), record_late=True))
+        split(('Tx', 'Ty'), ('Tx', 'T__hot'), ('Ty', 'T__cold'))
+        split(('T__wall', 'T__wall'))       # a lumped wall: the films belong to the neighbouring regions
 
     def test_a_contact_recorded_after_the_partition_is_checked(self):
         d, out = wall()

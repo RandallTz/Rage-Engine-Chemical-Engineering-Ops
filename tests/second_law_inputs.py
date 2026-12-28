@@ -159,7 +159,15 @@ class Deduction:
                 definition = author.relation(q(source), terms, 'Uniform stoichiometric source density', kind='definition')
                 current = author.substitute(current, definition, source)
             rows.append(add('divide', sources=[current], right=q(M)))
+        self.conserve_mass(stoichiometry)
         return rows
+
+    def conserve_mass(self, stoichiometry):
+        """sum_i M_i nu_i = 0 for each rate: relations between the constant molar masses."""
+        for row in stoichiometry:
+            sides = ['+'.join(f'{abs(nu)}*molarMass{i}' for i, nu in enumerate(row, 1) if nu * sign > 0) for sign in (-1, 1)]
+            if all(sides):
+                self.author.relation(*sides, 'Mass conservation of the reaction', kind='constraint')
 
 
 def reacting_region(rigid=True, adiabatic=True, stoichiometry=((-1, -1, 1, 1),), directions=('real',), owner='region'):

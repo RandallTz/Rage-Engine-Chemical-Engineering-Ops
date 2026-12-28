@@ -10,8 +10,10 @@ a nonnegative quantity may be replaced by a recorded expression equal to it.
 Neither produces an equality. `equilibrium_condition` produces one, and only from
 three further premises: the state is an equilibrium state (no admissible process
 produces entropy), each process rate may take both signs, and the rates are
-independent. The last two are checked against every recorded relation, also when
-the relation is recorded after the condition (`recheck`).
+independent. The last two are not taken from the user alone: `admissibility`
+establishes them by reducing the recorded equations to the named rates, and
+refuses what it does not understand. Its docstring states the limits. The check
+is repeated when a premise is recorded after the condition (`recheck`).
 
 Scope. A closed region without volumetric energy source: an entropy balance with
 material streams, or with a source r_v whose supply r_v/T is not known, would give
@@ -20,6 +22,7 @@ a false inequality, so the law is refused there.
 import sympy as sp
 from sympy.core.function import AppliedUndef
 
+from .admissibility import DERIVED, VECTORS, establish, implied, name, reject, states
 from .errors import MathematicsError
 from .operators import BoundaryFlux, Divergence, StateDifferential, VolumeIntegral, is_coordinate
 
@@ -60,22 +63,6 @@ def read_operation(op):
         raise MathematicsError('Select exactly one recorded nonnegative domain.')
 
 
-def reject(key, code, message):
-    error = MathematicsError(key + ': ' + message)
-    error.code = code
-    error.location = key
-    raise error
-
-
-# Fields whose boundary integral is a normal component; never a scalar factor.
-VECTORS = ('velocity_energy__', 'boundary_velocity_energy__', 'heat_flux_energy__', 'entropy_flux__', 'stress_power_flux__',
-           'viscous_power_flux__', 'j__', 'v__', 'v_b__')
-# Rules that state a fact about their quantities (derived rows follow from them).
-FACTS = ('assumption', 'geometry', 'declared_relation', 'declared_rate', 'constitutive_relation')
-# Operations that can restrict a quantity used by an earlier result.
-PREMISE_KINDS = ('zero', 'apply_zero', 'declare_relation', 'declare_rate', 'declare_domain', 'change_dependencies')
-
-
 # --- expressions ---------------------------------------------------------------------------------------------
 
 def _integrals(expression):
@@ -104,8 +91,7 @@ def _uniform_function(factor, bound):
 
 
 def _vector(factor):
-    name = factor.func.__name__ if isinstance(factor, AppliedUndef) else str(factor)
-    return name.startswith(VECTORS)
+    return name(factor).startswith(VECTORS)
 
 
 def _apply(graph, key, source, mapping, title, rule, inputs, assumptions, family):
@@ -219,7 +205,7 @@ def declare_entropy_balance(graph, key, fundamental, first_law, entropy, reason,
 
 # --- boundary and integral operations --------------------------------------------------------------------------
 
-def close_boundary(graph, key, source, field, boundary_velocity, reason, dimension, units, family):
+def close_boundary(graph, key, source, field, boundary_velocity, reason, dimension, units, owner, family):
     """Boundary premise for one field: a velocity follows the boundary, a flux does not cross it.
 
     (v - v_b).n = 0 replaces the flux of phi v by the flux of phi v_b;
@@ -227,6 +213,9 @@ def close_boundary(graph, key, source, field, boundary_velocity, reason, dimensi
     if not isinstance(field, (sp.Symbol, AppliedUndef)):
         reject(key, 'boundary_field', 'Select a velocity or a flux field.')
     is_velocity = dimension(field, units) == {'L': 1, 'T': -1}
+    material = ('velocity_energy__' + owner, 'v__' + owner) if is_velocity else ('j__' + owner + '__',)
+    if not name(field).startswith(material) and not (name(field) == 'heat_flux_energy__' + owner and 'energy.' + owner + '.adiabatic-boundary' in graph.nodes):
+        reject(key, 'boundary_field', 'Only the velocity and the diffusive fluxes of this region close a boundary to material. A heat flux needs the adiabatic boundary of the first law.')
     equation = graph.nodes[source].equation
     targets = [n for n in _integrals(sp.Tuple(_expand(equation.lhs), _expand(equation.rhs))) if isinstance(n, BoundaryFlux) and n.has(field)]
     if not targets:
@@ -287,7 +276,7 @@ def substitute_integral(graph, key, source, relation, family):
     _apply(graph, key, source, {target: value}, 'Substitute the recorded integral', 'substitution', (relation,), (), family)
 
 
-def partition_boundary(graph, key, source, flux, surfaces, reason, dimension, units, family):
+def partition_boundary(graph, key, source, flux, surfaces, reason, dimension, units, owner, family):
     """Split the boundary into surfaces of uniform temperature with one outward rate each.
 
     int q.n dA = sum_k R_k and int (q/T).n dA = sum_k R_k/T_k, because T is the
@@ -296,6 +285,8 @@ def partition_boundary(graph, key, source, flux, surfaces, reason, dimension, un
     targets = [n for n in _integrals(sp.Tuple(_expand(equation.lhs), _expand(equation.rhs))) if isinstance(n, BoundaryFlux) and n.has(flux)]
     if not targets:
         reject(key, 'boundary_field_absent', 'The selected equation has no boundary flux carried by ' + str(flux) + '. Apply Gauss first.')
+    if name(flux) != 'heat_flux_energy__' + owner:
+        reject(key, 'surface_quantity', 'Only the heat flux of this region is split by surfaces of uniform temperature.')
     for rate, temperature in surfaces:
         if _spatial(rate) or _spatial(temperature):
             reject(key, 'surface_quantity', 'A surface has one outward rate and one uniform temperature; neither depends on position.')
@@ -323,40 +314,78 @@ def partition_boundary(graph, key, source, flux, surfaces, reason, dimension, un
     return tuple(conditions)
 
 
-def _same_rate(graph, first, second):
-    """Whether the recorded linear relations between rates imply first = second."""
-    rows = []
-    for node in graph.nodes.values():
-        if node.rule == 'declared_relation' and isinstance(node.equation, sp.Equality):
-            residual = sp.expand(node.equation.lhs - node.equation.rhs)
-            terms = residual.as_coefficients_dict()
-            if all(isinstance(term, AppliedUndef) and value.is_Rational for term, value in terms.items()):
-                rows.append(terms)
-    unknowns = sorted({term for row in rows for term in row} | {first, second}, key=str)
-    matrix = sp.Matrix([[row.get(u, 0) for u in unknowns] for row in rows]) if rows else sp.zeros(1, len(unknowns))
-    target = sp.Matrix([[int(u == first) - int(u == second) for u in unknowns]])
-    return matrix.col_join(target).rank() == matrix.rank()
+def _contacts(graph, owner, rate):
+    """Other regions that receive the outward heat `rate` of a surface, through any recorded chain of relations."""
+    rows = [n.equation for n in graph.nodes.values() if n.rule == 'declared_relation' and isinstance(n.equation, sp.Equality)]
+    definitions = {}
+    for equation in rows:
+        for x, value in ((equation.lhs, equation.rhs), (equation.rhs, equation.lhs)):
+            if isinstance(x, AppliedUndef) and x not in value.atoms(AppliedUndef):
+                definitions.setdefault(x, []).append(value)
+    gained = {f for e in rows for f in e.atoms(AppliedUndef) if name(f).startswith('energy_heat_rate__')}
+    for heat in sorted(gained, key=str):
+        region = name(heat).split('__', 1)[1]
+        if region == owner:
+            continue
+        found, visited, frontier = False, set(), [(sp.S.One, heat)]
+        while frontier:
+            factor, quantity = frontier.pop()
+            if (factor, quantity) in visited or len(visited) > 200:
+                continue
+            visited.add((factor, quantity))
+            if implied(graph, quantity, rate, factor):
+                found = True
+                break
+            for value in definitions.get(quantity, ()):
+                for term in sp.Add.make_args(sp.expand(factor * value)):
+                    number, rest = term.as_coeff_Mul()
+                    if isinstance(rest, AppliedUndef) and number.is_Rational:
+                        frontier.append((number, rest))
+                    else:
+                        frontier.extend((sign, f) for f in term.atoms(AppliedUndef) for sign in (sp.S.One, sp.S.NegativeOne))
+        if found:
+            yield region
 
 
 def check_partitions(graph, key, operations, quantities, locations):
-    """One partition per flux of a region, at temperatures that agree with the recorded contacts."""
+    """One partition per flux of a region, at temperatures that agree with the recorded contacts.
+
+    Rates and temperatures are compared as quantities: two names are equal only
+    when recorded relations imply it."""
     recorded = {}
     for op in operations:
-        if op['kind'] != 'partition_boundary':
-            continue
-        flux = quantities.get(op['symbol'])
-        surfaces = frozenset((quantities.get(s['rate']), quantities.get(s['temperature'])) for s in op['surfaces'])
-        if recorded.setdefault((locations.get(op['sources'][0]), flux), surfaces) != surfaces:
-            reject(key, 'partition_conflict', 'The boundary flux ' + str(flux) + ' already has another partition. Use the same surfaces, rates and temperatures in every equation of the region.')
-    gained = {f for n in graph.nodes.values() if n.rule == 'declared_relation' for f in n.equation.atoms(AppliedUndef) if f.func.__name__.startswith('energy_heat_rate__')}
-    for (owner, _), surfaces in recorded.items():
-        for rate, temperature in surfaces:
-            for heat in gained:
-                region = heat.func.__name__.split('__', 1)[1]
-                if region != owner and isinstance(temperature, AppliedUndef) and temperature.func.__name__.startswith('T__') \
-                        and temperature.func.__name__ != 'T__' + region and _same_rate(graph, heat, rate):
-                    reject(key, 'contact_temperature', 'The recorded contact sends ' + str(rate) + ' into region ' + region + ', but its surface has the temperature '
-                                                       + str(temperature) + '. Use the temperature of the region in contact.')
+        if op['kind'] == 'partition_boundary':
+            flux = quantities.get(op['symbol'])
+            surfaces = [(quantities.get(s['rate']), quantities.get(s['temperature'])) for s in op['surfaces']]
+            recorded.setdefault((locations.get(op['sources'][0]), name(flux)), []).append(surfaces)
+
+    def same(a, b):
+        return a == b or implied(graph, a, b)
+    for (owner, flux), partitions in recorded.items():
+        first = partitions[0]
+        for other in partitions[1:]:
+            unmatched = list(other)
+            for rate, temperature in first:
+                match = next((s for s in unmatched if same(rate, s[0]) and same(temperature, s[1])), None)
+                if match is None:
+                    break
+                unmatched.remove(match)
+            if len(other) != len(first) or unmatched:
+                reject(key, 'partition_conflict', 'The boundary flux ' + flux + ' already has another partition. Use the same surfaces, rates and temperatures in every equation of the region.')
+        time = first[0][0].args[0] if isinstance(first[0][0], AppliedUndef) and first[0][0].args else None
+        temperature_of = {region: sp.Function('T__' + region)(time) for region in {k[len('thermodynamics.'):-len('.fundamental')] for k in graph.nodes
+                          if k.startswith('thermodynamics.') and k.endswith('.fundamental')}}
+        own = temperature_of.get(owner)
+        uniform = any(n.rule == 'assumption' and isinstance(n.equation, sp.Equality) and name(n.equation.lhs) == 'T__' + owner and n.equation.rhs == own for n in graph.nodes.values())
+        for rate, temperature in dict.fromkeys(s for p in partitions for s in p):
+            if own is not None and same(temperature, own):
+                continue        # the surface is at the uniform temperature of the region itself
+            if uniform:
+                reject(key, 'contact_temperature', 'The temperature of region ' + owner + ' is recorded as uniform up to its boundary, but the surface of ' + str(rate) + ' has the temperature ' + str(temperature) + '.')
+            for region in _contacts(graph, owner, rate):
+                if region not in temperature_of or not same(temperature, temperature_of[region]):
+                    reject(key, 'contact_temperature', 'The recorded contact sends ' + str(rate) + ' into region ' + region + ', but the recorded relations do not show that its surface temperature '
+                                                       + str(temperature) + ' is the temperature of that region or of region ' + owner + '.')
 
 
 # --- from state differentials to rates -------------------------------------------------------------------------
@@ -450,95 +479,18 @@ def _two_sided(graph, quantity):
     return bool(premises)
 
 
-def _states(graph):
-    """Quantities that describe the state: those of a differential state relation, and every inventory with a rate."""
-    found = set()
-    for node in graph.nodes.values():
-        if node.equation.has(StateDifferential) and node.rule == 'declared_law':
-            found |= node.equation.atoms(AppliedUndef)
-        for derivative in node.equation.atoms(sp.Derivative):
-            if isinstance(derivative.args[0], AppliedUndef) and len(derivative.args[0].args) == 1:
-                found.add(derivative.args[0])
-    return found
-
-
 def check_signs(graph, key, rates):
-    states = _states(graph)
+    known = states(graph)
     for rate in rates:
-        if rate in states:
+        if rate in known:
             reject(key, 'process_direction', str(rate) + ' describes the state; it is not the rate of a process.')
         if not _two_sided(graph, rate):
             reject(key, 'one_sided_direction', str(rate) + ' may take one sign only. The second law then gives an inequality for its coefficient, not an equality.')
 
 
-def check_relations(graph, key, production, rates):
-    """The named rates may take both signs, independently, under everything that is recorded.
-
-    Each fact of the graph is written in terms of the named rates: a quantity x
-    with a recorded equation x = expression (another rate, dn_i/dt, a source
-    density) is replaced by that expression. A fact in which a named rate then
-    remains restricts it. Facts between inventories are differentiated first.
-    A definition that mixes a named rate with an unnamed unknown is also refused."""
-    states = _states(graph)
-    time = rates[0].args[0] if isinstance(rates[0], AppliedUndef) else None
-
-    def lumped(expression):
-        return not expression.has(VolumeIntegral, BoundaryFlux, Divergence, StateDifferential) \
-            and all(f.args == (time,) for f in expression.atoms(AppliedUndef))
-
-    def unknown(x):
-        return x not in rates and (isinstance(x, AppliedUndef) and x not in states
-                                   or isinstance(x, sp.Derivative) and len(x.args) == 2 and x.args[0] in states)
-    rows = [(k, n) for k, n in graph.nodes.items() if isinstance(n.equation, sp.Equality) and lumped(n.equation)]
-    geometry = {n.equation.lhs: n.equation.rhs for _, n in rows if n.rule == 'geometry'}
-    known = {}
-
-    def written(expression):
-        """The expression in terms of the named rates and the state; other quantities stay visible."""
-        for _ in range(12):
-            derivatives = {d: known[d] for d in expression.atoms(sp.Derivative) if d in known}
-            changed = expression.xreplace(derivatives)
-            changed = changed.xreplace({f: known[f] for f in changed.atoms(AppliedUndef) if f in known}).xreplace(geometry)
-            if changed == expression:
-                break
-            expression = changed
-        return expression
-
-    def settled(expression):
-        return not expression.has(sp.Derivative) and all(f in rates or f in states for f in expression.atoms(AppliedUndef))
-    for _ in range(12):
-        before = dict(known)
-        for _, node in rows:
-            for x, expression in ((node.equation.lhs, node.equation.rhs), (node.equation.rhs, node.equation.lhs)):
-                if unknown(x) and x not in expression.atoms(AppliedUndef, sp.Derivative):
-                    value = written(expression)
-                    if settled(value):
-                        known[x] = value
-                        break
-        if known == before:
-            break
-    for id_, node in rows:
-        if node.rule not in FACTS:
-            continue
-        residual = node.equation.lhs - node.equation.rhs
-        quantities = residual.atoms(AppliedUndef)
-        if quantities and not residual.has(sp.Derivative) and all(f in states and sp.Derivative(f, time) in known for f in quantities):
-            residual = sp.diff(residual, time)
-        residual = sp.simplify(written(residual))
-        restricted = [str(rate) for rate in rates if residual.has(rate)]
-        if restricted:
-            reject(key, 'rate_restricted', 'The recorded relation ' + id_ + ' (' + str(node.equation) + ') restricts ' + ', '.join(restricted)
-                   + '. The rates are then not free to take both signs independently. If the relation couples several rates, substitute it in the entropy production and name the remaining ones.')
-    for id_, premise in graph.domains.items():
-        value = known.get(premise.quantity)
-        if premise.quantity != production and value is not None and value.has(*rates) and premise.domain not in ('real', 'nonzero') \
-                and not (premise.domain == 'interval' and bool(premise.allowed.start < 0) and bool(premise.allowed.end > 0)):
-            reject(key, 'one_sided_direction', 'The recorded domain ' + id_ + ' restricts the sign of ' + str(premise.quantity) + ' = ' + str(value) + '.')
-
-
 def recheck(graph, key, operations, quantities, locations):
-    """A premise recorded after a result must not contradict the premises of that result."""
-    if operations[-1]['kind'] not in PREMISE_KINDS:
+    """A premise recorded after a result must not remove the premises of that result."""
+    if operations[-1]['kind'] in DERIVED or operations[-1]['kind'] == 'equilibrium_condition':
         return
     for id_, node in list(graph.nodes.items()):
         if node.rule == 'two_sided_inequality':
@@ -547,13 +499,13 @@ def recheck(graph, key, operations, quantities, locations):
             rates = list(dict.fromkeys(graph.domains[d].quantity for d in domains if graph.domains[d].quantity != production))
             try:
                 check_signs(graph, key, rates)
-                check_relations(graph, key, production, rates)
+                establish(graph, key, production, rates, operations)
             except MathematicsError as error:
-                reject(key, error.code, 'This premise contradicts the equilibrium condition ' + id_ + '. ' + str(error).split(': ', 1)[-1])
+                reject(key, getattr(error, 'code', 'rate_not_established'), 'After this premise the equilibrium condition ' + id_ + ' is no longer established. ' + str(error).split(': ', 1)[-1])
     check_partitions(graph, key, operations, quantities, locations)
 
 
-def equilibrium_condition(graph, key, source, direction, domain_ids, reason, family):
+def equilibrium_condition(graph, key, source, direction, domain_ids, reason, operations, family):
     """Coefficient of a two-sided rate in the entropy production, set to zero at an equilibrium state.
 
     Let Sigma = sum_k c_k r_k, with c_k functions of the state. An equilibrium
@@ -579,10 +531,15 @@ def equilibrium_condition(graph, key, source, direction, domain_ids, reason, fam
         reject(key, 'production_not_reduced', 'The production still contains rates or integrals. Substitute the recorded balances first.')
     if sp.simplify(expression.xreplace({rate: sp.S.Zero for rate in rates})) != 0:
         reject(key, 'production_other_process', 'The production does not vanish when the named rates vanish: another process also produces entropy.')
-    check_relations(graph, key, production, rates)
+    level = establish(graph, key, production, rates, operations)
     coefficients = {rate: sp.diff(expression, rate) for rate in rates}
     if any(sp.simplify(c).has(*rates) for c in coefficients.values()):
         reject(key, 'production_not_linear', 'The production must be linear in the process rates, with coefficients that depend on the state only.')
+    described = states(graph) | {p.quantity for id_, p in graph.domains.items() if '.surfaces.' in id_}
+    for rate, value in coefficients.items():
+        other = sorted(str(f) for f in level.written(value).atoms(AppliedUndef) - described if not level.written(f).atoms(AppliedUndef) <= described)
+        if other:
+            reject(key, 'production_not_linear', 'The coefficient of ' + str(rate) + ' contains ' + ', '.join(other) + ', which is not shown to describe the state.')
     coefficient = sp.simplify(coefficients[direction])
     if coefficient == 0:
         reject(key, 'process_direction', 'The rate ' + str(direction) + ' does not produce entropy; it gives no condition.')
@@ -591,7 +548,8 @@ def equilibrium_condition(graph, key, source, direction, domain_ids, reason, fam
     graph.add(key, coefficient, 0, 'Equilibrium condition from the second law', 'two_sided_inequality', (source, *domain_ids),
               (reason, 'Equilibrium state: no admissible process produces entropy, so ' + str(production) + ' <= 0 for every admissible ' + ', '.join(map(str, rates)),
                str(direction) + ' may take both signs, with the other rates at zero; a coefficient c with c r <= 0 for both signs is zero',
-               'The rates ' + ', '.join(map(str, rates)) + ' are independent: apart from the relations already substituted, nothing else couples or fixes them'),
+               'The rates ' + ', '.join(map(str, rates)) + ' are independent: every recorded relation was reduced to an identity or to a relation without them',
+               'The state is interior to the recorded sign domains of its quantities; the sources of the region conserve total mass'),
               family, kind='constraint')
 
 
@@ -614,14 +572,14 @@ def replay(graph, key, op, quantities, units, locations, dimension, operations):
     elif kind == 'close_boundary':
         velocity = sp.Symbol('v_b__' + owner, real=True)
         units.setdefault(velocity, 'm/s')
-        created = close_boundary(graph, key, source, quantity(op['symbol']), velocity, op['reason'], dimension, units, family)
+        created = close_boundary(graph, key, source, quantity(op['symbol']), velocity, op['reason'], dimension, units, owner, family)
     elif kind == 'factor_uniform':
         factor_uniform(graph, key, source, family)
     elif kind == 'substitute_integral':
         substitute_integral(graph, key, source, op['relation'], family)
     elif kind == 'partition_boundary':
         surfaces = [(quantity(s['rate']), quantity(s['temperature'])) for s in op['surfaces']]
-        created = partition_boundary(graph, key, source, quantity(op['symbol']), surfaces, op['reason'], dimension, units, family)
+        created = partition_boundary(graph, key, source, quantity(op['symbol']), surfaces, op['reason'], dimension, units, owner, family)
         check_partitions(graph, key, operations[:int(key.split('.')[1])], quantities, locations)
     elif kind == 'process_rate':
         process_rate(graph, key, source, quantity(op['symbol']), op['reason'], family, operations)
@@ -630,7 +588,7 @@ def replay(graph, key, op, quantities, units, locations, dimension, operations):
     elif kind == 'apply_inequality':
         apply_inequality(graph, key, source, op['domains'][0], family)
     else:
-        equilibrium_condition(graph, key, source, quantity(op['symbol']), op['domains'], op['reason'], family)
+        equilibrium_condition(graph, key, source, quantity(op['symbol']), op['domains'], op['reason'], operations[:int(key.split('.')[1])], family)
     for item in created:
         locations[item] = owner
     return created
