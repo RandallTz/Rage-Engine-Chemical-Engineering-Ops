@@ -26,7 +26,7 @@ import json
 import math
 import re
 import struct
-from functools import lru_cache
+from core.mathematics.preparation import reused
 
 from .lector import ErrorModelo, retains_boundary_work
 
@@ -468,7 +468,7 @@ def read_layout(model):
     return layout
 
 
-@lru_cache(maxsize=32)
+@reused(maxsize=32)
 def _replayed(source_json, namespace):
     from .template_instance import instantiate_template
     return instantiate_template(json.loads(source_json), identity_namespace=namespace)

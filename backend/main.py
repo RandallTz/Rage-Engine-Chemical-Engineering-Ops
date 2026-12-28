@@ -7,6 +7,8 @@ Correr localmente (desde la raiz del repo):
 
 Documentacion automatica interactiva en /docs una vez corriendo.
 """
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.origins import OriginGuard, allowed_pattern
@@ -15,7 +17,17 @@ from backend.api_unidades import router as router_unidades
 from backend.api_modelo import router as router_modelo
 from backend.routes_engine import router as router_engine
 
+
+@asynccontextmanager
+async def lifespan(_):
+    # A served application keeps its compiled templates on disk; imports and tests do not.
+    from core.modelo import template_store
+    template_store.configure()
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Simulador de Destilacion -- API",
     description="HTTP boundary of the Model Engine (common model, units, nondimensionalization, engine services).",
     version="0.1.0",

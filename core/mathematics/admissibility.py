@@ -41,7 +41,6 @@ recorded statements count: a restriction that is not recorded, conservation of e
 total mass, and relations between integrals that no recorded step relates are not detected.
 """
 import re
-from functools import lru_cache
 
 import sympy as sp
 from sympy.core.function import AppliedUndef
@@ -49,6 +48,7 @@ from sympy.core.function import AppliedUndef
 from .constants import si_magnitude
 from .errors import MathematicsError
 from .operators import BoundaryFlux, Divergence, StateDifferential, VolumeIntegral, is_coordinate
+from .preparation import reused
 from .validity import HoldsOnInterval
 
 INTEGRALS = (VolumeIntegral, BoundaryFlux)
@@ -98,26 +98,26 @@ def is_field(function):
 
 # Algebra of one expression, independent of the graph. Each recorded step repeats the elimination on mostly the
 # same expressions, so these results are kept between steps.
-@lru_cache(maxsize=30000)
+@reused(30000)
 def tidy(expression):
     """Cancel inside logarithms and exponentials, so that equal arguments are recognized."""
     found = [n for n in expression.atoms(sp.log, sp.exp)]
     return expression.xreplace({n: n.func(sp.cancel(n.args[0])) for n in found}) if found else expression
 
 
-@lru_cache(maxsize=30000)
+@reused(30000)
 def cancelled(expression):
     return sp.cancel(tidy(expression))
 
 
-@lru_cache(maxsize=30000)
+@reused(30000)
 def numerator(expression):
     expression = tidy(expression)
     divided = any(power.exp.could_extract_minus_sign() for power in expression.atoms(sp.Pow))
     return sp.expand(sp.fraction(sp.together(expression))[0] if divided else expression)
 
 
-@lru_cache(maxsize=30000)
+@reused(30000)
 def factors(expression):
     """(number, factors) of the numerator and of the denominator, or None where they cannot be factored."""
     try:
@@ -126,7 +126,7 @@ def factors(expression):
         return None
 
 
-@lru_cache(maxsize=30000)
+@reused(30000)
 def opaque_atoms(expression):
     """Outermost integrals and derivatives."""
     if isinstance(expression, INTEGRALS) or isinstance(expression, sp.Derivative):
@@ -134,7 +134,7 @@ def opaque_atoms(expression):
     return frozenset().union(*(opaque_atoms(item) for item in expression.args))
 
 
-@lru_cache(maxsize=30000)
+@reused(30000)
 def time_rate(expression, time):
     """Total time derivative of an expression."""
     atoms = sorted(opaque_atoms(expression), key=str)

@@ -1,11 +1,11 @@
 """Dimensional algebra and safe arithmetic for explicitly declared quantities."""
 import hashlib
 import re
-from functools import lru_cache
 import sympy as sp
 from core import expresiones_motor as expressions
 from core.unidades import interpretar
 from .errors import MathematicsError as JournalError
+from .proofs import by_object, structure
 
 
 def known_unit(expression,units):
@@ -16,24 +16,25 @@ def known_unit(expression,units):
     return None
 
 
-@lru_cache(maxsize=16384)
+# Equal symbols can be declared with differently written assumptions, and the identity is a digest of
+# the printed text. Both helpers therefore match the object, never equality: otherwise the first
+# declaration seen by the process would give its identity to the others.
+@by_object(16384)
 def _quantity_atoms(expression):
     return frozenset(s for s in expression.atoms(sp.Symbol,sp.Function,sp.Derivative)
         if isinstance(s,(sp.Symbol,sp.Derivative)) or s.func.__name__ not in
         ('VolumeIntegral','BoundaryFlux','Divergence','Gradient','StateDifferential'))
 
 
-@lru_cache(maxsize=32768)
+@by_object(32768)
 def _quantity_identity(expression):
-    text=sp.srepr(expression)
+    text=structure(expression)
     return text,'x'+hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
 def catalog(graph,units):
-    from .preparation import enabled
-    atoms = _quantity_atoms if enabled() else _quantity_atoms.__wrapped__
-    identity = _quantity_identity if enabled() else _quantity_identity.__wrapped__
-    quantities=set().union(*(atoms(node.equation) for node in graph.nodes.values()))
+    identity=_quantity_identity
+    quantities=set().union(*(_quantity_atoms(node.equation) for node in graph.nodes.values()))
     quantities.update(units)
     ordered=sorted(quantities,key=lambda q:identity(q)[0])
     return {identity(q)[1]:q for q in ordered}

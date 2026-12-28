@@ -6,7 +6,8 @@ Formation energies remain in the separately authored thermodynamic relations.
 """
 import sympy as sp
 from core.modelo.equation_manipulation import EquationGraph
-from core.modelo.reaction_definition import read_definition, coefficient
+from core.modelo.preparation_cache import admit
+from core.modelo.reaction_definition import coefficient
 from core.mathematics.constants import unit_basis
 from core.unidades import interpretar
 
@@ -16,7 +17,7 @@ def declarations(model, owner):
     graph = EquationGraph(); units = {}; bindings = {}; source_ids = []
     if config is None or owner not in config['volumes']:
         return graph, units, bindings, source_ids
-    read_definition(config, model)
+    admit('kineticReactions', model)
     entry = config['volumes'][owner]
     t = sp.Symbol('t', real=True)
     prefix = 'reaction.'+owner+'.'

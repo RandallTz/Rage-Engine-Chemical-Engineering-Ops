@@ -4,7 +4,7 @@ These producers have no example IDs, hydraulic configuration or numerical data.
 The final expressions are consumed by both Model development and compilation.
 """
 import sympy as sp
-from functools import lru_cache
+from core.mathematics.preparation import reused
 from core.modelo.equation_manipulation import EquationGraph
 
 WALL_FLAGS=('circularSection','developedProfile','quasiSteadyWall','regularAxis','noSlipWall')
@@ -81,14 +81,14 @@ def reduction_graphs(state):
     return _graphs(tuple(bool(state.get(k)) for k in REDUCTION_FLAGS))
 
 
-@lru_cache(maxsize=1)
+@reused(maxsize=1)
 def canonical_path_graph():
     from .momentum_derivation import reduced_relations
     symbols,_,names=reduced_relations()
     return path_reduction(symbols,names)[0]
 
 
-@lru_cache(maxsize=256)
+@reused(maxsize=256)
 def _graphs(values):
     from .momentum_derivation import reduced_relations
     symbols,_,names=reduced_relations();state=dict(zip(REDUCTION_FLAGS,values))

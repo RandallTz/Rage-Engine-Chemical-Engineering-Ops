@@ -3,6 +3,7 @@ import sympy as sp
 from sympy.logic.boolalg import Boolean, BooleanFunction
 from .errors import MathematicsError
 from .constants import si_magnitude
+from .proofs import can_be_nonzero, pure
 
 
 class HoldsOnInterval(BooleanFunction):
@@ -66,36 +67,56 @@ def validate(predicates, domains=(), substitutions=None):
     Singleton and sign reasoning is exact. General multivariate implication is
     deliberately not claimed. SI projection is used only for the proof.
     """
-    from .domains import singleton_substitutions, validate_domains, _unsatisfiable, ask_once
+    from .domains import singleton_substitutions, validate_domains
+    from .preparation import proof_reuse
     domains = tuple(domains)
     sets = validate_domains(domains)
-    singleton = singleton_substitutions(None, domains)
+    singleton = None if proof_reuse() else singleton_substitutions(None, domains)
     for predicate in predicates:
         if not isinstance(predicate, Boolean):
             raise MathematicsError('Validity conditions must be typed predicates.')
         if isinstance(predicate, HoldsOnInterval):
             continue
-        changed = predicate.xreplace(substitutions or {}).xreplace(singleton)
-        # A substitution into a guard can itself make its expression undefined.
-        if changed.has(sp.zoo, sp.nan):
-            raise MathematicsError('A substitution makes an inherited validity condition undefined.')
-        changed = si_magnitude(changed).doit()
-        if changed is sp.S.false:
-            raise MathematicsError('The operation contradicts an inherited validity condition or recorded domain.')
-        if changed is sp.S.true:
-            continue
-        relevant = tuple(premise for premise in domains if changed.has(premise.quantity))
-        if relevant and isinstance(changed, sp.Unequality):
-            context = sp.And(*(premise.predicate for premise in relevant))
-            if ask_once(sp.Q.zero(changed.lhs-changed.rhs), context) is True:
-                raise MathematicsError('A required nonzero condition contradicts a recorded domain.')
-        parameters = changed.free_symbols
-        if len(parameters) == 1:
-            parameter = next(iter(parameters))
-            # reduce_inequalities accepts relations, not unevaluated Contains.
-            # Passing a membership atom to it can falsely report unsatisfiable.
-            relational=changed.replace(lambda node:isinstance(node,sp.Contains) and hasattr(node.args[1],'as_relational'),
-                                       lambda node:node.args[1].as_relational(node.args[0]))
-            if relational.has(sp.Contains):continue
-            if parameter in sets and _unsatisfiable(sp.And(sets[parameter].as_relational(parameter), relational), parameter) is True:
-                raise MathematicsError('The validity condition contradicts the recorded interval.')
+        changed = predicate.xreplace(substitutions or {})
+        if proof_reuse():
+            _validate(changed, domains)
+        else:
+            _check(changed, domains, sets, singleton)
+
+
+@pure(16384)
+def _validate(predicate, domains):
+    from .domains import singleton_substitutions, validate_domains
+    _check(predicate, domains, validate_domains(domains), singleton_substitutions(None, domains))
+
+
+def _check(predicate, domains, sets, singleton):
+    """One condition against the recorded domains; returns nothing, or raises the contradiction."""
+    from .domains import _unsatisfiable, ask_once
+    from .preparation import proof_reuse
+    changed = predicate.xreplace(singleton)
+    # A substitution into a guard can itself make its expression undefined.
+    if changed.has(sp.zoo, sp.nan):
+        raise MathematicsError('A substitution makes an inherited validity condition undefined.')
+    changed = si_magnitude(changed).doit()
+    if changed is sp.S.false:
+        raise MathematicsError('The operation contradicts an inherited validity condition or recorded domain.')
+    if changed is sp.S.true:
+        return
+    relevant = tuple(premise for premise in domains if changed.has(premise.quantity))
+    if relevant and isinstance(changed, sp.Unequality):
+        context = sp.And(*(premise.predicate for premise in relevant))
+        difference = changed.lhs-changed.rhs
+        # A point of the domains where the difference is nonzero settles the question without a proof search.
+        if not (proof_reuse() and can_be_nonzero(difference, sets)) and ask_once(sp.Q.zero(difference), context) is True:
+            raise MathematicsError('A required nonzero condition contradicts a recorded domain.')
+    parameters = changed.free_symbols
+    if len(parameters) == 1:
+        parameter = next(iter(parameters))
+        # reduce_inequalities accepts relations, not unevaluated Contains.
+        # Passing a membership atom to it can falsely report unsatisfiable.
+        relational=changed.replace(lambda node:isinstance(node,sp.Contains) and hasattr(node.args[1],'as_relational'),
+                                   lambda node:node.args[1].as_relational(node.args[0]))
+        if relational.has(sp.Contains):return
+        if parameter in sets and _unsatisfiable(sp.And(sets[parameter].as_relational(parameter), relational), parameter) is True:
+            raise MathematicsError('The validity condition contradicts the recorded interval.')

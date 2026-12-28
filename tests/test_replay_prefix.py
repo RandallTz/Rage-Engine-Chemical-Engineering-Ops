@@ -291,12 +291,12 @@ def test_non_default_symbolic_flags_bypass_every_cache(flag):
     def use_every_cache():
         replayed = outcome(lambda definition: replay_operations(*_small(), definition), _history(SCALE))
         preparation_cache.source_graph({'id': 'm'}, False, lambda _: build('source', tuple(_small())))
-        preparation_cache.replay_build({'id': 'm'}, {}, False, 'r', lambda: build('replay', result))
+        preparation_cache.replay_build({'id': 'm'}, {}, False, 'r', lambda _: build('replay', result))
         preparation_cache.remember_verified_instance({'id': 'instance'}, result, 'r')
         return replayed
 
     def kept():
-        return list(replay_prefix._entries), list(preparation_cache._builds), list(preparation_cache._sources)
+        return list(replay_prefix._entries), list(preparation_cache._builds), list(preparation_cache._sources.kept)
 
     replay_prefix.clear(); preparation_cache.clear()
     with changed():

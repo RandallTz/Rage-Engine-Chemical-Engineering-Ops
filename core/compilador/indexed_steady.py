@@ -18,12 +18,9 @@ class IndexedSteadySystem:
     def __init__(self, model, *, linear_solver='auto', dynamic=None):
         self.dynamic = dynamic or IndexedDerivedSystem(model, linear_solver=linear_solver)
         from core.mathematics.preparation import enabled
-        from .template_lowering import bind_steady_defaults
+        from .template_lowering import bind_steady_defaults, steady_plan
         if enabled() and hasattr(self.dynamic,'template_systems'):
-            plans = {}
-            for key,source in self.dynamic.template_systems.items():
-                transformed = prepare_steady_transform(source.model)
-                plans[key] = (source,SteadySystem(transformed['model']),transformed)
+            plans = {key:steady_plan(source) for key,source in self.dynamic.template_systems.items()}
             pairs = [bind_steady_defaults(*plans[row['template']],row) for row in self.dynamic.expansion['stages']]
             self.transforms = [pair[0] for pair in pairs]
             self.stages = [pair[1] for pair in pairs]

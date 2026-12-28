@@ -5,10 +5,13 @@ Each derived node retains its input equations, rule and explicit assumptions.
 """
 from dataclasses import dataclass,replace
 import re
+from functools import lru_cache
 import sympy as sp
 from sympy.printing.latex import LatexPrinter
 from core.cancellation import check as check_cancelled
 from .errors import MathematicsError as JournalError
+from .preparation import proof_reuse, symbolic_context
+from .proofs import exact, pure
 from .validity import finite, expression_guards, calculus_premise, validate
 
 
@@ -17,7 +20,13 @@ def solve_unique(equation,unknown,names=None):
 
     Nonpolynomial inversions need domain/branch machinery before admission.
     A single expression returned by solve is not proof of that machinery.
+    The names are display data; the result never depends on them.
     """
+    return _solve_unique(equation,unknown)
+
+
+@pure(4096, expressions=True)
+def _solve_unique(equation,unknown):
     target=sp.Dummy('isolated')
     changed=equation.xreplace({unknown:target}) if isinstance(equation,sp.Equality) else equation
     if not isinstance(changed,sp.Equality):
@@ -90,6 +99,24 @@ def math_latex(expression,names=None):
     so it is written here.
     """
     check_cancelled()
+    # The printer looks up the subexpressions of its argument, so when every name belongs to a symbol
+    # or an applied function the text depends on the expression and the names of its own atoms only.
+    if proof_reuse() and exact(expression) and all(isinstance(q,(sp.Symbol,sp.core.function.AppliedUndef)) for q in names or ()):
+        return _latex(expression,frozenset((q,names[q]) for q in _named(expression) if q in names) if names else frozenset(),symbolic_context())
+    return _render(expression,names)
+
+
+@lru_cache(maxsize=32768)
+def _named(expression):
+    return frozenset(expression.atoms(sp.Symbol,sp.core.function.AppliedUndef)) if isinstance(expression,sp.Basic) else frozenset()
+
+
+@lru_cache(maxsize=32768)
+def _latex(expression,names,context):
+    return _render(expression,dict(names))
+
+
+def _render(expression,names):
     names=names or {}
     class NamedPrinter(LatexPrinter):
         def _print(self,expr,**kwargs):

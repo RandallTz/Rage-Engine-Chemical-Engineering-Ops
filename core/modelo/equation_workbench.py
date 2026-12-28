@@ -3,6 +3,7 @@ import copy
 import re
 import sympy as sp
 from .equation_manipulation import EquationGraph,math_latex
+from core.mathematics.proofs import structure
 from core.mathematics.dimensions import catalog,dimension,parse_expression
 from core.mathematics.session import replay_operations,edit_history,_located
 from core.mathematics.contract import FORMAT,read_definition as read_operation_definition
@@ -195,7 +196,8 @@ def _build_source_graph(model,*,unbound=False):
         for part in parts:
             # Symbol identity is scoped by domain; physical coupling must be
             # explicit, never an accidental same spelling in two producers.
-            replacements={symbol:sp.Symbol(str(symbol)+'__'+owner,**symbol.assumptions0) for node in part.nodes.values() for symbol in node.equation.free_symbols if str(symbol)!='t'}
+            # In printed order, not set order: the first original of a shared quantity gives its display name.
+            replacements={symbol:sp.Symbol(str(symbol)+'__'+owner,**symbol.assumptions0) for node in part.nodes.values() for symbol in sorted(node.equation.free_symbols,key=structure) if str(symbol)!='t'}
             total=next((s for s,b in bindings.items() if b[0]=='total_inventory' and volume['supuestos']['materia']['vista']!='campo'),None)
             inlet=next((s for s in model['corrientes'] if s['id']==state.get('inletStreamId')),None)
             shared_flow=sum((q for q,b in bindings.items() if b[0]=='stream' and inlet and b[1]==inlet['id']),sp.S.Zero)
@@ -209,7 +211,7 @@ def _build_source_graph(model,*,unbound=False):
             # two domains. Only shared connection identities do that.
             functions={f.func:sp.Function(f.func.__name__+'__'+owner) for node in part.nodes.values() for f in node.equation.atoms(sp.Function) if f.func.__module__ is None}
             for node in part.nodes.values():
-                for f in node.equation.atoms(sp.Function):
+                for f in sorted(node.equation.atoms(sp.Function),key=structure):
                     if f.func not in functions:continue
                     args=[a.xreplace(replacements) for a in f.args]
                     if f.func.__name__ in ('p','u') and sp.Symbol('t',real=True) not in args:args.append(sp.Symbol('t',real=True))
@@ -260,7 +262,8 @@ def _known_unit(expression,units):
     # argument. Match its scoped function identity, never just a display name.
     if isinstance(expression,sp.core.function.AppliedUndef):
         for quantity,unit in units.items():
-            if isinstance(quantity,sp.core.function.AppliedUndef) and quantity.func==expression.func:return unit
+            # Equal undefined functions have equal names; the name is compared first because it is cheap.
+            if isinstance(quantity,sp.core.function.AppliedUndef) and quantity.func.__name__==expression.func.__name__ and quantity.func==expression.func:return unit
     name=str(expression.func) if isinstance(expression,sp.Function) else str(expression)
     name=name.split('__')[0]
     if name.startswith(('basis_','blade_angle')):return '1'
@@ -309,8 +312,8 @@ def build(model,definition=None,*,unbound=False):
     definition=definition or model.get('motores',{}).get('equationWorkbench') or {'format':FORMAT,'version':1,'operations':[],'cursor':0}
     read_definition(definition)
     from .preparation_cache import replay_build
-    def replay_recipe():
-        graph,final,locations,units=_source_graph(model,unbound=unbound)
+    def replay_recipe(source):
+        graph,final,locations,units=_source_graph(source,unbound=unbound)
         return replay_operations(graph,final,locations,units,definition,require_same_family=True,unit_resolver=_known_unit)
     return replay_build(model,definition,unbound,SOURCE_REVISION,replay_recipe)
 

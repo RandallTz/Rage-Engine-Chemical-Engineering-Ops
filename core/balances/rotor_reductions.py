@@ -15,10 +15,10 @@ One sign convention: moments and omega are positive about +z. The motor torque a
 rotor; the fluid and bearing torques are delivered BY the rotor. A power is positive into the
 body that receives it. No torque law is chosen here.
 """
-from functools import lru_cache
 
 import sympy as sp
 
+from core.mathematics.preparation import reused
 from core.modelo.operation_journal import JournalError
 from .material_equations import VolumeIntegral as VI, BoundaryFlux as BF
 
@@ -243,7 +243,7 @@ def extend_rotor(graph, state, *, add, integrate, stress, body, velocity, densit
     return final
 
 
-@lru_cache(maxsize=64)
+@reused(64)
 def _nodes(flags):
     """Rigid-body rows of one journal state, from the same graph the workbench publishes."""
     from core.modelo.equation_manipulation import EquationGraph

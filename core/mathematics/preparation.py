@@ -2,10 +2,12 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 import copy
+from functools import lru_cache, wraps
 import sympy as sp
 from sympy.core.parameters import global_parameters
 
 _enabled = ContextVar('preparation_cache_enabled', default=True)
+_proofs = ContextVar('pure_proof_reuse', default=False)
 
 
 def symbolic_context():
@@ -26,6 +28,16 @@ def enabled():
     return _enabled.get()
 
 
+def default_flags():
+    return (global_parameters.evaluate is True and global_parameters.distribute is True
+            and global_parameters.exp_is_pow is False)
+
+
+def proof_reuse():
+    """Pure functions may reuse the answer to an identical question (core/mathematics/proofs.py)."""
+    return default_flags() and (_enabled.get() or _proofs.get())
+
+
 def reuse_allowed():
     """Whether a finished result may be kept or served.
 
@@ -33,14 +45,31 @@ def reuse_allowed():
     shared: with two threads under different flags a result can be computed
     from the other thread's terms. Nothing is reused under non-default flags.
     """
-    return (enabled() and global_parameters.evaluate is True
-            and global_parameters.distribute is True and global_parameters.exp_is_pow is False)
+    return enabled() and default_flags()
+
+
+def reused(maxsize):
+    """`lru_cache` for a preparation function, bypassed under non-default SymPy flags."""
+    def decorate(function):
+        cached = lru_cache(maxsize=maxsize)(function)
+
+        @wraps(function)
+        def wrapper(*args):
+            return cached(*args) if default_flags() else function(*args)
+        wrapper.cache_info, wrapper.cache_clear = cached.cache_info, cached.cache_clear
+        return wrapper
+    return decorate
 
 
 @contextmanager
-def preparation_policy(*, cached):
+def preparation_policy(*, cached, proofs=False):
+    """`cached=False` replays every operation. With `proofs=True` that replay still executes every
+    operation and check, but an identical pure question (same expression, premises and SymPy
+    context) is answered once. The plain uncached policy, the reference, reuses nothing."""
     token = _enabled.set(bool(cached))
+    second = _proofs.set(bool(proofs))
     try:
         yield
     finally:
+        _proofs.reset(second)
         _enabled.reset(token)
