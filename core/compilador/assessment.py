@@ -273,7 +273,8 @@ def certification(result, source, legacy=False):
         rows.append({'code': 'CERTIFICATION_NOT_EVALUABLE', 'path': 'procedencia.physicalCertification',
                      'message': 'No physical certificate is published; initialization and numerical completion are not certification.'})
         for index, check in enumerate(result['verificaciones']):
-            if check['valor'] > check['tolerancia'] and (legacy or not is_diagnostic(check)):
+            # A diagnostic without a value (null) was not evaluated: it neither passes nor fails.
+            if check['valor'] is not None and check['valor'] > check['tolerancia'] and (legacy or not is_diagnostic(check)):
                 status = 'failed'
                 rows.append({'code': 'CERTIFICATION_FAILED', 'path': f'verificaciones[{index}]',
                              'message': 'Published numerical verification failed: '+check['id']})

@@ -130,6 +130,11 @@ def leer_resultados(dato):
     for i, e in enumerate(dato["eventos"]):
         if e.get("ejeId") not in largo:
             _fallo(f"eventos[{i}].ejeId", "eje inexistente")
+    from core.compilador.assessment import is_diagnostic
+    for i, v in enumerate(dato["verificaciones"]):
+        # Only a diagnostic may have no value (it was not evaluated); a check always has one.
+        if v["valor"] is None and not is_diagnostic(v):
+            _fallo(f"verificaciones[{i}].valor", "a check needs a numeric value")
     if 'indexedNetwork' in dato:
         from .indexed_network import read_indexed_network
         read_indexed_network(dato)
