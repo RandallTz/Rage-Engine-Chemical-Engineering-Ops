@@ -29,6 +29,7 @@ import numpy as np
 
 from core import expresiones_motor as ex
 from core import unidades as un
+from core.messages import english
 from core.modelo import leer_modelo_comun
 from core.resultados import conjunto, eje, evento, serie
 from core.solvers import integrar
@@ -67,7 +68,7 @@ def _valor_SI(dato, ruta, dim):
     try:
         i = un.interpretar(unidad)
     except un.ErrorUnidad as e:
-        raise AdmissionError('incompatible_dimension', str(e), ruta) from e
+        raise AdmissionError('incompatible_dimension', english(e), ruta) from e
     if i["dimension"] != dim:
         raise AdmissionError('incompatible_dimension', 'The datum unit does not match the symbol dimension: '+unidad, ruta)
     try:
@@ -77,7 +78,7 @@ def _valor_SI(dato, ruta, dim):
             raise ValueError('The datum must evaluate to a finite SI value.')
         return value
     except (ValueError, ArithmeticError) as error:
-        raise AdmissionError('invalid_data', str(error), ruta) from error
+        raise AdmissionError('invalid_data', english(error), ruta) from error
 
 
 class SistemaExplicito:
@@ -222,6 +223,11 @@ class SistemaExplicito:
                 raise ValueError('The initial state violates its declared finite domain.')
         except (ArithmeticError, ValueError) as error:
             raise AdmissionError('INITIALIZATION_OUT_OF_DOMAIN', str(error), 'matematico.condiciones') from error
+        try:
+            self.rhs(0.0, initial)
+        except (ArithmeticError, ValueError) as error:
+            raise AdmissionError('INITIALIZATION_OUT_OF_DOMAIN', 'The equations cannot be evaluated at the initial state: ' + str(error),
+                                 'matematico.ecuaciones') from error
 
     # --- tree -> function ---------------------------------------------------------------
     def _compilar(self, e, donde):

@@ -1,5 +1,7 @@
 """Transform source equations derived by the balance engine and their scaled execution."""
 import copy
+import math
+import re
 
 import pytest
 
@@ -21,7 +23,7 @@ def scaled(m, scales):
             "escalas": [{"simboloId": s["id"], "transformar": True, "nuevoNombre": s["id"] + "_ad", "dimension": s["dimension"], "valor": {"tipo": "libre"}} for s in variables]}
     document = {"formato": "adimensionalizacion", "version": 2, "id": "d", "nombre": "d", "modelo": math, "formas": [form], "activaId": "forma-1"}
     answer = procesar({"formato": "adimensionalizacion.solicitud", "version": 1, "operacion": "adimensionalizar", "documento": document, "opciones": {"presupuesto": 50}})
-    choice = next(f for f in answer["formulaciones"] if f["objetivosAplicados"])
+    choice = next((f for f in answer["formulaciones"] if f["objetivosAplicados"]), answer["formulaciones"][0])
     symbols = {s["id"]: s["variableId"] for s in choice["simbolos"] if "variableId" in s}
     m = copy.deepcopy(m)
     m["motores"]["adimensionalizacion"] = {"version": 2, "formas": [answer["formaBase"]], "activaId": answer["formaBase"]["id"],
@@ -51,6 +53,63 @@ def test_scaled_execution_reproduces_the_physical_solution(name):
     assert legacy["matematico"] and states(resolver(legacy))[scaled_id] == result
 
 
+CONSUMED = {"cantidadVolumen": False, "campo": {**K["campo"]}}
+
+
+def total(data, terms, components=("A",)):
+    """m as the state, no streams, total consumption in kg/s."""
+    return model(CONSUMED, data, ports=(), components=components, terminos=terms)
+
+
+STOPS = {
+    "gross rate of a mass state": (lambda: total({"i1": ("10", "kg"), "k": ("1-0.5*t", "kg/s")}, {"consumo.1": "k"}), "campo.m_A_v", "campo.m", "kg", 2, 9),
+    "gross rate of a volume state": (lambda: model({**VOLUME, **K}, {"i1": ("100", "m3"), "rho": ("2", "kg/m3"), "chi": ("0.5-0.1*t", "kg/(m3*s)")}, "volumetrica",
+                                                   ports=(), densidadDatoId="rho", terminos={"consumo.1": "chi"}), "campo.V_v", "campo.V", "m^3", 5, 100 * math.exp(-.625)),
+    "prescribed V(t)": (lambda: model(K, {"i1": ("4", "kg"), "V": ("2-0.5*t", "m3"), "chi": ("0.2*rho", "kg/(m3*s)")}, ports=(),
+                                      volumenDatoId="V", terminos={"consumo.1": "chi"}), "campo.m_A_v", "campo.m", "kg", 4, 4 * math.exp(-.8)),
+    "prescribed rho(t)": (lambda: model({}, {"i1": ("4", "kg"), "rho": ("3-t", "kg/m3")}, ports=(), densidadDatoId="rho"), "campo.m_A_v", "campo.m", "kg", 3, 4),
+    "depletion": (lambda: total({"i1": ("10", "kg"), "k": ("2", "kg/s")}, {"consumo.1": "k"}), "campo.m_A_v", "campo.m", "kg", 5, 0),
+}
+
+
+@pytest.mark.parametrize("name", STOPS)
+def test_scaled_execution_stops_where_the_physical_one_does(name):
+    build, physical_id, scaled_id, unit, end, value = STOPS[name]
+    m = build()
+    selected = scaled(m, {"t": {"value": 3, "unit": "s"}, scaled_id[6:]: {"value": 2, "unit": unit}})
+    for result, field in ((resolver(m), physical_id), (resolver(selected), scaled_id)):
+        assert result["estado"] == "parcial"
+        assert result["ejes"][0]["valores"][-1] == pytest.approx(end, rel=1e-6)
+        assert states(result)[field][-1] == pytest.approx(value, rel=1e-6, abs=1e-6)
+        assert float(re.search(r"at t = ([\d.e+-]+)", result["procedencia"]["mensaje"])[1].rstrip(".")) == pytest.approx(end, rel=1e-6)
+
+
+def test_shared_datum_reads_the_variables_of_each_use():
+    m = total({"i1": ("1", "kg"), "i2": ("5", "kg"), "k": ("0.1*m", "kg/s")}, {"consumo.1": "k", "consumo.2": "k"}, ("A", "B"))
+    result = states(resolver(with_source_equations(m)))
+    assert result["campo.m_A"][-1] == pytest.approx(math.exp(-1), rel=1e-7)
+    assert result["campo.m_B"][-1] == pytest.approx(5 * math.exp(-1), rel=1e-7)
+    assert sorted(source_document(m)["values"]) == ["k_A", "k_B", "m_A0", "m_B0", "tf"]
+
+
+def test_shared_datum_with_the_same_meaning_keeps_one_parameter():
+    # One flow used as inlet and outlet: the mass does not change.
+    m = model({"cantidadVolumen": False}, {"i1": ("4", "kg"), "q_in": ("0.1*m", "kg/s"), "q_out": ("9", "kg/s")})
+    m["corrientes"][1]["materia"]["caudalIds"]["1"] = "q_in"
+    assert len(source_document(m)["values"]) == 3
+    assert states(resolver(with_source_equations(m)))["campo.m"][-1] == pytest.approx(4)
+
+
+@pytest.mark.parametrize("exponent,power", [("0.35", .35), ("(1/13)", 1 / 13), ("0.01", .01), ("0.04", .04), ("0.5", .5), ("(-1/3)", -1 / 3)])
+def test_exponents_keep_exact_dimensions(exponent, power):
+    # dV/dt = -k V^p, V^(1-p) = V0^(1-p) - (1-p) k t; any wrong coefficient dimension changes the scaled run.
+    m = model(VOLUME, {"i1": ("2", "m3"), "q_in": ("0", "m3/s"), "q_out": (f"0.01*V^{exponent}", "m3/s")}, "volumetrica")
+    selected = scaled(m, {"t": {"value": 3, "unit": "s"}, "V": {"value": 7, "unit": "m^3"}})
+    exact = (2 ** (1 - power) - (1 - power) * .1) ** (1 / (1 - power))
+    assert states(resolver(m))["campo.V_v"][-1] == pytest.approx(exact, rel=1e-7)
+    assert states(resolver(selected))["campo.V"][-1] == pytest.approx(exact, rel=1e-7)
+
+
 def test_parameters_carry_the_units_of_their_data():
     d = source_document(model(VOLUME, {**FLOWS, "q_out": ("0.1*V+2*exp(-t/3)", "L/s")}, "volumetrica"))
     assert {k: v["unidad"] for k, v in d["values"].items()} == {
@@ -59,7 +118,8 @@ def test_parameters_carry_the_units_of_their_data():
     assert d["states"] == [{"componentId": 1, "fieldId": "V"}]
 
 
-@pytest.mark.parametrize("flow,reason", [("step(t-1)", "step"), ("2^t", "exponent"), ("1/0", "division by zero"), ("", "q_in|caudalIds"), ("x", "x")])
+@pytest.mark.parametrize("flow,reason", [("step(t-1)", "step"), ("2^t", "exponent"), ("1/0", "division by zero"), ("", "q_in|caudalIds"), ("x", "x"),
+                                         ("1e308*1e308", "not a finite number"), ("V^1e300", "simpler exponent"), ("V^(1/0)", "division by zero"), ("V/1e-320", "not a finite number"), ("(V", "closing parenthesis")])
 def test_untranslatable_data_are_located(flow, reason):
     m = model(VOLUME, {**FLOWS, "q_in": (flow, "L/s")}, "volumetrica")
     with pytest.raises(NoGenerable, match=reason) as error:
@@ -88,6 +148,46 @@ def test_reader_needs_equations_for_an_unselected_configuration():
     del m["motores"]["adimensionalizacion"]["execution"]
     with pytest.raises(ErrorModelo, match="requires the mathematical model"):
         leer_modelo_comun(m)
+
+
+def _set(path, value):
+    def change(m):
+        *parents, last = path
+        for key in parents:
+            m = m[key]
+        m[last] = value
+    return change
+
+
+MATERIAL = ("volumenes", 0, "supuestos", "materia")
+
+
+@pytest.mark.parametrize("change,place", [
+    (_set(("datos", "tf", "declaracion", "texto"), "1/0"), "datos.tf"),
+    (_set(("datos", "tf", "declaracion", "texto"), "1e308*1e308"), "datos.tf"),
+    (_set(("datos", "q_in", "declaracion", "texto"), "1e308*1e308"), "corrientes.in"),
+    (_set(("datos", "q_in", "declaracion", "texto"), "log(0)*V"), "corrientes.in"),
+    (_set(("corrientes", 0, "id"), 7), r"corrientes\[0\].id"),
+    (_set(("volumenes", 0, "componenteIds"), [[]]), r"volumenes\[0\].componenteIds\[0\]"),
+    (_set((*MATERIAL, "campo"), None), "volumenes.v.supuestos.materia.campo"),
+    (_set((*MATERIAL, "fija"), "no"), "volumenes.v.supuestos.materia.fija"),
+    (_set((*MATERIAL, "campo", "sinDifusion"), 1), "volumenes.v.supuestos.materia.campo.sinDifusion"),
+    (_set((*MATERIAL, "invariantes"), None), "volumenes.v.supuestos.materia.invariantes"),
+    (_set((*MATERIAL, "coordenadas"), []), "volumenes.v.supuestos.materia.coordenadas"),
+])
+def test_malformed_requests_are_located(change, place):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.api_modelo import router
+    app = FastAPI(); app.include_router(router)
+    client = TestClient(app, raise_server_exceptions=False)
+    m = CASES["volume"][0]()
+    assert client.post("/modelo/source-document", json={"modelo": m}).status_code == 200
+    change(m)
+    for route in ("source-document", "resolver", "compilation"):
+        answer = client.post("/modelo/" + route, json={"modelo": m})
+        assert answer.status_code == 422, (route, answer.text)
+    assert re.search(place, client.post("/modelo/source-document", json={"modelo": m}).json()["detail"]["message"])
 
 
 def test_route():

@@ -8,6 +8,7 @@ Version 1 admits positive, constant multiplicative maps on explicit ODEs.
 import hashlib
 import json
 import math
+import re
 
 import numpy as np
 
@@ -257,13 +258,17 @@ def resolve_transformed(model):
         scale = max(max(abs(scaling(t, row)) for t, row in zip(physical_times, physical_rows)), 1e-300)
         checks.append({"id": vid, "valor": max(abs(function(t, row)) for t, row in zip(physical_times, physical_rows)) / scale,
                        "tolerancia": tolerance, "descripcion": description})
-    events = [evento(code, "t", t * system.time_scale, message) for code, t, _, _, message in trajectory.eventos]
+    def physical_text(message):
+        """The integrator writes times in the scaled variable; the published axis is physical."""
+        return re.sub(r"(\bt = |\bh = )([-+.\deE]*\d)", lambda x: f"{x[1]}{float(x[2]) * system.time_scale:.12g}", message)
+
+    events = [evento(code, "t", t * system.time_scale, physical_text(message)) for code, t, _, _, message in trajectory.eventos]
     from core.modelo.equation_workbench import attach_report
     system.report=attach_report(system.report,model)
     return conjunto(model["id"], model["nombre"], "parcial" if trajectory.detenida else "resuelto",
                     {"motor": "rage.compilador.transformed", "metodo": system.physical.metodo,
                      "firma": system.report["signature"], "compilation": system.report,
                      "pasos": trajectory.pasos, "rechazos": trajectory.rechazos,
-                     **({"mensaje": trajectory.detenida.mensaje} if trajectory.detenida else {})},
+                     **({"mensaje": physical_text(trajectory.detenida.mensaje)} if trajectory.detenida else {})},
                     [eje("t", "Physical time", "tiempo", system.physical.unidad_t, physical_times)],
                     series, events, checks, modeloId=model["id"])

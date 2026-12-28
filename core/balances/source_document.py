@@ -10,15 +10,24 @@ only changes how a datum is read:
     the sheet gives its literals no dimension);
   - a zero datum removes its term.
 
+A datum used in several places keeps one set of parameters while its variables
+mean the same quantities; `m` read for another component is another expression.
+The validity conditions of the generator (positive V and rho, nonnegative gross
+rates) travel with the equations, written with the same parameters.
+
 Symbol, equation and term identities are those of the documents written earlier
 by the browser (frontend/app/adimensionalizacion/desdeMotor.ts), so saved
 transformation selections keep resolving. The nondimensionalization core checks
 every dimension again.
 """
+import json
+import math
 import re
 from fractions import Fraction
 
 from core import expresiones_motor as ex
+from core import unidades as un
+from core.messages import english
 from core.modelo import leer_modelo_comun
 
 from .generador import DIM, NoGenerable, _Generador, _tiene_variables, div, es_cero, fun, num, prod, sim, suma
@@ -35,7 +44,6 @@ def _add(a, b, k=1):
 
 
 def _scale(a, k):
-    k = Fraction(k).limit_denominator(12)
     return {key: value * k for key, value in a.items() if value * k}
 
 
@@ -50,6 +58,29 @@ def _unit(dim):
 
 def _text(value):
     return str(int(value)) if value == int(value) and abs(value) < 1e15 else repr(value)
+
+
+def _rational(tree):
+    """Exact value of a constant expression made of decimals and arithmetic, else None."""
+    if tree[0] == "num":
+        return Fraction(repr(tree[1]))
+    if tree[0] == "var":
+        return None
+    a = [_rational(x) for x in tree[2]]
+    if any(x is None for x in a):
+        return None
+    if tree[1] == "neg":
+        return -a[0]
+    if tree[1] in ("+", "-", "*"):
+        return a[0] + a[1] if tree[1] == "+" else a[0] - a[1] if tree[1] == "-" else a[0] * a[1]
+    return a[0] / a[1] if tree[1] == "/" and a[1] else None
+
+
+def _exponent(q):
+    """Tree the core reads back as exactly q: a decimal when it is one, else a quotient."""
+    if q == Fraction(repr(float(q))):
+        return num(float(q))
+    return div(num(float(q.numerator)), num(float(q.denominator)))
 
 
 def _flat(kind, tree):
@@ -73,6 +104,10 @@ def _alias_dimension(name):
     return {k: Fraction(v) for k, v in {"t": {"T": 1}, "V": {"L": 3}, "rho": {"M": 1, "L": -3}, "m": {"M": 1}}[key].items()}
 
 
+def _variables(tree):
+    return {tree[1]} if tree[0] == "var" else {x for y in tree[2] for x in _variables(y)} if tree[0] == "op" else set()
+
+
 def _contains(tree, target):
     if tree is target:
         return True
@@ -85,37 +120,40 @@ class _SourceDocument(_Generador):
         super().__init__(model)
         m = self.m
         if len(m["volumenes"]) != 1 or m["intercambios"]:
-            raise NoGenerable("The scaling adapter supports one control volume; coupled volumes are not connected yet")
+            raise NoGenerable("the scaling adapter supports one control volume; coupled volumes are not connected yet")
         volume = m["volumenes"][0]
         if volume["balances"]["energia"] or not volume["balances"]["materia"]:
             raise NoGenerable(f"volume {volume['id']}: the scaling adapter supports the matter balance only")
+        if volume["inicial"].get("cantidades", {}).get("base") == "molar" or any(s["materia"]["base"] == "molar" for s in m["corrientes"]):
+            raise NoGenerable(f"volume {volume['id']}: the scaling adapter reads mass or volume data; declare the molar data as masses")
         many = len(volume["componenteIds"]) > 1
         self.suffix = {c: "_" + re.sub(r"[^A-Za-z0-9]", "", self.comp[c]["simbolo"]) if many else "" for c in volume["componenteIds"]}
+        if many and len(set(self.suffix.values())) != len(self.suffix):
+            raise NoGenerable("componentes: the component symbols must differ in their letters or digits to name the scaled variables")
         self.names = {f"V_{volume['id']}": "V"}
-        self.bases, self.roles = {}, {}
+        self.bases, self.roles = {}, {}               # place where a datum is read -> its name and role
         for c, suffix in self.suffix.items():
             symbol = self.comp[c]["simbolo"]
             self.names[f"m_{symbol}_{volume['id']}"] = f"m{suffix}"
             self.names[f"rho_{symbol}_{volume['id']}"] = f"rho{suffix}"
             for role, letter in _LETTER.items():
-                self._role(volume.get("terminos", {}).get(f"{role}.{c}"), letter + suffix, c, role)
-        self._role(volume.get("volumenDatoId"), "V", None, None)
-        self._role(volume.get("densidadDatoId"), "rho", None, None)
+                self._role(f"volumenes.{volume['id']}.terminos.{role}.{c}", letter + suffix, c, role)
+        self._role(f"datos.{volume.get('volumenDatoId')}", "V", None, None)
+        self._role(f"datos.{volume.get('densidadDatoId')}", "rho", None, None)
         for s in m["corrientes"]:
             if s["materia"]["modo"] != "por_componente":
                 raise NoGenerable(f"stream {s['id']}: the scaling adapter reads one flow per component")
             role = "entrada" if s["hasta"] is not None else "salida"
             letter = "Q" if s["materia"]["base"] == "volumetrica" else "F"
             for c in s["componenteIds"]:
-                self._role(s["materia"]["caudalIds"].get(str(c)),
+                self._role(f"corrientes.{s['id']}.materia.caudalIds.{c}",
                            f"{letter}{role[0] if role == 'entrada' else 's'}{s['id'].split('.')[-1]}{self.suffix[c] if letter == 'F' else ''}", c, role)
         self.occupied, self.values, self.descriptions = {"t"}, {}, {}
-        self.constants, self.read, self.terms = {}, {}, []
+        self.constants, self.read, self.places, self.terms = {}, {}, {}, []
 
-    def _role(self, datum, base, component, role):
-        if datum is not None:
-            self.bases[datum] = base
-            self.roles[datum] = (component, role)
+    def _role(self, place, base, component, role):
+        self.bases[place] = base
+        self.roles[place] = (component, role)
 
     # --- symbols -------------------------------------------------------------------------
     def campo(self, sid, dim, unidad):
@@ -124,13 +162,17 @@ class _SourceDocument(_Generador):
         super().campo(name, dim, unidad)
         return sim(name)
 
-    def _parameter(self, base, value, dim, description):
+    def _parameter(self, base, value, dim, description, path):
         clean = re.sub(r"[^A-Za-z0-9_]", "", base) or "p"
         name, k = clean if clean[0].isalpha() else f"p{clean}", 2
         while name in self.occupied:
             name, k = f"{clean}{k}", k + 1
         self.occupied.add(name)
         unit = _unit(dim)
+        # The units service reads exponents with denominators up to 1000.
+        readable = all(max(abs(x.numerator), x.denominator) <= 1000 for x in dim.values())
+        if not readable or un.interpretar(unit)["dimension"] != dim:
+            raise NoGenerable(f"{path}: its exponent gives a coefficient unit that cannot be written exactly; use a simpler exponent")
         self.simbolos.append({"id": name, "nombre": name, "rol": "parametro",
                               "dimension": {k: {"n": v.numerator, "d": v.denominator} for k, v in dim.items()}, "unidad": unit or None,
                               "constante": True, "dependeDe": [], "signo": "positivo" if value > 0 else "negativo" if value < 0 else "cero"})
@@ -142,18 +184,20 @@ class _SourceDocument(_Generador):
         return self.constants[e["id"]] if e["tipo"] == "simbolo" and e["id"] in self.constants else super().valor_constante(e)
 
     def dato(self, did, magnitud, local=None, ruta=None):
-        if did in self.read:
-            return self.read[did]
         tree, alias, unit, path = self._leer_dato(did, magnitud, local, ruta)
+        if path in self.places:
+            return self.places[path]
+        # The same datum means the same expression only while its variables stand for the same quantities.
+        meaning = json.dumps([did, {x: alias[x] for x in sorted(_variables(tree))}], sort_keys=True)
         if unit["desplazamiento"]:
             raise NoGenerable(f"{path}: the scaling adapter needs a unit without an offset")
-        base = self.bases.get(did) or self._initial_base(did)
-        result = dict(self._parametrize(tree, alias, dict(unit["dimension"]), float(unit["factor"]), base, did, path))
+        base = self.bases.get(path) or self._initial_base(did)
+        result = dict(self.read[meaning] if meaning in self.read else self._parametrize(tree, alias, dict(unit["dimension"]), float(unit["factor"]), base, did, path))
         if not _tiene_variables(tree) and result["tipo"] == "simbolo":
             self.constants[result["id"]] = float(self.values[result["id"]]["valor"])
-        self.read[did] = result
-        if self.roles.get(did, (None, None))[1]:
-            self.terms.append((did, result))
+        self.read[meaning] = self.places[path] = result
+        if self.roles.get(path, (None, None))[1]:
+            self.terms.append((path, result))
         return result
 
     def _initial_base(self, did):
@@ -167,7 +211,7 @@ class _SourceDocument(_Generador):
 
         def new(value, dim):
             count[0] += 1
-            return self._parameter(base, value, dim, did if count[0] == 1 else f"{did} · coefficient {count[0]}, in {_unit(dim) or '1'}")
+            return self._parameter(base, value, dim, did if count[0] == 1 else f"{did} · coefficient {count[0]}, in {_unit(dim) or '1'}", path)
 
         def constant(x):
             if _tiene_variables(x):
@@ -175,7 +219,14 @@ class _SourceDocument(_Generador):
             try:
                 return ex.evaluar(x, {})
             except ex.ErrorExpresion as error:
-                raise NoGenerable(f"{path}: {error}") from error
+                raise NoGenerable(f"{path}: {english(error)}") from error
+
+        def exponent(x):
+            value = constant(x)
+            if value is None:
+                return None
+            exact = _rational(x)
+            return Fraction(repr(value)) if exact is None else exact
 
         def dimension(x):
             """Dimension of a subexpression without literals (outside exponents), or None."""
@@ -193,7 +244,7 @@ class _SourceDocument(_Generador):
                 left, right = dimension(a[0]), dimension(a[1])
                 return None if left is None or right is None else _add(left, right, 1 if op == "*" else -1)
             if op == "^":
-                b, p = dimension(a[0]), constant(a[1])
+                b, p = dimension(a[0]), exponent(a[1])
                 return None if b is None or p is None else _scale(b, p)
             if op == "sqrt":
                 b = dimension(a[0])
@@ -219,7 +270,9 @@ class _SourceDocument(_Generador):
                 elif k == -1 and value == 0:
                     raise NoGenerable(f"{path}: division by zero")
                 else:
-                    coefficient *= value if k == 1 else 1 / value
+                    coefficient = coefficient * value if k == 1 else coefficient / value
+            if not math.isfinite(coefficient):
+                raise NoGenerable(f"{path}: its coefficient is not a finite number")
             if coefficient == 0:
                 return num(0)
             # A factor with inner literals, such as (1 + 0.5 t), is read as dimensionless; the
@@ -241,12 +294,12 @@ class _SourceDocument(_Generador):
             if op in ("+", "-", "neg", "*", "/"):
                 return term(x, target, 1.0)
             if op == "^":
-                p = constant(a[1])
+                p = exponent(a[1])
                 if p is None:
                     raise NoGenerable(f"{path}: an exponent that depends on variables has no dimensional reading")
                 if p == 0:
                     return num(1)
-                return {"tipo": "potencia", "base": term(a[0], _scale(target, 1 / Fraction(p).limit_denominator(12)), 1.0), "exponente": num(p)}
+                return {"tipo": "potencia", "base": term(a[0], _scale(target, 1 / p), 1.0), "exponente": _exponent(p)}
             if op == "sqrt":
                 return {"tipo": "potencia", "base": term(a[0], _scale(target, 2), 1.0), "exponente": num(.5)}
             if op in ("sin", "cos", "exp", "log"):
@@ -294,21 +347,24 @@ class _SourceDocument(_Generador):
             states.append({"componentId": c, "fieldId": u})
         study = self.m["estudio"]
         if not study or study["tipo"] != "temporal":
-            raise NoGenerable("The scaling adapter needs a temporal study")
+            raise NoGenerable("estudio: the scaling adapter needs a temporal study")
         tree, _, unit, path = self._leer_dato(study["tiempoId"], "tiempo", {}, None)
         if _tiene_variables(tree):
             raise NoGenerable(f"{path}: the final time must be a constant")
-        final = ex.evaluar(tree, {}) * float(unit["factor"])
-        if not final > 0:
-            raise NoGenerable(f"{path}: the final time must be positive")
-        end = self._parameter("tf", final, {"T": Fraction(1)}, study["tiempoId"])
+        try:
+            final = ex.evaluar(tree, {}) * float(unit["factor"])
+        except ex.ErrorExpresion as error:
+            raise NoGenerable(f"{path}: {english(error)}") from error
+        if not 0 < final < math.inf:
+            raise NoGenerable(f"{path}: the final time must be positive and finite")
+        end = self._parameter("tf", final, {"T": Fraction(1)}, study["tiempoId"], path)
         order = {"tiempo": 0, "campo": 1, "parametro": 2}
         return {"format": FORMAT, "version": 1, "modelId": self.m["id"],
                 "mathematical": {"id": f"model-equations-{self.m['id']}", "revision": 1,
                                  "simbolos": sorted(self.simbolos, key=lambda s: order[s["rol"]]), "funciones": [],
                                  "ecuaciones": equations, "condiciones": conditions,
                                  "dominios": [{"id": "it", "variableId": "t", "desde": num(0), "hasta": end}]},
-                "values": self.values, "descriptions": self.descriptions, "states": states}
+                "values": self.values, "descriptions": self.descriptions, "states": states, "constraints": self.restricciones}
 
 
 def source_document(model):
@@ -324,4 +380,4 @@ def with_source_equations(model):
         "magnitud": "parametro_matematico", "funcion": "parametro", "declaracion": {"texto": v["valor"], "unidad": v["unidad"]},
         "origen": {"propietarioId": "matematico", "ruta": f"matematico.simbolos.{k}"}} for k, v in document["values"].items()}}
     return leer_modelo_comun({**model, "datos": data, "matematico": document["mathematical"],
-                              "restricciones": [{"simboloId": s["fieldId"], "tipo": "no_negativo"} for s in document["states"]]})
+                              "restricciones": document["constraints"]})

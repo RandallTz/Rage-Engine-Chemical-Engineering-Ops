@@ -84,6 +84,8 @@ def _unicos(items, ruta, clave="id"):
         k = _obj(x, f"{ruta}[{i}]").get(clave)
         if k is None:
             _fallo(f"{ruta}[{i}].{clave}", "Required")
+        if isinstance(k, bool) or not isinstance(k, (str, int)):
+            _fallo(f"{ruta}[{i}].{clave}", "An identity must be text or an integer")
         if k in vistos:
             _fallo(f"{ruta}[{i}].{clave}", f"Duplicate identity: {k!r}")
         vistos.add(k)
@@ -91,7 +93,7 @@ def _unicos(items, ruta, clave="id"):
 
 
 def _ref(v, conjunto, ruta, que):
-    if v not in conjunto:
+    if not isinstance(v, (str, int, type(None))) or isinstance(v, bool) or v not in conjunto:
         _fallo(ruta, f"Unknown reference ({que} {v!r})")
 
 
@@ -571,6 +573,7 @@ def _extremo(v, ids_vol, ruta):
 def _leer_corriente(c, r, ids_comp, ids_vol, lec):
     o = _claves(c, r, ["id", "desde", "hasta", "componenteIds", "mecanismo", "materia"],
                 ["estadoExterior", "extraccion", "constante"])
+    _texto(o["id"], r + ".id")
     _extremo(o["desde"], ids_vol, r + ".desde")
     _extremo(o["hasta"], ids_vol, r + ".hasta")
     if o["desde"] is None and o["hasta"] is None:
@@ -610,6 +613,7 @@ def _leer_corriente(c, r, ids_comp, ids_vol, lec):
 
 def _leer_intercambio(q, r, ids_vol, lec):
     o = _claves(q, r, ["id", "desde", "hasta", "ley"], ["temperaturaFronteraId"])
+    _texto(o["id"], r + ".id")
     _extremo(o["desde"], ids_vol, r + ".desde")
     _extremo(o["hasta"], ids_vol, r + ".hasta")
     ley = _obj(o["ley"], r + ".ley")

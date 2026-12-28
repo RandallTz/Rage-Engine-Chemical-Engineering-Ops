@@ -89,6 +89,15 @@ def test_volume_state_sources_are_divided_by_the_density():
         resolver(m)
 
 
+@pytest.mark.parametrize("form,base", [({"cantidadVolumen": False}, "masica")])
+def test_mean_density_without_its_substitution_is_rejected(form, base):
+    m = model(form, {**MASS, "rho": ("2", "kg/m3")}, base, densidadDatoId="rho")
+    with pytest.raises(NoGenerable, match="volume v: the mean density only closes m = rho V"):
+        generar(m)
+    del m["volumenes"][0]["densidadDatoId"]
+    generar(m)
+
+
 def test_depletion_of_a_volume_state_stops_at_the_boundary():
     result = resolver(model(VOLUME, {**FLOWS, "q_in": ("0", "L/s"), "q_out": ("20", "L/s")}, "volumetrica"))
     assert result["estado"] == "parcial"

@@ -44,8 +44,10 @@ from fractions import Fraction
 
 from core import expresiones_motor as ex
 from core import unidades as un
+from core.messages import english
 from core.modelo import leer_modelo_comun
 
+from .material_derivation import MaterialDerivationError, normalize_formulation
 from .volume_substitution import FormError, inventory_rate, state_kind, volumetric_flows
 
 
@@ -113,6 +115,19 @@ def _tiene_variables(arbol):
     return arbol[0] == "var" or arbol[0] == "op" and any(_tiene_variables(x) for x in arbol[2])
 
 
+def check_flags(formulation, path):
+    """Material assumptions must be well formed; the message names the wrong one."""
+    if not isinstance(formulation.get("campo", {}), dict):
+        raise NoGenerable(f"{path}.campo: expected an object")
+    for key, value in formulation.items():
+        parts = [(f".campo.{k}", {"campo": {k: x}}) for k, x in value.items()] if key == "campo" else [(f".{key}", {key: value})]
+        for place, part in parts:
+            try:
+                normalize_formulation(part)
+            except MaterialDerivationError as error:
+                raise NoGenerable(f"{path}{place}: {error}") from error
+
+
 class _Generador:
     def __init__(self, modelo, *, initialization=True):
         from core.modelo.lector import leer_modelo_inspeccion
@@ -149,7 +164,7 @@ class _Generador:
         try:
             u = un.interpretar(d["unidad"])
         except un.ErrorUnidad as e:
-            raise NoGenerable(f"{ruta}: {e}") from e
+            raise NoGenerable(f"{ruta}: {english(e)}") from e
         esperada = {k: Fraction(v) for k, v in DIM[magnitud].items()}
         if u["dimension"] != esperada:
             raise NoGenerable(f"{ruta}: unit {d['unidad']!r} ({un.dimension_texto(u['dimension'])}) is not a unit of {MAGNITUDES[magnitud]} ({un.dimension_texto(esperada)})")
@@ -157,7 +172,7 @@ class _Generador:
         try:
             arbol = ex.analizar(d["texto"], sorted(alias))
         except ex.ErrorExpresion as e:
-            raise NoGenerable(f"{ruta}: {e}") from e
+            raise NoGenerable(f"{ruta}: {english(e)}") from e
         return arbol, alias, u, ruta
 
     def valor_constante(self, e):
@@ -173,9 +188,12 @@ class _Generador:
         if e["tipo"] != "numero" and not _tiene_variables(arbol):
             # A constant stays a number whatever its unit or arithmetic, so constancy checks can read it.
             try:
-                return num(u["factor"] * ex.evaluar(arbol, {}) + u["desplazamiento"])
-            except ex.ErrorExpresion:
-                return e                       # reported where the datum is evaluated
+                value = u["factor"] * ex.evaluar(arbol, {}) + u["desplazamiento"]
+            except ex.ErrorExpresion as error:
+                raise NoGenerable(f"{ruta}: {english(error)}") from error
+            if not math.isfinite(value):
+                raise NoGenerable(f"{ruta}: the value is not a finite number")
+            return num(value)
         return e
 
     def constante(self, did, magnitud):
@@ -223,12 +241,15 @@ class _Generador:
         for v in m["volumenes"]:
             vid, fm = v["id"], v["supuestos"]["materia"]
             self.fm[vid] = fm
+            check_flags(fm, f"volumenes.{vid}.supuestos.materia")
             try:
                 self.forma[vid] = state_kind(fm, component_count=len(v["componenteIds"]))
             except FormError as error:
                 raise NoGenerable(f"volume {vid}: {error}") from error
             if self.forma[vid] != "mass" or fm.get("cantidadVolumen"):
                 self._preparar_sustitucion(v)
+            elif v.get("densidadDatoId"):
+                raise NoGenerable(f"volume {vid}: the mean density only closes m = rho V; apply that substitution or remove the datum")
             if self.forma[vid] != "mass":
                 continue
             for c in v["componenteIds"]:
@@ -481,7 +502,7 @@ class _Generador:
                 inventory=next(s for s,b in bindings.items() if b==('inventory',vid,c))
                 rate=sp.Derivative(inventory,sp.Symbol('t',real=True))
                 solution=sp.solve(node,rate)
-                if len(solution)!=1:raise NoGenerable(f'Volume {vid}: the derived material law does not determine one inventory rate.')
+                if len(solution)!=1:raise NoGenerable(f'volume {vid}: the derived material law does not determine one inventory rate')
                 def lower(expression):
                     binding=bindings.get(expression)
                     if binding:
@@ -501,7 +522,7 @@ class _Generador:
                     if expression.is_Add:return suma(*(lower(a) for a in expression.args))
                     if expression.is_Mul:return prod(*(lower(a) for a in expression.args))
                     if expression.is_Pow:return {'tipo':'potencia','base':lower(expression.base),'exponente':lower(expression.exp)}
-                    raise NoGenerable(f'volume {vid}: an operation in the material graph has no numerical lowering yet.')
+                    raise NoGenerable(f'volume {vid}: an operation in the material graph has no numerical lowering yet')
                 der=[lower(solution[0])]
             self.ecuaciones.append({"id": f"materia.{vid}.{c}", "izquierda": {"tipo": "derivada", "expresion": sim(u), "respecto": "t", "orden": 1},
                                     "derecha": suma(*der)})
@@ -563,7 +584,7 @@ class _Generador:
             if expression.is_Pow:
                 return div(num(1), lower(expression.base)) if expression.exp == -1 else {
                     "tipo": "potencia", "base": lower(expression.base), "exponente": lower(expression.exp)}
-            raise NoGenerable(f"volume {vid}: an operation in the material graph has no numerical lowering yet.")
+            raise NoGenerable(f"volume {vid}: an operation in the material graph has no numerical lowering yet")
         return lower(rate)
 
     def _termino(self, v, clave, magnitud, c=None):
@@ -689,7 +710,7 @@ class _Generador:
             der.append(neg(Wb))
             self.exterior_E.append(neg(Wb))
             self.observables.append({"id": f"volumen.{vid}.trabajo_frontera", "nombre": "Boundary pressure work", "unidadSI": "W", "expresion": Wb})
-        self.observables.append({"id": f"volumen.{vid}.T", "nombre": "Temperatura", "unidadSI": "K", "expresion": e["T"]})
+        self.observables.append({"id": f"volumen.{vid}.T", "nombre": "Temperature", "unidadSI": "K", "expresion": e["T"]})
         self.observables.append({"id": f"volumen.{vid}.dUdt", "nombre": "Energy accumulation", "unidadSI": "W", "expresion": suma(*der)})
         if e["rho"] is not None:
             self.observables.append({"id": f"volumen.{vid}.V", "nombre": "Occupied volume", "unidadSI": "m^3", "expresion": div(self.alias_global[f"m_total_{vid}"], e["rho"])})
