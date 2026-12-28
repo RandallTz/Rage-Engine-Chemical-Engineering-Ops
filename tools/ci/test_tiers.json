@@ -333,7 +333,7 @@
     "test_requires_discretization.py": 14.302,
     "test_research_replay.py": 1500,
     "test_retired_v1_assembly.py": 83.6,
-    "test_second_law.py": 951.3,
+    "test_second_law.py": 840.8,
     "test_solid_liquid_equilibrium.py": 8.37,
     "test_solid_liquid_reliability.py": 4.63,
     "test_solver_stability_margins.py": 3.25,
