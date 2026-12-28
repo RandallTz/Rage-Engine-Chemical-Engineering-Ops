@@ -51,7 +51,8 @@ liquid stability, so the answer does not depend on which bracket a solver happen
 Operations (binary helpers and N-species crystallization temperature):
 - `SolidLiquidSystem.from_sistema(sis)` / `.from_unifac(cas, variant)`: liquid model plus solid records.
 - `solid_tm(i, T, P, x)`; `liquidus_T(i, x, P)`; `crystallization_T(x, P)` (first solid to appear on cooling).
-- `liquid_stability(T, x)`: least tangent-plane distance of the liquid found from 2N trial liquids.
+- `liquid_stability(T, x)`: least tangent-plane distance of the liquid found from 2N trial liquids and, for a
+  binary, from a scan of the whole composition range.
 - `solubility(i, T, P)` (binary); `solubility_roots(i, T, P)` (every root with its stability);
   `eutectic(P)` (binary, simple eutectic); `liquidus_curve(P, n)`.
 - `latent_heat(i, T, P, x)`; `certify(point)`.
@@ -67,7 +68,7 @@ a species of the system, or a species without a solid record, is `FaltaParametro
 import math
 
 import numpy as np
-from scipy.optimize import brentq
+from scipy.optimize import brentq, minimize_scalar
 
 from core import mezclas as mz
 from core.termodinamica import solid_data
@@ -83,6 +84,7 @@ U_MIN = math.log(1e-300)       # lower end of the solubility search, x_i = 1e-30
 _U_GRID = np.unique(np.concatenate([np.linspace(U_MIN, math.log(1e-3), 60),
                                     np.log(np.linspace(1e-3, 1.0, 400))]))
 _U_GRID[-1] = 0.0
+_W_SCAN = np.linspace(0.0, 1.0, 401)[1:-1]   # trial liquids of the binary stability scan
 N_T_GRID = 41                  # liquidus_T bracketing grid over the window
 
 
@@ -194,7 +196,9 @@ class SolidLiquidSystem:
         substitution ln W_j = ln x_j + ln gamma_j(x) - ln gamma_j(w), w = W / sum W) from 2N starts: each
         present species nearly pure, and the midpoint between x and that corner. Every iterate is a trial
         liquid, so any iterate with tpd < -TOL_TPD proves the instability; tpd >= -TOL_TPD over all iterates
-        is the usual numerical verdict of stability, not a proof.
+        is the usual numerical verdict of stability, not a proof. The starts can all converge to x itself while
+        another liquid has a lower tangent plane (f8b review N1), so a binary liquid that passes them is also
+        tested by `_scan_binary`. For N >= 3 only the 2N starts are used.
         Returns {"tpd_min", "w", "stable"}."""
         x = np.asarray(x, float)
         idx = np.flatnonzero(x > 0.0)
@@ -232,7 +236,39 @@ class SolidLiquidSystem:
                 if np.max(np.abs(np.log(w_new) - np.log(w))) < 1e-11:
                     break
                 w = w_new
+        if m == 2 and best_tpd >= -TOL_TPD:
+            tpd, w1 = self._scan_binary(T, x, idx, d)
+            if tpd < -TOL_TPD:
+                best_tpd, best_w = tpd, np.zeros(len(x))
+                best_w[idx] = w1, 1.0 - w1
         return {"tpd_min": best_tpd, "w": best_w, "stable": best_tpd >= -TOL_TPD}
+
+    def _scan_binary(self, T, x, idx, d):
+        """(tpd, w_1) of the least tangent-plane distance on the grid `_W_SCAN` of the two present species, each local
+        minimum of the grid refined between its neighbours; d = ln a(x). Every value is that of a trial liquid. A
+        minimum narrower than the grid step (1/400) can be missed."""
+        W = np.zeros((len(_W_SCAN), len(x)))
+        W[:, idx[0]], W[:, idx[1]] = _W_SCAN, 1.0 - _W_SCAN
+        if hasattr(self.liquid, "lngamma_lote"):
+            G = np.asarray(self.liquid.lngamma_lote(T, W), float)[:, idx]
+        else:
+            G = np.array([self.lngamma(T, w)[idx] for w in W])
+        V = W[:, idx]
+        F = np.sum(V * (np.log(V) + G - d), axis=1)
+
+        def tpd(w1):
+            w = np.zeros(len(x))
+            w[idx] = w1, 1.0 - w1
+            return float(np.sum(w[idx] * (np.log(w[idx]) + self.lngamma(T, w)[idx] - d)))
+
+        k = int(np.argmin(F))
+        best = float(F[k]), float(_W_SCAN[k])
+        for k in range(1, len(F) - 1):                  # the corners are covered by the 2N starts
+            if F[k] <= F[k - 1] and F[k] <= F[k + 1]:
+                r = minimize_scalar(tpd, bounds=(_W_SCAN[k - 1], _W_SCAN[k + 1]), method="bounded",
+                                    options={"xatol": 1e-9})
+                best = min(best, (float(r.fun), float(r.x)))
+        return best
 
     def _require_stable(self, i, T, x, what):
         st = self.liquid_stability(T, x)
