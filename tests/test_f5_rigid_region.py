@@ -434,6 +434,55 @@ def test_an_unfinished_pressure_deduction_is_admitted_by_the_same_proof(deduced,
     assert set(kinds) == ({'state_identity'} if undone <= 3 else set())
 
 
+def _extended(deduced, extend):
+    """The rigid model with G_pkg(T, P, n) recorded and more shared operations after it."""
+    model, ids = copy.deepcopy(deduced['model']), deduced['ids']
+    a = L._SharedAuthor(model); a.definition = copy.deepcopy(model['motores']['equationWorkbench'])
+    a.definition['cursor'] = int(ids['gibbs'].split('.')[1]); a.definition['operations'] = a.definition['operations'][:a.definition['cursor']]
+    a.refresh()
+    held = sorted((q for q in a.result.graph.nodes[ids['gibbs']].equation.atoms(sp.core.function.AppliedUndef) if len(q.args) == 1), key=str)
+    key = extend(a, ids['gibbs'], held)
+    model['motores']['equationWorkbench'] = a.definition
+    model['motores']['derivedExecution']['sourceSignature'] = source_signature(model)
+    return model, key
+
+
+def _property(a, source, held, variable, root):
+    variable = next(q for q in held if str(q) == variable)
+    slope = a.append('state_derivative', 'thermodynamics', sources=[source], symbol=a.quantity(variable), held=[a.quantity(q) for q in held if q != variable],
+                     reason='The package potential is a function of the independent T, P and amounts')
+    root = 'thermodynamics.gas.' + root
+    a.substitute(root, slope, next(iter(a.source.nodes[root].equation.atoms(sp.Derivative))), 'thermodynamics')
+    return slope
+
+
+def test_a_temperature_derivative_that_holds_the_standard_potentials_is_refused(deduced):
+    """S = -dG/dT with mu_i0(T) held loses the standard entropies, so the row is false."""
+    model, slope = _extended(deduced, lambda a, source, held: _property(a, source, held, 'T__gas(t)', 'entropy'))
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(model)
+    row, = caught.value.diagnostics
+    assert row['code'] == 'package_relation_mismatch' and row['equationId'] == slope and 'depend on the temperature' in str(caught.value)
+
+
+def test_every_true_property_of_the_package_potential_is_admitted(deduced):
+    """mu_1 = dG/dn_1 holds at held T, P, other amounts and standard potentials, which depend on T only."""
+    model, _ = _extended(deduced, lambda a, source, held: _property(a, source, held, 'n_1__gas(t)', 'chemical-potential-1'))
+    system = DerivedSystem(model)
+    assert float(system.initial_closure[system.closures[0].P]) == float(deduced['system'].initial_closure[deduced['system'].closures[0].P])
+
+
+def test_a_package_row_with_an_unproved_quantity_is_refused_by_name(deduced):
+    def scaled(a, source, held):
+        a.append('declare_symbol', 'thermodynamics', name='scale', unit='1')
+        return a.append('multiply', 'thermodynamics', sources=[source], right=a.quantity(sp.Symbol('scale', real=True)))
+    model, key = _extended(deduced, scaled)
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(model)
+    row, = caught.value.diagnostics
+    assert row['code'] == 'package_relation_unsupported' and row['equationId'] == key
+
+
 def test_the_deduction_leaves_the_earlier_history_unchanged(rigid, deduced):
     old, new = (m['motores']['equationWorkbench']['operations'] for m in (rigid['model'], deduced['model']))
     assert new[:len(old)] == old and len(new) == len(old) + 9

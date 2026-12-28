@@ -181,10 +181,11 @@ class ReactionBlock(NonlinearBlock):
     def _pressure_rows(self, system, mu, amounts, located):
         """Admit the recorded deduction of the pressure that a rigid vapour closure executes.
 
-        The closure has proved the last row equal to P = n R T/V. The other rows define the package
-        potential and its partial derivative, which have no runtime value. Every chemical potential in the
-        chain, including an inert species', is proved against the provider here. A row that imposes
-        anything else is not admitted, and the common operation check rejects it.
+        Every chemical potential in the chain, including an inert species', is proved against the provider
+        here. The closure then evaluates every other row of the chain on the ideal-gas state that those
+        potentials define, with standard potentials that depend on the temperature, and rejects a row that
+        is false there or that contains a quantity outside that state. A chain with any other operation is
+        not admitted, and the common operation check rejects it.
 
         The deduction may stop before P is isolated (an undone or unfinished history). Its rows are then
         admitted by the same proof, and the report names no deduced pressure relation."""
@@ -204,9 +205,9 @@ class ReactionBlock(NonlinearBlock):
                 if all(kind(k) in consequences or system.graph.nodes[k].rule=='declared_relation' and system.graph.nodes[k].equation.lhs in mu for k in recorded):
                     chain|=recorded
         if chain:
-            self._potential_closures(system,chain,mu,amounts,located)   # rejects a potential that is not the provider's
-            for key in chain:
-                self.closure.check_pressure_row(key)
+            relations=self._potential_closures(system,chain,mu,amounts,located)   # rejects a potential that is not the provider's
+            self.closure.check_package_rows([k for k in ancestry if k in chain and k not in relations.values()],
+                                            [(q,system.graph.nodes[relations[i]].equation.rhs if i in relations else None) for i,q in enumerate(mu)])
             self.virtual_rows|=chain
 
     def _jacobian(self, *args):
