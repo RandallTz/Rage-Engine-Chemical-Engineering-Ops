@@ -3,7 +3,7 @@ Binary solid-liquid equilibrium diagrams (own protocol, revision 1; F8, 27 Decem
 
 One operation, `binary_liquidus`: both liquidus branches of a binary liquid with two pure crystalline solids, from
 each pure melting point to the simple eutectic, at a given pressure. The service adds no physics. It validates the
-request (every known rejection is a structured response with a path, never a 422), builds the SAME system the core
+request (every known rejection of a parsed JSON body is a structured response with a path), builds the SAME system the core
 builds (`core/termodinamica/solid_liquid.SolidLiquidSystem`) and evaluates the temperatures of
 `SolidLiquidSystem.liquidus_curve` one by one, so that one point outside the scope is a located rejection of that
 point instead of the loss of the whole curve. Where every point certifies, the publication equals `liquidus_curve`.
@@ -315,12 +315,17 @@ class _Tracer:
         there does not prove a jump, because it may lie below the liquidus: the interval is bisected with saturated
         liquids. A continuous liquidus leaves only cleared intervals. A jump is proved by two distinct stable liquids
         saturated at one temperature (to the certificate's tolerance), or by a gap at both ends of an interval of
-        CROSSING_DT."""
-        def jump(T, xa, xb):
+        CROSSING_DT. The search continues on both sides of a jump, so every jump of the interval is named."""
+        jumps = []                              # (T, x_i above, x_i below)
+
+        def verdict(cause=None, message=None):
+            if not jumps:
+                return cause and (cause, message[:400])
+            where = "; ".join(f"at {T:.6g} K, from {xa:.4g} to {xb:.4g}" for T, xa, xb in sorted(jumps, reverse=True))
             return "liquid_liquid_gap", (
-                f"The liquidus jumps across a liquid-liquid gap at {T:.6g} K, from {max(xa, xb):.4g} to {min(xa, xb):.4g} "
-                f"mole fraction of {self.sle.solids[i].name} (solid-liquid-liquid equilibrium, not computed); the points are "
-                "not joined.")
+                f"The liquidus jumps across {'a liquid-liquid gap' if len(jumps) == 1 else f'{len(jumps)} liquid-liquid gaps'} "
+                f"{where} mole fraction of {self.sle.solids[i].name} (solid-liquid-liquid equilibrium, not computed); the "
+                f"points are not joined.{' The rest of the interval was not checked for further jumps.' if cause else ''}")
         key = str(self.q["ids"][i])
         pending = [(a["T"], a["liquid"][key], b["T"], b["liquid"][key])]
         try:
@@ -332,21 +337,22 @@ class _Tracer:
                     continue
                 if Ta - Tb <= CROSSING_DT:
                     if all(at_ends):
-                        return jump(Tb, xa, xb)
-                    return "continuity_not_verified", (
+                        jumps.append((Tb, xa, xb))
+                        continue
+                    return verdict("continuity_not_verified", (
                         f"A liquid-liquid gap opens or closes at the liquidus near {Tb:.6g} K; its continuity between these "
-                        "points could not be decided, so they are not joined.")
+                        "points could not be decided, so they are not joined."))
                 Tm, xs = self.between(i, Ta, Tb)
+                above, below = (xs[-1], xs[0]) if xa >= xb else (xs[0], xs[-1])
                 if len(xs) > 1:
-                    return jump(Tm, xs[0], xs[-1])
-                xm = xs[0]
-                pending += [(Ta, xa, Tm, xm), (Tm, xm, Tb, xb)]
+                    jumps.append((Tm, above, below))
+                pending += [(Ta, xa, Tm, above), (Tm, below, Tb, xb)]
         except _Budget:
-            return "budget_exhausted", "The time budget ended before the liquidus between these points was checked."
+            return verdict("budget_exhausted", "The time budget ended before the liquidus between these points was checked.")
         except NUMERICAL as err:
-            return "continuity_not_verified", ("The liquidus between these points could not be followed, so they are not "
-                                               f"joined. {_located(err)[1]}")[:400]
-        return None
+            return verdict("continuity_not_verified", "The liquidus between these points could not be followed, so they are "
+                           f"not joined. {_located(err)[1]}")
+        return verdict()
 
     def between(self, i, Ta, Tb):
         """(T, stable liquids saturated with solid i, ascending) at a temperature inside (Tb, Ta). Where no stable root

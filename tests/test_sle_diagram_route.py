@@ -32,7 +32,7 @@ from backend.api_modelo import router
 from core import mezclas as mz
 from core.termodinamica import solid_data as sd
 from core.termodinamica.solid_liquid import SolidLiquidSystem
-from test_solid_liquid_reliability import Margules2
+from test_solid_liquid_reliability import Bumps, Margules2
 
 R = mz.R
 BZ, CY, TOL, ETOH = "71-43-2", "110-82-7", "108-88-3", "64-17-5"
@@ -214,6 +214,15 @@ class Gaps(unittest.TestCase):
             self.assertEqual(x["cause"], "liquid_liquid_gap")
             self.assertTrue(by_index[x["after"]] > T3 > by_index[x["after"] + 1])
             self.assertAlmostEqual(float(re.search(r"at ([\d.]+) K", x["message"])[1]), T3, delta=2e-3)
+
+    def test_two_jumps_in_one_interval_are_both_named(self):
+        with with_system(Bumps((0.75, 0.08, 300.0), (0.35, 0.08, 280.0))):
+            fine, coarse = (post(req(points=n))["branches"][0]["breaks"] for n in (25, 2))
+        found = lambda breaks: [float(t) for x in breaks for t in re.findall(r"at ([\d.]+) K", x["message"])]
+        self.assertEqual((len(fine), len(coarse), len(found(coarse))), (2, 1, 2), (fine, coarse))
+        for a, b in zip(found(fine), found(coarse)):                   # the same jumps, whatever the grid
+            self.assertAlmostEqual(a, b, delta=2e-3)
+        self.assertIn("jumps across 2 liquid-liquid gaps", coarse[0]["message"])
 
     def test_undecided_continuity_is_not_joined(self):
         with with_system(Regular(267.0)), mock.patch.object(service._Tracer, "between", side_effect=ValueError("probe")):

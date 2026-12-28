@@ -542,6 +542,6 @@ def sle_diagram_capabilities():
 
 @router.post("/sle-diagrams")
 def sle_diagram(body: Any = Body(...)):
-    """Both liquidus branches and the simple eutectic of a binary; every rejection is a response, not a 422."""
+    """Both liquidus branches and the simple eutectic of a binary; every rejection of a parsed body is a response."""
     from backend.sle_diagrams import compute
     return compute(body)
