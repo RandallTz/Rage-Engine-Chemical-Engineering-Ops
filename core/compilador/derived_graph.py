@@ -3,6 +3,7 @@ import hashlib
 import json
 import sympy as sp
 from core import unidades as units
+from core.mathematics import numeric_lowering
 from core.mathematics.dimensions import dimension, parse_expression
 from core.modelo.equation_workbench import build, _known_unit, SOURCE_REVISION
 from .compilador import NoSoportado
@@ -13,6 +14,20 @@ class LoweringError(NoSoportado):
         super().__init__(message)
         self.diagnostics = [{'code': code, 'message': message,
                              **({'equationId': equation_id} if equation_id else {})}]
+
+
+def _located(lower):
+    def call(arguments, expression, *args, **kwargs):
+        try:
+            return lower(arguments, expression, *args, **kwargs)
+        except numeric_lowering.UnboundQuantity as error:
+            raise LoweringError('unbound_quantity', str(error)) from error
+    return call
+
+
+# The compiler lowers model expressions through these two: an unbound quantity is a located rejection of the model.
+lambdify_checked = _located(numeric_lowering.lambdify_checked)
+lambdify_numeric = _located(numeric_lowering.lambdify_numeric)
 
 
 def source_signature(model, replayed=None):

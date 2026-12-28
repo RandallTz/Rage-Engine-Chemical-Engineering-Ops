@@ -14,7 +14,7 @@ import math
 
 import numpy as np
 import sympy as sp
-from core.mathematics.numeric_lowering import lambdify_numeric
+from core.compilador.derived_graph import lambdify_numeric
 from scipy.optimize import brentq
 
 from core.mathematics.constants import UnitBasis, si_magnitude

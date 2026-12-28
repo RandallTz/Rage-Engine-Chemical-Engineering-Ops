@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 import sympy as sp
-from core.mathematics.numeric_lowering import lambdify_checked, lambdify_numeric
+from core.compilador.derived_graph import lambdify_checked, lambdify_numeric
 
 from core import unidades as units
 from core.mathematics.constants import si_magnitude

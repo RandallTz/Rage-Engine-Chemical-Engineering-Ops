@@ -5,7 +5,7 @@ import json
 import numpy as np
 import sympy as sp
 
-from core.mathematics.numeric_lowering import lambdify_checked
+from core.compilador.derived_graph import lambdify_checked
 
 from core.mathematics.constants import si_magnitude, UnitBasis
 from core.solvers.nonlinear import solve, NonlinearError

@@ -2,7 +2,7 @@
 import math
 import numpy as np
 import sympy as sp
-from core.mathematics.numeric_lowering import lambdify_checked, lambdify_numeric
+from core.compilador.derived_graph import lambdify_checked, lambdify_numeric
 from core.mathematics.constants import si_magnitude
 from core.reactions import chemical_equilibrium as chemistry
 from core.solvers.nonlinear import NonlinearError

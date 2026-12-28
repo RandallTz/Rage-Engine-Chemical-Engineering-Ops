@@ -10,6 +10,7 @@ import sympy as sp
 from sympy.core.function import AppliedUndef
 
 from core.cancellation import check as check_cancelled
+from core.mathematics.errors import MathematicsError
 
 _INT64 = 2 ** 62
 
@@ -32,6 +33,10 @@ def float_constants(expression):
     return expression.xreplace(replacements) if replacements else expression
 
 
+class UnboundQuantity(MathematicsError):
+    """An expression to evaluate names a quantity that is not one of its arguments."""
+
+
 def _flat(items):
     for item in items if isinstance(items, (list, tuple, sp.MatrixBase)) else [items]:
         if isinstance(item, (list, tuple, sp.MatrixBase)):
@@ -52,13 +57,14 @@ def require_bound(arguments, expression):
     for item in _flat(expression):
         if not isinstance(item, sp.Basic):
             continue
-        if not (item.free_symbols <= arguments and item.atoms(AppliedUndef) <= arguments):
+        if not (item.atoms(sp.Symbol) <= arguments and item.atoms(AppliedUndef) <= arguments):
             item = item.xreplace(compound)      # an argument x(t) also binds the t inside it
-            loose = (item.free_symbols - arguments - set(compound.values())) | item.atoms(AppliedUndef)
+            bound = arguments | set(compound.values())
+            loose = (item.free_symbols - bound) | item.atoms(AppliedUndef)
+            loose |= {q for q in item.atoms(sp.Symbol) - bound if not q.name.isidentifier()}     # a sum index is printed too
             if loose:
-                from core.compilador.derived_graph import LoweringError
-                raise LoweringError('unbound_quantity', 'The equations to evaluate contain a quantity without a value or an equation: '
-                                    + ', '.join(sorted(str(q)[:80] for q in loose)[:5]) + '.')
+                raise UnboundQuantity('The equations to evaluate contain a quantity without a value or an equation: '
+                                      + ', '.join(sorted(str(q)[:80] for q in loose)[:5]) + '.')
 
 
 def lambdify_checked(arguments, expression, *args, **kwargs):

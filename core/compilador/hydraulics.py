@@ -17,6 +17,7 @@ from core.modelo.operation_journal import JournalError, replay
 from core.resultados import conjunto, eje, serie, evento
 from core.solvers import integrar, Detencion
 from core.unidades import compatibles
+from core.compilador.derived_graph import lambdify_checked
 
 
 class AdmissionError(JournalError):
@@ -45,8 +46,6 @@ def material_requirements(volume, path):
 def scalar_functions():
     """Numerical functions from the same symbolic laws published in Model."""
     import sympy as sp
-
-from core.mathematics.numeric_lowering import lambdify_checked
     s,relations,_=momentum.reduced_relations()
     wall=relations['laminarLoss'][1]
     rate=sp.solve(sp.Eq(*relations['inertance']),s['massFlowRate'])[0].subs(s['loss'],wall)

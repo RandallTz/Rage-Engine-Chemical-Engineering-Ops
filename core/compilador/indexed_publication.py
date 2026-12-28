@@ -1,7 +1,7 @@
 """Publish connected samples without substituting independent stage solutions."""
 import numpy as np
 import sympy as sp
-from core.mathematics.numeric_lowering import lambdify_numeric
+from core.compilador.derived_graph import lambdify_numeric
 
 from core.resultados import conjunto, eje, evento, serie, leer_resultados
 from core.solvers import integrar

@@ -13,8 +13,9 @@ import pytest
 import sympy as sp
 
 from core.compilador.steady import SteadySystem
-from core.mathematics.numeric_lowering import float_constants, lambdify_checked, lambdify_numeric
-from core.compilador.derived_graph import LoweringError
+from core.mathematics.numeric_lowering import UnboundQuantity, float_constants
+from core.mathematics import numeric_lowering
+from core.compilador.derived_graph import LoweringError, lambdify_checked, lambdify_numeric
 from test_steady_package_closure import steady_selection
 
 
@@ -68,6 +69,15 @@ def test_an_unbound_name_never_reaches_generated_source(make, name, nest):
     with pytest.raises(LoweringError, match="without a value or an equation") as error:
         lambdify_numeric([X], nest(make(name)), "numpy")
     assert error.value.diagnostics[0]["code"] == "unbound_quantity"
+    with pytest.raises(UnboundQuantity):
+        numeric_lowering.lambdify_checked([X], nest(make(name)), "numpy")
+
+
+def test_a_sum_index_is_a_plain_name():
+    index, odd = sp.Symbol("k"), sp.Symbol("v[ran.append(1)]")
+    assert lambdify_checked([X], sp.Sum(X * index, (index, 0, 2)), "math")(2.0) == 6.0
+    with pytest.raises(LoweringError):
+        lambdify_checked([X], sp.Sum(X * odd, (odd, 0, 2)), "math")
 
 
 def test_arguments_may_have_any_name():

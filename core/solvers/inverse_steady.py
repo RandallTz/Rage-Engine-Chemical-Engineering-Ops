@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import sympy as sp
-from core.mathematics.numeric_lowering import lambdify_numeric
+from core.compilador.derived_graph import lambdify_numeric
 
 from core.compilador.steady import (LoweringError, SteadySystem, locate, signature,
                                     steady_result_signature)

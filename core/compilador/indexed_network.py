@@ -12,7 +12,7 @@ import hashlib
 
 import numpy as np
 import sympy as sp
-from core.mathematics.numeric_lowering import lambdify_numeric
+from core.compilador.derived_graph import lambdify_numeric
 
 from core.mathematics.constants import si_magnitude
 from core.modelo.index_sets import expand_index_set, read_index_set
