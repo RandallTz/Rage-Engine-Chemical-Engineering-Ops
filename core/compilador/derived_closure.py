@@ -682,7 +682,9 @@ def declared_volume_row(closure, samples):
             'valor': max(abs(V - values['V']) / V for V in declared for values in samples),
             'descripcion': ('Largest |V_declared - V_package| / V_declared at published samples. The declared volume sets the concentrations and the '
                             'package volume sets U = H - P V: a rate of total order m is off by (m - 1) times this value. The tolerance is below '
-                            'the mean error of the liquid volumes of the package itself.')}
+                            'the mean error of the liquid volumes of the package itself (about 7 % for Peng-Robinson, 18 % for PSRK), so a measured volume may fail. '
+                            "If it fails, declare the package volume, or use a prescribed-pressure volume with version 2 of the kinetic declaration "
+                            "(volumeSource {kind: 'control_volume'}).")}
 
 
 def refuse_declared_volumes(closures, route):
