@@ -8,6 +8,8 @@ References are independent of the module's root finders and of its stability tes
   closed-form binodal of the symmetric model, ln(x/(1-x)) = A (2x - 1), and the spinodal x(1-x) = 1/(2A): a
   liquid is stable iff x lies outside [x', 1 - x']. A ternary regular solution is checked against its
   analytic Hessian (indefinite inside the spinodal; globally convex g/RT for small interaction parameters).
+- N1 (27 December 2026): a liquid with two gaps written here (`Bumps`). Its coexisting liquids come from the
+  common tangent of g/RT, solved here, and the three-phase temperature from the closed form of the solid.
 - R12: two or three synthetic solids with an ideal liquid whose `rango_T` clips one liquidus; liquidus
   temperatures from the inverse closed form 1/T = 1/T_m - R ln x / dh.
 - R14: located rejections and the closed-form melting temperature T_m (1 + dv (P - P_m) / dh_m) (dcp = 0).
@@ -21,6 +23,7 @@ import unittest
 
 import mpmath as mp
 import numpy as np
+from scipy.optimize import fsolve
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import mezclas as mz
@@ -44,6 +47,22 @@ class Margules2:
     def lngamma(self, T, x):
         x = np.asarray(x, float)
         return np.array([self.A * x[1] ** 2, self.A * x[0] ** 2])
+
+
+class Bumps:
+    """g^E/RT = sum over gaps of h exp(-(x1 - c)^2/(2 w^2)) minus its linear part, h = w^2/(c (1 - c)) Tc/T: one
+    liquid-liquid gap near x1 = c below about Tc for each (c, w, Tc)."""
+    def __init__(self, *gaps):
+        self.gaps = gaps
+
+    def lngamma(self, T, x):
+        g = dg = 0.0
+        for c, w, Tc in self.gaps:
+            h = w * w / (c * (1 - c)) * Tc / T
+            e = [h * math.exp(-(y - c) ** 2 / (2 * w * w)) for y in (x[0], 0.0, 1.0)]
+            g += e[0] - (1 - x[0]) * e[1] - x[0] * e[2]
+            dg += -(x[0] - c) / w ** 2 * e[0] + e[1] - e[2]
+        return np.array([g + (1 - x[0]) * dg, g - x[0] * dg])
 
 
 class Regular3:
@@ -196,6 +215,58 @@ class LiquidLiquidGap(unittest.TestCase):
         self.assertLess(abs(x - ref[0]), 1e-12)
         self.assertEqual(sle.certify({"T": 260.0, "P": P, "x": [x, 1 - x], "solids": [0]})["certificate"],
                          "cumple")
+
+    def test_only_one_saturated_liquid_is_stable_near_coexistence(self):
+        """N1: two liquids saturated with one solid coexist at a single temperature. Below it the poorer liquid is
+        the stable one, above it the richer; the 2N starts alone called both stable over about 0.03 K."""
+        liquid = Bumps((0.75, 0.08, 280.0), (0.35, 0.08, 250.0))
+        c = lambda T: float(self.dg_fus_RT(T))
+        lna = lambda T, x, j: math.log((x, 1 - x)[j]) + liquid.lngamma(T, (x, 1 - x))[j]
+        # common tangent (both activities equal) on which benzene is also saturated
+        a, b, T3 = fsolve(lambda v: [lna(v[2], v[0], 0) - lna(v[2], v[1], 0), lna(v[2], v[0], 1) - lna(v[2], v[1], 1),
+                                     lna(v[2], v[0], 0) + c(v[2])], (0.715, 0.774, 263.0), xtol=1e-14)
+        self.assertLess(max(abs(lna(T3, a, j) - lna(T3, b, j)) for j in (0, 1)) + abs(lna(T3, a, 0) + c(T3)), 1e-11)
+        self.assertAlmostEqual(T3, 263.008, delta=1e-3)
+        sle = SolidLiquidSystem([BZ, "X"], liquid, solids={BZ: sd.REGISTRY[BZ]})
+        for d in (-0.026, -0.013, -1e-3, -1e-4, 1e-4, 1e-3, 5e-3):
+            roots = sle.solubility_roots(0, T3 + d, P)
+            self.assertEqual(len(roots), 3)
+            self.assertEqual([r["stable"] for r in roots], [d < 0, False, d > 0], d)
+            low, high = roots[0]["x"], roots[2]["x"]
+            wrong = high if d < 0 else low
+            # equal ln a of benzene: the tangent-plane distance of one from the other is the difference in species 2
+            other = low + high - wrong
+            tpd = (1 - other) * (lna(T3 + d, other, 1) - lna(T3 + d, wrong, 1))
+            st = sle.liquid_stability(T3 + d, np.array([wrong, 1 - wrong]))
+            self.assertLessEqual(st["tpd_min"], tpd + 1e-14)
+            self.assertEqual(sle.certify({"T": T3 + d, "P": P, "x": [wrong, 1 - wrong], "solids": [0]})["certificate"],
+                             "no_cumple")
+
+    def test_hole_in_the_activity_model_does_not_hide_an_instability(self):
+        """N1 re-review R1: one NaN on the scan grid was taken as its minimum and the unstable liquid read as stable."""
+        full = Bumps((0.75, 0.08, 280.0), (0.35, 0.08, 250.0))
+
+        class Hole:
+            def __init__(self, lo, hi):
+                self.lo, self.hi = lo, hi
+
+            def lngamma(self, T, x):
+                return np.full(2, np.nan) if self.lo < x[0] < self.hi else full.lngamma(T, x)
+        x = np.array([0.77075, 0.22925])
+        system = lambda liquid: SolidLiquidSystem([BZ, "X"], liquid, solids={BZ: sd.REGISTRY[BZ]})
+        ref = system(full).liquid_stability(262.982, x)
+        self.assertAlmostEqual(ref["tpd_min"], -1.13e-4, delta=1e-6)
+        for lo, hi in ((0.001, 0.003), (0.5, 0.6), (0.72, 0.76)):        # the last one beside the minimum at 0.713
+            st = system(Hole(lo, hi)).liquid_stability(262.982, x)
+            self.assertFalse(st["stable"], (lo, hi))
+            self.assertAlmostEqual(st["tpd_min"], ref["tpd_min"], delta=1e-9)
+
+        class Only:                                                      # finite at the tested liquid alone
+            def lngamma(self, T, w):
+                return full.lngamma(T, w) if abs(w[0] - x[0]) < 1e-12 else np.full(2, np.nan)
+        with self.assertRaises(mz.FueraDeAlcance) as cm:
+            system(Only()).liquid_stability(262.982, x)
+        self.assertEqual(cm.exception.datos["cause"], "liquid_stability_not_evaluable")
 
     def test_ternary_stability_generic(self):
         """N = 3: inside the spinodal (analytic Hessian of g/RT indefinite) the liquid is unstable; with small

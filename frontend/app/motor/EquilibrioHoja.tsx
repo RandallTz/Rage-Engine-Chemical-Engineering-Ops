@@ -12,6 +12,7 @@ import GraficaCorteEquilibrio from './GraficaCorteEquilibrio';
 import CoberturaGruposPaquete from './CoberturaGruposPaquete';
 import MulticomponentEquilibrium from './MulticomponentEquilibrium';
 import EosDiagramView from './EosDiagramView';
+import SleDiagramView from './SleDiagramView';
 import styles from './equilibrioMotor.module.css';
 
 type Tipo='Txy'|'Pxy';
@@ -91,5 +92,6 @@ export default function EquilibrioHoja({h,r,guardar}:{h:HojaMotor;r:ResultadoMot
       })}</div>
     </>}
     <EosDiagramView muestra={muestra}/>
+    <SleDiagramView muestra={muestra}/>
   </section>;
 }
