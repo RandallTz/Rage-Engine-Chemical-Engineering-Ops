@@ -164,10 +164,6 @@ class SteadyNetworkTests(NetworkCase):
             self.assertEqual(str(premise.quantity), 'valveOpening')
             self.assertIn('bound to valveOpening violates its recorded domain', found['message'])
 
-    # The steady solver checks consequence rows against an absolute scale of 1 instead of a row scale,
-    # so round-off of pressures of 20 bar is refused today (finding F-3, common steady path).
-    # Remove this decorator when that check also measures a proved consequence by its own terms.
-    @unittest.skip('Waits for the row-scaled steady constraint check of the F4 branch (finding F-3).')
     def test_operating_point_does_not_depend_on_the_pressure_level(self):
         for level in (20e5, 150e5):
             with self.subTest(level=level):

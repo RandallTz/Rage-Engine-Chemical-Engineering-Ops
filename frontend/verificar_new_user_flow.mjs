@@ -74,10 +74,20 @@ for(const [name,{assessment}] of Object.entries(live))if(assessment){
   ok(details?.includes(assessment.structure.code),`${name}: the code stays under Technical details`);
   ok(!plain.includes('Certification'),`${name}: a draft shows only its structure`);
 }
-// Every requirement written in Spanish by the balance generator at this revision has an English reading.
+// Every requirement of the balance generator reads as a region or stream, without its internal name.
 const generator=fs.readFileSync(path.join(root,'core/balances/generador.py'),'utf8');
-const messages=[...generator.matchAll(/NoGenerable\(f?"((?:volumen|corriente) [^"]+)"(?:\s*\n\s*"([^"]+)")?/g)].map(m=>(m[1]+(m[2]??'')).replace(/\{(vid|v\['id'\])\}/g,'dominio').replace(/\{[^}]+\}/g,'x1'));
-for(const message of messages)if(!/: $/.test(message))ok(!SPANISH.test(requirementText(message)),`Untranslated requirement: ${message} -> ${requirementText(message)}`);
+const messages=[...generator.matchAll(/NoGenerable\(f?["']((?:volume|stream) (?:\{[^}]*\}|[^"'{])+)["'](?:\s*\n\s*"([^"]+)")?/g)].map(m=>(m[1]+(m[2]??'')).replace(/\{(vid|v\['id'\])\}/g,'dominio').replace(/\{[^}]+\}/g,'x1'));
+assert.ok(messages.length>40,`Only ${messages.length} requirements were found in the generator`);checks++;
+for(const message of messages)if(!/: $/.test(message)){const text=requirementText(message);ok(!SPANISH.test(text)&&/^(This region|Region \S+|Stream \S+): /.test(text),`Unread requirement: ${message} -> ${text}`);}
+// Requirements that ask the user for something say what to do, not only what is missing.
+for(const [message,expected] of [
+  ['Balance engine: volume dominio: its assumptions keep the term resto.1, which has no datum','This region: the assumptions keep the flow through the remaining boundary of component 1, and it has no value yet. Enter it in Solve, or remove the term with an assumption in Model.'],
+  ['Balance engine: volume v2: its assumptions keep the energy term calor, which has no datum','Region v2: the assumptions keep the heat, and it has no value yet. Enter it in Solve, or remove the term with an assumption in Model.'],
+  ['Balance engine: volume dominio: the initial amounts are missing','This region: the initial component masses are missing. Enter them in Solve.'],
+  ['Balance engine: stream s1: the molar flow of component 2 has no declared molar mass','Stream s1: the molar flow of component 2 needs its molar mass. Declare it in the component data.'],
+  ['Balance engine: corrientes.s1.materia.caudalIds.1: the flow of this component is missing; declare it, with the value 0 if nothing flows','Stream s1: the flow of component 1 is missing. Enter it in Solve, with the value 0 if nothing flows.'],
+  ['Balance engine: datos.tf: value not declared yet','A value is missing (datos.tf). Enter it in Solve.'],
+])assert.equal(requirementText(message),expected),checks++;
 assert.equal(requirementText('The model changed.'),'The model changed.');checks++;
 // Diagnostics name the missing value and are listed, never joined into one line with internal paths.
 const {diagnosticText,problemText,datumLabel,englishLabel}=app('models/english');

@@ -240,9 +240,12 @@ const term = (key: string) => {
 const owner = (text: string) => text
   .replace(/^termodinamica\.paquetes\[\d+\]\.modelo\.id: Text required$/, 'Select a thermodynamic package under Physical system in Model.')
   .replace(/^(?:termodinamica|volumenes|corrientes|intercambios|datos|matematico|motores|estudio|template|flowsheet)[\w.[\]-]*: (?=[A-Z])/, '')
-  .replace(/^(?:motor de balances|Balance engine): /, '')
-  .replace(/^volumen dominio: /, 'This region: ').replace(/^volumen (\S+): /, 'Region $1: ')
-  .replace(/^corriente (\S+): /, 'Stream $1: ');
+  .replace(/^Balance engine: /, '')
+  // A located message of the balance engine; a missing or unknown datum keeps its path, which names the datum.
+  .replace(/^corrientes\.([^.]+)\.(?:[\w.]*\.)?caudalIds\.(\w+): (?=[a-z])(?!value not declared|unknown datum)/, 'Stream $1: component $2: ')
+  .replace(/^corrientes\.([^.]+)\.[\w.]+: (?=[a-z])(?!value not declared|unknown datum)/, 'Stream $1: ')
+  .replace(/^volume dominio: /, 'This region: ').replace(/^volume (\S+): /, 'Region $1: ')
+  .replace(/^stream (\S+): /, 'Stream $1: ');
 const requirements: [RegExp, string | ((...match: string[]) => string)][] = [
   [/^(?:signal timed out|The operation (?:was aborted due to timeout|timed out\.?))$/, 'The Engine did not answer in time. It may be busy with another calculation. Try again.'],
   [/^(?:Failed to fetch|NetworkError.*|Load failed)$/, 'The Engine is not reachable. Check that the server is running, then try again.'],
@@ -252,39 +255,41 @@ const requirements: [RegExp, string | ((...match: string[]) => string)][] = [
   [/^Material sources require an executable constitutive law\.$/, 'In the matter balance, remove generation and consumption, or declare a reaction law.'],
   [/^This equilibrium compiler executes matter and energy balances without momentum\.$/, 'Under Physical system in Model, activate the Matter and Energy balances and leave Momentum inactive.'],
   [/^The first law requires the supported uniform pressure-work formulation\.$/, 'In the energy balance, separate pressure and viscosity, neglect kinetic energy and viscous work, remove body-force work and volumetric sources, and declare uniform temperature.'],
-  [/el motor de balances genera la forma total con la masa de cada componente como estado;.*$/, 'the equations are not in a form the common solver runs yet. In Model, choose the Total equation form, or keep one spatial direction for a 1D field.'],
-  [/reglas de estado: pendientes del motor de balances$/, 'these state rules are not supported by the common solver yet.'],
-  [/sus supuestos conservan el término (?:de energía )?(\S+) y no tiene dato$/, (_, key) => `the assumptions keep the ${term(key)}, and it has no value yet. Enter it in Solve, or remove the term with an assumption in Model.`],
-  [/su estado sale del equilibrio;.*$/, 'its state comes from phase equilibrium and is solved through the equilibrium path.'],
-  [/declara u\(T\) sin balance de energía activo$/, 'u(T) is declared but the energy balance is inactive. Activate Energy in Model.'],
-  [/el balance de momento todavía no se genera$/, 'the momentum balance cannot be solved on this path yet. Its equations remain available in Model.'],
-  [/caudal volumétrico: pendiente del motor de balances$/, 'volumetric flow rates are not supported here yet. Specify a mass or molar flow rate.'],
-  [/el modo (\S+) necesita el estado del donante.*$/, 'this flow specification needs the thermodynamic state of the source region.'],
-  [/caudal molar del componente (\S+) sin masa molar declarada$/, 'the molar flow of component $1 needs its molar mass. Declare it in the component data.'],
-  [/sin balance de materia la cantidad es constante, y la corriente (\S+) la cambia; activa materia$/, 'stream $1 changes the amount of matter, but the matter balance is inactive. Activate Matter in Model.'],
-  [/sus supuestos eliminan el transporte por la frontera y la corriente (\S+) la atraviesa$/, 'the assumptions remove transport through the boundary, but stream $1 crosses it. Remove one of the two.'],
-  [/una fuente uniforme por volumen necesita el volumen del dominio como dato$/, 'a uniform source per unit volume needs the region volume as a datum.'],
-  [/sin acumulación el balance es algebraico \(estacionario\): pendiente de los solvers$/, 'without accumulation the balance is algebraic, and this path does not solve it yet. Keep accumulation in Model.'],
-  [/faltan las cantidades iniciales$/, 'the initial component masses are missing. Enter them in Solve.'],
-  [/falta la cantidad inicial del componente (\S+)$/, 'the initial mass of component $1 is missing. Enter it in Solve.'],
-  [/balance de energía activo sin su formulación$/, 'the energy balance is active but has no formulation. Open Energy in Model.'],
-  [/el estado no se evalúa; declara u\(T\).*$/, 'no relation gives the temperature. In Thermodynamics, declare u(T) or select a property package.'],
-  [/la energía debe estar en forma total \(Gauss, Reynolds y puertos\)/, 'use the Total form of the energy balance'],
-  [/sin acumulación el balance es algebraico \(estacionario\)/, 'keep energy accumulation'],
-  [/la energía cinética no se ha declarado despreciable y u\(T\) no la contiene/, 'declare kinetic energy negligible, because u(T) does not contain it'],
-  [/U = m u\(T\) exige estado térmico uniforme/, 'declare a uniform thermal state'],
-  [/u\(T\) lineal exige régimen monofásico sin cambio de fase/, 'declare a single phase without phase change'],
-  [/los esfuerzos deben separarse en presión y esfuerzo viscoso/, 'separate stress into pressure and viscous stress'],
-  [/u\(T\) sin sus parámetros.*$/, 'u(T) needs its parameters: c, u_ref, T_ref, T_min and T_max. Enter them in Solve.'],
-  [/los parámetros de u\(T\) deben ser constantes$/, 'the u(T) parameters must be constants.'],
-  [/u\(T\) necesita c > 0 y T_max > T_min$/, 'u(T) needs c > 0 and T_max > T_min.'],
-  [/con corrientes, la energía de flujo necesita presión impuesta y densidad \(p\/rho\)$/, 'with streams, flow energy needs a prescribed pressure and a density (p/ρ).'],
-  [/su otro extremo \((\S+)\) no tiene balance de energía$/, 'region $1 at its other end has no energy balance.'],
-  [/la frontera móvil necesita presión impuesta y densidad para su trabajo p dV\/dt$/, 'a moving boundary needs a prescribed pressure and a density for its work p dV/dt.'],
-  [/falta la energía o la temperatura inicial$/, 'the initial energy or temperature is missing. Enter it in Solve.'],
-  [/^(datos\.\S+|\S+): dato pendiente$/, 'A value is missing ($1). Enter it in Solve.'],
-  [/^(\S+): dato inexistente$/, 'A required value does not exist yet ($1). Enter it in Solve.'],
-  [/^el modelo no tiene volúmenes$/, 'The model has no physical region yet.'],
+  [/(?:a spatial field or an integral form has no temporal state: use the total form .*|the recorded deduction does not leave one component balance|the local deduction still depends on a spatial coordinate)$/, 'the equations are not in a form the common solver runs yet. In Model, choose the Total equation form, or keep one spatial direction for a 1D field.'],
+  [/state rules are not generated by the balance engine yet$/, 'these state rules are not supported by the common solver yet.'],
+  [/its assumptions keep the (?:energy )?term (\S+), which has no datum$/, (_, key) => `the assumptions keep the ${term(key)}, and it has no value yet. Enter it in Solve, or remove the term with an assumption in Model.`],
+  [/its state comes from equilibrium;.*$/, 'its state comes from phase equilibrium and is solved through the equilibrium path.'],
+  [/u\(T\) is declared without an active energy balance$/, 'u(T) is declared but the energy balance is inactive. Activate Energy in Model.'],
+  [/the momentum balance is not generated yet$/, 'the momentum balance cannot be solved on this path yet. Its equations remain available in Model.'],
+  [/a volumetric flow needs a control volume with constant mean density.*$/, 'a volumetric flow rate needs one region with constant mean density. Declare that density in Model, or specify a mass or molar flow rate.'],
+  [/mode (\S+) needs the donor state.*$/, 'this flow specification needs the thermodynamic state of the source region.'],
+  [/the molar flow of component (\S+) has no declared molar mass$/, 'the molar flow of component $1 needs its molar mass. Declare it in the component data.'],
+  [/without a matter balance the amount is constant, but stream (\S+) changes it; activate matter$/, 'stream $1 changes the amount of matter, but the matter balance is inactive. Activate Matter in Model.'],
+  [/its assumptions remove transport through the boundary, but stream (\S+) crosses it$/, 'the assumptions remove transport through the boundary, but stream $1 crosses it. Remove one of the two.'],
+  [/a uniform source per volume needs the domain volume as a datum$/, 'a uniform source per unit volume needs the region volume as a datum.'],
+  [/without accumulation the balance is algebraic \(steady\)(?:, which this path does not solve yet| and has no temporal state)$/, 'without accumulation the balance is algebraic, and this path does not solve it yet. Keep accumulation in Model.'],
+  [/the initial amounts are missing$/, 'the initial component masses are missing. Enter them in Solve.'],
+  [/the initial amount of component (\S+) is missing$/, 'the initial mass of component $1 is missing. Enter it in Solve.'],
+  [/the energy balance is active without its formulation$/, 'the energy balance is active but has no formulation. Open Energy in Model.'],
+  [/the state is not evaluated; declare u\(T\).*$/, 'no relation gives the temperature. In Thermodynamics, declare u(T) or select a property package.'],
+  [/the energy balance must be in total form \(Gauss, Reynolds and ports\)/, 'use the Total form of the energy balance'],
+  [/without accumulation the balance is algebraic \(steady\)/, 'keep energy accumulation'],
+  [/kinetic energy has not been declared negligible and u\(T\) does not contain it/, 'declare kinetic energy negligible, because u(T) does not contain it'],
+  [/U = m u\(T\) requires a uniform thermal state/, 'declare a uniform thermal state'],
+  [/linear u\(T\) requires a single phase without phase change/, 'declare a single phase without phase change'],
+  [/stresses must be split into pressure and viscous stress/, 'separate stress into pressure and viscous stress'],
+  [/u\(T\) lacks its parameters.*$/, 'u(T) needs its parameters: c, u_ref, T_ref, T_min and T_max. Enter them in Solve.'],
+  [/the parameters of u\(T\) must be constant$/, 'the u(T) parameters must be constants.'],
+  [/u\(T\) needs c > 0 and T_max > T_min$/, 'u(T) needs c > 0 and T_max > T_min.'],
+  [/with streams, flow energy needs a prescribed pressure and a density \(p\/rho\)$/, 'with streams, flow energy needs a prescribed pressure and a density (p/ρ).'],
+  [/its other end \((\S+)\) has no energy balance$/, 'region $1 at its other end has no energy balance.'],
+  [/the moving boundary needs a prescribed pressure and a density for its work p dV\/dt$/, 'a moving boundary needs a prescribed pressure and a density for its work p dV/dt.'],
+  [/the initial energy or temperature is missing$/, 'the initial energy or temperature is missing. Enter it in Solve.'],
+  [/^component (\S+): the flow of this component is missing;.*$/, 'the flow of component $1 is missing. Enter it in Solve, with the value 0 if nothing flows.'],
+  [/^the stream enters \S+; declare its exterior temperature$/, 'it enters this region and has no external temperature. Enter it in Solve.'],
+  [/^(\S+): value not declared yet$/, 'A value is missing ($1). Enter it in Solve.'],
+  [/^(\S+): unknown datum$/, 'A required value does not exist yet ($1). Enter it in Solve.'],
+  [/^the model has no volumes$/, 'The model has no physical region yet.'],
 ];
 /** Presentation of a server requirement: one English sentence that says what to do.
  * Unknown messages pass through unchanged; the original stays under Technical details. */
