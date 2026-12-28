@@ -18,7 +18,7 @@ Scope (review RD-1, RD-2 and RD-5, 31 October 2026):
   2026 the shared operation "Reverse rate from equilibrium" derives and records both values;
   tests/test_reverse_rate.py reproduces the two stored numbers with it.
 - With UNIFAC, K_x depends on composition. Concentration power-law rates therefore end at the Gibbs minimum only
-  on this charge's reaction line, and only to first order in T away from Tref. A 2:1 ethanol charge gives
+  on this charge's reaction line, exactly at Tref and only approximately away from it. A 2:1 ethanol charge gives
   Gibbs K_x(340 K) = 3.417 against the kinetic 3.671. Activity-based rates are a later extension.
 - The rates use the 0.65 L vessel volume, while the charged liquid occupies n v_L = 0.58 L. This is a data
   choice inherited from the reactor test. The system range is 289.81-391.05 K, bounded by the acetic acid cp_L
