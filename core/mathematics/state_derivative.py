@@ -20,6 +20,9 @@ from .validity import HoldsForState
 RESTRICTED = {'zero': 'a zero condition', 'apply_zero': 'a zero condition', 'change_dependencies': 'removed dependencies',
               'state_variation': 'an imposed virtual variation', 'declare_rate': 'a declared rate', 'declare_condition': 'an initial or boundary condition',
               'restrict_to_boundary': 'a boundary restriction'}
+# Rules and operations whose result follows from their input equations and adds no relation of its own.
+CONSEQUENCES = {'substitution', 'substitute', 'combine', 'linear_combination', 'add_to_both_sides', 'subtract_from_both_sides', 'isolate', 'expand', 'factor',
+                'collect_derivatives', 'multiply', 'divide', 'differentiate', 'total_differential', 'integrate', 'state_derivative'}
 DOMAIN_RULES = ('domain_assumption', 'domain_declaration')
 
 
@@ -76,29 +79,136 @@ def _require_state_relation(graph, key, source, operations):
                    'differentiated with respect to an independent state quantity. Select a definition or constitutive relation.')
 
 
-def _depends_on(graph, quantity, variable, independent):
-    """The recorded relation that makes a bare quantity a function of the variable, if any.
+def _alone(equation):
+    """(quantity, other side) for each side that is one quantity or state function."""
+    return [(left, right) for left, right in ((equation.lhs, equation.rhs), (equation.rhs, equation.lhs))
+            if isinstance(left, AppliedUndef) and not right.has(left)]
 
-    Follows relations with the quantity alone on one side, through other quantities
-    that are not independent coordinates of the state function."""
-    relations = {}
-    for item, node in graph.nodes.items():
-        equation = node.equation
-        if not isinstance(equation, sp.Equality) or any(isinstance(v, sp.Symbol) for d in equation.atoms(sp.Derivative) for v in d.variables):
-            continue
-        for left, right in ((equation.lhs, equation.rhs), (equation.rhs, equation.lhs)):
-            if is_state_quantity(left) and not right.has(left):
-                relations.setdefault(left, []).append((item, state_quantities(right)))
-    visited, pending = {quantity}, [(quantity, None)]
+
+def _path(rows, start, goal, fixed):
+    """The first chain of relations that joins two quantities without passing through a fixed one."""
+    visited, pending = {start}, [(start, ())]
     while pending:
-        current, first = pending.pop()
-        for item, others in relations.get(current, ()):
-            if variable in others:
-                return first or item
-            for other in others - visited - independent:
+        current, path = pending.pop(0)
+        for key, quantities in rows:
+            if current not in quantities or key in path:
+                continue
+            if goal in quantities:
+                return path + (key,)
+            for other in sorted(quantities - visited - fixed, key=str):
                 visited.add(other)
-                pending.append((other, first or item))
+                pending.append((other, path + (key,)))
     return None
+
+
+def _has_rate(equation):
+    return any(isinstance(v, sp.Symbol) for d in equation.atoms(sp.Derivative) for v in d.variables)
+
+
+def _typed(equation):
+    return {type(f).__name__ for f in equation.atoms(sp.Function) if not isinstance(f, AppliedUndef) and type(f).__module__.startswith('core.')}
+
+
+def _recorded(graph, source, operations):
+    """Relations that carry information of their own; an algebraic consequence repeats its inputs."""
+    for key, node in graph.nodes.items():
+        parts = key.split('.')
+        kind = operations[int(parts[1]) - 1]['kind'] if parts[0] == 'operation' and len(parts) > 1 and parts[1].isdigit() else None
+        if key == source or not isinstance(node.equation, sp.Equality) or node.inputs and (node.rule in CONSEQUENCES or kind in CONSEQUENCES):
+            continue
+        yield key, node.equation, kind
+
+
+def _reduced(rows, first, function, definition, variable, kept):
+    """Eliminate every quantity that is free to follow the variable, and return the relations that remain.
+
+    A relation that is the only one to contain such a quantity merely determines it. When the
+    quantity occurs elsewhere, its definition is substituted there: first the definitions named in
+    `first`, then other explicit ones, then relations linear in it. What remains restricts the kept
+    quantities (coordinates and held parameters) themselves."""
+    def follows(q):
+        return q != function and q not in kept and (is_state_quantity(q) or any(
+            a == variable or isinstance(a, sp.Symbol) or isinstance(a, AppliedUndef) and follows(a) for a in q.args))
+
+    residual = {key: equation.lhs - equation.rhs for key, equation in rows}
+    if definition is not None:
+        residual = {key: expression.xreplace({function: definition}).doit() for key, expression in residual.items()}
+
+    def definitions():
+        inside = {q for expression in residual.values() for d in expression.atoms(sp.Derivative) for q in d.atoms(AppliedUndef)}
+        inside |= {a for expression in residual.values() for f in expression.atoms(AppliedUndef) for a in f.args}
+        for key, expression in residual.items():
+            for q in sorted(expression.atoms(AppliedUndef) - inside, key=str):
+                if follows(q):
+                    slope = sp.diff(expression, q)
+                    if slope != 0 and not slope.has(q):
+                        explicit = slope in (sp.S.One, sp.S.NegativeOne)
+                        yield (0 if explicit and key in first else 1 if explicit else 2, key, str(q)), q, expression, slope
+    while True:
+        occurs = {}
+        for key, expression in residual.items():
+            for q in expression.atoms(AppliedUndef):
+                occurs.setdefault(q, []).append(key)
+        single = {keys[0] for q, keys in occurs.items() if len(keys) == 1 and follows(q)}
+        if single:
+            # One at a time: two relations may each hold the only occurrence of a different quantity.
+            del residual[min(single)]
+            continue
+        choice = min(definitions(), key=lambda item: item[0], default=None)
+        if choice is None:
+            return residual
+        (_, key, _), q, expression, slope = choice
+        value = q - expression / slope
+        value = value.xreplace({q: sp.S.Zero}) if not slope.has(q) else value
+        del residual[key]
+        residual = {other: item.xreplace({q: value}).doit() if item.has(q) else item for other, item in residual.items()}
+
+
+def _varies(expression, quantity):
+    """Whether an expression really changes with a quantity: its exact derivative, evaluated in 60 digits at three points.
+
+    A derivative that vanishes at three unrelated points is an identity here, because piecewise terms are refused as varying."""
+    if expression.has(sp.Min, sp.Max, sp.Piecewise, sp.Heaviside, sp.sign, sp.Abs, sp.Sum, sp.Integral):
+        return expression.has(quantity)
+    slots = {q: sp.Dummy('slot%04d' % k) for k, q in enumerate(sorted(expression.atoms(AppliedUndef, sp.Derivative), key=str))}
+    plain = expression.xreplace(slots)
+    slope = sp.diff(plain, slots[quantity])
+    names = sorted(slope.free_symbols, key=lambda s: s.name)
+    terms = sp.Add.make_args(slope)
+    for index in range(1, 4):
+        point = {s: sp.N(sp.sqrt(sp.prime(7 * k + 11 * index)) / (3 + k % 5), 60) for k, s in enumerate(names, 1)}
+        values = [sp.N(term.xreplace(point), 60) for term in terms]
+        scale = sum((abs(v) for v in values), sp.S.Zero)
+        if scale != 0 and not abs(sum(values, sp.S.Zero)) <= scale * sp.Float('1e-40', 60):
+            return True
+    return False
+
+
+def _links(graph, source, variable, independent, parameters, function, operations):
+    """For each held parameter, the recorded relations that can make it follow the variable.
+
+    An empty result proves independence. The held coordinates are fixed, so a chain through them
+    carries nothing. Definitions already substituted into the selected equation are resolved: they
+    are not a chain by themselves, but they are eliminated from every other relation, and what then
+    restricts a parameter together with the variable is a link."""
+    fixed = independent - {variable}
+    ancestry = _ancestry(graph, source)
+    selected = graph.nodes[source].equation
+    present = selected.atoms(AppliedUndef)
+    rows = list(_recorded(graph, source, operations))
+    resolved = {key for key, equation, _ in rows if key in ancestry and any(q == function or q not in present for q, _ in _alone(equation))}
+    recorded = [(key, equation.atoms(AppliedUndef)) for key, equation, _ in rows if key not in resolved]
+    found = {q: path for q in parameters if (path := _path(recorded, q, variable, fixed))}
+    if found or not resolved or not parameters:
+        return found
+    definition = next((right for left, right in _alone(selected) if left == function), None)
+    state = [(key, equation) for key, equation, kind in rows if kind not in RESTRICTED and not _has_rate(equation) and not _typed(equation)]
+    remaining = []
+    for key, expression in _reduced(state, resolved, function, definition, variable, independent | parameters).items():
+        # Dependent relations cancel here, so a consistent model leaves no parameter.
+        cancelled = {q for q in parameters if expression.has(q) and not _varies(expression, q)}
+        remaining.append((key, expression.atoms(AppliedUndef) - cancelled))
+    return {q: path for q in parameters if (path := _path(remaining, q, variable, fixed))}
 
 
 def differentiate_state(graph, key, source, variable, held, reason, family, operations):
@@ -117,10 +227,15 @@ def differentiate_state(graph, key, source, variable, held, reason, family, oper
     equation = graph.nodes[source].equation
     if not isinstance(equation, sp.Equality):
         reject(key, 'state_derivative_not_a_state_relation', 'Select an equation, not a domain condition.')
-    if any(isinstance(v, sp.Symbol) for d in equation.atoms(sp.Derivative) for v in d.variables):
+    if _has_rate(equation):
         reject(key, 'state_derivative_rate', 'The selected equation contains a rate. A held quantity is not constant in time, so a rate has no partial derivative here.')
     # Typed operators (state differentials, integrals over the region, gradients) are not state algebra.
-    typed = {type(f).__name__ for f in equation.atoms(sp.Function) if not isinstance(f, AppliedUndef) and type(f).__module__.startswith('core.')}
+    typed = _typed(equation)
+    coordinates_of_motion = {a for node in graph.nodes.values() for q in node.equation.atoms(AppliedUndef) if is_state_quantity(q) for a in q.args}
+    integral = next((i for i in equation.atoms(sp.Integral) if {limit[0] for limit in i.limits} & coordinates_of_motion), None)
+    if integral is not None:
+        reject(key, 'state_derivative_not_a_state_relation', 'The selected equation contains an integral over the coordinate ' + str(integral.limits[0][0])
+               + '. It depends on a whole history or region, not on the state at one instant, so it is not a state relation.')
     if typed or equation.has(sp.Sum, sp.Min, sp.Max, sp.Piecewise, sp.Subs):
         reject(key, 'state_derivative_unsupported', 'This operation covers algebraic relations between state quantities, without '
                + (', '.join(sorted(typed)) if typed else 'sums over an index, min/max or piecewise terms') + '.')
@@ -144,11 +259,14 @@ def differentiate_state(graph, key, source, variable, held, reason, family, oper
         reject(key, 'state_derivative_ambiguous', 'These held quantities do not occur in the selected equation: ' + _names(absent) + '.')
     # Checked before completeness, so that adding a dependent quantity to the held set is never the way out.
     parameters = sorted((present - independent), key=str)
+    links = _links(graph, source, variable, independent, set(parameters), dependent[0], operations)
     for quantity in parameters:
-        relation = _depends_on(graph, quantity, variable, independent)
+        own = any(left == quantity and right.has(variable) for left, right in _alone(equation))
+        relation = (source,) if own else links.get(quantity)
         if relation:
-            reject(key, 'state_derivative_dependent', str(quantity) + ' depends on ' + str(variable) + ' through ' + relation
-                   + ', so it cannot be held. Substitute that relation first.')
+            reject(key, 'state_derivative_dependent', str(quantity) + ' is linked to ' + str(variable) + ' by ' + ', '.join(relation)
+                   + ', so its independence is not proved and it cannot be held. Substitute that relation first, or record ' + str(quantity)
+                   + ' as a function of the quantities that determine it.')
     missing = present - set(held) - {variable}
     if missing:
         reject(key, 'state_derivative_incomplete', 'The held set is incomplete. Name every other state quantity of the equation: ' + _names(missing) + '.')
@@ -158,6 +276,9 @@ def differentiate_state(graph, key, source, variable, held, reason, family, oper
     sides = [sp.diff(side.xreplace(placeholder), placeholder[variable]).xreplace(restore) for side in equation.args]
     if any(side.has(sp.sign, sp.Heaviside, sp.DiracDelta, sp.Subs) for side in sides):
         reject(key, 'state_derivative_unsupported', 'The derivative is not smooth or not explicit on the declared domain.')
+    if parameters and sp.S.Zero in sides and sides[0] != sides[1]:
+        reject(key, 'state_derivative_dependent', 'The selected equation ' + source + ' contains ' + str(variable) + ' only inside its state function, so a zero derivative would follow '
+               'only from holding ' + _names(parameters) + '. Record how they depend on the state, or substitute that relation first.')
     if sides[0] == sides[1]:
         reject(key, 'state_derivative_trivial', 'Both sides have the same derivative; the result states nothing.')
     conditions = [reason, 'Partial derivative with respect to ' + str(variable) + '; held only in this derivative, at one instant and not constant in time: '
