@@ -86,6 +86,10 @@ for(const mutate of [
   r=>r.volumes[owner].operations[0].evaluation.vapourAssessed='yes',
   r=>r.volumes[owner].operations[0].evaluation.KcUnit=7,
   r=>delete r.volumes[owner].operations[0].notes,
+  r=>r.volumes[owner].operations[0].notes=['Everything verified'],
+  r=>r.volumes[owner].operations[0].title='Other',
+  r=>r.volumes[owner].operations[0].before.rateConstant.texto='junk',
+  r=>r.volumes[owner].operations[0].after.energy.texto='1e400',
   r=>r.volumes.missing=structuredClone(r.volumes[owner]),
 ]){
   const bad=structuredClone(derived.motores.reverseRates);mutate(bad);
@@ -98,7 +102,8 @@ assert.ok(controls(derived).includes('3.67095'),'The recorded equilibrium quotie
 assert.ok(controls(derived).includes('Vapour stability was not assessed'),'A liquid-only record says so.');
 {
   const other=structuredClone(derived),op=other.motores.reverseRates.volumes[owner].operations[0];
-  op.evaluation.vapourAssessed=true;op.notes=['The derived reverse activation energy is negative.'];
+  op.evaluation.vapourAssessed=true;op.notes=[reversed.note];
+  readReverseRates(other.motores.reverseRates,other);
   const shown=controls(other);
   assert.ok(!shown.includes('Vapour stability was not assessed')&&shown.includes(op.notes[0]),'Recorded notes are shown.');
 }
