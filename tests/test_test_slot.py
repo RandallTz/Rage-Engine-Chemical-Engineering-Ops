@@ -5,6 +5,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 TOOL = str(Path(__file__).resolve().parents[1] / "tools" / "ci" / "test_slot.py")
 STAMP = ("import sys,time;f=open(sys.argv[1],'w');f.write(repr(time.time())+' ');f.flush();"
          "time.sleep(1.5);f.write(repr(time.time()));f.close()")
@@ -56,3 +58,48 @@ def test_invalid_input_is_refused(tmp_path):
     env = environment(tmp_path, 0)
     assert start(env, sys.executable, "-c", "pass").wait(timeout=30) == 2
     assert subprocess.run([sys.executable, TOOL], env=environment(tmp_path, 1)).returncode == 2
+
+
+def test_commands_start_in_order_of_arrival(tmp_path):
+    env = environment(tmp_path, 1)
+    log = tmp_path / "order.txt"
+    code = "import sys,time;f=open(sys.argv[1],'a');f.write(sys.argv[2]);f.close();time.sleep(.3)"
+    runs = [start(env, sys.executable, "-c", STAMP, str(tmp_path / "first.txt"))]
+    time.sleep(1)
+    for name in "abcd":
+        runs.append(start(env, sys.executable, "-c", code, str(log), name))
+        time.sleep(0.6)
+    assert [r.wait(timeout=60) for r in runs] == [0] * 5
+    assert log.read_text() == "abcd"
+
+
+def test_light_lane_does_not_wait_for_heavy_commands(tmp_path):
+    env = environment(tmp_path, 1)
+    heavy = start(env, sys.executable, "-c", "import time;time.sleep(30)")
+    time.sleep(1.5)
+    try:
+        light = subprocess.Popen([sys.executable, TOOL, "--light", "--", sys.executable, "-c", "pass"], env=env)
+        assert light.wait(timeout=20) == 0
+        assert heavy.poll() is None
+    finally:
+        heavy.kill()
+        heavy.wait()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the memory limit uses a Windows job")
+def test_runaway_memory_fails_alone_and_children_end_with_their_owner(tmp_path):
+    env = {**environment(tmp_path, 1), "ENGINE_TEST_MEMORY_GB": "0.3"}
+    code = "import sys\ntry: bytearray(600*1024*1024)\nexcept MemoryError: sys.exit(9)"
+    assert start(env, sys.executable, "-c", code).wait(timeout=30) == 9
+    beat = tmp_path / "beat.txt"
+    owner = start(env, sys.executable, "-c",
+                  "import sys,time\nwhile True: open(sys.argv[1],'a').write('x'); time.sleep(.1)", str(beat))
+    deadline = time.time() + 20
+    while not beat.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    owner.kill()
+    owner.wait()
+    time.sleep(1)
+    size = beat.stat().st_size
+    time.sleep(1)
+    assert beat.stat().st_size == size
