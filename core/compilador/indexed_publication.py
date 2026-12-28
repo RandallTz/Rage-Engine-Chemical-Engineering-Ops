@@ -14,9 +14,7 @@ def dynamic_result(system):
     study = system.model['estudio']
     trajectory = integrar(system, system.initial(), system.tf, rtol=study['rtol'],
         atol=system.atol, max_step=system.tf/(study['muestras']-1), metodo=system.method)
-    times = sorted({float(t) for t in np.linspace(0., system.tf, study['muestras']) if t <= trajectory.t_fin}
-                   | {float(trajectory.t_fin)})
-    samples = [trajectory.y(t) for t in times]
+    times, samples = trajectory.sample(float(t) for t in np.linspace(0., system.tf, study['muestras']) if t <= trajectory.t_fin)
     events = []
     stop = premise_stop(trajectory)
     owners = {closure.owner:f'{system.expansion["indexSetId"]}.stage.{j+1}'

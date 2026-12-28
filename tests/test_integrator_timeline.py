@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 import core.solvers.integrador as integrator
 from core.solvers.integrador import DomainViolation, _dense, integrar, pasos
-from core.solvers.timeline import TimelineError, TimelineRun, replay
+from core.solvers.timeline import TimelineError, TimelineRun, make_action, replay
 
 
 class Plant:
@@ -345,6 +345,30 @@ class StepBudget(unittest.TestCase):
         # An action cannot be applied once the budget has ended the run.
         with self.assertRaises(TimelineError):
             run.apply({0: 0.})
+
+    def test_a_stop_located_while_reading_ends_the_timeline_there(self):
+        class Dip:                      # y = (t - 4)^2/2 - 0.005 crosses zero between two accepted steps
+            def rhs(self, t, y):
+                return np.array([t - 4., 1.])
+
+            def firma(self, t, y):
+                return None
+
+            def dominio(self, t, y):
+                return np.array([y[0]])
+        run = TimelineRun(Dip(), [7.995, 0.], 10., rtol=1e-6, atol=1e-9, scheduled=[make_action(1., {1: 5.}, 'scheduled'), make_action(9., {1: 0.}, 'scheduled')])
+        run.advance(10.)
+        self.assertEqual((run.termination['reason'], len(run.actions)), ('completed', 2))
+        trajectory = run.trajectory()
+        times, states = trajectory.sample([0., 2., 3.9, 4., 8.])
+        run.settle(trajectory)
+        stop = 4 - .01 ** .5
+        self.assertEqual(trajectory.detenida.codigo, 'agotamiento')
+        self.assertAlmostEqual(times[-1], stop, places=6)
+        self.assertGreaterEqual(min(y[0] for y in states), 0.)
+        self.assertEqual(run.termination, {'reason': 'solver_stop', 'tEnd': times[-1]})
+        self.assertEqual([action.t for action in run.actions], [1.])
+        self.assertEqual([jump[0] for jump in run.jumps], [1.])
 
     def test_publishers_report_a_truncated_run_as_partial(self):
         from core.compilador import explicito

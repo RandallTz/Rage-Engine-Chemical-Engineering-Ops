@@ -38,7 +38,8 @@ General: there are no branches by equipment, operation or substance. Each term a
 
 - q is the stream's total mass flow toward v. The donor is chosen by the **sign** with max/min: no direction is assumed.
 - h = u(T) + p/ρ if the enthalpy carries the flow energy (`entalpia: true`). Otherwise h = u(T) and the flow work q·p/ρ is added separately.
-- An external stream uses the temperature of its `estadoExterior`. Without it, the stream can only leave: if it reverses, the calculation stops.
+- An external stream uses the temperature of its `estadoExterior`. Without it, the stream can only leave: a constant inflow is refused at `corrientes.<id>.estadoExterior`, and a flow that reverses stops the calculation.
+- Every component of a stream declares its flow; a zero flow is a datum with value 0. A missing flow is refused at `corrientes.<id>.materia.caudalIds.<component>`, except where the assumptions remove the transport through the boundary of the volumes that the stream joins.
 - p·dV/dt only with a moving boundary (`fija: false`), with dV/dt = (dm/dt)/ρ.
 - **Requirements of a linear u(T)**, which are checked and rejected with their reason:
   - total form;
@@ -51,7 +52,7 @@ General: there are no branches by equipment, operation or substance. Each term a
 
 ## 3. Restrictions (watched domain)
 
-The calculation stops at the instant one would be violated, located by bisection (`core/solvers/integrador.py`). It is never clipped.
+The calculation stops at the instant one would be violated, located by bisection (`core/solvers/integrador.py`). It is never clipped. A state that only touches its bound and moves away again is not a stop: a value outside the bound by no more than the declared `atol + rtol*|y|` is moved inside and the run continues. A larger excursion found while reading the samples restarts the integration with half the step at most 8 times and then ends in a partial result at the located crossing. A crossing and return that lies entirely between two accepted steps and contains no sample is not detected.
 
 | Restriction | Why |
 |---|---|
@@ -60,6 +61,21 @@ The calculation stops at the instant one would be violated, located by bisection
 | T_min ≤ T_v ≤ T_max | validity domain of the u(T) assumption |
 | q_i·q_j ≥ 0 in a convective stream | a convective stream carries all its components in the same direction (a selective one does not) |
 | −q ≥ 0 in an external stream without a declared state | matter of unknown state cannot enter |
+
+## 2 bis. Density-volume and uniform local forms (27 December 2026)
+
+`core/balances/volume_substitution.py` takes the final balance of the recorded material deduction, rewrites it with the retained state and solves for its rate. The right-hand side is never written by hand.
+
+| Recorded form | State | Data that close it |
+|---|---|---|
+| m = ρV, one component, fixed or time-dependent V | mass `m_S_v` | `volumenDatoId` (constant if the boundary is fixed) |
+| m = ρV, one component, prescribed ρ (constant or a function of t) | mass `m_S_v` | `densidadDatoId` (rejected without m = ρV) |
+| m = ρV, constant ρ shared by the convective ports | volume `V_v`, in m³ | volumetric flows; `densidadDatoId` only if sources or the remaining boundary need it |
+| Local balance with every coordinate invariant | density `rho_S_v`, in kg/m³ | sources per volume; no ports |
+
+The initial basis must be that of the state: `masica` or `molar`, `volumetrica`, `densidad`. V and ρ must be positive: constants are checked at once, functions of time stop the run at the instant they reach zero. A fixed boundary with a constant density leaves no accumulation and is rejected.
+
+`core/balances/source_document.py` derives the same equations with each datum as a named parameter with its dimension, for Transform (`POST /modelo/source-document`). It covers one volume with a matter balance. A scaled execution request may omit `matematico`; the compiler then derives it with this module. The answer includes `constraints`, the conditions that stop the run (nonnegative states and gross rates, positive V and ρ), written with the same parameters; scaled execution applies them. A datum used for several components has separate parameters for each. Data must be on a mass or volume basis, and exponents are kept as exact fractions.
 
 ## 3 bis. What is published besides the states
 
@@ -72,6 +88,8 @@ The calculation stops at the instant one would be violated, located by bisection
   - `global.materia.<i>` and `global.energia`: the whole system against what crosses its boundary (external streams, sources, heat and work). Internal transfers must cancel, which checks that the network is assembled correctly.
 
 The Engine's Resolver (`frontend/app/motor/resolverEngine.ts`) translates all of this into the `ResultadoMotor` the views read, without recalculating physics.
+
+**In Solve.** The three retained states (component masses, control volume, uniform local densities) run on the server. The Solve reader takes `campo.m_<symbol>_<volume>`, `campo.V_dominio` in m³ or `campo.rho_<symbol>_dominio` in kg/m³, each with its budget `campo.aux_…`.
 
 ## 4. Variables in the expressions
 
@@ -89,7 +107,7 @@ Each datum is converted to SI with the single units service. A unit whose dimens
 See [docs/contracts/common-model.md](../contracts/common-model.md) §1. Per volume:
 
 - `terminos` (key → datum);
-- `volumenDatoId`;
+- `volumenDatoId`, or `densidadDatoId` for the mean density (§2 bis);
 - `termodinamica.parametros` of u(T): `cId`, `uRefId`, `TRefId`, `TMinId`, `TMaxId` and `rhoId`;
 - `inicial.energia`, now optional without an energy balance.
 
@@ -114,10 +132,12 @@ Per stream, the `total_y_composicion` mode. In `restricciones`, the form `{expre
 
 It answers `NoSoportado` with a reason in these cases:
 
-- **Volumetric substitution or mean density** (`cantidadVolumen`) and **spatial fields:** they still go through the written-equations adapter and, later, through the discretization engine.
+- **Spatial fields:** they still go through the written-equations adapter and, later, through the discretization engine.
+- **Density-volume substitution of several components**, or together with an energy balance: keep the masses as states.
 - **General state rules; unrestricted momentum balance; general constrained/steady-state execution.** The scoped reduced hydraulic compiler described in §10 is available.
-- **Volumetric flows.**
-- **The `step` function**, which has no translation into the common tree.
+- **Volumetric flows** outside the volume-state form of §2 bis.
+- **The `step` function**, which has no translation into the common tree. The browser solver accepted it for the volume and density states; a saved model that uses it needs a short ramp, for example `min(1, max(0, (t - 2)/0.01))`. A pulse written as two ramps can be skipped when it is much shorter than the run.
+- **Inventories smaller than `atol`:** such a state can pass through zero without a stop, because the declared tolerance covers it. Its budget check then fails; declare a smaller `atol`.
 - **Energy with an equilibrium state:** the compiler's structural input handles it, with a thermodynamic package.
 
 ## 8. Shared material deduction and compilation
@@ -130,7 +150,7 @@ Ordinary models serialize their active recorded material history. Newly construc
 
 The thermodynamic compiler and revision-2 validation reject unsupported material forms rather than discarding their meaning: algebraic accumulation, unsupported spatial/volumetric forms, a boundary remainder without a law, incompatible mechanical boundaries or streams whose transport was removed. Selective transfer still requires its own coupled energy law. These guards add no new physical closure or solver.
 
-**Remaining work:** volumetric-flow and moving-volume closures; general steady-state/DAE support; conservative Python spatial integration; reaction stoichiometry and constitutive kinetics. Prescribed generation/consumption already exists and is not equivalent to the full reaction layer. New models/examples must continue to use the shared tools.
+**Remaining work:** volumetric-flow and moving-volume closures beyond §2 bis; general steady-state/DAE support; conservative Python spatial integration; reaction stoichiometry and constitutive kinetics. Prescribed generation/consumption already exists and is not equivalent to the full reaction layer. New models/examples must continue to use the shared tools.
 
 ## 9. First-law and state-closure evidence
 

@@ -184,7 +184,7 @@ M.volumen("v1", [10, 10]); M.volumen("v2", [10, 10])
 M.corriente("s", "v1", "v2", ["0.1", "0.1*(5-t)"], mecanismo="convectivo")
 c = resolver(M.m)
 check("convectiva con un componente que se invierte: se detiene en t = 5 s",
-      c["estado"] == "parcial" and abs(c["ejes"][0]["valores"][-1] - 5) < 1e-6 and "mismo sentido" in c["procedencia"]["mensaje"], c["procedencia"].get("mensaje"))
+      c["estado"] == "parcial" and abs(c["ejes"][0]["valores"][-1] - 5) < 1e-6 and "same direction" in c["procedencia"]["mensaje"], c["procedencia"].get("mensaje"))
 
 
 # Energía
@@ -249,29 +249,29 @@ def rechaza(nombre, m, fragmento):
 M = Modelo(); M.volumen("v1", [1]); M.corriente("s", "v1", None, ["step(t-1)"])
 rechaza("función escalón: sin traducción al árbol común", M.m, "step")
 M = Modelo(); M.volumen("v1", [1], materia={"campo": {**MATERIA["campo"], "sinReaccion": False}})
-rechaza("término conservado por los supuestos y sin dato", M.m, "no tiene dato")
+rechaza("término conservado por los supuestos y sin dato", M.m, "has no datum")
 M = Modelo(); M.volumen("v1", [1], materia={"campo": {**MATERIA["campo"], "sinReaccion": False, "sinConsumo": True}, "generacionUniforme": True},
                        terminos={"generacion.1": M.dato("g", "1", "kg/(m^3*s)")})
-rechaza("fuente uniforme sin el volumen como dato", M.m, "volumen del dominio")
+rechaza("fuente uniforme sin el volumen como dato", M.m, "domain volume")
 M = Modelo(); M.volumen("v1", [1], materia={"fija": True, "campo": {**MATERIA["campo"], "sinConveccion": True}}); M.corriente("s", "v1", None, ["1"])
-rechaza("supuestos que eliminan el transporte con una corriente que lo atraviesa", M.m, "eliminan el transporte")
+rechaza("supuestos que eliminan el transporte con una corriente que lo atraviesa", M.m, "remove transport")
 M = Modelo(); M.volumen("v1", [1]); M.corriente("s", None, "v1", ["1"], base="molar")
-rechaza("caudal molar sin masa molar", M.m, "masa molar")
+rechaza("caudal molar sin masa molar", M.m, "molar mass")
 M = Modelo(); M.volumen("v1", [1]); M.corriente("s", None, "v1", ["1"]); M.m["datos"]["s.q.1"]["declaracion"]["unidad"] = "kg"
-rechaza("unidad que no es la de la magnitud del término", M.m, "no es de caudal_masico")
+rechaza("unidad que no es la de la magnitud del término", M.m, "is not a unit of mass flow")
 M = Modelo(); con_energia(M, "v1", 1, "293.15", extra={"materia": {"fija": True}, "terminos": {"calor": M.dato("Q", "1", "W")}})
 M.m["volumenes"][0]["supuestos"]["energia"]["monofasico"] = False
-rechaza("u(T) lineal sin declarar régimen monofásico", M.m, "monofásico")
+rechaza("u(T) lineal sin declarar régimen monofásico", M.m, "single phase")
 M = Modelo(); con_energia(M, "v1", 1, "293.15", extra={"terminos": {"calor": M.dato("Q", "1", "W")}}); M.corriente("s", None, "v1", ["1"], exterior=("300", "K"))
-rechaza("corrientes con energía sin presión ni densidad", M.m, "presión impuesta y densidad")
+rechaza("corrientes con energía sin presión ni densidad", M.m, "prescribed pressure and a density")
 M = Modelo(); M.volumen("v1", [1]); M.m["volumenes"][0]["supuestos"]["materia"]["cantidadVolumen"] = True
-rechaza("sustitución por volumen: la lleva su propio camino", M.m, "forma total")
+rechaza("density-volume form without a volume or density datum", M.m, "needs the volume or the mean density")
 try:
     M = Modelo(); M.volumen("v1", [1], materia={"campo": {**MATERIA["campo"], "sinReaccion": False}})
     resolver(M.m)
     check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", False)
 except NoSoportado as e:
-    check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", str(e).startswith("Balance engine: ") and "generacion.1" in str(e) and "no tiene dato" in str(e), str(e))
+    check("la ruta de resolución convierte el rechazo en NoSoportado con su motivo", str(e).startswith("Balance engine: ") and "generacion.1" in str(e) and "has no datum" in str(e), str(e))
 
 # Sin sesgo
 PROHIBIDAS = re.compile(r"\b(tanque|columna|reactor|destilaci|evaporador|caldera|intercambiador|decantador|condensador|hervidor|"
@@ -280,6 +280,29 @@ codigo = "\n".join(l for l in (RAIZ / "core/balances/generador.py").read_text(en
 codigo = re.sub(r'"""[\s\S]*?"""', "", codigo)
 hallado = sorted(set(x.group(0).lower() for x in PROHIBIDAS.finditer(codigo)))
 check("core/balances: ningún equipo, operación ni sustancia en el código", not hallado, hallado)
+
+# A stream datum that disappears is refused at its place; it is never read as a zero flow or a stream without temperature.
+def quitar(sid, clave):
+    X = Modelo(tf=("100", "s"), muestras=11)
+    con_energia(X, "v1", 100, "293.15", frontera={"tipo": "presion_prescrita", "presionId": X.dato("p", "100000", "Pa")}, rho="1000",
+                extra={"terminos": {"calor": X.dato("Q", "0", "W")}})
+    X.corriente("s1", None, "v1", [2], exterior=("333.15", "K")); X.corriente("s2", "v1", None, [2])
+    s = next(s for s in X.m["corrientes"] if s["id"] == sid)
+    if clave == "caudal":
+        s["materia"]["caudalIds"] = {}
+    else:
+        del s["estadoExterior"]
+    try:
+        return resolver(X.m)["estado"]
+    except NoSoportado as error:
+        return str(error)
+
+
+for sid, clave, texto in (("s1", "caudal", "corrientes.s1.materia.caudalIds.1: the flow of this component is missing"),
+                          ("s2", "caudal", "corrientes.s2.materia.caudalIds.1: the flow of this component is missing"),
+                          ("s1", "temperatura", "corrientes.s1.estadoExterior: the stream enters v1; declare its exterior temperature")):
+    motivo = quitar(sid, clave)
+    check(f"missing {clave} of {sid} is located", texto in motivo, motivo)
 
 ej = RAIZ / "docs" / "ejemplos" / "modelo-comun" / "balances-llenado-entrada-caliente.json"
 M = Modelo(tf=("100", "s"), muestras=11)

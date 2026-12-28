@@ -14,6 +14,7 @@ from core.compilador import NoSoportado, resolver
 from core.compilador.report import compilation_report
 from core.modelo import ErrorModelo, leer_modelo_comun, relaciones
 from core.modelo import desde_ensamblaje_v2
+from core.solvers import Detencion
 from core.termodinamica import NoSoportado as CapaNoSoportada, variables
 from core.termodinamica.descripcion import describir
 
@@ -393,6 +394,10 @@ def resolver_modelo(cuerpo: Any = Body(...)):
             detail = error.detail if isinstance(error.detail, dict) else {'mensaje': error.detail}
             raise HTTPException(error.status_code, {**detail, 'assessment': assessment}) from error
         raise
+    except Detencion as error:
+        # A stop outside the published trajectory is an answer about the model, never a server failure.
+        raise HTTPException(422, {'codigo': error.codigo, 'mensaje': error.mensaje, 'diagnostics': [],
+                                 **({'assessment': assessment} if assessment is not None else {})}) from error
     except (NoSoportado, CapaNoSoportada) as e:
         raise HTTPException(422, {"codigo": "no_soportado", "mensaje": str(e), "diagnostics": _located_diagnostics(e),
                                  **({'assessment': assessment} if assessment is not None else {})}) from e
@@ -498,6 +503,19 @@ def describe_formulation(body: Any = Body(...)):
         model = leer_modelo_comun(desde_ensamblaje_v2(body["solicitudV2"])) if isinstance(body, dict) and set(body) == {"solicitudV2"} else _modelo(body)
         return formulation_summary(model)
     except (ErrorModelo, ValueError, KeyError, TypeError) as error:
+        raise HTTPException(422, {"message": str(error)}) from error
+
+
+@router.post("/source-document")
+def source_equations(body: Any = Body(...)):
+    """Transform source: the derived balance equations with named, dimensioned parameters."""
+    from core.balances import NoGenerable
+    from core.balances.source_document import source_document
+    if not isinstance(body, dict) or set(body) != {"modelo"}:
+        raise HTTPException(422, {"message": "Expected {'modelo': <common model>}."})
+    try:
+        return source_document(leer_modelo_comun(body["modelo"]))
+    except (ErrorModelo, NoGenerable) as error:
         raise HTTPException(422, {"message": str(error)}) from error
 
 

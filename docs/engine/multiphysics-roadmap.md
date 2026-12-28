@@ -1269,7 +1269,7 @@ The user follows overall progress with this table. Every Claude or Codex deliver
 | **Phases F0-F10 and PDE** | | **82** |
 | · F0, F1 UNIFAC, F2, F8, F10 | done | 100 |
 | · F3 equation engine and solution methods | review; slice 5 and generic-template replay accepted 27 December 2026; F3-V1 (double root published as regular) repaired and accepted with notes 28 December 2026 at 37fd5cb; the complete suite on the integrated tree closes F3 | 90 |
-| · F9 quality and CI | Run 44175404450 on the shared tip: 29 of 30 jobs green, group-9 green on a Cooperlake runner after the F5 round-off termination, interface green; group-8 round-off test portability repair (58fc1a0 plus the review amendment) accepted and merged 18 November; run 44209016445 all 30 jobs green (group-8 on Zen); push runs red from the C9 merge (unregistered verifier) repaired and checked locally 27 December; quarantine emptied and authoring replay reuse delivered and accepted on independent review 27 December; open: a complete run on the tip, required checks on main | 95 |
+| · F9 quality and CI | Run 44175404450 on the shared tip: 29 of 30 jobs green, group-9 green on a Cooperlake runner after the F5 round-off termination, interface green; group-8 round-off test portability repair (58fc1a0 plus the review amendment) accepted and merged 18 November; run 44209016445 all 30 jobs green (group-8 on Zen); push runs red from the C9 merge (unregistered verifier) repaired and checked locally 27 December; quarantine emptied and authoring replay reuse delivered and accepted on independent review 27 December; browser calculations moved to Python 27 December (review); open: a complete run on the tip, required checks on main | 95 |
 | · F5 reactors and equilibrium | F5-C1, B3 parts 1 and 2 integrated; Newton resolution scaling (item 1) repaired per coordinate, re-reviewed and merged 16 November; mu_i0(T) deduced from cp (item 5) delivered 16 November, review not accepted 16 November, repaired 17 November (the chain must integrate the cp relation), re-reviewed, accepted and merged 17 November; Newton round-off termination merged 17 November and its test made CPU-portable 18 November (CI groups 8 and 9 green); feed-temperature initialization (item 3) delivered, repaired, accepted on independent review and merged 27 December; second-law balance with deduced equilibrium conditions delivered 27 December, review pending; rigid ideal-gas vapour regions (item 4) and the feed-temperature field delivered 27 December, independent review pending;  reverse rate from equilibrium (RD-1) delivered 27 December, accepted with notes on re-review, notes N1 to N4 repaired 28 December, check of N1 pending; rigid liquid and open/multi-extent regions pending | 80 |
 | · F8b remaining thermodynamics | PSRK (SRK + UNIFAC-PSRK g^E rule), elevated-pressure VLE and experimental critical loci reviewed and committed; layer package `psrk-unifac`, the CO2 ideal-gas caloric record and a default PH/UV window robust to liquid–liquid probes delivered 7 November (CO2 systems close through the layer by TP, PH and UV); route, view and v2 assembly selection delivered 8 November (review pending); analytic isobaric work term for the EOS packages delivered 15 November, independently reviewed and merged 16 November; EOS packages in the derived execution path delivered 27 December, independently reviewed, accepted and merged 27 December; CO2, one-phase kinetic reactions and PSRK steady execution in that path delivered 27 December, independently reviewed and accepted at 6d1c138 after repairs, not yet merged; CO2–alcohol parameters (needs the literature source) pending | 95 |
 | · F4 boundaries and real equipment | template contract accepted; dynamic jacket service volume and jacketed reactor deduced, verified and independently reviewed; heat connections between flowsheet instances delivered and independently reviewed (J-2, 16 November 2026); J2R-4, connected steady invariants (J-6) and the prescribed-flow momentum premise (J-1) delivered and independently reviewed (17 November 2026); work connections between flowsheet instances and the reader findings JR-5, J1R-2 and flow coverage delivered, independently reviewed and merged (27 December 2026); W-1 to W-3 closed and custom relations reviewed as a client (27 December 2026, independent review pending); reversible source edits and located domain stops scoped, not implemented | 67 |
@@ -3186,6 +3186,72 @@ Verification: common admission **8 tests**, initialization **6** (including the 
 - [ ] Sensitivity and uncertainty of data/parameters; do not present rounding digits as experimental precision.
 - [ ] Browser tests, accessibility and a compact UX with units on every relevant input.
 - [ ] Reproducible packaging or deployment after closing the physical scope offered.
+
+### F9 browser calculations: inventory and migration (27 December 2026; review)
+
+Rule: the interface does not calculate. This inventory covers `frontend/app/models`, `frontend/motores` and `frontend/app/adimensionalizacion`; readers, formatting, drawing and layout are not listed. "Risk" is the risk that the browser and Python disagree without anyone noticing.
+
+| Place | What it computes | Used by | Python equivalent | Risk and state |
+|---|---|---|---|---|
+| `motores/modelo/desdeHojaBalances.ts`, `app/models/modelRequest.ts` | Nothing now: sends assumptions, topology and data | Model equations, readiness, compilation, assessment, Solve | `core/balances/generador.py`, `volume_substitution.py` | **Migrated.** Before, sheets with m = ρV and uniform local densities travelled with equations written in the browser |
+| `app/models/transformationSelection.ts:20` | Nothing now for nonspatial sheets: requests the source equations | Transform, scaled execution | `core/balances/source_document.py`, `POST /modelo/source-document` | **Migrated.** Before, Transform and scaled Solve executed the browser's equations. 1D fields still use the browser writer (F7 deferred) |
+| `app/adimensionalizacion/desdeMotor.ts:200` | Writes the balance equations with parameters, dimensions and SI values | 1D fields in Transform; the `/adimensionalizacion` notebook; the scaled-result reader in `app/motor/resolverEngine.ts:55` (field names only) | `source_document.py` (nonspatial) | High for 1D fields, medium for the notebook. **Remains** |
+| `motores/modelo/desdeHojaMotor.ts:26` | Carries those equations into the common model | 1D fields, sheets with state rules, `app/motor/TermodinamicaHoja.tsx` | Balance engine (not 1D, not state rules) | Medium. **Remains** for those sheets |
+| `app/adimensionalizacion/entradaEcuaciones.ts:10` | Parses typed equations into the expression tree | Notebook text entry | None for this grammar | Low: Python checks the dimensions of the parsed tree. **Remains** |
+| `app/adimensionalizacion/diferenciaMotor.ts:21` | Interpolates and subtracts two trajectories | Notebook comparison with a saved result | None | Low: a displayed difference that nothing else uses. **Remains** |
+| `app/adimensionalizacion/exploracion.ts:34,58` | Lists additive terms and counts combinations | Document readers | `core/adimensionalizacion` | Low: combinatorics, no physics. **Remains** |
+| `motores/modelo/inverseSpecification.ts:38` | Evaluates a constant target and converts it to SI | Strict reader of inverse steady results | `core/unidades`, `core/expresiones_motor.py` | Low: it can only reject a result, never supply one, but it is a second expression evaluator and unit table. **Remains** |
+| `motores/modelo/steadyContract.ts:160,176` | Repeats the round-off step bounds and residual checks | Strict reader of steady results | `core/solvers/nonlinear.py`, `core/compilador/steady.py` | Low, same reason. **Remains** |
+
+No other scientific calculation was found under `app/models`: `DerivedSolve.tsx` only converts wall-clock pace, and chart units come from `POST /modelo/chart-data`.
+
+**What Python now derives.** From the recorded material deduction, for one component: fixed V, prescribed V(t), prescribed ρ(t), constant ρ, and the volume as state when ρ is constant and shared by the ports; for up to eight components, uniform local densities. Transform reads the same laws with named, dimensioned parameters.
+
+**Parity recorded before the change.** `frontend/verificar_volume_substitution.mjs`: nine cases solved by the browser solver and by Python, each within 1e-6 of its analytic solution (observed at most 4e-11), with the same status and final time, plus four located rejections. `frontend/verificar_source_document.mjs`: the Python and browser documents are structurally equal on 12 sheets, including symbol names and term order, which saved selections depend on. A request saved with its own equations still solves to the same trajectory. Tests: `tests/test_volume_substitution.py`, `tests/test_source_document.py`.
+
+**Differences, all intended:**
+
+- A sheet of these forms saved with `euler_implicito` was solved by the browser's first-order Euler. Python does not run that method: Solve keeps the saved value, explains it and blocks the run until the user selects RK45 or BDF.
+- An initial volume of zero with a source, or an initial mass of zero with a prescribed density, is a valid Python start; the browser rejects it.
+- Python locates the instant a prescribed V or ρ stops being positive and stops there; the browser raises an error.
+- Python derives the scaled equations of a volume with sources and of a prescribed density, which the browser writer refused. Solve cannot read that second closure yet, so selecting it is refused with its reason.
+- A failed request for the source equations shows the server's reason and a retry. Nothing falls back to the browser equations.
+- Exponents are exact fractions (V^0.35, V^(1/13)); the browser writer rounded or refused them. Molar data are refused with their reason, because the parameter units have no mole base.
+
+**Independent review (27 December 2026; repairs pending re-check).** The derived physics was confirmed on nine analytic cases. Repaired, each with a test:
+
+- Scaled execution dropped the validity conditions of the generator and ran past the point where a gross rate, V or ρ becomes negative. They now travel with the equations (`constraints`), and both runs stop at the same instant.
+- A datum shared by two components was read with the variables of only one of them. Each use now has its own parameters.
+- Coefficient dimensions were rounded to a denominator of 12.
+- Malformed requests and values that cannot be evaluated gave HTTP 500. They now give a located 422.
+- A sheet without Solve data lost its equations, because the adapter referenced missing data.
+- A mean density without m = ρV was ignored; it is now rejected.
+- A stream whose flow datum had disappeared was solved as a zero flow (older than this change). The balance path now refuses it at `corrientes.<id>.materia.caudalIds.<component>`. A zero flow is a declared datum with value 0. A flow may be absent only when the assumptions remove the transport through the boundary of the volumes it joins; hydraulic and derived models compute their flows and do not use this path. A constant inflow without exterior temperature is refused at `corrientes.<id>.estadoExterior`, and an initial state outside its domain names the violated condition.
+- One result label and the nested expression and unit errors were in Spanish. `core/messages.py` translates them for the common Engine; the shared parser keeps its text because `/motor` matches on it.
+
+**Solve runs the volume and density states in Python (27 December 2026; user decision `dec-engine-python-states`; independent review pending).**
+
+- `cabeEnBalances` is true for the three states. `resolverEngine.ts` reads `campo.V_dominio` (m³) and `campo.rho_<symbol>_dominio` (kg/m³). For these two states `stateIdentity` takes names, units and tolerances from the formulation; the browser neither compiles nor evaluates them.
+- The implicit option stores `bdf`. The code under `frontend/app/motor` is the same as in commit `5c16955` (another branch), so both merge without a second version; the hydraulic page and its page verifier arrive with that commit. Its verifier uses a volume sheet as the browser-only example and needs a sheet with state rules instead.
+- A server rejection or an unavailable service ends in an error with its reason. Nothing falls back to the browser solver.
+- Evidence: `frontend/verificar_volume_substitution.mjs` (250 checks) runs the complete Solve path on 14 cases and compares the values Solve shows with the analytic solutions and with the old browser solver at the same times (largest relative difference 4e-11). It covers L and kg/L, zero initial volume, depletion, V(t) and a gross rate reaching zero, BDF, missing data and an unavailable service, and counts the calls to the browser compiler and solver (none). Checked in the app on own ports: a saved implicit Euler explained and blocked, a volume run with BDF, a density run that stops at depletion, and the message with the API stopped.
+
+- Independent review of `f7a60a5` (28 December 2026) and its repairs, re-check pending:
+  - S1, an integrator defect older than this change: a state that touches zero and rises again could spend minutes in nested restarts and end in HTTP 500. The reproducer (V0 = 8 L, inflow t L/s, outflow 4 L/s, 21 samples) now gives V(10) = 18 L without a restart. Touching is accepted within the declared tolerance; other cases stop at a located instant with the partial result. The re-check of `9bb4769` found that a tank emptied and refilled later could still lose its trajectory, because a restart began at a state slightly outside its domain; restarts now begin at the admissible state, and a stop located while reading always keeps the computed part, also in run sessions. A crossing and return between two accepted steps without a sample inside is still not detected, as before; it needs its own item, because the check changes accepted trajectories.
+  - S2: the browser solver ran `step(...)` in the data of volume and density sheets; Python refuses it, so a saved model that uses it needs an edit. The common tree has no such function and this path has no restart at a known instant; the time inputs of a run session apply only to derived models. The message proposes a short ramp with `min` and `max`, and Solve lists `step` only for the formulations the browser still solves.
+  - S3 and S4: a missing value in a published series and an incomplete JSON answer are refused with their reason.
+
+**What the browser solver still covers:** 1D fields, and temporal sheets with state rules (`reglasEstado`, for example a constant concentration declared as a rule). Python has no form for either.
+
+**Remaining under `frontend/app/motor` (not modified; each needs the user's decision):**
+
+- `transformationSelection.ts` still refuses scaled execution with a mean-density closure: the scaled-result reader names its states with the browser document, which has no such closure.
+- `modeloNumerico.ts:119`, `integracionMotor.ts:39`, `modeloEnergia.ts:87` and `ensamblajeMateria.ts:138` are the browser compiler and integrator. As solvers, only 1D fields and state rules need them. `resolverEngine.ts` still calls `compilarHoja` to name the states of mass, coupled, energy and scaled sheets, which evaluates their initial rates.
+- `modeloNumerico.ts:95` and `modeloEnergia.ts:38` count unknowns and pending data for Solve; `POST /modelo/assessment` already does.
+- `expresionesMotor.ts` and `unidadesMotor.ts` are a second expression evaluator and unit table; `datosGraficasMotor.ts` converts chart units with it.
+- `recorridoMateria.ts:153` and its neighbours write balance equations as LaTeX.
+- `ResolverHoja.tsx:66` labels `euler_implicito` "Adaptive implicit BDF" for Python-solved sheets, but Python rejects that name. The option should store `bdf`.
+- Native v2 (`lectorEnsamblajeV2.ts`, `lectorEnsamblajeTermodinamico.ts`) keeps its own unit conversions; its retirement is deferred.
 
 ## F10. Comparison with the lab
 

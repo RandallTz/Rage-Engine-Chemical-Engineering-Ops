@@ -22,7 +22,7 @@ flowchart LR
   CE --> G
 ```
 
-Since 18 October 2026 the Resolver sends every sheet that reaches the common Engine to `POST /modelo/resolver` (ARCHITECTURE.md §10, step 5.1); the browser solver remains for 1D fields and volumetric substitution.
+Since 18 October 2026 the Resolver sends every sheet that reaches the common Engine to `POST /modelo/resolver` (ARCHITECTURE.md §10, step 5.1); the browser solver remains for 1D fields and sheets with state rules (volume and local-density states moved on 27 December 2026).
 
 ## 2. The user's path
 

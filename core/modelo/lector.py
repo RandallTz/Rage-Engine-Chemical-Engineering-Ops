@@ -84,6 +84,8 @@ def _unicos(items, ruta, clave="id"):
         k = _obj(x, f"{ruta}[{i}]").get(clave)
         if k is None:
             _fallo(f"{ruta}[{i}].{clave}", "Required")
+        if isinstance(k, bool) or not isinstance(k, (str, int)):
+            _fallo(f"{ruta}[{i}].{clave}", "An identity must be text or an integer")
         if k in vistos:
             _fallo(f"{ruta}[{i}].{clave}", f"Duplicate identity: {k!r}")
         vistos.add(k)
@@ -91,7 +93,7 @@ def _unicos(items, ruta, clave="id"):
 
 
 def _ref(v, conjunto, ruta, que):
-    if v not in conjunto:
+    if not isinstance(v, (str, int, type(None))) or isinstance(v, bool) or v not in conjunto:
         _fallo(ruta, f"Unknown reference ({que} {v!r})")
 
 
@@ -485,7 +487,7 @@ def _check_open_port(boundary, port, path):
 def _leer_volumen(v, r, ids_comp, ids_paq, lec):
     o = _claves(v, r, ["id", "componenteIds", "balances", "supuestos", "frontera", "termodinamica"] +
                 ([] if lec.inspect_initialization else ["inicial"]),
-                ["terminos", "volumenDatoId"] + (["inicial"] if lec.inspect_initialization else []))
+                ["terminos", "volumenDatoId", "densidadDatoId"] + (["inicial"] if lec.inspect_initialization else []))
     # Data for terms retained by the assumptions (balance engine): "<role>.<componentId>" or an energy term.
     for k, d in _obj(o.get("terminos", {}), r + ".terminos").items():
         rol = k.split(".")[0]
@@ -493,6 +495,8 @@ def _leer_volumen(v, r, ids_comp, ids_paq, lec):
         lec.dato(d, f"{r}.terminos.{k}")
     if "volumenDatoId" in o:
         lec.dato(o["volumenDatoId"], r + ".volumenDatoId")
+    if "densidadDatoId" in o:
+        lec.dato(o["densidadDatoId"], r + ".densidadDatoId")
     _texto(o["id"], r + ".id")
     for j, c in enumerate(_lista(o["componenteIds"], r + ".componenteIds")):
         _ref(c, ids_comp, f"{r}.componenteIds[{j}]", "component")
@@ -521,7 +525,9 @@ def _leer_volumen(v, r, ids_comp, ids_paq, lec):
                 ["energia", "cantidades"] if lec.inspect_initialization else ["energia"])
         if "cantidades" in ini:
             cant = _claves(ini["cantidades"], r + ".inicial.cantidades", ["base", "datoIds"])
-            _opcion(cant["base"], r + ".inicial.cantidades.base", ["masica", "molar"])
+            _opcion(cant["base"], r + ".inicial.cantidades.base", ["masica", "molar", "volumetrica", "densidad"])
+            if t_tipo(o) == "equilibrio" and cant["base"] not in ("masica", "molar"):
+                _fallo(r + ".inicial.cantidades.base", "An equilibrium closure declares mass or molar amounts")
             for k, d in _obj(cant["datoIds"], r + ".inicial.cantidades.datoIds").items():
                 lec.dato(d, f"{r}.inicial.cantidades.datoIds.{k}", initial=True)
         if "energia" in ini:
@@ -571,6 +577,7 @@ def _extremo(v, ids_vol, ruta):
 def _leer_corriente(c, r, ids_comp, ids_vol, lec):
     o = _claves(c, r, ["id", "desde", "hasta", "componenteIds", "mecanismo", "materia"],
                 ["estadoExterior", "extraccion", "constante"])
+    _texto(o["id"], r + ".id")
     _extremo(o["desde"], ids_vol, r + ".desde")
     _extremo(o["hasta"], ids_vol, r + ".hasta")
     if o["desde"] is None and o["hasta"] is None:
@@ -610,6 +617,7 @@ def _leer_corriente(c, r, ids_comp, ids_vol, lec):
 
 def _leer_intercambio(q, r, ids_vol, lec):
     o = _claves(q, r, ["id", "desde", "hasta", "ley"], ["temperaturaFronteraId"])
+    _texto(o["id"], r + ".id")
     _extremo(o["desde"], ids_vol, r + ".desde")
     _extremo(o["hasta"], ids_vol, r + ".hasta")
     ley = _obj(o["ley"], r + ".ley")
@@ -679,13 +687,16 @@ def _leer_restricciones(m):
 
 def _leer_adim(cfg, m):
     o = _claves(cfg, "motores.adimensionalizacion", ["version", "formas", "activaId"], ["exploracion", "execution"])
-    if m["matematico"] is None:
+    if m["matematico"] is None and "execution" not in o:
         _fallo("motores.adimensionalizacion", "Nondimensionalization configuration requires the mathematical model")
-    doc = {"formato": "adimensionalizacion", "version": o["version"], "id": m["id"], "nombre": m["nombre"],
+    # An execution selection without equations is read again with the equations the balance
+    # engine derives from the assumptions (core/balances/source_document.py).
+    doc = None if m["matematico"] is None else {"formato": "adimensionalizacion", "version": o["version"], "id": m["id"], "nombre": m["nombre"],
            "modelo": m["matematico"], "formas": o["formas"], "activaId": o["activaId"],
            **({"exploracion": o["exploracion"]} if "exploracion" in o else {})}
     try:
-        adim.leer_documento(doc)
+        if doc is not None:
+            adim.leer_documento(doc)
     except adim.ErrorContrato as e:
         _fallo("motores.adimensionalizacion." + e.ruta, e.mensaje)
     if "execution" in o:

@@ -8,6 +8,7 @@ Version 1 admits positive, constant multiplicative maps on explicit ODEs.
 import hashlib
 import json
 import math
+import re
 
 import numpy as np
 
@@ -38,8 +39,26 @@ def _signature(model):
     return hashlib.sha256(json.dumps([SOURCE_REVISION,payload], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+def with_equations(model):
+    """The model with its equations: as written, or derived from the recorded assumptions."""
+    if model["matematico"] is not None:
+        return model
+    from core.balances import NoGenerable
+    from core.balances.source_document import with_source_equations
+    from core.modelo import ErrorModelo
+    try:
+        return with_source_equations(model)
+    except NoGenerable as error:
+        raise NoSoportado(str(error)) from error
+    except ErrorModelo as error:
+        raise NoSoportado(f"The selected transformation does not match the derived equations: {error}") from error
+
+
 class TransformedSystem:
+    passes_tangent_zero = True
+
     def __init__(self, model):
+        model = with_equations(leer_modelo_comun(model))
         self.model = leer_modelo_comun(model)
         if any(v["termodinamica"]["tipo"] != "supuesto" for v in model["volumenes"]):
             raise NoSoportado("Scaled thermodynamic closures are not connected to execution yet.")
@@ -208,6 +227,7 @@ class TransformedSystem:
 
 
 def resolve_transformed(model):
+    model = with_equations(leer_modelo_comun(model))
     system = TransformedSystem(model)
     study = model["estudio"]
     initial = system.initial()
@@ -215,8 +235,7 @@ def resolve_transformed(model):
                           max_step=system.tf / (study["muestras"] - 1), h_min=1e-10 / system.time_scale,
                           metodo=system.physical.metodo)
     end = trajectory.t_fin
-    times = sorted({float(t) for t in np.linspace(0, system.tf, study["muestras"]) if t <= end} | {end})
-    rows = [trajectory.y(t) for t in times]
+    times, rows = trajectory.sample(float(t) for t in np.linspace(0, system.tf, study["muestras"]) if t <= end)
     physical_times = [t * system.time_scale for t in times]
     physical_rows = [row[:system.size] * system.state_scales for row in rows]
     series = []
@@ -240,13 +259,17 @@ def resolve_transformed(model):
         scale = max(max(abs(scaling(t, row)) for t, row in zip(physical_times, physical_rows)), 1e-300)
         checks.append({"id": vid, "valor": max(abs(function(t, row)) for t, row in zip(physical_times, physical_rows)) / scale,
                        "tolerancia": tolerance, "descripcion": description})
-    events = [evento(code, "t", t * system.time_scale, message) for code, t, _, _, message in trajectory.eventos]
+    def physical_text(message):
+        """The integrator writes times in the scaled variable; the published axis is physical."""
+        return re.sub(r"(\bt = |\bh = )([-+.\deE]*\d)", lambda x: f"{x[1]}{float(x[2]) * system.time_scale:.12g}", message)
+
+    events = [evento(code, "t", t * system.time_scale, physical_text(message)) for code, t, _, _, message in trajectory.eventos]
     from core.modelo.equation_workbench import attach_report
     system.report=attach_report(system.report,model)
     return conjunto(model["id"], model["nombre"], "parcial" if trajectory.detenida else "resuelto",
                     {"motor": "rage.compilador.transformed", "metodo": system.physical.metodo,
                      "firma": system.report["signature"], "compilation": system.report,
                      "pasos": trajectory.pasos, "rechazos": trajectory.rechazos,
-                     **({"mensaje": trajectory.detenida.mensaje} if trajectory.detenida else {})},
+                     **({"mensaje": physical_text(trajectory.detenida.mensaje)} if trajectory.detenida else {})},
                     [eje("t", "Physical time", "tiempo", system.physical.unidad_t, physical_times)],
                     series, events, checks, modeloId=model["id"])

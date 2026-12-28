@@ -300,14 +300,13 @@ class RunSession:
         run, system = self.run, self.system
         trajectory = run.trajectory()
         study = self.model['estudio']
+        action_times = {j[0] for j in run.jumps}
+        times, states = trajectory.sample(float(t) for t in np.linspace(0.0, run.horizon, study['muestras'])
+                                          if t <= trajectory.t_fin and t not in action_times)
+        rows = {t: [state] for t, state in zip(times, states)}
+        run.settle(trajectory)      # a stop located while reading ends the run there, with its partial result
         jumps = run.jumps
-        action_times = {j[0] for j in jumps}
-        times = sorted({float(t) for t in np.linspace(0.0, run.horizon, study['muestras'])
-                        if t <= trajectory.t_fin and t not in action_times} | {trajectory.t_fin})
-        rows = {}
-        for t in times:
-            rows.setdefault(t, []).append(trajectory.y(t))
-        for t in action_times:
+        for t in {j[0] for j in jumps}:
             same = [j for j in jumps if j[0] == t]
             rows[t] = [same[0][1], same[-1][2]]
         ordered = [(t, state) for t in sorted(rows) for state in rows[t]]

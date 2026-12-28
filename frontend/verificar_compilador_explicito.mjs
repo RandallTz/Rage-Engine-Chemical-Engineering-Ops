@@ -56,19 +56,20 @@ let n = 0;
 const ok = (v, m) => { n++; assert.ok(v, m); };
 const interp = (xs, ys, x) => { if (x <= xs[0]) return ys[0]; for (let i = 1; i < xs.length; i++) if (x <= xs[i]) { const a = (x - xs[i - 1]) / (xs[i] - xs[i - 1]); return ys[i - 1] * (1 - a) + ys[i] * a; } return ys.at(-1); };
 
-// Common-compiler method and the TS solver method used as its reference.
-const REFERENCIA_TS = { rk45: "rk45", bdf: "euler_implicito" };
 const hojas = crearHojasPruebaMateria(), casos = [], implicitas = [];
 for (const [i, hoja] of hojas.entries()) for (const metodo of ["rk45", "bdf"]) {
-  const h = structuredClone(hoja); h.config.metodo = REFERENCIA_TS[metodo];
+  // BDF is the implicit method of the common compiler; the browser reference is always its RK45,
+  // because its first-order implicit Euler takes minutes at these tolerances.
+  const h = structuredClone(hoja); h.config.metodo = "rk45";
   const unoD = h.historial.pasos[h.historial.activo].formulacion.vista === "campo" && !h.historial.pasos[h.historial.activo].formulacion.invariantes.every(Boolean);
   if (unoD && metodo !== "rk45") continue;
   const modelo = modeloDesdeHojaMotor(h);
   if (metodo === "bdf") {
-    ok(modelo.estudio.metodoSolicitado === "euler_implicito", `${h.nombre}: the adapter keeps the requested method`);
-    implicitas.push({ nombre: h.nombre, modelo: structuredClone(modelo) });
-    modelo.estudio.metodoSolicitado = "bdf";
+    const euler = modeloDesdeHojaMotor({ ...h, config: { ...h.config, metodo: "euler_implicito" } });
+    ok(euler.estudio.metodoSolicitado === "euler_implicito", `${h.nombre}: the adapter keeps the requested method`);
+    implicitas.push({ nombre: h.nombre, modelo: euler });
   }
+  modelo.estudio.metodoSolicitado = metodo;
   casos.push({ i, hoja: h, metodo, unoD, modelo });
 }
 const todas = python([...casos, ...implicitas].map(c => c.modelo));
@@ -80,7 +81,7 @@ for (const [k, c] of implicitas.entries()) {
 const informe = [];
 for (const [k, c] of casos.entries()) {
   const r = respuestas[k], nombre = `${c.hoja.nombre} · ${c.metodo}`;
-  if (c.unoD) { ok(r.error?.codigo === "no_soportado" && r.error.diagnostics?.[0]?.code === "requires_discretization" && /spatial coordinate/.test(r.error.mensaje), `${nombre}: 1D rechazada con motivo (${r.error?.mensaje})`); continue; }
+  if (c.unoD) { ok(r.error?.codigo === "no_soportado" && r.error.diagnostics?.[0]?.code === "requires_discretization" && /spatial discretization is deferred/.test(r.error.mensaje), `${nombre}: 1D rechazada con motivo (${r.error?.mensaje})`); continue; }
   ok(!!r.ok, `${nombre}: resuelta por /modelo/resolver (${JSON.stringify(r.error)})`);
   const res = leerResultados(r.ok); n++;
   const rm = await resolverMotor(c.hoja.historial.pasos[c.hoja.historial.activo].formulacion, c.hoja.config);

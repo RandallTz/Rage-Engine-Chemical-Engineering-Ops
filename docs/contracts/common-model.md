@@ -53,12 +53,13 @@ type Modelo = {
 - **`Estudio`**:
   - transient: `tipo: "temporal"`, `tiempoId`, `metodoSolicitado`, `muestras`, `rtol`, `atol: {cantidad, energia?}`;
   - optional: `espacial?: {celdas, frontera}` and `cierreMasico?`.
-- **`motores`**: each engine's configuration under its name. Today only `adimensionalizacion: {version, formas, activaId, exploracion?, execution?}`. An engine never writes outside its namespace. Optional `execution` explicitly selects scaled execution; its absence preserves the physical execution path. See §7.
-- **`restricciones?`** (optional, 18 October 2026): `[{simboloId, tipo: "no_negativo"}]` on field variables of `matematico`. The calculation stops at the instant one of them would leave its domain (code `agotamiento`); it is never clipped. Without a declared restriction the equation continues: the domain belongs to the model, not to a hidden solver rule.
+- **`motores`**: each engine's configuration under its name. Today only `adimensionalizacion: {version, formas, activaId, exploracion?, execution?}`. An engine never writes outside its namespace. With `execution` and `matematico: null`, the compiler derives the equations from the assumptions and validates `formas` against them (27 December 2026). Optional `execution` explicitly selects scaled execution; its absence preserves the physical execution path. See §7.
+- **`restricciones?`** (optional, 18 October 2026): `[{simboloId, tipo: "no_negativo"}]` on field variables of `matematico`. The calculation stops at the instant one of them would leave its domain (code `agotamiento`); it is never clipped. A state that touches its bound within the declared tolerance and returns does not stop. Without a declared restriction the equation continues: the domain belongs to the model, not to a hidden solver rule. `step(...)` in a datum is refused: the tree has no discontinuous function, so write a short ramp with `min` and `max`.
 - **Values of `matematico`**: each parameter or constant of the tree takes its value from `datos["matematico.<id>"]` (`funcion: "parametro"`, `origen: {propietarioId: "matematico", ruta: "matematico.simbolos.<id>"}`), in any unit compatible with the symbol's dimension. They used to travel in `procedencia.valoresMatematico`, which no longer exists.
 - **Balance engine** (optional fields, 18 October 2026; see [docs/engine/balance-engine.md](../engine/balance-engine.md)):
   - volume: `terminos` (`"generacion.<id>"`, `"consumo.<id>"`, `"resto.<id>"`, `"calor"`, `"trabajo_viscoso"`, `"fuerzas"`, `"fuente"` → datum);
-  - volume: `volumenDatoId`;
+  - volume: `volumenDatoId`; or `densidadDatoId` (27 December 2026), the mean component density that closes m = ρV;
+  - volume with an assumed closure: `inicial.cantidades.base` also accepts `volumetrica` (initial volume) and `densidad` (initial local densities);
   - volume: `inicial.energia`, optional without an energy balance;
   - assumed closure `u_lineal`: `parametros: {cId, uRefId, TRefId, TMinId, TMaxId, rhoId?}`;
   - stream: `materia.modo = "total_y_composicion"` with `caudalId` and `fracciones`;
@@ -326,7 +327,7 @@ Optional positive multiplicative scaling delegates to the existing transformatio
 
 Compilation report v1 additionally permits `symbolLabels: Record<string,string>` containing Python-rendered physical LaTeX for numerical symbol identities, including bound parameters and scaled quantities/reference scales. Solve renders the actual executed AST using this map; identity keys and provenance remain unchanged. Older reports without labels remain readable. Missing selected parameter, initial-value, conservation-scale or scaling data produce `LoweringError` with code `missing_data` before strict reader reference validation, including HTTP compilation and solve responses.
 
-**Method contract:** the common explicit, reduced-hydraulic and structural execution paths accept `rk45`, `bdf` and the existing null default (RK45). `euler_implicito` is rejected with `unsupported_method`; variable-order BDF is not implicit Euler, so preserving that silent alias would misrepresent the requested numerical method. Persisted requests remain readable and must explicitly select an available method before running.
+**Method contract:** the common explicit, reduced-hydraulic and structural execution paths accept `rk45`, `bdf` and the existing null default (RK45). `euler_implicito` is rejected with `unsupported_method`; variable-order BDF is not implicit Euler, so preserving that silent alias would misrepresent the requested numerical method. Persisted requests remain readable and must explicitly select an available method before running. Solve sends this path every temporal sheet without a spatial field or state rules: component masses, the control volume and uniform local densities. It stores `bdf` for the implicit option, keeps a saved `euler_implicito`, explains it and blocks the run until the user selects a method.
 
 ### 7a.1 Constant affine algebraic blocks (F3, 28 October 2026)
 

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .integrador import DomainViolation, Trayectoria, integrar, pasos
+from .integrador import REFINE_LIMIT, Detencion, DomainViolation, Trayectoria, _read, _stop_inside, _within_tolerance, integrar, pasos
 
 COMPLETED, OPERATOR_STOP, SOLVER_STOP = 'completed', 'operator_stop', 'solver_stop'
 
@@ -68,6 +68,7 @@ class TimelineRun:
         self.jumps = []               # (t*, state before, state after) for each applied action
         self.termination = None       # {'reason', 'tEnd'} once the run has ended
         self._done = []               # closed segments (truncated trajectories)
+        self._refinements = 0         # restarts of the original run that led to this one
         self._used = 0                # steps taken by closed segments (the budget is cumulative)
         self._pending = []
         for item in sorted(scheduled, key=lambda a: a.t):
@@ -243,7 +244,8 @@ class TimelineRun:
             tray.tramos = tray.tramos[:-1]
             if tray.tramos:
                 t_prev = tray.tramos[-1][1]
-                tray.y_fin = np.array(tray.tramos[-1][2](t_prev), dtype=float)
+                dense = tray.tramos[-1][2]
+                tray.y_fin = np.array(getattr(dense, 'raw', dense)(t_prev), dtype=float)
             else:
                 t_prev = self._seg_start
             tray.t_fin = t_prev
@@ -302,34 +304,54 @@ class TimelineRun:
         combined._refine = self._refiner(combined)
         return combined
 
+    def settle(self, trajectory):
+        """Take over a stop that reading the finished trajectory located before the recorded end."""
+        if trajectory.detenida is not None and trajectory.t_fin < self.termination['tEnd']:
+            self.edge = float(trajectory.t_fin)
+            self.termination = {'reason': SOLVER_STOP, 'tEnd': self.edge}
+            self.actions = [a for a in self.actions if a.t <= self.edge]
+            self.jumps = [j for j in self.jumps if j[0] <= self.edge]
+
     def _refiner(self, combined):
         h_min, horizon = self._options['h_min'], self.horizon
         actions, termination = list(self.actions), dict(self.termination)
 
         def refine(index, requested, failure):
             start, end, dense = combined.tramos[index]
-            initial = np.array(dense(start), dtype=float)
+            value = _within_tolerance(self.sistema, requested, getattr(dense, 'raw', dense)(min(requested, end)),
+                                      self._options['rtol'], self._options['atol'])
+            if value is not None:
+                return value
+            rtol, atol = self._options['rtol'], self._options['atol']
+            initial = _read(self.sistema, combined.tramos[index], start, rtol, atol)
             step = (end - start) / 2
-            if step < h_min or start + step == start:
-                raise DomainViolation(self.sistema, failure.index, start, end - start)
+            if initial is None or self._refinements >= REFINE_LIMIT or step < h_min or start + step == start:
+                raise _stop_inside(self.sistema, combined, index, requested, rtol, atol)
             # Replay the recorded actions after `start`; never rebuild the suffix without them.
             later = [a for a in actions if a.t > start]
             options = dict(self._options, max_step=min(self._options['max_step'], step))
             try:
                 replacement = TimelineRun(self.sistema, initial, horizon, start_time=start, scheduled=later, **options)
+                replacement._refinements = self._refinements + 1
                 replacement.advance(termination['tEnd'])
                 if termination['reason'] == OPERATOR_STOP and not replacement.finished:
                     replacement.stop()
                 tail = replacement.trajectory()
+            except (TimelineError, ArithmeticError, ValueError, Detencion) as error:
+                raise _stop_inside(self.sistema, combined, index, requested, rtol, atol) from error
+            missed = None
+            try:
                 value = tail.y(requested)
-            except (TimelineError, ValueError) as error:
-                raise DomainViolation(self.sistema, failure.index, start, step) from error
+            except (ValueError, DomainViolation) as error:      # the finer run stops before the requested time
+                missed = error
             combined.tramos = combined.tramos[:index] + tail.tramos
             combined.eventos = [e for e in combined.eventos if e[1] <= start] + tail.eventos
             combined.event_contexts = {t: v for t, v in combined.event_contexts.items() if t <= start}
             combined.event_contexts.update(tail.event_contexts)
             combined.t_fin, combined.y_fin, combined.detenida = tail.t_fin, tail.y_fin, tail.detenida
             combined.rechazos += tail.rechazos + 1
+            if missed is not None:
+                raise DomainViolation(self.sistema, failure.index, tail.t_fin, step) from missed
             return value
 
         return refine

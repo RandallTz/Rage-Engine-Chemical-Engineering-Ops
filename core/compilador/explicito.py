@@ -29,6 +29,7 @@ import numpy as np
 
 from core import expresiones_motor as ex
 from core import unidades as un
+from core.messages import english
 from core.modelo import leer_modelo_comun
 from core.resultados import conjunto, eje, evento, serie
 from core.solvers import integrar
@@ -67,7 +68,7 @@ def _valor_SI(dato, ruta, dim):
     try:
         i = un.interpretar(unidad)
     except un.ErrorUnidad as e:
-        raise AdmissionError('incompatible_dimension', str(e), ruta) from e
+        raise AdmissionError('incompatible_dimension', english(e), ruta) from e
     if i["dimension"] != dim:
         raise AdmissionError('incompatible_dimension', 'The datum unit does not match the symbol dimension: '+unidad, ruta)
     try:
@@ -77,10 +78,12 @@ def _valor_SI(dato, ruta, dim):
             raise ValueError('The datum must evaluate to a finite SI value.')
         return value
     except (ValueError, ArithmeticError) as error:
-        raise AdmissionError('invalid_data', str(error), ruta) from error
+        raise AdmissionError('invalid_data', english(error), ruta) from error
 
 
 class SistemaExplicito:
+    passes_tangent_zero = True      # a state may touch its bound and return (core/solvers/integrador.py)
+
     def __init__(self, modelo, *, _structure_only=False):
         from core.modelo.lector import leer_modelo_inspeccion
         self.modelo = (leer_modelo_inspeccion if _structure_only else leer_modelo_comun)(modelo)
@@ -218,10 +221,18 @@ class SistemaExplicito:
         try:
             initial = self.inicial()
             margins = self.dominio(0.0, initial)
-            if not np.isfinite(initial).all() or not np.isfinite(margins).all() or (margins < 0).any():
+            outside = [k for k, margin in enumerate(margins) if not margin >= 0 or not np.isfinite(margin)]
+            if outside:
+                raise ValueError('The initial state violates its declared finite domain: ' + str(self.describir_dominio(outside[0])))
+            if not np.isfinite(initial).all():
                 raise ValueError('The initial state violates its declared finite domain.')
         except (ArithmeticError, ValueError) as error:
             raise AdmissionError('INITIALIZATION_OUT_OF_DOMAIN', str(error), 'matematico.condiciones') from error
+        try:
+            self.rhs(0.0, initial)
+        except (ArithmeticError, ValueError) as error:
+            raise AdmissionError('INITIALIZATION_OUT_OF_DOMAIN', 'The equations cannot be evaluated at the initial state: ' + str(error),
+                                 'matematico.ecuaciones') from error
 
     # --- tree -> function ---------------------------------------------------------------
     def _compilar(self, e, donde):
@@ -353,8 +364,7 @@ def resolver_explicito(modelo):
     tray = integrar(sis, y0, sis.tf, rtol=est["rtol"], atol=sis.atol, max_step=sis.tf / (muestras - 1), metodo=sis.metodo)
     t_fin = tray.t_fin
     ts = [x for x in np.linspace(0.0, sis.tf, muestras) if x <= t_fin * (1 + 1e-12)]
-    ts = sorted(set(ts) | {t_fin})
-    filas = [tray.y(t) for t in ts]
+    ts, filas = tray.sample(ts)
     series = [serie(f"campo.{c}", c, sis.unidades[c], ["t"], [float(y[k]) for y in filas], propietarioId=f"campo:{c}")
               for k, c in enumerate(sis.campos)]
     for oid, nombre, unidad, f in sis.observables:

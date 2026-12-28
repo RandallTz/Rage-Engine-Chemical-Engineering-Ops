@@ -3,14 +3,14 @@ import { emptyEnergyJournal, energyJournalFromHistory, emptyThermodynamicJournal
  *
  * Las ecuaciones las genera el motor de balances del servidor (core/balances) a
  * partir de los supuestos de cada volumen; este adaptador no hace física, solo
- * dice qué dato es qué. Cubre las redes de volúmenes (ensamblaje) y el dominio
- * único en forma total con la masa como estado, con o sin balance de energía
- * con u(T) declarada (supuesto u_lineal). Lo demás lo lleva modeloDesdeHojaMotor
+ * dice qué dato es qué. Cubre las redes de volúmenes (ensamblaje), el dominio
+ * único en forma total (con o sin m = rho V) y la forma local uniforme, y el
+ * balance de energía con u(T) declarada (supuesto u_lineal). Lo demás lo lleva modeloDesdeHojaMotor
  * (ecuaciones escritas) o la solicitud v2 (red termodinámica). */
 import type { HojaMotor } from "../../app/motor/hojasMotor";
 import type { FormulacionMateria } from "../../app/motor/recorridoMateria";
 import type { Componente } from "../../app/motor/materiaEstado";
-import { analizarMotor } from "../../app/motor/modeloNumerico";
+import { analizarMotor, esTemporalLocal, esVolumetrico, necesitaCierre } from "../../app/motor/modeloNumerico";
 import { catalogoComponentes, claveCorriente, claveTotalCorriente, claveVolumen, datosEnsamblaje, formulacionVolumen, planEnsamblaje } from "../../app/motor/ensamblajeMateria";
 import { configuracionConEnergia, formulacionEnergiaHoja, materiaEnergiaHoja } from "../../app/motor/estadoEnergiaHoja";
 import { analizarEnergia } from "../../app/motor/modeloEnergia";
@@ -28,16 +28,29 @@ import {ENERGIA_FUNDAMENTAL} from '../../app/motor/recorridoEnergia';
 const RUTA = "config.datos.";
 const sinCF = (f: FormulacionMateria) => Object.fromEntries(Object.entries(f).filter(([k]) => k !== "componentes" && k !== "fronteras")) as Omit<FormulacionMateria, "componentes" | "fronteras">;
 
-/** ¿La lleva el motor de balances? (red de volúmenes, o dominio único en forma total con la masa como estado). */
-export function cabeEnBalances(h: HojaMotor): boolean {
-  if (h.redTermodinamica) return false;
-  if (h.ensamblaje) return true;
+/** State retained by the balance engine for this sheet, or null when another adapter carries it:
+ * component masses, the control volume (constant density shared by its ports) or uniform local densities.
+ * It selects a declaration format; the server decides whether the form has a solution. */
+export function balanceEngineState(h: HojaMotor): "mass" | "volume" | "density" | null {
+  if (h.redTermodinamica) return null;
+  if (h.ensamblaje) return "mass";
   const f = h.historial.pasos[h.historial.activo].formulacion;
-  return f.vista === "cantidad" && !f.cantidadVolumen && !f.reglasEstado;
+  if (f.reglasEstado) return null;
+  if (balancesHoja(h).energia) return f.vista === "cantidad" && !f.cantidadVolumen ? "mass" : null;
+  if (esTemporalLocal(f)) return "density";
+  if (f.vista !== "cantidad") return null;
+  return esVolumetrico(f) ? "volume" : "mass";
+}
+
+/** Does Solve run this sheet on the server? Every state of the balance engine does (user decision
+ * dec-engine-python-states, 27 December 2026); 1D fields and sheets with state rules have no such state. */
+export function cabeEnBalances(h: HojaMotor): boolean {
+  return balanceEngineState(h) !== null;
 }
 
 export function modeloBalancesDesdeHoja(h: HojaMotor): ModeloComun {
-  if (!cabeEnBalances(h)) throw new Error("La hoja no está en forma total con la masa como estado: la lleva su propio adaptador.");
+  const state = balanceEngineState(h);
+  if (!state) throw new Error("This formulation has no temporal state in the balance engine; another adapter carries it.");
   const b = balancesHoja(h);
   const energia = !!b.energia;
   const cfg = h.ensamblaje ? datosEnsamblaje(h.ensamblaje, h.config) : energia ? configuracionConEnergia(h) : h.config;
@@ -86,12 +99,15 @@ export function modeloBalancesDesdeHoja(h: HojaMotor): ModeloComun {
     for (const [clave, dato] of [["calor", "energia_Q"], ["trabajo_viscoso", "energia_Wtau"], ["fuerzas", "energia_Wb"], ["fuente", "energia_R"]]) if (energia && hay(dato)) terminos[clave] = dato;
     const fe = energia ? formulacionEnergiaHoja(h) : null, ctx = energia ? contextoEnergiaHoja(h) : null;
     const geo = energia ? campoGeometria(h) : null;
-    const volumenDatoId = hay("volumen") ? "volumen" : geo ? geo.id : undefined;
+    // Only the closure of the current form is sent: the sheet may keep the datum of a closure no longer selected.
+    const volumenDatoId = hay("volumen") && (!f.cantidadVolumen || campos.has("volumen")) ? "volumen" : geo ? geo.id : undefined;
+    const densidadDatoId = f.cantidadVolumen && campos.has("densidad") && hay("densidad") ? "densidad" : undefined;
+    const base = state === "volume" ? "volumetrica" as const : state === "density" ? "densidad" as const : "masica" as const;
     volumenes = [{
       id: V, componenteIds: ids, balances: { materia: b.materia !== false, energia, momento: !!b.momento },
       supuestos: { materia: sinCF(f), energia: fe },
       frontera: fe && ctx && tienePresionPrescrita(fe, ctx) && hay("energia_p") ? { tipo: "presion_prescrita", presionId: "energia_p" } : { tipo: "sin_relacion" },
-      inicial: { cantidades: { base: "masica", datoIds: Object.fromEntries(ids.filter(c => hay(`inicial_${c}`)).map(c => [String(c), `inicial_${c}`])) },
+      inicial: { cantidades: { base, datoIds: Object.fromEntries(ids.filter(c => hay(`inicial_${c}`)).map(c => [String(c), `inicial_${c}`])) },
         ...(energia && hay(h.energia?.inicial === "U" ? "energia_U0" : "energia_T0") ? { energia: h.energia?.inicial === "U" ? { tipo: "U" as const, datoId: "energia_U0" } : { tipo: "T" as const, datoId: "energia_T0" } } : {}) },
       termodinamica: energia
         ? { tipo: "supuesto", supuesto: "u_lineal", motivo: "u(T) lineal declarada por el usuario, válida en [T_min, T_max]",
@@ -99,10 +115,11 @@ export function modeloBalancesDesdeHoja(h: HojaMotor): ModeloComun {
         : { tipo: "supuesto", supuesto: "fase_no_evaluada", motivo },
       ...(Object.keys(terminos).length ? { terminos } : {}),
       ...(volumenDatoId ? { volumenDatoId } : {}),
+      ...(densidadDatoId ? { densidadDatoId } : {}),
     }];
     corrientes = f.fronteras.map(p => ({
       id: `puerto.${p.id}`, desde: p.sentido === "salida" ? V : null, hasta: p.sentido === "entrada" ? V : null, componenteIds: ids, mecanismo: "convectivo",
-      materia: { modo: "por_componente", base: "masica", caudalIds: Object.fromEntries(ids.filter(c => hay(`${p.sentido}_${c}_${p.id}`)).map(c => [String(c), `${p.sentido}_${c}_${p.id}`])) },
+      materia: { modo: "por_componente", base: state === "volume" ? "volumetrica" : "masica", caudalIds: Object.fromEntries(ids.filter(c => hay(`${p.sentido}_${c}_${p.id}`)).map(c => [String(c), `${p.sentido}_${c}_${p.id}`])) },
       ...(p.constante !== undefined ? { constante: p.constante } : {}),
       ...(energia && hay(`energia_T_${p.id}`) ? { estadoExterior: { temperaturaId: `energia_T_${p.id}` } } : {}),
     }) as Corriente);
@@ -114,7 +131,8 @@ export function modeloBalancesDesdeHoja(h: HojaMotor): ModeloComun {
     formato: "rage.modelo", version: VERSION_MODELO, id: h.id, nombre: h.nombre, componentes,
     termodinamica: { paquetes: [] }, volumenes, corrientes, intercambios: [], datos, matematico: null,
     estudio: { tipo: "temporal", tiempoId: "estudio.tf", metodoSolicitado: cfg.metodo, muestras: cfg.muestras, rtol: cfg.rtol,
-      atol: { cantidad: cfg.atol, ...(energia ? { energia: h.energia?.atol ?? 1e-6 } : {}) } },
+      atol: { cantidad: cfg.atol, ...(energia ? { energia: h.energia?.atol ?? 1e-6 } : {}) },
+      ...(!h.ensamblaje && necesitaCierre(h.historial.pasos[h.historial.activo].formulacion) && cfg.cierre !== undefined ? { cierreMasico: cfg.cierre } : {}) },
     motores: { ...(h.equationWorkbench?{equationWorkbench:h.equationWorkbench}:{}), ...(h.hydraulicNetwork?{hydraulicNetwork:h.hydraulicNetwork}:{}), ...(h.momentumDerivation?{momentumDerivation:h.momentumDerivation}:{}), ...(h.dynamicDefinition ? {dynamicDefinition:h.dynamicDefinition}:{}), ...(thermoEntry?{thermodynamicDerivation:{...emptyThermodynamicJournal(),volumes:Object.fromEntries(volumenes.map(v=>[v.id,thermoEntry]))}}:{}), ...(energyEntry?{energyDerivation:{...emptyEnergyJournal(),volumes:{dominio:energyEntry}}}:{}), materialDerivation: { ...emptyMaterialJournal(), volumes: Object.fromEntries(h.ensamblaje
       ? h.ensamblaje.volumenes.map(volume => [volume.id, journalFromHistory(volume.historial)])
       : [['dominio', journalFromHistory(h.historial)]]) } },

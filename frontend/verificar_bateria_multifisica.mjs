@@ -54,7 +54,7 @@ function cargar(ruta) {
 const motor = n => cargar(path.join(AQUI, "app/motor", n));
 const { resolverMotor } = motor("integracionMotor");
 const { modeloDesdeHojaMotor } = cargar(path.join(AQUI, "motores/modelo/desdeHojaMotor"));
-const { modeloBalancesDesdeHoja, cabeEnBalances } = cargar(path.join(AQUI, "motores/modelo/desdeHojaBalances"));
+const { modeloBalancesDesdeHoja, balanceEngineState } = cargar(path.join(AQUI, "motores/modelo/desdeHojaBalances"));
 const { resolverHoja } = motor("modeloHojaMotor");
 const { balancesHoja } = motor("seleccionBalances");
 
@@ -137,7 +137,7 @@ for (const [conjunto, hojas] of CONJUNTOS) for (const h of hojas) {
   const b = balancesHoja(h), fisica = ["materia", "energia", "momento"].filter(k => b[k]);
   const c = { conjunto, nombre: h.nombre, hoja: h, fisica };
   if (h.redTermodinamica) { c.via = "red"; c.solicitud = h.redTermodinamica.solicitud; }
-  else if (cabeEnBalances(h)) {
+  else if (balanceEngineState(h)) {
     // Ecuaciones generadas en el servidor por el motor de balances desde los supuestos de la hoja.
     try { c.modelo = modeloBalancesDesdeHoja(h); c.via = "balances"; }
     catch (e) { c.via = "adaptador"; c.motivo = e.message; }

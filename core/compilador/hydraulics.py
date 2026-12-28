@@ -285,8 +285,8 @@ def resolve(model):
     trajectory=integrar(system,y0,system.tf,rtol=est['rtol'],atol=system.atol,max_step=system.tf/(est['muestras']-1),metodo=system.method)
     accepted=[float(segment[1]) for segment in trajectory.tramos]
     if len(accepted)>8000:accepted=[accepted[int(i)] for i in np.linspace(0,len(accepted)-1,8000)]
-    times=sorted(set(float(t) for t in np.linspace(0,system.tf,est['muestras']) if t<=trajectory.t_fin)|set(accepted)|{float(trajectory.t_fin)})
-    rows=[trajectory.y(t) for t in times];evaluations=[system.evaluate(t,y,check=False) for t,y in zip(times,rows)]
+    times,rows=trajectory.sample([float(t) for t in np.linspace(0,system.tf,est['muestras']) if t<=trajectory.t_fin]+accepted)
+    evaluations=[system.evaluate(t,y,check=False) for t,y in zip(times,rows)]
     series=[serie(f['id'],f['label'],f['unit'],['t'],[float(y[f['index']]) for y in rows],propietarioId='hydraulics') for f in system.fields]
     mass_error=0.;impulse_error=0.
     for owner,storage in system.storages.items():

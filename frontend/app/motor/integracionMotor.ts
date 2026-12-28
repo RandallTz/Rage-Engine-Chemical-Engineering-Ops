@@ -1,3 +1,4 @@
+import {methodIssue} from './integrationMethods';
 import { compilarMotor, firmaMotor, VERSION_SOLVER } from './modeloNumerico';
 import type { ConfiguracionMotor, ResultadoMotor, SistemaNumerico } from './modeloNumerico';
 import type { FormulacionMateria } from './recorridoMateria';
@@ -41,6 +42,8 @@ export async function resolverMotor(f:FormulacionMateria,c:ConfiguracionMotor,op
 }
 export async function resolverSistemaMotor(s:SistemaNumerico,c:ConfiguracionMotor,identidad:{componentes:ResultadoMotor['componentes'];firma:string},opciones:{signal?:AbortSignal;progreso?:(valor:number)=>void}={}):Promise<ResultadoMotor> {
   if(opciones.signal?.aborted)throw new Error('Cálculo cancelado.');
+  // Only the common Python compiler runs BDF; the implicit branch below is implicit Euler.
+  const unavailable=methodIssue(c.metodo,'browser',s.modo==='1d');if(unavailable)throw new Error(unavailable);
   const np=s.n*s.nc;
   if(s.variablesNumericas&&(s.variablesNumericas.length!==np||new Set(s.variablesNumericas.map(v=>v.id)).size!==np||s.variablesNumericas.some(v=>v.rol!=='diferencial'||!['no_negativo','libre'].includes(v.restriccion)||!Number.isFinite(v.toleranciaAbsoluta)||v.toleranciaAbsoluta<=0)))throw new Error('Descriptores numéricos inválidos: declara un estado diferencial, identidad, restricción y tolerancia positiva por entrada del vector.');
   const agotable=(i:number)=>s.variablesNumericas?s.variablesNumericas[i].restriccion==='no_negativo':true;
