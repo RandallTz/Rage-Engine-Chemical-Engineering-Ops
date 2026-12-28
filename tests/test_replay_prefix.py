@@ -7,6 +7,7 @@ identical, and an edit of any earlier operation or of the source must be rejecte
 import copy
 import json
 import sys
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -275,25 +276,41 @@ def test_a_model_without_volumes_or_engines_has_an_empty_source_graph():
 
 
 @pytest.mark.parametrize('flag', ['evaluate', 'distribute', 'exp_is_pow'])
-def test_the_symbolic_evaluation_flags_are_part_of_the_match(flag):
+def test_non_default_symbolic_flags_bypass_every_cache(flag):
+    # SymPy keeps these flags per thread and its own cache per process, so keying on them is not enough.
     from sympy.core.parameters import _exp_is_pow, distribute, evaluate
-    change = {'evaluate': evaluate(False), 'distribute': distribute(False), 'exp_is_pow': _exp_is_pow(True)}[flag]
-    replay_prefix.clear(); preparation_cache.clear()
+    changed = {'evaluate': lambda: evaluate(False), 'distribute': lambda: distribute(False), 'exp_is_pow': lambda: _exp_is_pow(True)}[flag]
+    # Unsigned receipts are never cached as a build, so this result carries none.
+    result = replace(replay_operations(*_small(), _history(SCALE)), receipts=())
     built = []
 
-    def build(_):
-        built.append(1)
-        return tuple(_small())
-    replay_operations(*_small(), _history(SCALE))
-    preparation_cache.source_graph({'id': 'm'}, False, build)
-    call = lambda definition: replay_operations(*_small(), definition)
-    with change:
-        warm = outcome(call, _history(SCALE))
-        assert replay_prefix.evidence()['hits'] == 0
-        preparation_cache.source_graph({'id': 'm'}, False, build)
+    def build(name, value):
+        built.append(name)
+        return value
+
+    def use_every_cache():
+        replayed = outcome(lambda definition: replay_operations(*_small(), definition), _history(SCALE))
+        preparation_cache.source_graph({'id': 'm'}, False, lambda _: build('source', tuple(_small())))
+        preparation_cache.replay_build({'id': 'm'}, {}, False, 'r', lambda: build('replay', result))
+        preparation_cache.remember_verified_instance({'id': 'instance'}, result, 'r')
+        return replayed
+
+    def kept():
+        return list(replay_prefix._entries), list(preparation_cache._builds), list(preparation_cache._sources)
+
+    replay_prefix.clear(); preparation_cache.clear()
+    with changed():
         with preparation_policy(cached=False):
-            assert warm == outcome(call, _history(SCALE))
-    assert len(built) == 2
+            expected = use_every_cache()
+        assert use_every_cache() == expected and preparation_cache.evidence()['selected'] == 'uncached'
+    assert kept() == ([], [], []) and built == ['source', 'replay'] * 2, 'nothing is stored'
+    reference = use_every_cache()
+    stored_by_default = kept()
+    assert [len(keys) for keys in stored_by_default] == [1, 2, 1]
+    with changed():
+        assert use_every_cache() == expected
+    assert kept() == stored_by_default and built == ['source', 'replay'] * 4, 'nothing is served or replaced'
+    assert use_every_cache() == reference and len(built) == 8 and replay_prefix.evidence()['hits'] == 1
 
 
 def test_context_is_part_of_the_match():

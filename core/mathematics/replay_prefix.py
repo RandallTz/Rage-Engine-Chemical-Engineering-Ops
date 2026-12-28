@@ -1,7 +1,7 @@
 """Reuse of an already replayed history prefix (F9, authoring speed).
 
 A replay is a pure function of its source graph, declared units, unit resolver,
-SymPy context (assumptions and evaluation flags) and ordered operations. When a complete replay succeeds, its
+SymPy global assumptions and ordered operations. When a complete replay succeeds, its
 final state is kept in bounded memory. A later replay of the same source whose
 history starts with exactly those operations continues from that state, so an
 appended operation is the only one executed. Every operation, including the
@@ -13,7 +13,8 @@ continued ones, still runs the same code with the same checks.
   operation therefore cannot match, and is replayed and checked in full.
 - Rejected replays are never kept. Nothing here is persisted or read from a
   document, and `preparation_policy(cached=False)` disables it, so independent
-  uncached verification stays a full replay from the source.
+  uncached verification stays a full replay from the source. Non-default SymPy
+  evaluation flags disable it too (see `reuse_allowed`).
 """
 from collections import OrderedDict
 from dataclasses import fields
@@ -22,7 +23,7 @@ from itertools import count
 from threading import RLock
 import sympy as sp
 from .graph import EquationGraph,EquationNode
-from .preparation import enabled,independent_graph,symbolic_context
+from .preparation import independent_graph,reuse_allowed,symbolic_context
 
 LIMIT=16
 _NODE_FIELDS=tuple(field.name for field in fields(EquationNode))
@@ -71,7 +72,7 @@ class Prefix:
 
     def __init__(self,source,selected,owners,declared_units,operations,require_same_family,unit_resolver):
         # Only plain sources and stateless resolvers are pure inputs of a replay.
-        self.active=(enabled() and bool(operations) and set(vars(source))==_GRAPH_FIELDS and not source.domains and not source.spatial_domains
+        self.active=(reuse_allowed() and bool(operations) and set(vars(source))==_GRAPH_FIELDS and not source.domains and not source.spatial_domains
                      and inspect.isfunction(unit_resolver) and unit_resolver.__closure__ is None)
         if not self.active:return
         self.source=source
