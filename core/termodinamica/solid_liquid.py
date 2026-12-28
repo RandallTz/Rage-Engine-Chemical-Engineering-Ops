@@ -60,7 +60,7 @@ Operations (binary helpers and N-species crystallization temperature):
 Rejections are `FueraDeAlcance` with `datos["cause"]` (and `datos["solid"]` when a solid is involved):
 `outside_window`, `invalid_composition`, `invalid_temperature`, `pure_liquid_stable`, `solubility_underflow`,
 `liquidus_below_solid_T_min`, `liquidus_below_activity_range`, `liquidus_above_window`,
-`liquid_liquid_instability`, `no_saturation_root` and, from `solid_data`, `melting_T_undefined` and
+`liquid_liquid_instability`, `liquid_stability_not_evaluable`, `no_saturation_root` and, from `solid_data`, `melting_T_undefined` and
 `invalid_pressure` (P not finite and positive, checked before every other use of P). A solid index that is not
 a species of the system, or a species without a solid record, is `FaltaParametro` with codigo `SOLIDO_AUSENTE`.
 """
@@ -197,8 +197,9 @@ class SolidLiquidSystem:
         present species nearly pure, and the midpoint between x and that corner. Every iterate is a trial
         liquid, so any iterate with tpd < -TOL_TPD proves the instability; tpd >= -TOL_TPD over all iterates
         is the usual numerical verdict of stability, not a proof. The starts can all converge to x itself while
-        another liquid has a lower tangent plane (f8b review N1), so a binary liquid that passes them is also
-        tested by `_scan_binary`. For N >= 3 only the 2N starts are used.
+        another liquid has a lower tangent plane (f8b review N1), so a liquid with exactly two species
+        present that passes them is also tested by `_scan_binary`, whatever the number of species of the system. With
+        three or more present only the starts are used.
         Returns {"tpd_min", "w", "stable"}."""
         x = np.asarray(x, float)
         idx = np.flatnonzero(x > 0.0)
@@ -246,7 +247,9 @@ class SolidLiquidSystem:
     def _scan_binary(self, T, x, idx, d):
         """(tpd, w_1) of the least tangent-plane distance on the grid `_W_SCAN` of the two present species, each local
         minimum of the grid refined between its neighbours; d = ln a(x). Every value is that of a trial liquid. A
-        minimum narrower than the grid step (1/400) can be missed."""
+        minimum narrower than the grid step (1/400) can be missed. Trial liquids at which the activity model gives no
+        finite value are ignored; if it gives none on the whole grid the state is rejected (cause
+        `liquid_stability_not_evaluable`), never reported as stable."""
         W = np.zeros((len(_W_SCAN), len(x)))
         W[:, idx[0]], W[:, idx[1]] = _W_SCAN, 1.0 - _W_SCAN
         if hasattr(self.liquid, "lngamma_lote"):
@@ -255,19 +258,26 @@ class SolidLiquidSystem:
             G = np.array([self.lngamma(T, w)[idx] for w in W])
         V = W[:, idx]
         F = np.sum(V * (np.log(V) + G - d), axis=1)
+        F = np.where(np.isfinite(F), F, np.inf)
+        if not np.any(np.isfinite(F)):
+            raise mz.FueraDeAlcance("fuera_de_dominio", f"The activity model gives no finite value for any trial liquid at "
+                                    f"T = {T:.6g} K: the stability of the liquid cannot be tested.",
+                                    cause="liquid_stability_not_evaluable", T=T)
 
         def tpd(w1):
             w = np.zeros(len(x))
             w[idx] = w1, 1.0 - w1
-            return float(np.sum(w[idx] * (np.log(w[idx]) + self.lngamma(T, w)[idx] - d)))
+            value = float(np.sum(w[idx] * (np.log(w[idx]) + self.lngamma(T, w)[idx] - d)))
+            return value if math.isfinite(value) else math.inf
 
         k = int(np.argmin(F))
         best = float(F[k]), float(_W_SCAN[k])
         for k in range(1, len(F) - 1):                  # the corners are covered by the 2N starts
-            if F[k] <= F[k - 1] and F[k] <= F[k + 1]:
+            if math.isfinite(F[k]) and F[k] <= F[k - 1] and F[k] <= F[k + 1]:
                 r = minimize_scalar(tpd, bounds=(_W_SCAN[k - 1], _W_SCAN[k + 1]), method="bounded",
                                     options={"xatol": 1e-9})
-                best = min(best, (float(r.fun), float(r.x)))
+                if r.fun < best[0]:
+                    best = float(r.fun), float(r.x)
         return best
 
     def _require_stable(self, i, T, x, what):

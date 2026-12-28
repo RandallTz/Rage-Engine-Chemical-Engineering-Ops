@@ -242,6 +242,32 @@ class LiquidLiquidGap(unittest.TestCase):
             self.assertEqual(sle.certify({"T": T3 + d, "P": P, "x": [wrong, 1 - wrong], "solids": [0]})["certificate"],
                              "no_cumple")
 
+    def test_hole_in_the_activity_model_does_not_hide_an_instability(self):
+        """N1 re-review R1: one NaN on the scan grid was taken as its minimum and the unstable liquid read as stable."""
+        full = Bumps((0.75, 0.08, 280.0), (0.35, 0.08, 250.0))
+
+        class Hole:
+            def __init__(self, lo, hi):
+                self.lo, self.hi = lo, hi
+
+            def lngamma(self, T, x):
+                return np.full(2, np.nan) if self.lo < x[0] < self.hi else full.lngamma(T, x)
+        x = np.array([0.77075, 0.22925])
+        system = lambda liquid: SolidLiquidSystem([BZ, "X"], liquid, solids={BZ: sd.REGISTRY[BZ]})
+        ref = system(full).liquid_stability(262.982, x)
+        self.assertAlmostEqual(ref["tpd_min"], -1.13e-4, delta=1e-6)
+        for lo, hi in ((0.001, 0.003), (0.5, 0.6), (0.72, 0.76)):        # the last one beside the minimum at 0.713
+            st = system(Hole(lo, hi)).liquid_stability(262.982, x)
+            self.assertFalse(st["stable"], (lo, hi))
+            self.assertAlmostEqual(st["tpd_min"], ref["tpd_min"], delta=1e-9)
+
+        class Only:                                                      # finite at the tested liquid alone
+            def lngamma(self, T, w):
+                return full.lngamma(T, w) if abs(w[0] - x[0]) < 1e-12 else np.full(2, np.nan)
+        with self.assertRaises(mz.FueraDeAlcance) as cm:
+            system(Only()).liquid_stability(262.982, x)
+        self.assertEqual(cm.exception.datos["cause"], "liquid_stability_not_evaluable")
+
     def test_ternary_stability_generic(self):
         """N = 3: inside the spinodal (analytic Hessian of g/RT indefinite) the liquid is unstable; with small
         interaction parameters g/RT is convex on the simplex and the liquid is stable."""
