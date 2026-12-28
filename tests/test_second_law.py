@@ -639,6 +639,20 @@ class RejectedSteps(unittest.TestCase):
                 thread.join()
         self.assertEqual(errors, [])
 
+    def test_a_kept_admission_is_not_served_in_another_context(self):
+        from sympy.core.parameters import distribute
+        from core.mathematics.preparation import preparation_policy
+        graph, production = mock.Mock(domains={}, nodes={}), sp.Symbol('production')
+        with mock.patch.dict(admissibility.ESTABLISHED, clear=True), mock.patch.object(admissibility, '_establish', return_value='level') as proof:
+            ask = lambda: admissibility.establish(graph, 'key', production, (), ())
+            ask(), ask()
+            self.assertEqual(proof.call_count, 1)
+            for context in (lambda: distribute(False), lambda: preparation_policy(cached=False), lambda: sp.assuming(sp.Q.positive(sp.Symbol('marker')))):
+                before = proof.call_count
+                with context():
+                    ask()
+                self.assertEqual(proof.call_count, before + 1)
+
     def test_a_premise_recorded_on_the_condition_row_is_a_premise(self):
         e = fork(self.d, number(self.out['directions'][0]))
         condition = self.condition(e)

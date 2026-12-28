@@ -25,6 +25,7 @@ from core.modelo.equation_workbench import SOURCE_REVISION, _known_unit, build
 from core.modelo.preparation_cache import _clone, kept_replay
 from core.modelo.template_replay import rename_structure
 from .derived import DerivedSystem
+from .derived_graph import LoweringError
 
 class TemplatePlan(DerivedSystem):
     """A lowered template. Its own report is presentation that no instance uses, so it is made when asked."""
@@ -131,7 +132,7 @@ def _load_plan(model):
         plan._published = None
         _runtime(plan, closures, lambda key, value: value)
         return plan
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, LoweringError):   # an unusable file is lowered again
         compiled_template.template_store.count('ignored')
         return None
 
@@ -326,7 +327,7 @@ def _load_stage(content, model):
         _runtime(stage, closures, lambda key, value: value)
         stage.report = report
         return stage
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (ValueError, KeyError, TypeError, AttributeError, LoweringError):   # an unusable file is lowered again
         compiled_template.template_store.count('ignored')
         return None
 

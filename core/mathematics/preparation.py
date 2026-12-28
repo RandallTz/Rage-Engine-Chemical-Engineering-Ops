@@ -65,7 +65,8 @@ def reused(maxsize):
 def preparation_policy(*, cached, proofs=False):
     """`cached=False` replays every operation. With `proofs=True` that replay still executes every
     operation and check, but an identical pure question (same expression, premises and SymPy
-    context) is answered once. The plain uncached policy, the reference, reuses nothing."""
+    context) is answered once. The plain uncached policy, the reference, replays and proves
+    everything again; only the pure one-expression helpers under `reused` keep their values."""
     token = _enabled.set(bool(cached))
     second = _proofs.set(bool(proofs))
     try:

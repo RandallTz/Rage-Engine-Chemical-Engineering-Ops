@@ -48,7 +48,7 @@ from sympy.core.function import AppliedUndef
 from .constants import si_magnitude
 from .errors import MathematicsError
 from .operators import BoundaryFlux, Divergence, StateDifferential, VolumeIntegral, is_coordinate
-from .preparation import reused
+from .preparation import proof_reuse, reused, symbolic_context
 from .validity import HoldsOnInterval
 
 INTEGRALS = (VolumeIntegral, BoundaryFlux)
@@ -1001,7 +1001,9 @@ def establish(graph, key, production, rates, operations, coefficients=()):
 
     `coefficients` are those of the rates in the production: the state at which they vanish must be a possible state."""
     signature = (production, tuple(rates), tuple(coefficients), tuple(op['kind'] for op in operations), tuple(graph.domains.items()),
-                 tuple((id_, n.equation, n.rule, n.inputs, n.predicates) for id_, n in graph.nodes.items()))
+                 tuple((id_, n.equation, n.rule, n.inputs, n.predicates) for id_, n in graph.nodes.items()), symbolic_context())
+    if not proof_reuse():
+        return _establish(graph, key, production, rates, operations, coefficients)
     # One read: another request may empty the table at any moment.
     found = ESTABLISHED.get(signature)
     if found is not None:

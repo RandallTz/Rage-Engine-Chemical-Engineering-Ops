@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from backend.origins import OriginGuard, allowed_pattern
+from backend.origins import OriginGuard, allowed_hosts, allowed_pattern
 from backend.api_adimensionalizacion import router as router_adimensionalizacion
 from backend.api_unidades import router as router_unidades
 from backend.api_modelo import router as router_modelo
@@ -43,7 +43,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.add_middleware(OriginGuard, pattern=allowed_pattern())
+app.add_middleware(OriginGuard, pattern=allowed_pattern(), hosts=allowed_hosts())
 
 
 @app.get("/salud")

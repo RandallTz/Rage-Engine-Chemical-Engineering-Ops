@@ -73,6 +73,20 @@ def test_the_contact_powers_of_a_rotor_survive_the_store(store):  # noqa: F811
     assert counted('unencodable') == 0 and counted('hits') >= 1
 
 
+def test_a_file_that_cannot_be_lowered_is_ignored(store, monkeypatch):  # noqa: F811
+    _, counted = store
+    source = brake()
+    reference = text(template_lowering.compile_template(source).report)
+
+    def refuse(*args):
+        raise LoweringError('unbound_quantity', 'A quantity of the stored file is not bound.')
+    monkeypatch.setattr(template_lowering, '_runtime', refuse)
+    forget()
+    ignored = counted('ignored')
+    assert text(template_lowering.compile_template(source).report) == reference
+    assert counted('ignored') == ignored + 1
+
+
 def test_only_plans_with_the_closure_that_can_be_restored_are_stored():
     from types import SimpleNamespace
     from core.compilador.derived_closure import PackageClosure, RigidVapourClosure
