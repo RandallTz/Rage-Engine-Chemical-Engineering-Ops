@@ -108,6 +108,16 @@ class RegularRoots(unittest.TestCase):
         root, _ = attempt(f, d, [1., 0.], [[0, 1], [0, 1]], [1, 1], [1, 1])
         np.testing.assert_allclose(root, [1, 0], atol=1e-12)
 
+    def test_kink_beside_the_root_is_not_rounding(self):
+        # The slope changes from 1 to 21 at a distance inside the sampled segment, on either side of the root 1.
+        for distance in (1e-6, 1e-8, 1e-10, -1e-6, -1e-8, -1e-10):
+            kink = 1 + distance
+            f = lambda z: z[0] - 1 + 20*(max(z[0] - kink, 0.) if distance > 0 else min(z[0] - kink, 0.))
+            d = lambda z: 1. + 20.*(z[0] > kink if distance > 0 else z[0] < kink)
+            outcome = attempt(f, d, [1.3], [[0, 3]])
+            self.assertNotIsInstance(outcome, NonlinearError, (distance, str(outcome)))
+            self.assertAlmostEqual(outcome[0][0], 1, delta=1e-12)
+
     def test_sparse_and_dense_agree(self):
         f = lambda z: np.array([z[0]**2 + z[1] - 6, z[0] - z[1]])
         d = lambda z: np.array([[2*z[0], 1], [1, -1]])
@@ -116,18 +126,55 @@ class RegularRoots(unittest.TestCase):
         np.testing.assert_allclose(sparse, dense, atol=1e-12)
 
 
+class RootsOnGuards(unittest.TestCase):
+    """The declared domain is a guard inside a wider numerical box, and the root is on its closed limit."""
+
+    def published(self, f, d, seed, bounds, admissible, root):
+        n = len(root)
+        outcome = attempt(f, d, seed, bounds, np.ones(n), np.ones(n), admissible=admissible)
+        self.assertNotIsInstance(outcome, NonlinearError, str(outcome))
+        np.testing.assert_allclose(outcome[0], root, atol=1e-10)
+
+    def test_upper_and_lower_limit_of_one_unknown(self):
+        self.published(lambda z: z[0]**2 + z[0] - 2, lambda z: 2*z[0] + 1, [.5], [[0, 2]], lambda z: z[0] <= 1, [1.])
+        self.published(lambda z: z[0]**2 + z[0] - 2, lambda z: 2*z[0] + 1, [1.5], [[0, 2]], lambda z: z[0] >= 1, [1.])
+
+    def test_vertex_needs_one_direction_per_coordinate(self):
+        # x <= 1 and y >= 0 at (1, 0): neither (+, +) nor (-, -) stays inside.
+        self.published(lambda z: np.array([z[0]**2 + z[0] - 2, z[1] + z[0] - 1]), lambda z: np.array([[2*z[0] + 1, 0], [1, 1]]),
+                       [1., 0.], [[-1, 2]]*2, lambda z: z[0] <= 1 and z[1] >= 0, [1., 0.])
+
+    def test_guards_that_couple_coordinates(self):
+        f = lambda z: np.array([z[0]**2 - 3*z[0] + z[1] - .0625, z[1] - 3*z[0]])
+        d = lambda z: np.array([[2*z[0] - 3, 1], [-3, 1]])
+        self.published(f, d, [.2, .5], [[0, 2]]*2, lambda z: z[0] + z[1] <= 1, [.25, .75])
+        # The cone |x| <= 3 y at its vertex (0, 1): x cannot move before y has.
+        g = lambda z: np.array([z[0] + (z[1] - 1)**2, z[1] - 1 + z[0]])
+        dg = lambda z: np.array([[1, 2*(z[1] - 1)], [1, 1]])
+        self.published(g, dg, [0., 1.], [[-1, 2]]*2, lambda z: abs(z[0]) <= .3*(z[1] - 1), [0., 1.])
+
+    def test_multiple_roots_on_a_limit_are_still_rejected(self):
+        for power in (2, 3, 4, 5):
+            for a, _ in random_cases(25, power):
+                f = lambda z: np.array([np.polyval(np.poly([a]*power), z[0]), z[1] - z[0]])
+                d = lambda z: np.array([[np.polyval(np.polyder(np.poly([a]*power)), z[0]), 0], [-1, 1]])
+                for guard, seed in ((lambda z: z[0] <= a, a - .3), (lambda z: z[0] >= a, a + .3), (lambda z: z[0] + z[1] <= 2*a, a - .3)):
+                    outcome = attempt(f, d, [seed, seed], [[a - 1, a + 1]]*2, [1, 1], [1, 1], admissible=guard)
+                    self.assertIsInstance(outcome, NonlinearError, (power, a))
+
+
 class EvaluationError(unittest.TestCase):
     bounds = np.array([[0., 10.]])
 
     def test_measures_a_known_quantization_and_no_smooth_trend(self):
         grid = 1e-9
-        noisy = evaluation_error(lambda z: np.array([np.round(z[0]/grid)*grid]), np.array([3.]), np.array([1.2345678e-5]), self.bounds)
+        noisy = evaluation_error(lambda z: np.array([np.round(z[0]/grid)*grid]), np.array([3.]), np.array([1.2345678e-5]), self.bounds)[0]
         self.assertTrue(.3*grid < noisy[0] < 1.5*grid)
-        smooth = evaluation_error(lambda z: np.array([np.exp(z[0])/20]), np.array([3.]), np.array([1.2345678e-5]), self.bounds)
+        smooth = evaluation_error(lambda z: np.array([np.exp(z[0])/20]), np.array([3.]), np.array([1.2345678e-5]), self.bounds)[0]
         self.assertLess(smooth[0], 10*np.finfo(float).eps)
 
     def test_unsampled_domain_is_reported_not_assumed(self):
-        self.assertIsNone(evaluation_error(lambda z: None if z[0] != 3. else np.zeros(1), np.array([3.]), np.array([1e-5]), self.bounds))
+        self.assertIsNone(evaluation_error(lambda z: None if z[0] != 3. else np.zeros(1), np.array([3.]), np.array([1e-5]), self.bounds)[0])
         outcome = attempt(lambda z: z[0] - 3, lambda z: 1., [3.], [[0, 10]], admissible=lambda z: z[0] == 3.)
         self.assertEqual(outcome.code, 'nonlinear_ill_conditioned')
         self.assertIn('not established', str(outcome))
