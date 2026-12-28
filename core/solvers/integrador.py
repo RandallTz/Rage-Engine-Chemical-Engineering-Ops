@@ -373,18 +373,35 @@ def _past_tangent(sistema, tray, t_final, rtol, atol, max_step, h_min, metodo):
     return None
 
 
-def _stop_inside(sistema, tray, index, requested):
+def _read(sistema, segment, t, rtol, atol):
+    """State of an accepted segment at `t`, moved inside within the declared tolerance, or None.
+
+    After a tangent zero even the start of a segment may lie slightly outside its domain."""
+    dense = segment[2]
+    return _within_tolerance(sistema, t, getattr(dense, 'raw', dense)(t), rtol, atol)
+
+
+def _stop_inside(sistema, tray, index, requested, rtol, atol):
     """Stop a trajectory where the dense output of segment `index` leaves its domain before `requested`."""
-    start, end, dense = tray.tramos[index]
+    while index and _read(sistema, tray.tramos[index], tray.tramos[index][0], rtol, atol) is None:
+        index -= 1
+        requested = tray.tramos[index][1]
+    segment = start, end, dense = tray.tramos[index]
     raw = getattr(dense, 'raw', dense)
+    if _fuera(sistema, start, raw(start)):
+        def outside(t):
+            return _read(sistema, segment, t, rtol, atol) is None
+    else:
+        def outside(t):
+            return bool(_fuera(sistema, t, raw(t)))
     lo, hi = start, min(requested, end)
     for _ in range(200):
         m = 0.5 * (lo + hi)
         if hi - lo <= 1e-14 * max(1.0, abs(hi)) or not lo < m < hi:
             break
-        lo, hi = (lo, m) if _fuera(sistema, m, raw(m)) else (m, hi)
+        lo, hi = (lo, m) if outside(m) else (m, hi)
     tray.tramos = tray.tramos[:index] + ([(start, lo, dense)] if lo > start else [])
-    tray.t_fin, tray.y_fin = lo, np.array(raw(lo), dtype=float)
+    tray.t_fin, tray.y_fin = lo, _read(sistema, segment, lo, rtol, atol)
     tray.eventos = [event for event in tray.eventos if event[1] <= lo]
     tray.event_contexts = {t: v for t, v in tray.event_contexts.items() if t <= lo}
     tray.detenida = DomainViolation(sistema, (_fuera(sistema, hi, raw(hi)) or [0])[0], lo, end - start)
@@ -437,14 +454,18 @@ def _pasos(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, metodo,
         if value is not None:
             return value
         step = (end-start)/2
-        if restarts >= REFINE_LIMIT or step < h_min or start + step == start:
-            raise _stop_inside(sistema, tray, index, requested)
+        initial = _read(sistema, tray.tramos[index], start, rtol, atol)
+        if initial is None or restarts >= REFINE_LIMIT or step < h_min or start + step == start:
+            raise _stop_inside(sistema, tray, index, requested, rtol, atol)
         restarts += 1
-        initial = np.array(dense(start), dtype=float)
         # A changed endpoint invalidates every later step and event. Rebuild the
         # entire suffix, rather than joining incompatible states.
-        replacement = integrar(sistema, initial, t_final, rtol, atol, min(max_step, step),
-                               h_min, max_pasos, metodo, start_time=start, horizon=horizon)
+        try:
+            replacement = integrar(sistema, initial, t_final, rtol, atol, min(max_step, step),
+                                   h_min, max_pasos, metodo, start_time=start, horizon=horizon)
+        except (ArithmeticError, ValueError, Detencion) as error:
+            # The restart cannot begin: the computed trajectory is kept up to the crossing.
+            raise _stop_inside(sistema, tray, index, requested, rtol, atol) from error
         old_prefix = tray.tramos[:index]
         tray.tramos = old_prefix + replacement.tramos
         tray.eventos = [event for event in tray.eventos if event[1] <= start] + replacement.eventos
@@ -457,7 +478,14 @@ def _pasos(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, metodo,
             raise DomainViolation(sistema, failure.index, tray.t_fin, step)
         return tray.y(requested)
 
+    def keep_accepted():
+        if tray.tramos:
+            _, tray.t_fin, dense = tray.tramos[-1]
+            state = _read(sistema, tray.tramos[-1], tray.t_fin, rtol, atol)
+            tray.y_fin = np.array(getattr(dense, 'raw', dense)(tray.t_fin), dtype=float) if state is None else state
+
     tray._refine = refine
+    passed = None
     try:
         yield from _integrar(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, metodo, tray, start_time, horizon)
         while getattr(sistema, 'passes_tangent_zero', False) and hasattr(tray.detenida, 'index') and tray.pasos < max_pasos:
@@ -472,18 +500,17 @@ def _pasos(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, metodo,
             if tray.t_fin < t_final:
                 yield from _integrar(sistema, tray.y_fin, t_final, rtol, atol, max_step, h_min, max_pasos, metodo, tray, tray.t_fin, horizon)
     except DomainViolation as error:
-        if tray.tramos:
-            _, tray.t_fin, dense = tray.tramos[-1]
-            tray.y_fin = np.array(dense(tray.t_fin), dtype=float)
+        keep_accepted()
         tray.detenida = DomainViolation(sistema, error.index, tray.t_fin, abs(error.time-tray.t_fin))
         tray.eventos.append((tray.detenida.codigo, tray.t_fin, None, None, tray.detenida.mensaje))
     except Exception as error:
         stop = sistema.stop_from_exception(error) if hasattr(sistema, 'stop_from_exception') else None
+        if stop is None and passed is not None and isinstance(error, (ArithmeticError, ValueError)):
+            # The run already had a stop with its trajectory; continuing past it must not lose them.
+            stop = Detencion('no_convergente', f'the run cannot continue: {error}')
         if stop is None:
             raise
-        if tray.tramos:
-            _, tray.t_fin, dense = tray.tramos[-1]
-            tray.y_fin = np.array(dense(tray.t_fin), dtype=float)
+        keep_accepted()
         tray.eventos = [event for event in tray.eventos if event[1] <= tray.t_fin]
         tray.detenida = stop
         tray.eventos.append((stop.codigo, tray.t_fin, None, None, stop.mensaje))

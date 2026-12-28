@@ -101,6 +101,48 @@ def test_state_that_touches_zero_and_returns_is_solved(monkeypatch, base, field,
     assert len(calls) <= 8
 
 
+def refilled(start, inflow, base, samples, horizon=10, rate="0.5"):
+    """A tank that empties at 2 sqrt(start)/rate with outflow rate*sqrt(m) and is filled again later."""
+    volume = base == "volumetrica"
+    m = model(VOLUME if volume else {"cantidadVolumen": False},
+              {"i1": (str(start / 1000 if volume else start), "m3" if volume else "kg"), "q_in": (f"0.001*({inflow})" if volume else inflow, "m3/s" if volume else "kg/s"),
+               "q_out": (f"0.001*{rate}*sqrt(1000*V)" if volume else f"{rate}*sqrt(m)", "m3/s" if volume else "kg/s")}, base, tf=str(horizon))
+    m["estudio"].update(muestras=samples, rtol=1e-6, atol={"cantidad": 1e-9})
+    return m
+
+
+RAMP = "0.3*min(1,max(0,(t-15)/0.01))"
+
+
+@pytest.mark.parametrize("start,inflow,base,samples,horizon,rate", [
+    (1, "max(0,t-6)", "masica", 21, 10, "0.5"), (1, "max(0,t-6)", "volumetrica", 21, 10, "0.5"),
+    (2., RAMP, "masica", 101, 30, "0.5"), (2., "0.2*max(0,t-15)", "volumetrica", 51, 30, "0.3"),
+    (.5, "0.2*max(0,t-9)", "volumetrica", 101, 30, "0.5"), (.5, RAMP, "volumetrica", 101, 30, "0.5")])
+def test_emptied_and_refilled_tank_keeps_its_trajectory(start, inflow, base, samples, horizon, rate):
+    result = resolver(refilled(start, inflow, base, samples, horizon, rate))
+    times, values = result["ejes"][0]["valores"], next(iter(states(result).values()))
+    unit, empty = 1e-3 if base == "volumetrica" else 1., 2 * math.sqrt(start) / float(rate)
+    assert len(times) > 1 and times[-1] >= empty - 1e-3 and min(values) >= 0
+    assert result["estado"] == ("resuelto" if times[-1] == horizon else "parcial")
+    assert all(abs(v / unit - start * max(0., 1 - t / empty) ** 2) < 1e-5 for t, v in zip(times, values)
+               if t < (6 if horizon == 10 else float(inflow.split("t-")[1].split(")")[0])))
+    if result["estado"] == "parcial":
+        assert result["procedencia"]["mensaje"] and result["eventos"]
+
+
+def test_a_stop_while_reading_keeps_the_trajectory_when_the_restart_cannot_begin(monkeypatch):
+    import core.solvers.integrador as solver
+    calls = []
+
+    def refused(*args, **options):
+        calls.append(1)
+        raise ValueError("no restart")
+    monkeypatch.setattr(solver, "integrar", refused)
+    result = resolver(touching(start="7.99", samples=6))
+    assert calls and result["estado"] == "parcial"
+    assert result["ejes"][0]["valores"][-1] == pytest.approx(4 - math.sqrt(.02), abs=1e-6)
+
+
 @pytest.mark.parametrize("samples", [2, 21, 101])
 def test_flat_touch_is_not_a_depletion(samples):
     m = touching(start="8.1", samples=samples, rtol=1e-8, atol=1e-12, inflow="0.4*max(t-3,0)^3", outflow="0.4*max(3-t,0)^3")
@@ -124,9 +166,12 @@ def test_dense_output_restarts_are_bounded_and_end_in_a_located_stop(monkeypatch
     """When no restart finds the crossing, the prefix is published up to it instead of an exception."""
     import core.solvers.integrador as solver
     monkeypatch.setattr(solver, "REFINE_LIMIT", 0)
-    result = resolver(touching(start="7.95", samples=11, rtol=1e-6, atol=1e-9))
+    used, stop = [], solver._stop_inside
+    monkeypatch.setattr(solver, "_stop_inside", lambda *a: used.append(1) or stop(*a))
+    result = resolver(touching(start="7.99", samples=6, rtol=1e-6, atol=1e-9))
+    assert used
     assert result["estado"] == "parcial" and result["eventos"][-1]["codigo"] == "agotamiento"
-    assert result["ejes"][0]["valores"][-1] == pytest.approx(4 - math.sqrt(.1), abs=1e-3)
+    assert result["ejes"][0]["valores"][-1] == pytest.approx(4 - math.sqrt(.02), abs=1e-6)
     assert result["eventos"][-1]["valor"] == result["ejes"][0]["valores"][-1]
 
 

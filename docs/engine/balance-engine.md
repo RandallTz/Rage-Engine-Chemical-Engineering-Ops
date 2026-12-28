@@ -136,7 +136,8 @@ It answers `NoSoportado` with a reason in these cases:
 - **Density-volume substitution of several components**, or together with an energy balance: keep the masses as states.
 - **General state rules; unrestricted momentum balance; general constrained/steady-state execution.** The scoped reduced hydraulic compiler described in §10 is available.
 - **Volumetric flows** outside the volume-state form of §2 bis.
-- **The `step` function**, which has no translation into the common tree. The browser solver accepted it for the volume and density states; a saved model that uses it needs a short ramp, for example `min(1, max(0, (t - 2)/0.01))`.
+- **The `step` function**, which has no translation into the common tree. The browser solver accepted it for the volume and density states; a saved model that uses it needs a short ramp, for example `min(1, max(0, (t - 2)/0.01))`. A pulse written as two ramps can be skipped when it is much shorter than the run.
+- **Inventories smaller than `atol`:** such a state can pass through zero without a stop, because the declared tolerance covers it. Its budget check then fails; declare a smaller `atol`.
 - **Energy with an equilibrium state:** the compiler's structural input handles it, with a thermodynamic package.
 
 ## 8. Shared material deduction and compilation
