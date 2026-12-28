@@ -68,13 +68,13 @@ The calculation stops at the instant one would be violated, located by bisection
 | Recorded form | State | Data that close it |
 |---|---|---|
 | m = ρV, one component, fixed or time-dependent V | mass `m_S_v` | `volumenDatoId` (constant if the boundary is fixed) |
-| m = ρV, one component, prescribed ρ (constant or a function of t) | mass `m_S_v` | `densidadDatoId` |
+| m = ρV, one component, prescribed ρ (constant or a function of t) | mass `m_S_v` | `densidadDatoId` (rejected without m = ρV) |
 | m = ρV, constant ρ shared by the convective ports | volume `V_v`, in m³ | volumetric flows; `densidadDatoId` only if sources or the remaining boundary need it |
 | Local balance with every coordinate invariant | density `rho_S_v`, in kg/m³ | sources per volume; no ports |
 
 The initial basis must be that of the state: `masica` or `molar`, `volumetrica`, `densidad`. V and ρ must be positive: constants are checked at once, functions of time stop the run at the instant they reach zero. A fixed boundary with a constant density leaves no accumulation and is rejected.
 
-`core/balances/source_document.py` derives the same equations with each datum as a named parameter with its dimension, for Transform (`POST /modelo/source-document`). It covers one volume with a matter balance. A scaled execution request may omit `matematico`; the compiler then derives it with this module.
+`core/balances/source_document.py` derives the same equations with each datum as a named parameter with its dimension, for Transform (`POST /modelo/source-document`). It covers one volume with a matter balance. A scaled execution request may omit `matematico`; the compiler then derives it with this module. The answer includes `constraints`, the conditions that stop the run (nonnegative states and gross rates, positive V and ρ), written with the same parameters; scaled execution applies them. A datum used for several components has separate parameters for each. Data must be on a mass or volume basis, and exponents are kept as exact fractions.
 
 ## 3 bis. What is published besides the states
 

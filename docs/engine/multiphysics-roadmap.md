@@ -2897,6 +2897,19 @@ No other scientific calculation was found under `app/models`: `DerivedSolve.tsx`
 - Python locates the instant a prescribed V or ρ stops being positive and stops there; the browser raises an error.
 - Python derives the scaled equations of a volume with sources and of a prescribed density, which the browser writer refused. Solve cannot read that second closure yet, so selecting it is refused with its reason.
 - A failed request for the source equations shows the server's reason and a retry. Nothing falls back to the browser equations.
+- Exponents are exact fractions (V^0.35, V^(1/13)); the browser writer rounded or refused them. Molar data are refused with their reason, because the parameter units have no mole base.
+
+**Independent review (27 December 2026; repairs pending re-check).** The derived physics was confirmed on nine analytic cases. Repaired, each with a test:
+
+- Scaled execution dropped the validity conditions of the generator and ran past the point where a gross rate, V or ρ becomes negative. They now travel with the equations (`constraints`), and both runs stop at the same instant.
+- A datum shared by two components was read with the variables of only one of them. Each use now has its own parameters.
+- Coefficient dimensions were rounded to a denominator of 12.
+- Malformed requests and values that cannot be evaluated gave HTTP 500. They now give a located 422.
+- A sheet without Solve data lost its equations, because the adapter referenced missing data.
+- A mean density without m = ρV was ignored; it is now rejected.
+- One result label and the nested expression and unit errors were in Spanish. `core/messages.py` translates them for the common Engine; the shared parser keeps its text because `/motor` matches on it.
+
+Dependency: a mass sheet with m = ρV and the implicit option still asks for BDF. The repair of that option is commit `5c16955`, on another branch.
 
 **Remaining under `frontend/app/motor` (not modified; each needs the user's decision):**
 
