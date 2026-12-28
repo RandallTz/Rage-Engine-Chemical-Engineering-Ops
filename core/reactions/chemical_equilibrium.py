@@ -44,6 +44,18 @@ class ChemicalEquilibriumError(Exception):
 
 
 # --- formation references --------------------------------------------------------------------------------
+def _load_tables():
+    """Load the lazy global tables of `chemicals` used here under the project's lock (core/mezclas_datos.py).
+
+    The library marks them as loaded before they are, so two first requests at once could read a missing table.
+    Reading them after this call needs no lock."""
+    from chemicals import heat_capacity, reaction
+    from core.mezclas_datos import CARGA_DATOS
+    with CARGA_DATOS:
+        heat_capacity.Cp_data_Poling
+        reaction.Hfg_sources
+
+
 def formation_reference(cas, source=None):
     """(Hf [J/mol], S0 [J/(mol K)], provenance) of the pure ideal gas at T0, P0 from `chemicals.reaction`.
 
@@ -52,6 +64,7 @@ def formation_reference(cas, source=None):
     error, never a silent fallback."""
     import chemicals
     from chemicals import reaction as rx
+    _load_tables()
     if isinstance(source, dict):
         source = source.get(cas)
     hm, sm = source if isinstance(source, tuple) else (source, source)
@@ -71,7 +84,9 @@ def element_matrix(cas_list):
     """Element matrix A [elements x species] from `chemicals` formulas, and the element names."""
     from chemicals.identifiers import search_chemical
     from chemicals.elements import simple_formula_parser
-    atoms = [simple_formula_parser(search_chemical(c).formula) for c in cas_list]
+    from core.mezclas_datos import CARGA_DATOS
+    with CARGA_DATOS:                                   # the identifier database is loaded on first use
+        atoms = [simple_formula_parser(search_chemical(c).formula) for c in cas_list]
     elements = sorted({e for a in atoms for e in a})
     return np.array([[a.get(e, 0) for a in atoms] for e in elements], dtype=float), elements
 
@@ -162,6 +177,7 @@ class IdealGasPhase:
         import chemicals.heat_capacity as hc
         from core.mezclas_datos import Especie
         from core.catalogo import REGISTRO_SOLO_LIQUIDO, SOLO_LIQUIDO_MOTIVO
+        _load_tables()
         self.cas = tuple(cas_list)
         self.especies = []
         for c in self.cas:
