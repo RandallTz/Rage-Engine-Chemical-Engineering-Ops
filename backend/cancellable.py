@@ -11,12 +11,12 @@ import threading
 from functools import wraps
 from typing import Any
 
-from anyio import to_thread
 from fastapi import Body, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
 from core.cancellation import Cancelled, stoppable
 
-CLIENT_CLOSED_REQUEST = 499     # nobody receives it; it only labels the abandoned request in the log
+CLIENT_CLOSED_REQUEST = 499     # placeholder: the connection is closed, so nobody receives it
 
 
 async def _wait_for_disconnect(request, stop):
@@ -38,10 +38,12 @@ async def run_cancellable(request, call):
                 return Response(status_code=CLIENT_CLOSED_REQUEST)
 
     watcher = asyncio.create_task(_wait_for_disconnect(request, stop))
+    calculation = asyncio.ensure_future(run_in_threadpool(work))
     try:
-        return await to_thread.run_sync(work, abandon_on_cancel=True)
+        # Shielded: if the server cancels this task, the stop below is set at once instead of after the run.
+        return await asyncio.shield(calculation)
     finally:
-        stop.set()              # also when the server cancels this task: the thread must not outlive it
+        stop.set()
         watcher.cancel()
 
 

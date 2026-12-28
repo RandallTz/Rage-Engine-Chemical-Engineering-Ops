@@ -39,6 +39,7 @@ import math
 import numpy as np
 from scipy.optimize import brentq, minimize
 
+from core.cancellation import check as check_cancelled
 from core.termodinamica.cubic_eos import R, CubicOutOfScope, PengRobinsonMixture
 
 TOL_TM = 1e-9
@@ -63,6 +64,7 @@ def tm_value(eos, T, P, w, d):
 
 def stability(eos, T, P, z):
     """Local minima of tm for feed z: [(w, tm)], plus d = ln z + ln phi(z)."""
+    check_cancelled()
     z = np.asarray(z, dtype=float)
     z = z / z.sum()
     d = np.log(z) + _lnphi(eos, T, P, z)
