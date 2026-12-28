@@ -284,6 +284,22 @@ def test_a_common_term_neither_hides_a_contradiction_nor_refuses_a_true_constrai
     assert caught.value.diagnostics[0]['code'] == 'steady_original_residual'
 
 
+NEARLY_COMMON = [
+    ('15000000.0001*v+1e-4*exp(-2*v)', '1.5e7*v', '+1e-4+1e-4*u^2', '+9e-4*u'),
+    ('(P+dP)*v+dP*exp(-2*v)', 'P*v', '+dP+dP*u^2', '+2*dP*u'),
+    ('1.5e7*exp(-v)*exp(-v)+1e-12*exp(-2*v)', '1.5e7*exp(-2*v)', '+1e-12*u^2', '+2e-12*u')]
+
+
+@pytest.mark.parametrize('left, right, true, false', NEARLY_COMMON)
+def test_a_nearly_common_term_does_not_hide_a_contradiction(left, right, true, false):
+    """N-1: exact coefficients of one monomial leave their difference, not two terms of 1.5e7."""
+    symbols = [('P', 'Pa', '15000000'), ('dP', 'Pa', '1e-3')] if 'P' in left else ()
+    assert recorded_case(EXPONENTIAL_ROWS, (left, right+true), symbols=symbols).solve()['estado'] == 'resuelto'
+    with pytest.raises(LoweringError) as caught:
+        recorded_case(EXPONENTIAL_ROWS, (left, right+false), symbols=symbols).solve()
+    assert caught.value.diagnostics[0]['code'] == 'steady_original_residual'
+
+
 def test_binary_coefficients_cancel_to_round_off_and_a_changed_one_does_not():
     x, y = sp.symbols('x y', real=True)
     common = SteadySystem._without_common_terms

@@ -514,7 +514,9 @@ class SteadySystem(DerivedGraph):
         """The terms of a sum without the parts that cancel between them.
 
         Terms are compared by their expanded monomials, so P*(v + 1) - P*v leaves P whatever the written form.
-        Exact coefficients cancel exactly and binary ones to round-off. A term that shares nothing keeps its form.
+        Exact coefficients of opposite sign become their exact sum, so a nearly equal common part leaves only its
+        difference; binary ones cancel in pairs, to round-off. A term that shares nothing keeps its form. A common
+        part that appears only after a common denominator is not recognized.
         """
         def opposite(a, b):
             total = a+b
@@ -526,12 +528,17 @@ class SteadySystem(DerivedGraph):
             for coefficient, monomial in parts: groups.setdefault(monomial, []).append(coefficient)
         touched = {}
         for monomial, coefficients in groups.items():
+            if all(c.is_Rational for c in coefficients):
+                if any(c > 0 for c in coefficients) and any(c < 0 for c in coefficients):
+                    total = sum(coefficients)
+                    touched[monomial] = [total] if total else []
+                continue
             kept = []
             for coefficient in coefficients:
                 match = next((i for i, other in enumerate(kept) if opposite(coefficient, other)), None)
                 if match is None: kept.append(coefficient)
                 else: del kept[match]
-            if kept and opposite(sum(kept), sp.S.Zero) or len(kept) > 1 and sum(kept) == 0: kept = []
+            if sum(kept) == 0: kept = []
             if len(kept) != len(coefficients): touched[monomial] = kept
         result = [coefficient*monomial for monomial, kept in touched.items() for coefficient in kept]
         for term, parts in zip(terms, expanded):
