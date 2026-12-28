@@ -47,8 +47,9 @@ def publish(sis, ids, T, P, profile, mid):
     budget = dg._Presupuesto(dg.PERFILES[profile])
     work = dict(spend=budget.gastar, exhausted=lambda: budget.agotado)
     traced = tl.trace(sis, T, P, tl.PROFILES[profile], **work)
-    region = three_liquid.region(sis, T, P, branches=traced, **work)
+    # Published before the region search, so that its incidences speak of the two-liquid work only.
     out = mc._publish_ternary(sis, ids, T, P, traced, budget, mid)
+    region = three_liquid.region(sis, T, P, branches=traced, **work)
     triangles = []
     for k, tri in enumerate(region["triangles"], 1):
         triangles.append(dict(_triangle(ids, tri, f"lll-{k}"), sides=[
@@ -72,10 +73,10 @@ def publish(sis, ids, T, P, profile, mid):
                                   "cause": f"{len(region['failures'])} three-liquid seed(s) did not converge: "
                                            + region["failures"][0]["message"][:300],
                                   "action": "no three-liquid region is published"})
-    if budget.agotado and not any(i["kind"] == "budget" for i in out["incidences"]):
+    if budget.agotado:
         out["incidences"].append({"id": "lll-i002", "branchId": None, "side": None, "kind": "budget",
-                                  "cause": "evaluation or time budget exhausted during the three-liquid seed search",
-                                  "action": "what was computed is published; a region may be missing"})
+                                  "cause": "evaluation or time budget exhausted before the three-liquid search was complete",
+                                  "action": "what was computed is published; a three-liquid region may be missing"})
     out["_status"] = "partial" if out["incidences"] else (
         "complete" if out["branches"] or triangles else "no_coexistence")
     out.update(triangles=triangles, seeds=region["seeds"], failedSeeds=len(region["failures"]), budget=mc._budget(budget),

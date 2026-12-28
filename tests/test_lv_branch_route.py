@@ -44,7 +44,8 @@ app.include_router(router)
 def call(method, path, body=None):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
-            return await c.request(method, path, json=body, timeout=600)
+            return await c.request(method, path, content=json.dumps(body), timeout=600,
+                                   headers={'Content-Type': 'application/json'})
     r = asyncio.run(run())
     assert r.status_code == 200, r.text
     return json.loads(r.text, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))   # strict JSON
@@ -250,7 +251,43 @@ class LocatedOrNot(Structure, unittest.TestCase):
         self.assertLess(abs(by_id(r)[m['pointIds'][0]]['liquid']['1'] - 0.4), 1e-4)
 
 
+    def test_a_flat_stretch_of_a_monotone_curve_is_not_an_extremum(self):
+        found = []
+        for c in np.linspace(0.2, 0.8, 13):
+            for curve in (lambda x: 350 + 20 * max(0.0, x - c) ** 2, lambda x: 350 - 20 * max(0.0, x - c) ** 3):
+                r = self.publish(curve)
+                self.assertEqual(marks(r, 'azeotrope'), [])
+                found += [m['turningPoint']['status'] for m in marks(r, 'turning_point')]
+        self.assertGreater(len(found), 0)
+        self.assertEqual(set(found), {'below_resolution'})
+
+    def test_the_rise_does_not_depend_on_the_nearest_traced_point(self):
+        """A traced point that happens to lie 1e-9 from the extremum does not hide it; a plateau does not make one."""
+        def rise(values):
+            steps = [{'s': s, 'T': T} for s, T in values]
+            return service._rise(steps, 1.0, math.log(350.0), 1, 'T', service.RESOLUTION['temperature'])
+        near = [(0.9, 350.1), (1 - 1e-9, 350.0), (1.1, 350.1)]
+        self.assertGreater(rise(near), service.RESOLUTION['temperature'])
+        for monotone in ([(0.8, 349.0), (0.9, 350.0), (1.1, 350.1)], [(0.8, 350.0), (0.9, 350.0), (1.1, 350.1)]):
+            self.assertLessEqual(rise(monotone), service.RESOLUTION['temperature'])
+
+
 class Rejections(unittest.TestCase):
+    def test_the_edges_of_the_domain_are_refused_with_their_cause(self):
+        lo, hi = mz.Sistema(UNIFAC, [E, W]).T_rango
+        half = {'composition': {'1': 0.5, '2': 0.5}}
+        K = lambda v: {'valor': v, 'unidad': 'K'}
+        cases = [(isobaric([E, W], P=P), 'condition.P') for P in (mz.P_MIN, mz.P_MAX)]
+        cases += [(request('isothermal', [E, W], condition={'T': K(T)}), 'condition.T') for T in (lo, hi)]
+        cases += [(request('envelope', [E, W], startTemperature=K(T), **half), 'startTemperature') for T in (lo, hi)]
+        for body, path in cases:
+            r = post(body)
+            self.assertEqual((r['status'], [d['path'] for d in r['diagnostics']]), ('unsupported', [path]))
+            self.assertIn('limits themselves excluded', r['diagnostics'][0]['message'])
+        # just inside the margin the branch is traced
+        self.assertEqual(post(isobaric([E, W], P=mz.P_MAX * (1 - 1.1e-6)))['status'], 'complete')
+        self.assertEqual(post(request('isothermal', [E, W], condition={'T': K(lo * (1 + 1.1e-6))}))['status'], 'complete')
+
     def test_structured_rejections(self):
         good = isobaric([E, W])
         env = request('envelope', [E, W], composition={'1': 0.5, '2': 0.5})
@@ -267,6 +304,8 @@ class Rejections(unittest.TestCase):
             (change(good, revision=2), 'invalid', 'REVISION', 'revision'),
             (change(good, revision=True), 'invalid', 'REVISION', 'revision'),
             (change(good, requestId=''), 'invalid', 'INVALID_DATA', 'requestId'),
+            (change(good, requestId='\ud800'), 'invalid', 'INVALID_DATA', 'requestId'),
+            (change(good, model={'id': '\ud800', 'version': float('nan')}), 'unsupported', 'PACKAGE', 'model'),
             (change(good, extra=1), 'invalid', 'INVALID_DATA', 'extra'),
             (change(good, composition={'1': 0.5, '2': 0.5}), 'invalid', 'INVALID_DATA', 'composition'),
             ({k: v for k, v in good.items() if k != 'condition'}, 'incomplete', 'INVALID_DATA', 'condition'),

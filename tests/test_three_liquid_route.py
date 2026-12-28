@@ -10,6 +10,7 @@ g^E/RT = sum a_ij x_i x_j / T) through the same route:
 4. A real package without three liquids equals the ternary-liquid-liquid route; budget and structured rejections.
 Run: python tests/test_three_liquid_route.py (about 1 min).
 """
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -106,7 +107,8 @@ class Region(unittest.TestCase):
 class RealPackage(unittest.TestCase):
     def test_equals_the_two_liquid_route_without_a_region(self):
         body = ternary_body(T=298.15, cas=(W, BZ, TO), model=LLE)
-        a, b = post('ternary-three-liquid', body), post('ternary-liquid-liquid', body)
+        with patch.dict(dg.PERFILES['exploratoria'], limiteSegundos=3600):     # the comparison must not depend on load
+            a, b = post('ternary-three-liquid', body), post('ternary-liquid-liquid', body)
         self.assertEqual((a['triangles'], a['uncertifiedTriangles']), ([], []))
         for k in ('status', 'branches', 'tieLines', 'specialPoints', 'incidences'):
             self.assertEqual(a[k], b[k])
@@ -117,6 +119,14 @@ class RealPackage(unittest.TestCase):
             r = post('ternary-three-liquid', ternary_body(T=298.15, cas=(W, BZ, TO), model=LLE))
         self.assertEqual(r['status'], 'partial')
         self.assertIn('budget', [i['kind'] for i in r['incidences']])
+
+    def test_budget_spent_in_the_region_search_says_so(self):
+        """The two-liquid diagram is complete (1672 evaluations) and the region search is not."""
+        with patch.dict(dg.PERFILES['exploratoria'], limiteEvaluaciones=1732, limiteSegundos=3600):
+            r = post('ternary-three-liquid', ternary_body(T=298.15, cas=(W, BZ, TO), model=LLE))
+        self.assertEqual(r['status'], 'partial')
+        self.assertEqual([i['id'] for i in r['incidences']], ['lll-i002'])
+        self.assertIn('a three-liquid region may be missing', r['incidences'][0]['action'])
 
     def test_rejections_and_capabilities(self):
         good = ternary_body(cas=(BZ, TO, E), model=IDEAL)
@@ -132,6 +142,31 @@ class RealPackage(unittest.TestCase):
             self.assertNotIn('triangles', r)
         c = client.get('/motor/termodinamica/diagramas/multicomponent/capabilities').json()
         self.assertIn('ternary_three_liquid', [o['id'] for o in c['operations']])
+
+    def test_malformed_bodies_are_structured_rejections(self):
+        """Values that JSON admits and the reader once echoed or converted without a guard (HTTP 500)."""
+        nan, big, lone = float('nan'), 10 ** 400, '\ud800'
+        good = ternary_body(cas=(BZ, TO, E), model=IDEAL)
+        quantity = lambda T: {'condition': {'T': T, 'P': {'valor': 1, 'unidad': 'bar'}}}
+        component = lambda c: {'components': [c, *good['components'][1:]]}
+        cases = [(component({'id': 1, 'identidadQuimica': 'x'}), 'components.0.identidadQuimica.cas'),
+                 (component({'id': 1, 'identidadQuimica': ['a']}), 'components.0.identidadQuimica.cas'),
+                 *((quantity({'valor': v, 'unidad': u}), 'condition.T.valor') for v, u in ((big, 'K'), (nan, 'K'), (1e308 * 10, 'K'))),
+                 *((quantity({'valor': 300, 'unidad': u}), 'condition.T.unidad') for u in ([], {}, lone)),
+                 (quantity({'valor': 300, 'unidad': 'K', lone: 1}), 'condition.T'),
+                 *(({'resolution': v}, 'resolution') for v in ([], {}, lone)),
+                 *(({'model': {'id': v, 'version': '1'}}, 'model') for v in (nan, float('inf'), lone, [], 'x' + lone)),
+                 *(({'model': {'id': IDEAL['id'], 'version': v}}, 'model') for v in (nan, float('-inf'), lone, {}, big)),
+                 ({'requestId': lone}, 'requestId'), ({lone: 1}, '\\ud800'),
+                 ({'expectedModelFingerprint': lone}, 'expectedModelFingerprint'), ({'pureData': {lone: 1}}, 'pureData/\\ud800')]
+        for operation in ('ternary-three-liquid', 'ternary-liquid-liquid'):
+            for change, path in cases:
+                answer = client._request('POST', '/motor/termodinamica/diagramas/' + operation, content=json.dumps({**good, **change}),
+                                     headers={'Content-Type': 'application/json'})
+                self.assertEqual(answer.status_code, 200, (operation, path))
+                r = answer.json()
+                self.assertIn(r['status'], ('invalid', 'unsupported'), (operation, path))
+                self.assertIn(path, [d['path'] for d in r['diagnostics']], (operation, change.keys()))
 
 
 if __name__ == '__main__':

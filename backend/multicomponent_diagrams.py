@@ -17,6 +17,7 @@ import numpy as np
 from backend import motor_diagramas as md
 from backend import motor_mezclas
 from backend import motor_termodinamica as mt
+from backend import request_guards as guard
 from core import coexistencia_ll as ll
 from core import composition_slices as cs
 from core import diagramas_equilibrio as dg
@@ -79,7 +80,8 @@ class _Reader:
         self.diagnostics = []
 
     def add(self, status, code, path, message, ids=()):
-        self.diagnostics.append({"code": code, "status": status, "path": path, "message": message,
+        self.diagnostics.append({"code": code, "status": status, "path": guard.printable(path),
+                                 "message": guard.printable(message),
                                  "componentIds": list(ids)})
 
     def statuses(self):
@@ -105,16 +107,16 @@ def _quantity(rd, v, path, mag):
     if val is None:
         rd.add("incomplete", "MOTOR_DIAG_DATO_INVALIDO", path + ".valor", "Unspecified value (null is not zero).")
         return None
-    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+    if not guard.number(val):
         rd.add("invalid", "MOTOR_DIAG_DATO_INVALIDO", path + ".valor", "Non-numeric or non-finite value.")
         return None
-    if unit not in units:
+    if not isinstance(unit, str) or unit not in units:
         rd.add("invalid", "MOTOR_DIAG_UNIDAD", path + ".unidad",
                f"Unit {unit!r} is not a {mag} unit; use {', '.join(units)}.")
         return None
     f, d = units[unit]
     si = val * f + d
-    if not si > 0:
+    if not (si > 0 and math.isfinite(si)):
         rd.add("invalid", "MOTOR_DIAG_DATO_INVALIDO", path + ".valor", f"{mag} must be positive (absolute).")
         return None
     return si
@@ -122,7 +124,7 @@ def _quantity(rd, v, path, mag):
 
 def _read_common(operation, body, rd, extra_fields=()):
     """Validated (rid, ids, cas, model id, version, T, P, profile, expected fingerprint) or None."""
-    rid = body.get("requestId") if isinstance(body, dict) and isinstance(body.get("requestId"), str) else ""
+    rid = body["requestId"] if isinstance(body, dict) and guard.text(body.get("requestId")) else ""
     if not isinstance(body, dict):
         rd.add("invalid", "MOTOR_DIAG_DATO_INVALIDO", "", "The body must be an object.")
         return rid, None
@@ -135,8 +137,8 @@ def _read_common(operation, body, rd, extra_fields=()):
     rev = body.get("revision")
     if "revision" in body and (isinstance(rev, bool) or rev != REVISION):
         rd.add("invalid", "MOTOR_DIAG_REVISION", "revision", f"Revision {rev!r} is not accepted; this is {REVISION}.")
-    if "requestId" in body and (not isinstance(body["requestId"], str) or not body["requestId"]):
-        rd.add("invalid", "MOTOR_DIAG_DATO_INVALIDO", "requestId", "Empty request identifier.")
+    if "requestId" in body and not rid:
+        rd.add("invalid", "MOTOR_DIAG_DATO_INVALIDO", "requestId", "A non-empty UTF-8 text identifier is required.")
     lo, hi = OPERATIONS[operation]["components"]
     comps, ids, cas = body.get("components"), [], []
     if "components" in body:
@@ -150,7 +152,8 @@ def _read_common(operation, body, rd, extra_fields=()):
                    "renormalized; another set of species is another explicit request.")
         for k, c in enumerate(comps):
             cid = c.get("id") if isinstance(c, dict) else None
-            ca = (c.get("identidadQuimica") or {}).get("cas") if isinstance(c, dict) else None
+            identity = c.get("identidadQuimica") if isinstance(c, dict) else None
+            ca = identity.get("cas") if isinstance(identity, dict) else None
             if isinstance(cid, bool) or not isinstance(cid, int) or cid < 1:
                 rd.add("invalid", "MOTOR_DIAG_DATO_INVALIDO", f"components.{k}.id", "A positive integer ID is required.")
                 continue
@@ -174,6 +177,8 @@ def _read_common(operation, body, rd, extra_fields=()):
                 rd.add("unsupported", "MOTOR_DIAG_PAQUETE_NO_DISPONIBLE", "model",
                        f"Package {mid!r} version {ver!r} does not publish multicomponent diagrams; see "
                        "/motor/termodinamica/diagramas/multicomponent/capabilities. It is not replaced by another.")
+                if not (guard.text(mid) and guard.text(ver)):      # a rejection echoes only a model it can write back
+                    mid = ver = None
     cond, T, P = body.get("condition"), None, None
     if "condition" in body:
         if not isinstance(cond, dict) or set(cond) != {"T", "P"}:
@@ -182,7 +187,7 @@ def _read_common(operation, body, rd, extra_fields=()):
             T = _quantity(rd, cond["T"], "condition.T", "T")
             P = _quantity(rd, cond["P"], "condition.P", "P")
     profile = body.get("resolution")
-    if "resolution" in body and profile not in dg.PERFILES:
+    if "resolution" in body and not (isinstance(profile, str) and profile in dg.PERFILES):
         rd.add("invalid", "MOTOR_DIAG_DATO_INVALIDO", "resolution", "Profile 'exploratoria' or 'refinada'.")
     expected = body.get("expectedModelFingerprint")
     if expected is not None and not isinstance(expected, str):
@@ -404,7 +409,7 @@ def composition_line(body):
             for name in ("start", "end"):
                 z = line[name]
                 if not isinstance(z, dict) or set(z) != keys or not all(
-                        not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) for v in z.values()):
+                        guard.number(v) for v in z.values()):
                     rd.add("invalid", "MOTOR_DIAG_DATO_INVALIDO", f"line.{name}",
                            "One finite mole fraction for every declared component ID (no species is dropped).")
                     ends = None
