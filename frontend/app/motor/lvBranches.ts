@@ -38,7 +38,7 @@ export type LvTurningPoint={variable:'temperature'|'pressure';extremum:'minimum'
   located:boolean;
   /** d ln(variable)/ds at the traced points on each side; opposite signs. */
   slopes:[number,number];
-  /** Located: the smaller change of ln(variable) on its two sides. Otherwise: the most the weaker slope allows. */
+  /** Located: the smaller, over its two sides, of the first resolved change of ln(variable). Otherwise: the most the weaker slope allows. */
   excursion:number;resolution:number;
   /** Largest |x - y| over the named points. */
   compositionGap:number};

@@ -239,6 +239,9 @@ def _start_pure(br, i):
         P = sis.P_saturacion(T, i)
     if T is None or P is None:
         raise ContinuationError(f"species {i} does not saturate in the package domain on this slice")
+    if br.kind == "isothermal" and not mz.P_MIN <= P <= mz.P_MAX:
+        raise ContinuationError(f"the saturation pressure of the pure component at T = {T:.6g} K is {P:.6g} Pa, outside "
+                                f"the package pressure domain [{mz.P_MIN:g}, {mz.P_MAX:g}] Pa")
     x = np.eye(N)[i]
     u0 = br.pack(x, sis.lv_ln_k(T, P, x, br.idx), T, P)
     j = 1 - i

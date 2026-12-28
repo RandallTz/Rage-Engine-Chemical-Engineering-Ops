@@ -266,20 +266,24 @@ publications per case are rejected, a rejection draws nothing, the view mounts, 
   `azeotrope`. A turning point carries its status: `located`, `bracketed` (the interval between two points) or
   `below_resolution` (a sign change on a branch flatter than ten times the corrector tolerance, which is not an
   extremum). The mark also gives `slopes` (of ln T or ln P at the traced points on each side), `excursion` (located:
-  the smaller change of ln T or ln P on its two sides, so a flat stretch of a monotone curve is not an extremum;
-  otherwise: the most the weaker slope allows) and `compositionGap` over its points. An azeotrope is a
-  located, certified extremum of a binary slice with |x − y| ≤ 1e-6. This labels finding F8b-V1 (turning
-  points very near a pure end, spurious ones on a flat branch); the core still has it.
+  the smaller, over its two sides, of the first change of ln T or ln P that exceeds the resolution; it shows that the
+  extremum is resolved and depends on the trace steps, so it is not the height of the extremum; otherwise: the most
+  the weaker slope allows) and `compositionGap` over its points. An azeotrope is a located, certified extremum of a
+  binary slice with |x − y| ≤ 1e-6. This labels finding F8b-V1 (turning points very near a pure end, spurious ones on a flat branch); the core still has it.
 - **Budget.** 60 s and 600 points per branch, cooperative between points; the points already traced are published with
   status `partial`.
 - **Rejections** (HTTP 200, `LV_BRANCH_*` with a path): shape, units, revision, species count, absent component,
   package, domain, null data, fingerprint. The limits of the domain are excluded: the solver needs a relative margin of
-  1e-6 inside them. Nothing is extrapolated.
+  1e-6 inside them. Nothing is extrapolated. An isothermal slice inside the temperature domain whose pure saturation
+  pressures leave the pressure domain gives `no_branch` with that cause.
+- **Limits.** An extremum extremely close to a pure end is shown as an interval, not as a located point. The strict
+  readers (this one and that of §6f) check what the publication itself contradicts; they cannot detect a consistent
+  alteration whose detection needs thermodynamics or a unit conversion.
 - **View.** `LvBranchView.tsx` and `LvBranchChart.tsx`, in Results → Equilibrium for every mixture volume. Stretches
   that are not an equilibrium are dashed, failed points are crosses, an unlocated turning point is an interval, and
   every mark is also in a table. JSON and CSV export.
 
-Evidence. `python tests/test_lv_branch_route.py` (14 tests): the route equals the core operation; ethanol–water at
+Evidence. `python tests/test_lv_branch_route.py` (15 tests): the route equals the core operation; ethanol–water at
 1 atm has its azeotrope at x = 0.89613, 351.1874 K; structured rejections and budget. `node
 frontend/verify_lv_branches.mjs`: actual publications through the reader and a server render of the chart, and
 malformed publications rejected. Browser exercise against a live backend: see the roadmap, F8b.

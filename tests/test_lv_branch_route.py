@@ -158,6 +158,18 @@ class Binary(Structure, unittest.TestCase):
         self.assertEqual([m['componentId'] for m in marks(r, 'pure_end')], [2])
 
 
+    def test_saturation_pressures_outside_the_domain_are_named(self):
+        # 430 K is inside the temperature domain; both pure saturation pressures exceed 500 kPa
+        r = post(request('isothermal', [E, W], condition={'T': {'valor': 430.0, 'unidad': 'K'}}))
+        self.consistent(r)
+        self.assertEqual((r['status'], [f['cause'] for f in r['failures']]), ('no_branch', ['no_start'] * 2))
+        sis = mz.Sistema(UNIFAC, [E, W])
+        for i, f in enumerate(r['failures']):
+            P = sis.P_saturacion(430.0, i)
+            self.assertGreater(P, mz.P_MAX)
+            self.assertIn(f'at T = 430 K is {P:.6g} Pa, outside the package pressure domain [100, 500000] Pa', f['message'])
+
+
 class Envelope(Structure, unittest.TestCase):
     def test_ternary_against_core_and_flash(self):
         cas, z = [AC, ME, W], np.array([0.3, 0.3, 0.4])
