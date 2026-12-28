@@ -18,7 +18,6 @@ verificar_integration_method.mjs      # 64
 verificar_resultados_graficas.mjs     # 9
 verificar_transform_execution.mjs     # 39
 verificar_unidades_motor.mjs          # 1
-verificar_compilador_explicito.mjs    # 15
 verificar_volume_substitution.mjs     # 7; browser/Python parity of the density-volume forms
 verificar_source_document.mjs         # 8; Transform source equations from Python
 verificar_workspace_handoffs.mjs      # 10
