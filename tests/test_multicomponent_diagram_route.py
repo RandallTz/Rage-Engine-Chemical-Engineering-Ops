@@ -262,7 +262,7 @@ class Rejections(unittest.TestCase):
     def test_capabilities(self):
         r = client.get('/motor/termodinamica/diagramas/multicomponent/capabilities').json()
         self.assertEqual(r['revision'], 1)
-        self.assertEqual({o['id'] for o in r['operations']}, {'ternary_liquid_liquid', 'composition_line'})
+        self.assertEqual({o['id'] for o in r['operations']}, {'ternary_liquid_liquid', 'composition_line', 'ternary_three_liquid'})
         self.assertIn(UNIFAC, [p['model'] for p in r['packages']])
 
 

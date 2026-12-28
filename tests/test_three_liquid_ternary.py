@@ -264,6 +264,15 @@ class ReviewRegressions(unittest.TestCase):
         self.assertEqual(out[0]['certificate']['estado'], 'cumple')
         self.assertIsNot(out[0]['certificate'], self.tri['certificate'])
 
+    def test_duplicate_triangles_are_recognised_in_any_vertex_order(self):
+        """Observed at a/T = 2.765: a vertex with two species tied to 1e-14 is sorted either way by round-off, and the
+        same triangle was published twice."""
+        c, p, q = (np.array(v) for v in ([0.323112964595, 0.338443517702, 0.338443517702],
+                                         [0.168887200544, 0.660959262397, 0.170153537059],
+                                         [0.168887200544, 0.170153537059, 0.660959262397]))
+        self.assertTrue(tl._same({"liquids": [c, p, q]}, {"liquids": [p, c + 1e-14, q]}))
+        self.assertFalse(tl._same({"liquids": [c, p, q]}, {"liquids": [c, p, q[[2, 1, 0]]]}))
+
     def test_triangle_rejects_pressures_outside_the_domain(self):
         with self.assertRaises(mz.FueraDeAlcance):
             tl.triangle(self.sis, self.T, 1e6, *self.tri['liquids'])

@@ -239,6 +239,9 @@ def _start_pure(br, i):
         P = sis.P_saturacion(T, i)
     if T is None or P is None:
         raise ContinuationError(f"species {i} does not saturate in the package domain on this slice")
+    if br.kind == "isothermal" and not mz.P_MIN <= P <= mz.P_MAX:
+        raise ContinuationError(f"the saturation pressure of the pure component at T = {T:.6g} K is {P:.6g} Pa, outside "
+                                f"the package pressure domain [{mz.P_MIN:g}, {mz.P_MAX:g}] Pa")
     x = np.eye(N)[i]
     u0 = br.pack(x, sis.lv_ln_k(T, P, x, br.idx), T, P)
     j = 1 - i
@@ -280,13 +283,16 @@ def _start_envelope(br, T):
     return res[0], None
 
 
-def trace(sis, kind, fixed=None, z=None, start=None, profile_id="standard"):
+def trace(sis, kind, fixed=None, z=None, start=None, profile_id="standard", limits=None):
     """Trace one L-V branch by pseudo-arclength continuation.
 
     kind 'isobaric' (fixed = P, Pa) or 'isothermal' (fixed = T, K): binary branch from the pure end of species
     `start` (default 0) to the other end. kind 'bubble' or 'dew' (z, N species): the (T, P) envelope from
-    T = `start` (default the lower domain limit plus 1 K) upward until the package domain ends it."""
-    prof = PROFILES[profile_id]
+    T = `start` (default the lower domain limit plus 1 K) upward until the package domain ends it.
+    `limits` lowers the work budget of the profile (maximumPoints, timeLimitSeconds) and nothing else."""
+    if set(limits or {}) - {"maximumPoints", "timeLimitSeconds"}:
+        raise ValueError("limits accepts maximumPoints and timeLimitSeconds only")
+    prof = {**PROFILES[profile_id], **(limits or {})}
     br = _Branch(sis, kind, fixed, z)
     t0 = time.perf_counter()
     if kind in ("isobaric", "isothermal"):

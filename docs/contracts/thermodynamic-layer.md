@@ -184,6 +184,10 @@ The native network integrator preserves the numerical flash context at located p
 Spatial work is deferred by user decision. The supported packages retain their existing domains and finite-search limits; nonideal vapor, mixture solids, reaction equilibrium and cross-reference package transfers are not implicitly implemented by this consolidation. Former product examples are now internal numerical regression fixtures only.
 
 
+## Liquid–vapour branches and three-liquid regions (revision 1, F8b, 27 December 2026)
+
+`POST /modelo/lv-branches` publishes arc-length T–xy/P–xy branches and (T, P) envelopes of the mixture packages, and `POST /motor/termodinamica/diagramas/ternary-three-liquid` the ternary L–L diagram with its certified three-liquid triangles. Fields, mark statuses, budgets and limits are in [equilibrium diagrams §6e and §6f](../engine/equilibrium-diagrams.md#6e-liquidvapour-branches-by-arc-length-route-contract-and-view-f8b-27-december-2026).
+
 ## EOS diagrams (revision 1, F8b lane A, 8 November 2026)
 
 `peng-robinson-vdw1f` and `psrk-unifac` are layer packages. Their elevated-pressure equilibria are published by `POST /modelo/eos-diagrams` (capabilities: `GET /modelo/eos-diagrams/capabilities`); types and strict reader in `frontend/app/motor/eosDiagrams.ts`. The mixture packages' `/motor/termodinamica/diagramas/*` routes are unchanged.

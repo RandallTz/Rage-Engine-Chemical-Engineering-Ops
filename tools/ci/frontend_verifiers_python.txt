@@ -46,3 +46,5 @@ verificar_bateria_multifisica.mjs     # 810 (one worker, loaded machine); networ
 verificar_flowsheet_heat.mjs :: ../tests/test_flowsheet_heat.py::test_heat_rejections_are_located_and_shared_with_the_client, ../tests/test_flowsheet_heat.py::test_compilation_rows_name_their_kind, ../tests/test_flowsheet_heat.py::test_steady_two_instances_match_the_joint_stationary_balances   # the three tests that write what it reads; a missing publication fails
 verificar_stream_modes.mjs :: ../tests/test_stream_modes.py   # ~3 s
 verificar_domain_stops.mjs :: ../tests/test_domain_stops.py   # a missing publication fails
+verify_lv_branches.mjs                 # ~25 s; spawns Python for actual route publications, starts no server
+verify_three_liquid_diagrams.mjs       # ~90 s; spawns Python for actual route publications, starts no server

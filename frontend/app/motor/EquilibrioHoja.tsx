@@ -13,6 +13,7 @@ import CoberturaGruposPaquete from './CoberturaGruposPaquete';
 import MulticomponentEquilibrium from './MulticomponentEquilibrium';
 import EosDiagramView from './EosDiagramView';
 import SleDiagramView from './SleDiagramView';
+import LvBranchView from './LvBranchView';
 import styles from './equilibrioMotor.module.css';
 
 type Tipo='Txy'|'Pxy';
@@ -91,6 +92,7 @@ export default function EquilibrioHoja({h,r,guardar}:{h:HojaMotor;r:ResultadoMot
         </article>;
       })}</div>
     </>}
+    <LvBranchView muestra={muestra}/>
     <EosDiagramView muestra={muestra}/>
     <SleDiagramView muestra={muestra}/>
   </section>;
