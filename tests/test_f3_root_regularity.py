@@ -118,6 +118,24 @@ class RegularRoots(unittest.TestCase):
             self.assertNotIsInstance(outcome, NonlinearError, (distance, str(outcome)))
             self.assertAlmostEqual(outcome[0][0], 1, delta=1e-12)
 
+    def test_cleaner_branch_beyond_a_double_root_is_not_a_kink(self):
+        # The row changes branch at the double root and the far branch rounds less. Published as 3.05000002 by the
+        # rule that compared both sides only; the second case couples the row to another unknown.
+        def branches(a):
+            return (lambda x: x*x - 2*a*x + a*a if x >= a else .01*(x - a)**2,
+                    lambda x: 2*x - 2*a if x >= a else .02*(x - a))
+        cases = [(3.05, 3.1701843120848405)]
+        rng = np.random.default_rng(15)
+        for _ in range(60):
+            a = float(round(rng.uniform(.5, 5), 2))
+            cases.append((a, a + rng.uniform(.1, .9)))
+        for a, s in cases:
+            f, d = branches(a)
+            one = attempt(lambda z: f(z[0]), lambda z: d(z[0]), [s], [[a-1, a+1]])
+            two = attempt(lambda z: [f(z[0]), z[1] - z[0]], lambda z: [[d(z[0]), 0], [-1, 1]], [s, s], [[a-1, a+1]]*2, (1., 1.), (1., 1.))
+            for outcome in (one, two):
+                self.assertIsInstance(outcome, NonlinearError, (a, s))
+
     def test_sparse_and_dense_agree(self):
         f = lambda z: np.array([z[0]**2 + z[1] - 6, z[0] - z[1]])
         d = lambda z: np.array([[2*z[0], 1], [1, -1]])

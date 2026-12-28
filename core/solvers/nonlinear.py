@@ -184,6 +184,28 @@ def evaluation_error(evaluate, z, span, bounds, admitted=None, start=None):
     return None, None
 
 
+def broken_remainder(evaluate, z, segment):
+    """Smallest remainder per row when the samples of ``evaluation_error`` are split once and each part has its own cubic.
+
+    Rounding scatters over the whole segment and survives any split; a kink does not. A part of fewer than six samples
+    is not judged, because a cubic nearly interpolates it. None when a sample cannot be evaluated.
+    """
+    t = np.concatenate(([0.], SAMPLES))
+    rows = [evaluate(z + fraction * segment) for fraction in t]
+    if any(row is None for row in rows):
+        return None
+    rows = np.array(rows)
+    best = np.full(rows.shape[1], np.inf)
+    for cut in range(1, len(t)):
+        worst = np.zeros(rows.shape[1])
+        for part in (slice(None, cut), slice(cut, None)):
+            if len(t[part]) >= 6:
+                basis, _ = np.linalg.qr(np.vander(t[part], 4))
+                worst = np.maximum(worst, np.ptp(rows[part] - basis @ (basis.T @ rows[part]), axis=0))
+        best = np.minimum(best, worst)
+    return best
+
+
 def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
           residual_tolerance=1e-10, step_tolerance=1e-12, max_iterations=30,
           max_backtracks=20, admissible=None, linear_solver='dense'):
@@ -413,12 +435,17 @@ def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
 
         reason = failure(spread)
         if reason is not None:
-            # Rounding has the same size on both sides of z. A row whose spread is more than ten times smaller over
-            # the opposite segment of the same length was not measured but bent: the first segment crosses a kink
-            # (a phase boundary, for example), and the smooth side gives its rounding.
+            # The first segment may cross a kink (a phase boundary, for example), which is not rounding. That needs
+            # evidence from both segments: one break explains the samples of the first, so that its two parts leave
+            # less than a tenth of the spread, and the opposite segment is as smooth. A cleaner opposite side alone
+            # proves nothing: the row can change branch at z and only round less there. The larger remainder is used.
             other, reflected = evaluation_error(scaled_residual, z, -segment, bounds, inside)
             if other is not None and np.array_equal(reflected, -segment) and np.any(10 * other < spread):
-                reason = failure(np.where(10 * other < spread, other, spread))
+                parts = broken_remainder(scaled_residual, z, segment)
+                if parts is not None:
+                    other = np.maximum(other, parts)
+                    if np.any(10 * other < spread):
+                        reason = failure(np.where(10 * other < spread, other, spread))
         if reason is not None:
             reject(*reason)
 
