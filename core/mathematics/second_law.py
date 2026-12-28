@@ -479,8 +479,8 @@ def _two_sided(graph, quantity):
     return bool(premises)
 
 
-def check_signs(graph, key, rates):
-    known = states(graph)
+def check_signs(graph, key, rates, operations):
+    known = states(graph, operations)
     for rate in rates:
         if rate in known:
             reject(key, 'process_direction', str(rate) + ' describes the state; it is not the rate of a process.')
@@ -506,7 +506,7 @@ def recheck(graph, key, operations, quantities, locations):
             production = graph.nodes[source].equation.lhs
             rates = list(dict.fromkeys(graph.domains[d].quantity for d in domains if graph.domains[d].quantity != production))
             try:
-                check_signs(graph, key, rates)
+                check_signs(graph, key, rates, operations)
                 level = establish(graph, key, production, rates, operations, [sp.diff(graph.nodes[source].equation.rhs, rate) for rate in rates])
             except MathematicsError as error:
                 reject(key, getattr(error, 'code', 'rate_not_established'), 'After this premise the equilibrium condition ' + id_ + ' is no longer established. ' + str(error).split(': ', 1)[-1])
@@ -542,7 +542,7 @@ def equilibrium_condition(graph, key, source, direction, domain_ids, reason, ope
     rates = list(dict.fromkeys(graph.domains[d].quantity for d in domain_ids if graph.domains[d].quantity != production))
     if direction not in rates:
         reject(key, 'process_direction', 'Record the domain of the process rate ' + str(direction) + ' and select it: the premise that both signs are admissible must be explicit.')
-    check_signs(graph, key, rates)
+    check_signs(graph, key, rates, operations)
     expression = sp.expand(equation.rhs)
     if expression.has(production) or expression.has(sp.Derivative, StateDifferential, VolumeIntegral, BoundaryFlux):
         reject(key, 'production_not_reduced', 'The production still contains rates or integrals. Substitute the recorded balances first.')
@@ -552,7 +552,7 @@ def equilibrium_condition(graph, key, source, direction, domain_ids, reason, ope
     level = establish(graph, key, production, rates, operations, list(coefficients.values()))
     if any(sp.simplify(c).has(*rates) for c in coefficients.values()):
         reject(key, 'production_not_linear', 'The production must be linear in the process rates, with coefficients that depend on the state only.')
-    described = states(graph) | {p.quantity for id_, p in graph.domains.items() if '.surfaces.' in id_}
+    described = states(graph, operations) | {p.quantity for id_, p in graph.domains.items() if '.surfaces.' in id_}
     for rate, value in coefficients.items():
         other = sorted(str(f) for f in level.written(value).atoms(AppliedUndef) - described if not level.written(f).atoms(AppliedUndef) <= described)
         if other:

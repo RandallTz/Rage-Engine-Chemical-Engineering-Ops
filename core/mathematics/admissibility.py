@@ -14,21 +14,25 @@ only not supported.
 
 No recorded equation is left out in silence. One that cannot be read at this level (a relation between
 position-dependent fields, a derivative with respect to a constant) is accepted only if it belongs to a
-closed list of journal laws, follows exactly from read equations, or has no connection with the rates.
+closed list of journal laws, follows exactly from read equations, or has no connection with the rates or
+with the state of a region that they change.
 
 Divisors. A pivot or a denominator must be nonzero: a number, a power, or a sum of terms of one sign,
 in T, P, V, m, n, mean densities, quantities with a recorded sign, and constants. A constant
 whose recorded domain does not exclude zero becomes a stated premise of the result ("k is nonzero");
-one that is zero is refused. The state at which the coefficients of the rates vanish is substituted in
+one that is zero is refused. A sign may add such a premise too, so the relations and the unread rows are
+compared with the premises until none is added. The state at which the coefficients of the rates vanish is substituted in
 the recorded relations, premises and divisors, and the condition is refused if one of them fails there.
 
 State freedom. At given amounts a uniform region has two independent state quantities, recorded or not.
 If the recorded facts fix more than two of T, P, V, U, S and mu_i, such as U, V and T of an isolated
-region, the amounts cannot change in general and the condition is refused.
+region, the state cannot change in general and the condition is refused. If they fix exactly two, a flux
+that only changes the state, such as the heat at constant T and P, is determined by the rates, and a
+premise on its sign is refused.
 
 Limits. The elimination holds for a generic state, interior to the recorded sign domains. A
-relation of the state is recognized as an equation of state when it contains an amount and a state
-quantity. A declared function of time that no relation differentiates is a free quantity: if it is
+relation of the state is recognized as an equation of state when it contains an amount and two state
+quantities, or one state quantity and amounts that the rates change. A declared function of time that no relation differentiates is a free quantity: if it is
 meant as a property of the state (a catalyst area), record the relation that says so. The check of the
 equilibrium state finds a contradiction only where a sign decides it. A reversible rate law of the state and
 a difference of two such laws are refused, although they are compatible with equilibrium. Only
@@ -36,6 +40,7 @@ recorded statements count: a restriction that is not recorded, conservation of e
 total mass, and relations between integrals that no recorded step relates are not detected.
 """
 import re
+from functools import lru_cache
 
 import sympy as sp
 from sympy.core.function import AppliedUndef
@@ -90,12 +95,77 @@ def is_field(function):
     return any(is_coordinate(s) for s in function.free_symbols)
 
 
-def states(graph):
-    """Quantities that describe the state: those of a differential state relation, and every inventory with a rate."""
+# Algebra of one expression, independent of the graph. Each recorded step repeats the elimination on mostly the
+# same expressions, so these results are kept between steps.
+@lru_cache(maxsize=30000)
+def tidy(expression):
+    """Cancel inside logarithms and exponentials, so that equal arguments are recognized."""
+    found = [n for n in expression.atoms(sp.log, sp.exp)]
+    return expression.xreplace({n: n.func(sp.cancel(n.args[0])) for n in found}) if found else expression
+
+
+@lru_cache(maxsize=30000)
+def cancelled(expression):
+    return sp.cancel(tidy(expression))
+
+
+@lru_cache(maxsize=30000)
+def numerator(expression):
+    expression = tidy(expression)
+    divided = any(power.exp.could_extract_minus_sign() for power in expression.atoms(sp.Pow))
+    return sp.expand(sp.fraction(sp.together(expression))[0] if divided else expression)
+
+
+@lru_cache(maxsize=30000)
+def factors(expression):
+    """(number, factors) of the numerator and of the denominator, or None where they cannot be factored."""
+    try:
+        return tuple(sp.factor_list(sp.expand(part)) if not part.is_number else (part, []) for part in sp.fraction(sp.together(expression)))
+    except sp.PolynomialError:
+        return None
+
+
+@lru_cache(maxsize=30000)
+def opaque_atoms(expression):
+    """Outermost integrals and derivatives."""
+    if isinstance(expression, INTEGRALS) or isinstance(expression, sp.Derivative):
+        return frozenset((expression,))
+    return frozenset().union(*(opaque_atoms(item) for item in expression.args))
+
+
+@lru_cache(maxsize=30000)
+def time_rate(expression, time):
+    """Total time derivative of an expression."""
+    atoms = sorted(opaque_atoms(expression), key=str)
+    masks = {a: sp.Dummy(real=True) for a in atoms}
+    masked = expression.xreplace(masks)
+    functions = sorted((f for f in masked.atoms(AppliedUndef) if f.args == (time,)), key=str)
+    masks.update({f: sp.Dummy(real=True) for f in functions})
+    masked = masked.xreplace({f: masks[f] for f in functions})
+    back = {m: a for a, m in masks.items()}
+    return sp.Add(sp.diff(masked, time).xreplace(back), *(sp.diff(masked, m).xreplace(back) * sp.Derivative(a, time, evaluate=False) for a, m in masks.items()))
+
+
+def differentiated(graph, operations):
+    """Rows obtained by differentiating a recorded equation, and their consequences.
+
+    A derivative that appears there does not make its quantity an inventory of the state."""
     found = set()
-    for node in graph.nodes.values():
+    for id_, node in graph.nodes.items():
+        kind = operation_kind(id_, operations)
+        if kind == 'differentiate' or (kind in DERIVED or node.rule == 'substitution') and found.intersection(node.inputs):
+            found.add(id_)
+    return found
+
+
+def states(graph, operations):
+    """Quantities that describe the state: those of a differential state relation, and every inventory with a rate."""
+    found, consequences = set(), differentiated(graph, operations)
+    for id_, node in graph.nodes.items():
         if node.equation.has(StateDifferential) and node.rule == 'declared_law':
             found |= node.equation.atoms(AppliedUndef)
+        if id_ in consequences:
+            continue
         for derivative in node.equation.atoms(sp.Derivative):
             if isinstance(derivative.args[0], AppliedUndef) and len(derivative.args[0].args) == 1:
                 found.add(derivative.args[0])
@@ -140,7 +210,7 @@ class RateLevel:
         self.graph, self.key, self.rates, self.time, self.operations = graph, key, tuple(rates), time, operations
         functions = {k: n.equation.atoms(AppliedUndef) for k, n in graph.nodes.items()}
         self.physical = {f for k, found in functions.items() if not k.startswith('operation.') for f in found}
-        self.states = states(graph) | {f for f in self.physical if f.args == (time,) and not PROCESS.match(name(f))}
+        self.states = states(graph, operations) | {f for f in self.physical if f.args == (time,) and not PROCESS.match(name(f))}
         # A symbol is a position only where a field, a derivative or an integral uses it: a constant may be named s or r.
         self.axes = {a for found in functions.values() for f in found for a in f.args if is_coordinate(a)} \
             | {a for n in graph.nodes.values() for i in n.equation.atoms(VolumeIntegral) if len(i.args) == 2 for a in i.args[1]}
@@ -150,7 +220,7 @@ class RateLevel:
         self.nonzero_symbols = {s for k, n in graph.nodes.items() if not k.startswith('operation.') for s in n.equation.free_symbols if name(s).startswith(POSITIVE)}
         self.uniform = {n.equation.lhs: n.equation.rhs for n in graph.nodes.values() if uniformity(n)}
         self.skipped = not_premises(graph, operations)
-        self.values, self.needs, self.cache, self.rates_of, self.final = {}, {}, {}, {}, None
+        self.values, self.needs, self.cache, self.final = {}, {}, {}, None
         self.rows, self.local, self.unread = [], [], []
         for id_, node in graph.nodes.items():
             if id_ in self.skipped or id_ in omit:
@@ -180,18 +250,9 @@ class RateLevel:
 
     # -- expressions at the level of rates
 
-    def opaque(self, expression):
-        """Outermost integrals and derivatives."""
-        found = set()
-
-        def visit(node):
-            if isinstance(node, INTEGRALS) or isinstance(node, sp.Derivative):
-                found.add(node)
-            else:
-                for item in node.args:
-                    visit(item)
-        visit(expression)
-        return found
+    @staticmethod
+    def opaque(expression):
+        return opaque_atoms(expression)
 
     def unknown(self, atom):
         """Whether the state at the instant leaves the atom free.
@@ -271,36 +332,13 @@ class RateLevel:
         """Total time derivative of an expression."""
         if not expression.atoms(AppliedUndef, sp.Derivative) and self.time not in expression.free_symbols:
             return sp.S.Zero
-        if expression not in self.rates_of:
-            self.rates_of[expression] = self.find_rate(expression)
-        return self.rates_of[expression]
-
-    def find_rate(self, expression):
-        atoms = sorted(self.opaque(expression), key=str)
-        masks = {a: sp.Dummy(real=True) for a in atoms}
-        masked = expression.xreplace(masks)
-        functions = sorted((f for f in masked.atoms(AppliedUndef) if f.args == (self.time,)), key=str)
-        masks.update({f: sp.Dummy(real=True) for f in functions})
-        masked = masked.xreplace({f: masks[f] for f in functions})
-        back = {m: a for a, m in masks.items()}
-        return sp.Add(sp.diff(masked, self.time).xreplace(back), *(sp.diff(masked, m).xreplace(back) * sp.Derivative(a, self.time, evaluate=False) for a, m in masks.items()))
-
-    @staticmethod
-    def tidy(expression):
-        """Cancel inside logarithms and exponentials, so that equal arguments are recognized."""
-        found = [n for n in expression.atoms(sp.log, sp.exp)]
-        return expression.xreplace({n: n.func(sp.cancel(n.args[0])) for n in found}) if found else expression
-
-    def numerator(self, expression):
-        expression = self.tidy(expression)
-        divided = any(power.exp.could_extract_minus_sign() for power in expression.atoms(sp.Pow))
-        return sp.expand(sp.fraction(sp.together(expression))[0] if divided else expression)
+        return time_rate(expression, self.time)
 
     def written(self, expression):
         if self.final is None:
-            return sp.cancel(self.tidy(self.reduced(expression)))
+            return cancelled(self.reduced(expression))
         if expression not in self.final:
-            self.final[expression] = sp.cancel(self.tidy(self.reduced(expression)))
+            self.final[expression] = cancelled(self.reduced(expression))
         return self.final[expression]
 
     def unknowns(self, expression):
@@ -313,7 +351,7 @@ class RateLevel:
         return expression.has(*self.rates) or bool(self.unknowns(expression))
 
     def set_value(self, quantity, value):
-        self.values = {k: sp.cancel(self.tidy(v.xreplace({quantity: value}) if not isinstance(quantity, (AppliedUndef, sp.Symbol)) else self.replaced(v, quantity, value)))
+        self.values = {k: cancelled(v.xreplace({quantity: value}) if not isinstance(quantity, (AppliedUndef, sp.Symbol)) else self.replaced(v, quantity, value))
                        if v.has(quantity) else v for k, v in self.values.items()}
         self.values[quantity] = value
 
@@ -336,17 +374,13 @@ class RateLevel:
 
     def find_sign(self, expression, chosen, strict):
         needs, total = {}, 1
-        for part in sp.fraction(sp.together(expression)):
-            if part == 0 or part.has(sp.nan, sp.zoo, sp.oo):
-                return None
-            try:
-                number, factors = sp.factor_list(sp.expand(part)) if not part.is_number else (part, [])
-            except sp.PolynomialError:
-                return None
-            if not number.is_real:
+        if expression == 0 or expression.has(sp.nan, sp.zoo, sp.oo):
+            return None
+        for number, found_factors in factors(expression) or ((sp.nan, ()),):
+            if number == 0 or not number.is_real:
                 return None
             total *= 1 if number > 0 else -1
-            for base, power in factors:
+            for base, power in found_factors:
                 found = self.sum_sign(base, needs, chosen) if base.is_Add else self.atom_sign(base, needs, chosen, strict)
                 if found is None:
                     return None
@@ -408,10 +442,21 @@ class RateLevel:
         found = self.sign(expression, strict=strict)
         if found is None:
             return False
-        for symbol, need in found[1].items():
+        self.add_needs(found[1])
+        return True
+
+    def add_needs(self, needs):
+        for symbol, need in needs.items():
             if need == 'positive' or symbol not in self.needs:
                 self.needs[symbol] = need
-        return True
+
+    def settled(self, expression):
+        """Sign of an expression that is nonzero under the recorded facts and the premises stated so far, or None."""
+        for strict in (True, False):
+            found = self.sign(expression, strict=strict)
+            if found and all(self.needs.get(symbol) in ('positive', need) for symbol, need in found[1].items()):
+                return found[0]
+        return None
 
     # -- elimination
 
@@ -428,24 +473,25 @@ class RateLevel:
         coefficient = sp.Add(*slope).xreplace(back)
         if coefficient == 0 or any(term.has(quantity) for term in slope) or self.process(coefficient) or not self.sign(coefficient):
             return None
-        return coefficient, lambda: sp.cancel(self.tidy(-sp.Add(*rest).xreplace(back) / coefficient))
+        return coefficient, lambda: cancelled(-sp.Add(*rest).xreplace(back) / coefficient)
 
-    def solve_state(self):
+    def solve_state(self, keep=()):
         """Solve the relations between state quantities and constants. Each one then also holds for the time derivatives.
 
-        T, V and the amounts stay independent unless their value has a definite sign, because their positivity is used later."""
+        T, V and the amounts stay independent unless their value has a definite sign, because their positivity is used later.
+        The quantities in `keep` are not solved for."""
         pending = list(dict.fromkeys(row for _, row, _ in self.rows))
         while True:
             progress, waiting = False, []
             for original in pending:
-                row = self.numerator(self.reduced(original))
+                row = numerator(self.reduced(original))
                 if row == 0:
                     continue
                 if row.has(*self.rates) or any(self.unknown(a) for a in self.opaque(row)):
                     waiting.append(row)
                     continue
                 outside = row.xreplace({a: sp.Dummy() for a in self.opaque(row)}).atoms(AppliedUndef)
-                candidates = [f for f in outside if f.args == (self.time,)] + [a for a in self.opaque(row) if isinstance(a, INTEGRALS)]
+                candidates = [f for f in outside if f.args == (self.time,) and f not in keep] + [a for a in self.opaque(row) if isinstance(a, INTEGRALS)]
                 if not candidates and not outside:
                     candidates = [s for s in row.free_symbols if s not in self.nonzero_symbols]
                 for quantity in sorted(candidates, key=lambda q: (self.rank(q), str(q))):
@@ -491,7 +537,7 @@ class RateLevel:
         while progress:
             progress, waiting = False, []
             for id_, original, text, depth in pending:
-                row = self.numerator(self.reduced(original))
+                row = numerator(self.reduced(original))
                 if row == 0:
                     continue
                 unknowns = self.unknowns(row)
@@ -517,7 +563,7 @@ class RateLevel:
             pending = waiting
         self.final = {}
         # Every equation again, with the final values: an identity, or a relation without the named rates.
-        final = {row: self.numerator(self.reduced(row)) for _, row, _ in entered}
+        final = {row: numerator(self.reduced(row)) for _, row, _ in entered}
         rest = [(id_, final[row], text) for id_, row, text in entered]
         self.remaining = [item for item in rest if item[1] != 0]
 
@@ -542,15 +588,18 @@ class RateLevel:
     def require_consistency(self):
         """The relations left without a named rate do not contradict the premises, and no divisor may vanish."""
         for id_, row, text in self.remaining:
-            found = None if self.process(row) else self.sign(row)
-            if found and not found[1]:
+            if not self.process(row) and self.settled(row) is not None:
                 reject(self.key, 'rate_not_established', 'The recorded relation ' + id_ + ' (' + text + ') contradicts the recorded signs of its quantities.')
             # A relation between constants that was not solved may contradict the premises on them.
             if not row.atoms(AppliedUndef) and not self.opaque(row) and (row.is_number or row.free_symbols & set(self.needs)):
                 reject(self.key, 'rate_not_established', 'The recorded relation ' + id_ + ' (' + text + ') between constants could not be reconciled with the premises on them.')
         zero = {rate: sp.S.Zero for rate in self.rates}
         for symbol in list(self.needs):
-            if self.written(symbol) != symbol and not self.nonzero(self.written(symbol)):
+            value = self.written(symbol)
+            if value == symbol:
+                continue
+            positive = self.needs[symbol] == 'positive'
+            if positive and (self.sign(value, strict=True) or (None,))[0] != 1 or not self.nonzero(value, strict=positive):
                 reject(self.key, 'rate_not_established', 'The elimination divides by ' + str(symbol) + ', which the recorded relations do not keep away from zero.')
         for id_, row, text in self.rows:
             involved = [a for a in self.opaque(row) | row.atoms(AppliedUndef) | set(self.rates) if row.has(a) and self.written(a).has(*self.rates)]
@@ -577,9 +626,42 @@ class RateLevel:
                 return linked
             linked = grown
 
+    def regions(self):
+        """State quantities of each region whose state changes with the named rates."""
+        found = {}
+        for id_ in self.graph.nodes:
+            if re.fullmatch(r'thermodynamics\..+\.fundamental', id_):
+                owner = id_[len('thermodynamics.'):-len('.fundamental')]
+                own = {q for q in self.states if owner in name(q).split('__')[1:]}
+                if any(self.driven(q) for q in own if q.args == (self.time,)):
+                    found[owner] = own
+        return found
+
+    def connected_names(self, linked):
+        """Quantities related to the state of a region that changes with the named rates, directly or through other recorded relations.
+
+        A fixed pressure or potential takes one of the two degrees of freedom of the state, even where the rates do not change it yet."""
+        found = linked | {name(q) for own in self.regions().values() for q in own}
+        groups = [{name(f) for f in node.equation.atoms(AppliedUndef)} for id_, node in self.graph.nodes.items() if id_ not in self.skipped]
+        while True:
+            grown = found.union(*(names for names in groups if names & found))
+            if grown == found:
+                return found
+            found = grown
+
+    def differentiated_in_time(self, id_, kind):
+        """d(lhs)/dt = d(rhs)/dt follows from a recorded equation, which holds at every instant and is examined itself."""
+        node = self.graph.nodes[id_]
+        if kind != 'differentiate' or len(node.inputs) != 1:
+            return False
+        source = self.graph.nodes[node.inputs[0]].equation
+        return isinstance(source, sp.Equality) and all(sp.expand(sp.diff(a, self.time) - b) == 0 for a, b in zip(source.args, node.equation.args))
+
     def require_fields(self):
         """Every equation that the elimination did not read is a journal law, or has no connection with the named rates."""
         linked = self.linked_fields()
+        connected = self.connected_names(linked)
+        divisors = set(self.needs).union(*(self.written(symbol).free_symbols for symbol in self.needs))
         for id_ in self.local + self.unread:
             node = self.graph.nodes[id_]
             kind = operation_kind(id_, self.operations)
@@ -588,15 +670,15 @@ class RateLevel:
                 understood = node.rule in JOURNAL_RULES or node.rule != 'assumption' and bool(node.inputs) or uniformity(node) \
                     or node.rule == 'assumption' and bool(pair) and (node.equation.rhs == 0 and name(node.equation.lhs).startswith(JOURNAL_ZERO) or pair in JOURNAL_UNIFORM)
             else:
-                understood = kind in STRUCTURAL
+                understood = kind in STRUCTURAL or self.differentiated_in_time(id_, kind)
             if understood:
                 continue
             functions = node.equation.atoms(AppliedUndef)
-            direct = any(self.driven(f) for f in functions) or bool(node.equation.free_symbols & set(self.needs))
+            direct = any(self.driven(f) for f in functions) or bool(set().union(*(self.written(symbol).free_symbols | {symbol} for symbol in node.equation.free_symbols - self.axes)) & divisors)
             if uniformity(node) and not direct:
                 continue
             exact = kind in EXACT or node.rule == 'substitution'
-            if direct or not exact and {name(f) for f in functions} & linked:
+            if direct or not exact and {name(f) for f in functions} & connected:
                 reject(self.key, 'field_not_supported', 'The recorded relation ' + id_ + ' (' + str(node.equation) + ') could not be reduced to the rates of the region, and it contains quantities connected with '
                        + ', '.join(map(str, self.rates)) + '. Its effect on them is not established, so the condition is refused.')
         return linked
@@ -608,11 +690,12 @@ class RateLevel:
             return set() if allowed.contains(0) == sp.true and sp.Interval.open(-1, 1).is_subset(allowed) or allowed == NONZERO \
                 or isinstance(allowed, sp.Interval) and bool(allowed.start < 0) and bool(allowed.end > 0) else None
         found = self.sign(centre, chosen)
+        if found and not found[0]:
+            # A single constant of unknown sign: its positivity becomes a stated premise.
+            found = self.sign(centre, chosen, strict=True)
         if not found or not found[0] or not (sp.Interval.open(0, sp.oo) if found[0] > 0 else sp.Interval.open(-sp.oo, 0)).is_subset(allowed) or not self.regular(value, chosen):
             return None
-        for symbol, need in found[1].items():
-            if need == 'positive' or symbol not in self.needs:
-                self.needs[symbol] = need
+        self.add_needs(found[1])
         return self.unknowns(value) & set(chosen)
 
     def regular(self, value, chosen):
@@ -631,7 +714,7 @@ class RateLevel:
                 sign = next((s for s, half in ((1, sp.Interval.open(0, sp.oo)), (-1, sp.Interval.open(-sp.oo, 0))) if half.is_subset(allowed)), None)
                 if sign:
                     chosen[f] = sign
-        used, postponed = set(), []
+        used, postponed, self.directions = set(), [], []
         for id_, premise in self.graph.domains.items():
             quantity = premise.quantity
             if quantity == production and premise.domain == 'nonnegative' or premise.domain == 'real' or isinstance(premise.allowed, sp.FiniteSet) and len(premise.allowed) == 1:
@@ -645,6 +728,7 @@ class RateLevel:
                                + ', which is connected with the named rates; both signs are not established.')
                     continue
                 quantity = self.uniform[quantity]
+            self.directions.append((quantity, premise.allowed, 'The recorded domain ' + id_ + ' restricts the sign of ' + str(quantity)))
             postponed.append((self.written(quantity), premise.allowed, 'The recorded domain ' + id_ + ' restricts the sign of ' + str(quantity)))
         for id_, node in self.graph.nodes.items():
             if id_ in self.skipped:
@@ -660,6 +744,7 @@ class RateLevel:
                 if allowed is not None:
                     value = self.lumped(si_magnitude(sides[0] - sides[1]))
                     if value is not None:
+                        self.directions.append((value, allowed, text))
                         postponed.append((self.written(value), allowed, text))
                     elif predicate.has(*self.rates):
                         reject(self.key, 'one_sided_direction', text + '.')
@@ -672,9 +757,9 @@ class RateLevel:
                     reject(self.key, 'one_sided_direction', text + ' = ' + str(value) + '.')
                 used |= found
             elif not self.process(value):
-                found = self.sign(value) if value != 0 else (None, {})
-                contradicted = value == 0 and allowed.contains(0) == sp.false or bool(found and found[0]) and not found[1] \
-                    and sp.Intersection(allowed, sp.Interval.open(0, sp.oo) if found[0] > 0 else sp.Interval.open(-sp.oo, 0)) is sp.S.EmptySet
+                found = self.settled(value) if value != 0 else None
+                contradicted = value == 0 and allowed.contains(0) == sp.false or bool(found) \
+                    and sp.Intersection(allowed, sp.Interval.open(0, sp.oo) if found > 0 else sp.Interval.open(-sp.oo, 0)) is sp.S.EmptySet
                 if contradicted:
                     reject(self.key, 'rate_not_established', text + ' = ' + str(value) + ', which the recorded relations contradict.')
         for value, allowed, text in postponed if used else ():
@@ -696,32 +781,67 @@ class RateLevel:
 
         T, P, V, U, S and the potentials are functions of the amounts and of two of them. If the recorded facts fix more
         than two, such as U, V and T of an isolated region, the amounts cannot change in general."""
-        for owner, amounts in sorted(self.amounts().items()):
+        regions, amounts_of = self.regions(), self.amounts()
+        checked = []
+        for owner in sorted(regions):
+            amounts = amounts_of.get(owner, {})
             state = [f for f in self.states if name(f) in {q + '__' + owner for q in 'TPVUS'} or re.fullmatch(r'mu_\d+__' + re.escape(owner), name(f))]
-            if 'thermodynamics.' + owner + '.fundamental' not in self.graph.nodes or not any(self.driven(n) for n in amounts.values()):
-                continue
-            count = len(amounts)
-            alias = RateLevel.__new__(RateLevel)
-            alias.__dict__.update(self.__dict__)
-            alias.values = {k: v for k, v in self.values.items() if k not in state and k not in amounts.values()}
-            laws = set()
-            for id_, row, _ in self.rows:
-                if self.process(row) or self.opaque(row) and any(isinstance(a, sp.Derivative) for a in self.opaque(row)):
-                    continue
-                reduced = alias.numerator(alias.reduced(row))
-                if reduced == 0:
-                    continue
-                parts = [b for b, _ in sp.factor_list(reduced)[1] if not self.sign(b)]
-                if parts and all(b.atoms(AppliedUndef) & set(amounts.values()) and b.atoms(AppliedUndef) & set(state) for b in parts):
-                    laws.add(id_)
-            level = RateLevel(self.graph, self.key, self.rates, self.time, self.operations, omit=laws)
+            if amounts and state:
+                checked.append((owner, amounts, state))
+        if not checked:
+            return
+        laws = self.state_laws(checked)
+        # The same relations, without the equations of state of the regions.
+        level = RateLevel(self.graph, self.key, self.rates, self.time, self.operations, omit=laws)
+        leftover = [row for _, row, _ in level.remaining if level.unknowns(row)]
+        for owner, amounts, state in checked:
             changes = [level.written(sp.Derivative(f, self.time)) for f in state]
-            leftover = [row for _, row, _ in level.remaining if level.unknowns(row)]
-            free = sorted({a for e in (*changes, *leftover) for a in level.unknowns(e)}, key=str)
-            if level.freedom(changes, leftover, free) < count + 1:
+            signs = [(value, text) for value, text in ((level.written(q), text) for q, allowed, text in self.directions if self.one_sided(allowed)) if level.unknowns(value)]
+            free = sorted({a for e in (*changes, *leftover, *(v for v, _ in signs)) for a in level.unknowns(e)}, key=str)
+            count, least = level.freedom(changes, leftover, free), len(amounts) + 1
+            if count < least:
                 reject(self.key, 'rate_restricted', 'The recorded facts fix more than two of the state quantities T, P, V, U, S and mu_i of region ' + owner
-                       + ' while its amounts change. A uniform region has two independent state quantities at given amounts, so both signs of '
+                       + ' while its state changes. A uniform region has two independent state quantities at given amounts, so both signs of '
                        + ', '.join(map(str, self.rates)) + ' are not established. This case is not supported; an example is a temperature held constant in an isolated region.')
+            for value, text in signs if count == least else ():
+                # The state follows from the rates alone: a flux that only changes this state has the sign of a rate.
+                if level.freedom([*changes, value], leftover, free) == count:
+                    reject(self.key, 'one_sided_direction', text + '. The recorded facts fix two state quantities of region ' + owner
+                           + ', so this quantity is determined by ' + ', '.join(map(str, self.rates)) + ' and both signs are not established.')
+
+    @staticmethod
+    def one_sided(allowed):
+        return not (allowed == NONZERO or isinstance(allowed, sp.Interval) and bool(allowed.start < 0) and bool(allowed.end > 0))
+
+    def state_laws(self, regions):
+        """Rows that are equations of state: they relate state quantities and amounts of one region.
+
+        A relation with one state quantity whose amount part does not change, such as T = Tb (2 n_1 + n_2)/N0 for A = 2 B, fixes that quantity."""
+        kept = {q for _, amounts, state in regions for q in (*amounts.values(), *state)}
+        # Only the auxiliary quantities are solved here, so that T = Tb does not hide T in the other relations.
+        plain = RateLevel.__new__(RateLevel)
+        plain.__dict__.update(self.__dict__)
+        plain.values, plain.needs, plain.final = {}, {}, None
+        plain.solve_state(kept)
+
+        def is_law(factor, amounts, state):
+            functions = factor.atoms(AppliedUndef)
+            present = functions & set(amounts.values())
+            if not present or not functions & set(state):
+                return False
+            change = sp.Add(*(sp.diff(factor, n) * self.written(sp.Derivative(n, self.time)) for n in sorted(present, key=str)))
+            return len(functions & set(state)) > 1 or self.written(change).has(*self.rates)
+        laws = set()
+        for id_, row, _ in self.rows:
+            if self.process(row) or any(isinstance(a, sp.Derivative) for a in self.opaque(row)):
+                continue
+            reduced = numerator(plain.reduced(row))
+            if reduced == 0:
+                continue
+            parts = [b for part in factors(reduced) or () for b, _ in part[1] if not self.sign(b)]
+            if parts and any(all(is_law(b, amounts, state) for b in parts) for _, amounts, state in regions):
+                laws.add(id_)
+        return laws
 
     def freedom(self, changes, leftover, free):
         """Dimension of the state changes that the free quantities can still produce, at a generic numerical state."""
@@ -757,12 +877,12 @@ class RateLevel:
         def at(expression):
             for quantity, value in solution.items():
                 expression = expression.xreplace({quantity: value})
-            return sp.cancel(self.tidy(expression))
+            return cancelled(expression)
         for coefficient in coefficients:
-            row = self.numerator(at(self.written(si_magnitude(coefficient))))
+            row = numerator(at(self.written(si_magnitude(coefficient))))
             if row == 0:
                 continue
-            if self.sign(row) is not None and not self.sign(row)[1] or self.sign(row) is not None and set(self.sign(row)[1]) <= set(self.needs):
+            if self.settled(row) is not None:
                 reject(self.key, 'equilibrium_excluded', 'With the recorded relations and premises the coefficient ' + str(coefficient) + ' cannot vanish: no state is an equilibrium state.')
             candidates = [q for q in row.atoms(AppliedUndef, sp.Symbol) if q in self.states or isinstance(q, sp.Symbol) and q not in self.axes and q != self.time]
             for quantity in sorted(candidates, key=lambda q: (isinstance(q, sp.Symbol), self.rank(q) if q in self.physical else 0, str(q))):
@@ -788,12 +908,12 @@ class RateLevel:
             if self.process(value) or not value.has(*solution):
                 continue
             there = at(value)
-            found = self.sign(there) if there != 0 else None
+            found = self.settled(there) if there != 0 else None
             if sort == 'relation':
-                excluded = found is not None and set(found[1]) <= set(self.needs)
+                excluded = found is not None
             else:
-                excluded = there == 0 and allowed.contains(0) == sp.false or bool(found) and bool(found[0]) and set(found[1]) <= set(self.needs) \
-                    and sp.Intersection(allowed, sp.Interval.open(0, sp.oo) if found[0] > 0 else sp.Interval.open(-sp.oo, 0)) is sp.S.EmptySet
+                excluded = there == 0 and allowed.contains(0) == sp.false or bool(found) \
+                    and sp.Intersection(allowed, sp.Interval.open(0, sp.oo) if found > 0 else sp.Interval.open(-sp.oo, 0)) is sp.S.EmptySet
             if excluded:
                 reject(self.key, 'equilibrium_excluded', 'The state at which the coefficients of the rates vanish contradicts a recorded fact or a premise of the elimination (' + text + ').')
 
@@ -810,7 +930,7 @@ class RateLevel:
             if not driven and not any(rate(q).has(*self.rates) for q in masses.values()):
                 continue
             missing = [c for c in driven if c not in masses or not rate(masses[c]).has(*self.rates)]
-            total = self.numerator(sp.Add(*(rate(q) for q in masses.values())))
+            total = numerator(sp.Add(*(rate(q) for q in masses.values())))
             if missing or total.has(*self.rates):
                 reject(self.key, 'mass_not_conserved', 'The sources of region ' + owner + ' are not shown to conserve mass' + (': the amounts of components ' + ', '.join(missing)
                        + ' are not related to their masses' if missing else '; the total source is proportional to ' + str(sp.factor(total)))
@@ -823,8 +943,9 @@ def establish(graph, key, production, rates, operations, coefficients=()):
     `coefficients` are those of the rates in the production: the state at which they vanish must be a possible state."""
     signature = (production, tuple(rates), tuple(coefficients), tuple(op['kind'] for op in operations), tuple(graph.domains.items()),
                  tuple((id_, n.equation, n.rule, n.inputs, n.predicates) for id_, n in graph.nodes.items()))
-    if signature in ESTABLISHED:
-        found = ESTABLISHED[signature]
+    # One read: another request may empty the table at any moment.
+    found = ESTABLISHED.get(signature)
+    if found is not None:
         if isinstance(found, tuple):
             reject(key, *found)
         return found
@@ -852,8 +973,13 @@ def _establish(graph, key, production, rates, operations, coefficients):
     level = RateLevel(graph, key, rates, time, operations)
     level.require_relations()
     level.require_mass()
-    level.require_consistency()
-    level.require_signs(production, level.require_fields())
+    while True:
+        # A sign may add a premise on a constant; the relations and the unread rows are then compared with it.
+        stated = dict(level.needs)
+        level.require_consistency()
+        level.require_signs(production, level.require_fields())
+        if level.needs == stated:
+            break
     level.require_state_freedom()
     if not any(c.has(*rates) for c in coefficients):
         level.require_equilibrium(coefficients)

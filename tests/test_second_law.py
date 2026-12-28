@@ -14,6 +14,8 @@ Run: python -m pytest tests/test_second_law.py
 import copy
 import math
 import sys
+import threading
+import time as clock
 import unittest
 from unittest import mock
 from functools import lru_cache
@@ -27,6 +29,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 
 import second_law_inputs as author
 from second_law_inputs import T as time, f
+from core.mathematics import admissibility
 from core.mathematics.dimensions import dimension
 from core.mathematics.errors import MathematicsError
 from core.mathematics.session import edit_history
@@ -56,6 +59,13 @@ def fork(d, last):
     other.author = copy.copy(d.author)
     other.author.definition = {**d.author.definition, 'operations': d.author.definition['operations'][:last], 'cursor': last}
     other.author.refresh()
+    return again(other)
+
+
+def again(d):
+    """An independent copy: every recorded step replaces the definition and the result of its author."""
+    other = copy.copy(d)
+    other.author = copy.copy(d.author)
     other.add, other.q = other.author.append, other.author.quantity
     return other
 
@@ -416,7 +426,28 @@ class RejectedSteps(unittest.TestCase):
                 e.add('declare_symbol', name=name, unit='1/s')
             e.author.relation('forward', 'kf*' + e.q(n1), 'Mass action', kind='constitutive')
             e.author.relation('backward', 'kr*' + e.q(f('n_2__region')), 'Mass action', kind='constitutive')
-        return {'zero rate constant named s': (named('s', 'mol/s', 's', 'zero'), 'rate_restricted'),
+        # Fourth review: a premise that a sign adds, unread rows that fix the state, a constant temperature written with the amounts.
+        def late_premise(e):
+            for name in ('k1', 'k2'):
+                e.add('declare_symbol', name=name, unit='mol/s')
+            e.add('declare_function', name='gross', unit='mol/s', dependencies=[e.q(time)])
+            law = e.author.relation('gross', 'k1+k2+' + e.q(r), 'Shifted rate')
+            for name in ('k1', 'k2'):
+                e.author.relation(name + '^2', '0*k1*k2', 'No shift')
+            e.add('declare_domain', sources=[law], symbol=e.q(f('gross')), domain='positive', reason='Positive')
+
+        def fixed_by_slope(quantity, unit):
+            return lambda e: self.slope_of(e, quantity, unit)
+
+        def conserved_combination(e):
+            for name, unit in (('Tb', 'K'), ('N0', 'mol')):
+                e.add('declare_symbol', family='thermodynamics', name=name, unit=unit)
+            e.author.relation(e.q(author.local('T__region')), 'Tb*(2*' + e.q(n1) + '+' + e.q(f('n_2__region')) + ')/N0', 'Constant temperature', kind='constitutive', family='thermodynamics')
+        return {'premise added by a sign': (late_premise, 'rate_not_established'),
+                'pressure fixed by a slope': (fixed_by_slope('P__region', 'Pa'), 'field_not_supported'),
+                'potential fixed by a slope': (fixed_by_slope('mu_1__region', 'J/mol'), 'field_not_supported'),
+                'temperature from a conserved amount': (conserved_combination, 'rate_restricted'),
+                'zero rate constant named s': (named('s', 'mol/s', 's', 'zero'), 'rate_restricted'),
                 'positive rate constant named r': (named('r', 'mol/s', 'r', 'positive'), 'rate_restricted'),
                 'first-order law with a constant named s': (named('s', '1/s', 's*n1'), 'rate_restricted'),
                 'the rate is a slope': (slope, 'field_not_supported'), 'zero divisor': (divisor('ka', ('zero',)), 'rate_restricted'),
@@ -445,6 +476,16 @@ class RejectedSteps(unittest.TestCase):
                 'one-sided domain': (lambda e: self.domain(e, domain='nonnegative'), 'one_sided_direction'),
                 'one-sided amount source': (lambda e: self.source_domain(e), 'one_sided_direction')}
 
+    def slope_of(self, e, quantity, unit):
+        """quantity = d(g0 a)/da: a constant, written with a derivative that the elimination does not read."""
+        fields = {'family': 'thermodynamics'}
+        e.add('declare_symbol', name='aa', unit='1', **fields)
+        e.add('declare_symbol', name='g0', unit=unit, **fields)
+        e.add('declare_function', name='gg', unit=unit, dependencies=['aa'], **fields)
+        e.add('differentiate', sources=[e.author.relation('gg', 'g0*aa', 'Linear function', **fields)], symbol='aa', **fields)
+        a = sp.Symbol('aa', real=True)
+        e.author.relation(e.q(f(quantity)), e.q(sp.Derivative(sp.Function('gg')(a), a)), 'Constant', **fields)
+
     def two_way(self, e, backward):
         for name in ('forward', 'backward'):
             e.add('declare_function', name=name, unit='mol/s', dependencies=[e.q(time)])
@@ -460,17 +501,106 @@ class RejectedSteps(unittest.TestCase):
         return e.add('declare_domain', sources=[source], symbol=e.q(f('c__region__1')), domain='nonnegative', reason='Consumption only')
 
     def test_a_restricted_rate_gives_no_condition_whatever_the_order(self):
+        start = fork(self.d, number(self.out['directions'][0]))
+        finished = again(start)
+        self.condition(finished)
         for name, (record, code) in self.restrictions().items():
             with self.subTest(name=name, order='before the condition'):
-                e = fork(self.d, number(self.out['directions'][0]))
+                e = again(start)
                 record(e)
                 message = self.rejected(code, lambda: self.condition(e))
                 if code == 'rate_restricted':
                     self.assertIn('not supported', message)
             with self.subTest(name=name, order='after the condition'):
-                e = fork(self.d, number(self.out['directions'][0]))
-                self.condition(e)
+                e = again(finished)
                 self.rejected(code, lambda: record(e))
+
+    def in_both_orders(self, d, out, record, code=None):
+        """Record before and after the condition; the condition stays, or is refused with the code."""
+        start = fork(d, number(out['directions'][0]))
+        condition = lambda e: e.thermo('equilibrium_condition', out['production'], symbol=e.q(f('reactionRate')), domains=[out['sign'], *out['directions']], reason='Test')
+
+        def before(e):
+            record(e)
+            return e.equation(condition(e))
+
+        def after(e):
+            row = condition(e)
+            record(e)
+            return e.equation(row)
+        for order in (before, after):
+            with self.subTest(order=order.__name__):
+                e = again(start)
+                if code:
+                    self.rejected(code, lambda: order(e))
+                else:
+                    self.assertIsInstance(order(e), sp.Equality)
+
+    def test_the_time_derivative_of_a_balance_adds_nothing(self):
+        self.in_both_orders(self.d, self.out, lambda e: e.add('differentiate', sources=[self.out['components'][0]], symbol=e.q(time)))
+
+        def constant_slope(e):
+            row = e.add('differentiate', sources=[self.out['components'][0]], symbol=e.q(time))
+            e.add('zero', sources=[row], symbol=e.q(sp.Derivative(f('n_1__region'), (time, 2))), reason='Constant rate')
+        self.in_both_orders(self.d, self.out, constant_slope, 'field_not_supported')
+
+    def test_a_positive_rate_constant_may_be_recorded_after_its_law(self):
+        def mass_action(domain):
+            def record(e):
+                self.two_way(e, 'positive')
+                e.add('declare_symbol', name='kf', unit='1/s')
+                law = e.author.relation('forward', 'kf*' + e.q(f('n_1__region')), 'Mass action', kind='constitutive')
+                e.add('declare_domain', sources=[law], symbol='kf', domain=domain, reason='Rate constant')
+            return record
+        self.in_both_orders(self.d, self.out, mass_action('positive'))
+        self.in_both_orders(self.d, self.out, mass_action('negative'), 'rate_not_established')
+
+    def test_two_fixed_state_quantities_determine_the_heat(self):
+        d, out = region('isobaric heated')
+
+        def bath(domain, *names):
+            def record(e):
+                for name, unit in (('P', 'Pa'), ('T', 'K')):
+                    if name in names:
+                        e.add('declare_symbol', family='thermodynamics', name=name + 'b', unit=unit)
+                        e.author.relation(e.q(f(name + '__region')), name + 'b', 'Constant', kind='constitutive', family='thermodynamics')
+                if domain:
+                    e.add('declare_domain', family='energy', sources=['energy.region.rate-heat'], symbol=e.q(f('energy_heat_rate__region')), domain=domain, reason='Heat received')
+            return record
+        self.in_both_orders(d, out, bath(None, 'P', 'T'))
+        self.in_both_orders(d, out, bath('positive', 'P'))
+        self.in_both_orders(d, out, bath('positive', 'P', 'T'), 'one_sided_direction')
+        self.in_both_orders(d, out, lambda e: self.slope_of(e, 'V__region', 'm3'), 'field_not_supported')
+
+    def test_a_fixed_pressure_in_a_heated_wall_region(self):
+        e = again(wall()[0])
+        e.add('declare_symbol', family='thermodynamics', name='Pb', unit='Pa')
+        self.rejected('rate_restricted', lambda: e.author.relation(e.q(f('P__hot')), 'Pb', 'Rigid, with fixed amounts', family='thermodynamics'))
+
+    def test_requests_at_the_same_time_share_the_results(self):
+        class Slow(dict):
+            """Leaves time between the question whether a key is present and its reading."""
+            def __contains__(self, key):
+                found = super().__contains__(key)
+                clock.sleep(0.002)
+                return found
+        graph = mock.Mock(domains={}, nodes={})
+        errors = []
+
+        def request(start):
+            try:
+                for i in range(60):
+                    found = admissibility.establish(graph, 'key', sp.Symbol('production' + str((start + i) % 70)), (), ())
+                    self.assertEqual(found, 'level')
+            except Exception as error:
+                errors.append(repr(error))
+        with mock.patch.object(admissibility, 'ESTABLISHED', Slow()), mock.patch.object(admissibility, '_establish', return_value='level'):
+            threads = [threading.Thread(target=request, args=(7 * i,)) for i in range(12)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(errors, [])
 
     def test_a_premise_recorded_on_the_condition_row_is_a_premise(self):
         e = fork(self.d, number(self.out['directions'][0]))
