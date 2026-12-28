@@ -41,6 +41,7 @@ import numpy as np
 from scipy.integrate import RK45
 
 from core import mezclas as mz
+from core.cancellation import check as check_cancelled
 from core.dynamic_common import Funcion, Detencion
 
 
@@ -132,6 +133,7 @@ class Sistema:
         return y[o:o + m], y[o + m]
 
     def estado_vol(self, t, y, j, certificar=False, semilla="auto"):
+        check_cancelled()
         v = self.red.volumenes[j]
         n, E = self.n_E(y, j)
         if np.any(n < 0) or not n.sum() > 0:

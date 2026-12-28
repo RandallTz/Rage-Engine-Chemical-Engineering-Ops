@@ -44,6 +44,7 @@ from scipy.optimize import brentq
 
 from core import mezclas as mz
 from core import paquetes_volumen as pv
+from core.cancellation import check as check_cancelled
 
 from .capa import EOS_PAQUETES
 from .eos_closure import EOSSystem
@@ -154,6 +155,7 @@ def _kind(phase):
 
 def _native(call):
     """Run a package call and translate its expected failures."""
+    check_cancelled()
     try:
         return call()
     except mz.FaltaParametro as error:

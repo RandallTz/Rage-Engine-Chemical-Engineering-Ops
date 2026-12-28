@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
+from backend.cancellable import cancellable_post
 from core.compilador import NoSoportado, resolver
 from core.compilador.report import compilation_report
 from core.modelo import ErrorModelo, leer_modelo_comun, relaciones
@@ -19,7 +20,7 @@ from core.termodinamica.descripcion import describir
 router = APIRouter(prefix="/modelo", tags=["modelo"])
 
 
-@router.post('/indexed-execution')
+@cancellable_post(router, '/indexed-execution')
 def prepare_indexed_execution(body: Any = Body(...)):
     """Prepare the exact network; steady means zeroing its original rates."""
     from core.compilador.indexed_contract import prepare
@@ -76,7 +77,7 @@ def flowsheet_expansion(body: Any = Body(...)):
         raise _flowsheet_failure(error) from error
 
 
-@router.post('/flowsheet-execution')
+@cancellable_post(router, '/flowsheet-execution')
 def prepare_flowsheet_execution(body: Any = Body(...)):
     """Prepare the connected network and return its compilation; steady zeroes the original rates."""
     from core.compilador.flowsheet_network import prepare
@@ -345,7 +346,7 @@ def _inverse_steady(body, model):
     return system
 
 
-@router.post("/resolver")
+@cancellable_post(router, "/resolver")
 def resolver_modelo(cuerpo: Any = Body(...)):
     if isinstance(cuerpo, dict) and 'flowsheetExecution' in cuerpo:
         return _flowsheet_request(cuerpo, solve=True)
@@ -446,7 +447,7 @@ def model_assessment(body: Any = Body(...)):
         raise HTTPException(422, {'message': str(error)}) from error
 
 
-@router.post("/compilation")
+@cancellable_post(router, "/compilation")
 def describe_compilation(cuerpo: Any = Body(...)):
     if isinstance(cuerpo, dict) and 'flowsheetExecution' in cuerpo:
         return _flowsheet_request(cuerpo, solve=False)

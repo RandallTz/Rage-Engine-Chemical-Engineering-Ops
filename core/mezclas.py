@@ -37,6 +37,7 @@ import numpy as np
 from scipy.optimize import brentq, minimize
 
 from core import mezclas_datos as datos
+from core.cancellation import check as check_cancelled
 
 R = datos.R
 P0 = datos.P0
@@ -472,6 +473,7 @@ class Sistema:
 
     def prueba_estabilidad(self, T, P, mu_ref, idx, incluir_vapor=True):
         """[(tipo, w, tm)] minimos locales de la distancia al plano tangente."""
+        check_cancelled()
         RT = R * T
         sal = []
         # Binary grid minima left unrefined (tm >= 1e-4): not trials, but the appearance margin (_tm_nueva) reads

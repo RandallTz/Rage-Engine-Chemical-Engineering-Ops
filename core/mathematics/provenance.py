@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sympy as sp
+from core.cancellation import check as check_cancelled
 from core.unidades import interpretar
 from .dimensions import known_unit
 
@@ -11,6 +12,7 @@ def input_ids(operation):
 
 
 def equation_signature(graph,key,units,unit_resolver=known_unit):
+    check_cancelled()
     node=graph.nodes[key]
     predicates=graph.predicates_for(key)
     quantities=sorted(set().union(*(expression.atoms(sp.Symbol,sp.core.function.AppliedUndef) for expression in (node.equation,*predicates))),key=sp.srepr)

@@ -40,6 +40,8 @@ used as its floor in the probe comparison.
 """
 import numpy as np
 
+from core.cancellation import check as check_cancelled
+
 RESOLUTION_ULPS = 4
 
 
@@ -98,6 +100,7 @@ def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
         def fail(code, message):
             raise NonlinearError(code, message, **evidence)
         def evaluate(z):
+            check_cancelled()
             evidence['evaluations'] += 1
             try:
                 with np.errstate(over='raise', invalid='raise', divide='raise'):

@@ -6,6 +6,7 @@ Each derived node retains its input equations, rule and explicit assumptions.
 from dataclasses import dataclass,replace
 import sympy as sp
 from sympy.printing.latex import LatexPrinter
+from core.cancellation import check as check_cancelled
 from .errors import MathematicsError as JournalError
 from .validity import finite, expression_guards, calculus_premise, validate
 
@@ -47,6 +48,7 @@ def solve_unique(equation,unknown,names=None):
 
 
 def math_latex(expression,names=None):
+    check_cancelled()
     class NamedPrinter(LatexPrinter):
         def _print(self,expr,**kwargs):
             if names and expr in names:return names[expr]
@@ -157,6 +159,7 @@ class EquationGraph:
         return solution,conditions,branches
 
     def add(self, id_, lhs, rhs, title, rule='declared_law', inputs=(), assumptions=(), family='mathematics',kind=None,dependent=False,predicates=()):
+        check_cancelled()
         if id_ in self.nodes or any(i not in self.nodes for i in inputs):
             raise JournalError('Equation operation has a repeated ID or missing input.')
         if kind is None:kind=self.nodes[inputs[0]].kind if inputs else ('definition' if rule in ('definition','geometry') else 'balance')

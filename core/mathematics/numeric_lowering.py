@@ -8,6 +8,8 @@ is the same value the evaluation would use anyway; the symbolic derivation is no
 """
 import sympy as sp
 
+from core.cancellation import check as check_cancelled
+
 _INT64 = 2 ** 62
 
 
@@ -31,4 +33,5 @@ def float_constants(expression):
 
 def lambdify_numeric(arguments, expression, *args, **kwargs):
     """``sympy.lambdify`` over ``float_constants(expression)``."""
+    check_cancelled()
     return sp.lambdify(arguments, float_constants(expression), *args, **kwargs)

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 import re
 import sympy as sp
+from core.cancellation import check as check_cancelled
 from .errors import MathematicsError
 from .constants import si_magnitude
 
@@ -32,6 +33,7 @@ def _ask_exact(predicate, assumptions, context):
 
 
 def ask_once(predicate, assumptions=True):
+    check_cancelled()
     from .preparation import enabled
     if not enabled():
         return sp.ask(predicate, assumptions)
