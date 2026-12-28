@@ -6,7 +6,7 @@ import { useHojasMotor } from '../motor/useHojasMotor';
 import { analizarHoja, firmaHoja, transformationSourceSignature } from '../motor/modeloHojaMotor';
 import { requestCompilationAssessment } from '../../motores/modelo/servicioModelo';
 import type {ModelAssessment} from '../../motores/modelo/assessment';
-import AssessmentText from './AssessmentText';
+import AssessmentText, {modelNames} from './AssessmentText';
 import Progress from './Progress';
 import { problemText, requirementText } from './english';
 import {saveRejectedAttempt} from '../motor/resultadosMotor';
@@ -15,7 +15,7 @@ import { modelRequest } from './modelRequest';
 import CompilationSummary from './CompilationSummary';
 import { modelUrl } from './workflow';
 import styles from './workspace.module.css';
-import {currentFlowsheet} from './flowsheetLifecycle';
+import {currentFlowsheet,staleFlowsheet} from './flowsheetLifecycle';
 
 export default function CompilationPanel({ id }: { id: string }) {
   const model = useHojasMotor().find(item => item.id === id);
@@ -42,6 +42,7 @@ export default function CompilationPanel({ id }: { id: string }) {
     const selected=currentFlowsheet(model);
     return <section className={styles.executionSelection} aria-label="Formulation entering Solve"><span className={styles.kicker}>Transform → Solve</span><h2>Formulation entering Solve</h2>
       {selected?<p>{selected.selection.mode} flowsheet · {selected.count} instances · {selected.rateRowCount} original rate rows</p>:<p role="alert">{model.flowsheetStale?'The topology or data changed.':'No flowsheet formulation is selected.'} Prepare the network in Transform.</p>}
+      {!selected&&model.flowsheetStale&&<AssessmentText error={staleFlowsheet()}/>}
       <Link href={modelUrl(id,'transform')}>Review Transform →</Link>
     </section>;
   }
@@ -58,7 +59,7 @@ export default function CompilationPanel({ id }: { id: string }) {
     {outdated && <p role="alert" className={styles.error}>The physical inputs changed. Recalculate the transformation or explicitly select the physical formulation before running.</p>}
     {!current && !error && <Progress key={signature+attempt} label="Compiling equations, compatible methods and the mathematical solution plan…"/>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
-    {(current&&result?.assessment||typedError)&&<AssessmentText assessment={current?result?.assessment:undefined} error={typedError}/>}
+    {(current&&result?.assessment||typedError)&&<AssessmentText assessment={current?result?.assessment:undefined} error={typedError} names={modelNames(model)}/>}
     {typedError&&<Link href={modelUrl(id,'results')}>Review rejected attempt in Results</Link>}
     {error && !outdated && <button className={styles.secondary} onClick={() => setAttempt(value => value + 1)}>Retry compilation</button>}
     {current && <CompilationSummary report={current}/>}

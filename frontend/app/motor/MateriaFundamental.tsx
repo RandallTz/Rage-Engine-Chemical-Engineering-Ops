@@ -10,6 +10,7 @@ import styles from './motor.module.css';
 import { MaterialAssumptions } from './ModelAssumptions';
 import type { Coordenadas } from './operadores';
 import {englishLabel} from '../models/english';
+import {withReactionFlag} from '../models/materialSources';
 
 export default function MateriaFundamental({historialInicial,onHistorial,enEnsamblaje=false,settings,volumeSelector,componentsOverride}:{settings?:ReactNode;volumeSelector?:ReactNode;historialInicial?:RecorridoMateria;onHistorial?:(history:RecorridoMateria,action?:AccionMateria)=>void;enEnsamblaje?:boolean;componentsOverride?:import('./materiaEstado').Componente[]}={}) {
   const [localHistory, dispatchReducer] = useReducer(recorridoMateria, historialInicial, h=>h??iniciarRecorrido());
@@ -21,7 +22,7 @@ export default function MateriaFundamental({historialInicial,onHistorial,enEnsam
   const f = componentsOverride?{...current,componentes:componentsOverride}:current;
   const componentHistory=componentsOverride?{...historial,pasos:historial.pasos.map((p,i)=>i===historial.activo?{...p,formulacion:f}:p)}:historial;
   const [coordinateReview,setCoordinateReview]=useState<Coordenadas|null>(null);
-  const cambiar = (titulo: string, cambios: Partial<FormulacionMateria>) => dispatch({ tipo: 'cambiar', titulo, cambios });
+  const cambiar = (titulo: string, cambios: Partial<FormulacionMateria>) => dispatch({ tipo: 'cambiar', titulo, cambios: withReactionFlag(cambios) });
   function seleccionPaso(indice: number) { setCoordinateReview(null); dispatch({ tipo: 'ir', indice }); }
   function sourceStep(index:number){if(index<historial.pasos.length){seleccionPaso(index);return;}dispatch({tipo:'rehacer'});}
   return <div className={styles.page}>

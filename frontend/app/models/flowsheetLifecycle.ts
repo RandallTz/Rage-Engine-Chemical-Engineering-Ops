@@ -4,8 +4,10 @@ import type {ResultadoMotor} from '../motor/modeloNumerico';
 import {leerModeloComun} from '../../motores/modelo/lector';
 import {executableSource,readFlowsheetCompilation,readFlowsheetResult,readFlowsheetSelection,type FlowsheetCompilation,type FlowsheetSelection} from '../../motores/modelo/flowsheet';
 import {steadySignature} from '../../motores/modelo/steadyContract';
-import {responseError} from '../../motores/modelo/assessment';
+import {ModelDiagnosticError,responseError} from '../../motores/modelo/assessment';
 
+/** The selection no longer matches its model. The interface finds it before the API does, so it carries the API's code. */
+export const staleFlowsheet=(message='The topology or data changed. Prepare the network again in Transform.')=>new ModelDiagnosticError(message,0,{code:'stale_flowsheet_execution',path:'flowsheetExecution.sourceSignature'});
 export type SavedFlowsheetSelection={version:1;report:FlowsheetCompilation}|{version:2;sourceModelId:string;selection:FlowsheetSelection;count:number;rateRowCount:number};
 type CurrentFlowsheetSelection={sourceModelId:string;selection:FlowsheetSelection;count:number;rateRowCount:number};
 export function flowsheetSource(model:HojaMotor){
@@ -30,7 +32,7 @@ export function currentFlowsheet(model:HojaMotor):CurrentFlowsheetSelection|unde
 }
 export function applyFlowsheet(model:HojaMotor,report:FlowsheetCompilation):HojaMotor{
   readFlowsheetCompilation(report);
-  if(report.sourceModelId!==model.id||report.selection.sourceSignature!==flowsheetSourceSignature(model))throw new Error('The model changed while the network was prepared.');
+  if(report.sourceModelId!==model.id||report.selection.sourceSignature!==flowsheetSourceSignature(model))throw staleFlowsheet('The model changed while the network was prepared. Prepare it again.');
   return {...model,flowsheetSelection:{version:2,sourceModelId:report.sourceModelId,selection:report.selection,count:report.count,rateRowCount:report.rateRows.length},flowsheetStale:false,indexedSelection:undefined,derivedSelection:undefined,transformation:undefined,resultado:undefined,resultadoRef:undefined,chartReference:undefined};
 }
 async function request(endpoint:string,body:unknown,signal?:AbortSignal):Promise<unknown>{
@@ -44,11 +46,11 @@ export async function prepareFlowsheet(model:HojaMotor,mode:'dynamic'|'steady',s
   return report;
 }
 export async function solveFlowsheet(model:HojaMotor,signal?:AbortSignal){
-  const selected=currentFlowsheet(model);if(!selected)throw new Error('Prepare the flowsheet again in Transform.');
+  const selected=currentFlowsheet(model);if(!selected)throw staleFlowsheet();
   return readFlowsheetResult(await request('resolver',{modelo:flowsheetSource(model),flowsheetExecution:selected.selection},signal),selected.selection).result;
 }
 export function flowsheetResult(model:HojaMotor,value:unknown,signature:string):ResultadoMotor{
-  const selected=currentFlowsheet(model);if(!selected)throw new Error('Prepare the flowsheet again in Transform.');
+  const selected=currentFlowsheet(model);if(!selected)throw staleFlowsheet();
   const common=readFlowsheetResult(value,selected.selection).result,steady=common.indexedNetwork!.mode==='steady';
   if(common.estado==='fallido')throw new Error('The network did not produce an accepted result.');
   return {version:3,motor:'rage.compilador.indexed_network',modo:steady?'steady':'temporal',metodo:String(common.procedencia.metodo),tiempos:steady?[]:common.ejes.find(axis=>axis.id==='t')!.valores,x:[],dx:1,valores:[],componentes:[],estado:common.estado,mensaje:'',pasos:0,rechazados:0,conservacion:[],unidadEstado:'mixta',firma:signature,commonResult:common,verificationChecks:common.verificaciones};

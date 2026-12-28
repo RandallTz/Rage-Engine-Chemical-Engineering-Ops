@@ -8,6 +8,7 @@ import {prepararEnsamblajeTermodinamico} from './prepararEnsamblajeTermodinamico
 import {balancesHoja} from './seleccionBalances';
 import type {PropiedadPura} from './contratoCatalogo';
 import { emptyMaterialJournal, journalFromHistory, journalInRequest, journalMatches } from './materialDerivation';
+import { withReactionFlag } from '../models/materialSources';
 
 /** The v2 document is authoritative once explicitly adopted. Legacy derivations
  * remain archived on the worksheet; they never supply a second set of inputs. */
@@ -109,6 +110,12 @@ export function copiarARed(h:HojaMotor):HojaMotor{
     const source = h.ensamblaje?.volumenes.find(item => item.id === volume.id)?.historial ?? h.historial;
     const entry = journalFromHistory(source);
     if (!journalMatches(entry, volume.formulacionMateria)) throw new Error('The adopted network changes material assumptions without a recorded operation.');
+    // A model recorded before the shared rule removed both sources without stating "no reaction". The copy records that consequence as its own operation.
+    const campo = withReactionFlag({ campo: volume.formulacionMateria.campo }).campo!;
+    if (campo.sinReaccion !== volume.formulacionMateria.campo?.sinReaccion) {
+      volume.formulacionMateria = { ...volume.formulacionMateria, campo };
+      entry.operations.push({ id: 'copy-no-reaction', title: 'Generation and consumption are both removed: no reaction', changes: { campo: structuredClone(campo) } });
+    }
     material.volumes[volume.id] = entry;
   }
   const energy=emptyEnergyJournal();

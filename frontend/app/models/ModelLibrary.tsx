@@ -1,14 +1,14 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useHojasMotor } from '../motor/useHojasMotor';
 import { duplicarHoja, guardarHoja, leerHojas, nuevaHoja, removeAllModels, restoreRemovedModels } from '../motor/hojasMotor';
 import { auditModelDerivation } from './modelDerivationAudit';
 import { modelUrl, WORKSPACES } from './workflow';
 import { useBrowserReady } from './useBrowserReady';
 import styles from './workspace.module.css';
-import { importModelFile } from './modelImport';
+import { openModelFile } from './modelImport';
 import {newTemplateInstance} from './templateInstance';
 import AssessmentText from './AssessmentText';
 import Progress from './Progress';
@@ -20,13 +20,17 @@ export default function ModelLibrary() {
   const router = useRouter(), models = useHojasMotor(true);
   const [creating, setCreating] = useState(false), [opening, setOpening] = useState(false), [name, setName] = useState(''), [archived, setArchived] = useState(false), [removed,setRemoved]=useState(false), [search, setSearch] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const ready = useBrowserReady();
-  const [importing, setImporting] = useState(false);
+  const [importing, setImporting] = useState(false), importRequest = useRef<AbortController | null>(null), instanceRequest = useRef<AbortController | null>(null);
+  // Leaving the library ends its pending import or template replay: nothing is saved or opened afterwards.
+  useEffect(() => () => { importRequest.current?.abort(); instanceRequest.current?.abort(); }, []);
   const [instantiating,setInstantiating]=useState<string|null>(null),[instanceError,setInstanceError]=useState<Error>();
   async function instantiate(source:typeof models[number]) {
+    const abort=new AbortController();instanceRequest.current=abort;
     setInstantiating(source.id);setInstanceError(undefined);
     const snapshot=JSON.stringify(source);
     try {
       const instance=await newTemplateInstance(source);
+      if(abort.signal.aborted)return;
       if(JSON.stringify(leerHojas().find(model=>model.id===source.id))!==snapshot)throw new Error('The source model changed during replay. Create the instance again from its current history.');
       guardarHoja(instance);router.push(modelUrl(instance.id));
     } catch(failure) {setInstanceError(failure instanceof Error?failure:new Error(String(failure)));}
@@ -46,12 +50,13 @@ export default function ModelLibrary() {
     <label className={`${styles.secondary} ${styles.fileButton}`}>{importing ? 'Validating model…' : 'Import model'}<input aria-label="Import model file" type="file" accept=".json,application/json" disabled={importing} onChange={async event => {
       const file = event.currentTarget.files?.[0]; event.currentTarget.value = '';
       if (!file) return;
+      const abort = new AbortController(); importRequest.current = abort;
       setImporting(true); setError('');
-      try { if (file.size > 5_000_000) throw new Error('The model file exceeds 5 MB.'); let document: unknown; try { document = JSON.parse(await file.text()); } catch { throw new Error('This file is not valid JSON, or it is incomplete. Choose a file saved with Export model.'); } const model = await importModelFile(document); guardarHoja(model); router.push(modelUrl(model.id)); }
-      catch (failure) { setError(requirementText((failure as Error).message)); }
-      finally { setImporting(false); }
+      try { const model = await openModelFile(file, abort.signal, guardarHoja); router.push(modelUrl(model.id)); }
+      catch (failure) { if (!abort.signal.aborted) setError(requirementText((failure as Error).message)); }
+      finally { if (importRequest.current === abort) setImporting(false); }
     }}/></label>
-    {importing && <Progress label="Checking the file with the Engine. A large model can take a minute."/>}
+    {importing && <Progress label="Checking the file with the Engine. A large model can take a minute." onCancel={() => { importRequest.current?.abort(); setImporting(false); }}/>}
     <section className={styles.libraryGuide} aria-label="How a model works">{WORKSPACES.map(stage => <div key={stage.id}><span>{stage.number}</span><h2>{stage.name}</h2><p>{stage.description}</p></div>)}</section>
     {error && <p className={styles.error} role="alert">{error}</p>}{notice && <p className={styles.notice} role="status">{notice}</p>}
     {instanceError&&<div role="alert"><p className={styles.error}>{instanceError.message}</p><AssessmentText error={instanceError}/></div>}
