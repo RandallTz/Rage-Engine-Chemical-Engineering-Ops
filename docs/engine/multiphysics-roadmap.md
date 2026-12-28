@@ -2907,6 +2907,7 @@ No other scientific calculation was found under `app/models`: `DerivedSolve.tsx`
 - Malformed requests and values that cannot be evaluated gave HTTP 500. They now give a located 422.
 - A sheet without Solve data lost its equations, because the adapter referenced missing data.
 - A mean density without m = ρV was ignored; it is now rejected.
+- A stream whose flow datum had disappeared was solved as a zero flow (older than this change). The balance path now refuses it at `corrientes.<id>.materia.caudalIds.<component>`. A zero flow is a declared datum with value 0. A flow may be absent only when the assumptions remove the transport through the boundary of the volumes it joins; hydraulic and derived models compute their flows and do not use this path. A constant inflow without exterior temperature is refused at `corrientes.<id>.estadoExterior`, and an initial state outside its domain names the violated condition.
 - One result label and the nested expression and unit errors were in Spanish. `core/messages.py` translates them for the common Engine; the shared parser keeps its text because `/motor` matches on it.
 
 Dependency: a mass sheet with m = ρV and the implicit option still asks for BDF. The repair of that option is commit `5c16955`, on another branch.

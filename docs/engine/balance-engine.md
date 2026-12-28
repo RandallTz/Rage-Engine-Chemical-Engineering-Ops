@@ -38,7 +38,8 @@ General: there are no branches by equipment, operation or substance. Each term a
 
 - q is the stream's total mass flow toward v. The donor is chosen by the **sign** with max/min: no direction is assumed.
 - h = u(T) + p/ρ if the enthalpy carries the flow energy (`entalpia: true`). Otherwise h = u(T) and the flow work q·p/ρ is added separately.
-- An external stream uses the temperature of its `estadoExterior`. Without it, the stream can only leave: if it reverses, the calculation stops.
+- An external stream uses the temperature of its `estadoExterior`. Without it, the stream can only leave: a constant inflow is refused at `corrientes.<id>.estadoExterior`, and a flow that reverses stops the calculation.
+- Every component of a stream declares its flow; a zero flow is a datum with value 0. A missing flow is refused at `corrientes.<id>.materia.caudalIds.<component>`, except where the assumptions remove the transport through the boundary of the volumes that the stream joins.
 - p·dV/dt only with a moving boundary (`fija: false`), with dV/dt = (dm/dt)/ρ.
 - **Requirements of a linear u(T)**, which are checked and rejected with their reason:
   - total form;

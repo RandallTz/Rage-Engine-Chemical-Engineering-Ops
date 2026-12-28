@@ -281,6 +281,29 @@ codigo = re.sub(r'"""[\s\S]*?"""', "", codigo)
 hallado = sorted(set(x.group(0).lower() for x in PROHIBIDAS.finditer(codigo)))
 check("core/balances: ningún equipo, operación ni sustancia en el código", not hallado, hallado)
 
+# A stream datum that disappears is refused at its place; it is never read as a zero flow or a stream without temperature.
+def quitar(sid, clave):
+    X = Modelo(tf=("100", "s"), muestras=11)
+    con_energia(X, "v1", 100, "293.15", frontera={"tipo": "presion_prescrita", "presionId": X.dato("p", "100000", "Pa")}, rho="1000",
+                extra={"terminos": {"calor": X.dato("Q", "0", "W")}})
+    X.corriente("s1", None, "v1", [2], exterior=("333.15", "K")); X.corriente("s2", "v1", None, [2])
+    s = next(s for s in X.m["corrientes"] if s["id"] == sid)
+    if clave == "caudal":
+        s["materia"]["caudalIds"] = {}
+    else:
+        del s["estadoExterior"]
+    try:
+        return resolver(X.m)["estado"]
+    except NoSoportado as error:
+        return str(error)
+
+
+for sid, clave, texto in (("s1", "caudal", "corrientes.s1.materia.caudalIds.1: the flow of this component is missing"),
+                          ("s2", "caudal", "corrientes.s2.materia.caudalIds.1: the flow of this component is missing"),
+                          ("s1", "temperatura", "corrientes.s1.estadoExterior: the stream enters v1; declare its exterior temperature")):
+    motivo = quitar(sid, clave)
+    check(f"missing {clave} of {sid} is located", texto in motivo, motivo)
+
 ej = RAIZ / "docs" / "ejemplos" / "modelo-comun" / "balances-llenado-entrada-caliente.json"
 M = Modelo(tf=("100", "s"), muestras=11)
 fr = {"tipo": "presion_prescrita", "presionId": M.dato("p", "100000", "Pa")}

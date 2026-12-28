@@ -219,7 +219,10 @@ class SistemaExplicito:
         try:
             initial = self.inicial()
             margins = self.dominio(0.0, initial)
-            if not np.isfinite(initial).all() or not np.isfinite(margins).all() or (margins < 0).any():
+            outside = [k for k, margin in enumerate(margins) if not margin >= 0 or not np.isfinite(margin)]
+            if outside:
+                raise ValueError('The initial state violates its declared finite domain: ' + str(self.describir_dominio(outside[0])))
+            if not np.isfinite(initial).all():
                 raise ValueError('The initial state violates its declared finite domain.')
         except (ArithmeticError, ValueError) as error:
             raise AdmissionError('INITIALIZATION_OUT_OF_DOMAIN', str(error), 'matematico.condiciones') from error

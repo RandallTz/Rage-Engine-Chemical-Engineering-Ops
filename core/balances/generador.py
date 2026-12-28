@@ -409,6 +409,9 @@ class _Generador:
             if mat["modo"] == "por_componente":
                 did = mat["caudalIds"].get(str(c))
                 if did is None:
+                    # Only assumptions that remove the transport make a flow unnecessary; a zero flow is a datum with value 0.
+                    if not all(self._sin_transporte(self.vol[x]) for x in extremos):
+                        raise NoGenerable(f"{ruta}.caudalIds.{c}: the flow of this component is missing; declare it, with the value 0 if nothing flows")
                     q = num(0)
                 elif mat["base"] == "masica":
                     q = self.dato(did, "caudal_masico", local, f"{ruta}.caudalIds.{c}")
@@ -431,6 +434,12 @@ class _Generador:
                 raise NoGenerable(f"stream {sid}: mode {mat['modo']} needs the donor state (structural path)")
             self.caudal[(sid, c)] = q
 
+    def _sin_transporte(self, v):
+        """The assumptions leave no transport of matter through the boundary."""
+        fm = self.fm[v["id"]]
+        campo = fm.get("campo", {})
+        return bool(fm.get("fija") and campo.get("sinConveccion") and (campo.get("sinDifusion") or len(v["componenteIds"]) == 1))
+
     def _M(self, c, sid):
         M = self.comp[c].get("masaMolar")
         if not M:
@@ -441,8 +450,7 @@ class _Generador:
     def _materia(self, v):
         vid, fm = v["id"], self.fm[v["id"]]
         campo = fm.get("campo", {})
-        sin_difusion = campo.get("sinDifusion") or len(v["componenteIds"]) == 1
-        sin_transporte = fm.get("fija") and campo.get("sinConveccion") and sin_difusion
+        sin_transporte = self._sin_transporte(v)
         fuentes = {"generacion": not (campo.get("sinReaccion") or campo.get("sinGeneracion")),
                    "consumo": not (campo.get("sinReaccion") or campo.get("sinConsumo"))}
         local = self.forma[vid] == "density"
@@ -676,6 +684,9 @@ class _Generador:
                 h_e = h(self._u(otro, ot["T"]))
             entra, sale = fun("max", hacia, num(0)), fun("min", hacia, num(0))
             if h_e is None:
+                constante = self.valor_constante(hacia)
+                if constante is not None and constante > 0:
+                    raise NoGenerable(f"corrientes.{s['id']}.estadoExterior: the stream enters {vid}; declare its exterior temperature")
                 # Sin estado exterior declarado: la corriente solo puede sacar; si se invierte, el cálculo se detiene.
                 self.restricciones.append({"expresion": neg(hacia), "tipo": "no_negativo",
                                            "descripcion": f"stream {s['id']}: it enters {vid} and has no declared exterior state"})

@@ -98,6 +98,33 @@ def test_mean_density_without_its_substitution_is_rejected(form, base):
     generar(m)
 
 
+def test_missing_flows_are_refused_and_zero_flows_are_data():
+    for removed in ("in", "out"):
+        m = model({"cantidadVolumen": False}, MASS)
+        stream = next(s for s in m["corrientes"] if s["id"] == removed)
+        stream["materia"]["caudalIds"] = {}
+        with pytest.raises(NoSoportado, match=rf"corrientes\.{removed}\.materia\.caudalIds\.1: the flow of this component is missing"):
+            resolver(m)
+        assert assess_model(m, initialize=False)["structure"]["status"] != "complete"
+        stream["materia"]["caudalIds"] = {"1": "zero"}
+        m["datos"]["zero"] = {**copy.deepcopy(m["datos"]["q_in"]), "declaracion": {"texto": "0", "unidad": "kg/s"}}
+        assert states(resolver(m))["campo.m_A_v"][-1] == pytest.approx({"in": 0, "out": 14}[removed], abs=1e-9)
+
+
+def test_removed_transport_needs_no_flow():
+    # A fixed boundary without convection: nothing crosses it, so the ports carry no datum.
+    m = model({"cantidadVolumen": False, "fija": True, "campo": {**FORM["campo"], "sinConveccion": True}}, MASS)
+    for stream in m["corrientes"]:
+        stream["materia"]["caudalIds"] = {}
+    assert states(resolver(m))["campo.m_A_v"][-1] == pytest.approx(4)
+
+
+def test_initial_state_outside_its_domain_is_named():
+    m = model({"cantidadVolumen": False, "campo": {**K["campo"]}}, {"i1": ("4", "kg"), "k": ("t-1", "kg/s")}, ports=(), terminos={"consumo.1": "k"})
+    with pytest.raises(NoSoportado, match="finite domain: volume v: consumption is a nonnegative gross rate"):
+        resolver(m)
+
+
 def test_depletion_of_a_volume_state_stops_at_the_boundary():
     result = resolver(model(VOLUME, {**FLOWS, "q_in": ("0", "L/s"), "q_out": ("20", "L/s")}, "volumetrica"))
     assert result["estado"] == "parcial"
