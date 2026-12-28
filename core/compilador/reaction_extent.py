@@ -169,9 +169,6 @@ def certify_extent(provider, nu, reference_box, extent_box, temperature, pressur
             factor = divide(multiply(scalar(chemistry.R),multiply(T,T)),pair(heat['bounds']['Cp']))
             slope = [pair(bounds['bounds']['dg_dT'][row]) for row in independent]
     jacobian = []
-    if volume is not None:
-        jacobian, capacity = _rigid_jacobian(rows, independent, N, nbox, total, T, bounds['bounds'], heat['bounds']['Cp'])
-        heat = {**heat, 'constantVolume':list(capacity)}
     for a,row in enumerate(independent if volume is None else ()):
         cells = []
         for j in range(N.cols):
@@ -185,13 +182,18 @@ def certify_extent(provider, nu, reference_box, extent_box, temperature, pressur
             cells.append(list(value))
         jacobian.append(cells)
     try:
+        if volume is not None:
+            # Inside the try: a C_v not proved positive on a wide box also splits it.
+            jacobian, capacity = _rigid_jacobian(rows, independent, N, nbox, total, T, bounds['bounds'], heat['bounds']['Cp'])
+            heat = {**heat, 'constantVolume':list(capacity)}
         determinant = nonsingular(jacobian)
     except LoweringError as error:
         if error.diagnostics[0]['code'] != 'reaction_index_not_certified':
             raise
         if _depth >= 20:
             reject('reaction_index_not_certified', 'Extent subdivision reached its depth limit 20 without proving every leaf '
-                   'nonsingular; leaf box '+str([list(pair(p)) for p in extent_box])+'.', 'equilibriumReactions.extentJacobian')
+                   'nonsingular; leaf box '+str([list(pair(p)) for p in extent_box])+'. Last cause: '+error.diagnostics[0]['message'],
+                   error.diagnostics[0]['path'])
         # Longest relative width, stable index tie-break, hence reproducible.
         # A thermal leaf also splits its temperature box (last axis).
         axes = [pair(p) for p in extent_box] + ([pair(temperature)] if thermal else [])
