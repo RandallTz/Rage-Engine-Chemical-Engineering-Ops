@@ -81,6 +81,11 @@ for(const mutate of [
   r=>r.volumes[owner].operations[0].extra=true,
   r=>r.volumes[owner].operations[0].evaluation.Kc=0,
   r=>r.volumes[owner].operations[0].after.energy.dataId='other',
+  r=>r.volumes[owner].operations[0].evaluation.equilibriumAmounts='junk',
+  r=>r.volumes[owner].operations[0].evaluation.provenance='junk',
+  r=>r.volumes[owner].operations[0].evaluation.vapourAssessed='yes',
+  r=>r.volumes[owner].operations[0].evaluation.KcUnit=7,
+  r=>delete r.volumes[owner].operations[0].notes,
   r=>r.volumes.missing=structuredClone(r.volumes[owner]),
 ]){
   const bad=structuredClone(derived.motores.reverseRates);mutate(bad);
@@ -90,6 +95,13 @@ for(const mutate of [
 const controls=commonModel=>renderToStaticMarkup(React.createElement(ReactionControls,{model:{...nuevaHoja('Reverse rate'),commonModel}}));
 assert.ok(controls(undeduced).includes('Reverse rate from equilibrium'));
 assert.ok(controls(derived).includes('3.67095'),'The recorded equilibrium quotient is shown.');
+assert.ok(controls(derived).includes('Vapour stability was not assessed'),'A liquid-only record says so.');
+{
+  const other=structuredClone(derived),op=other.motores.reverseRates.volumes[owner].operations[0];
+  op.evaluation.vapourAssessed=true;op.notes=['The derived reverse activation energy is negative.'];
+  const shown=controls(other);
+  assert.ok(!shown.includes('Vapour stability was not assessed')&&shown.includes(op.notes[0]),'Recorded notes are shown.');
+}
 assert.ok(!html.includes('Reverse rate from equilibrium'),'One reaction offers no reverse pair.');
 console.log('Kinetic Python publications, strict readers, data invalidation and shared controls passed.');
 const steadyFile=process.argv.indexOf('--steady-result');

@@ -4,7 +4,7 @@ type RateDatum={dataId:string;texto:string;unidad:string};
 type RatePair={rateConstant:RateDatum;energy:RateDatum};
 export type ReverseRateOperation={id:string;kind:'derive_reverse_rate';title:string;forward:string;reverse:string;pressureDataId:string;inputs:Record<string,unknown>;
   evaluation:{Kc:number;KcUnit:string;Kx:number;Ka:number;Kgamma:number;reactionEnthalpy:number;chargeLineEnthalpy:number|null;equilibriumAmounts:number[];affinityResidual:number;vapourAssessed:boolean;provenance:Record<string,unknown>};
-  before:RatePair;after:RatePair};
+  before:RatePair;after:RatePair;notes:string[]};
 export type ReverseRates={format:'rage.reverse-rate-derivation';version:1;volumes:Record<string,{operations:ReverseRateOperation[];cursor:number}>};
 export type ReverseRateAction={kind:'derive';volumeId:string;forward:string;reverse:string;pressureDataId:string}|{kind:'undo'|'redo';volumeId:string};
 export type ReverseRateReport={format:'rage.reverse-rate-report';version:1;modelId:string;model:unknown;derivation:{state:'current'|'stale'|'none';reasons:string[]}};
@@ -25,16 +25,20 @@ export function readReverseRates(value:unknown,model:ModeloComun):ReverseRates{
     const entry=object(item,['operations','cursor']),operations=entry.operations,cursor=entry.cursor;
     if(!Array.isArray(operations)||!operations.length||operations.length>100||typeof cursor!=='number'||!Number.isInteger(cursor)||cursor<0||cursor>operations.length)throw new Error('Invalid reverse-rate history cursor.');
     operations.forEach((operation,index)=>{
-      const op=object(operation,['id','kind','title','forward','reverse','pressureDataId','inputs','evaluation','before','after']);
+      const op=object(operation,['id','kind','title','forward','reverse','pressureDataId','inputs','evaluation','before','after','notes']);
       if(op.kind!=='derive_reverse_rate'||op.id!=='step-'+(index+1)||![op.title,op.forward,op.reverse,op.pressureDataId].every(text))throw new Error('Unknown or misnumbered reverse-rate operation.');
       object(op.inputs,['forwardRateConstant','forwardEnergy','referenceTemperature','pressure','reactingVolume','charge','species','stoichiometry','elements','forwardOrders','reverseOrders','package']);
       const e=object(op.evaluation,['Kc','KcUnit','Kx','Ka','Kgamma','reactionEnthalpy','chargeLineEnthalpy','equilibriumAmounts','affinityResidual','vapourAssessed','provenance']);
-      if([e.Kc,e.Kx,e.Ka,e.Kgamma,e.reactionEnthalpy,e.affinityResidual].some(n=>typeof n!=='number'||!Number.isFinite(n))||(e.Kc as number)<=0||e.chargeLineEnthalpy!==null&&(typeof e.chargeLineEnthalpy!=='number'||!Number.isFinite(e.chargeLineEnthalpy)))throw new Error('Expected finite package values.');
+      if([e.Kc,e.Kx,e.Ka,e.Kgamma,e.reactionEnthalpy,e.affinityResidual].some(n=>typeof n!=='number'||!Number.isFinite(n))||[e.Kc,e.Kx,e.Ka,e.Kgamma].some(n=>(n as number)<=0)||e.chargeLineEnthalpy!==null&&(typeof e.chargeLineEnthalpy!=='number'||!Number.isFinite(e.chargeLineEnthalpy)))throw new Error('Expected finite package values.');
+      if(!text(e.KcUnit)||typeof e.vapourAssessed!=='boolean'||!Array.isArray(e.equilibriumAmounts)||!e.equilibriumAmounts.length||e.equilibriumAmounts.some(n=>typeof n!=='number'||!Number.isFinite(n)||n<0))throw new Error('Invalid recorded equilibrium evidence.');
+      const provenance=object(e.provenance,['equilibrium','enthalpy','fingerprint','formation']);
+      if(![provenance.equilibrium,provenance.enthalpy,provenance.fingerprint].every(text)||!provenance.formation||typeof provenance.formation!=='object'||Array.isArray(provenance.formation))throw new Error('Invalid reverse-rate provenance.');
+      if(!Array.isArray(op.notes)||op.notes.length>1||!op.notes.every(text))throw new Error('Invalid reverse-rate notes.');
       const pairs=[op.before,op.after].map(moment=>{
         const pair=object(moment,['rateConstant','energy']);
-        return [pair.rateConstant,pair.energy].map(d=>{const datum=object(d,['dataId','texto','unidad']);if(!Object.values(datum).every(text))throw new Error('Invalid reverse-rate datum.');return datum.dataId;});
+        return [pair.rateConstant,pair.energy].map(d=>{const datum=object(d,['dataId','texto','unidad']);if(!Object.values(datum).every(text))throw new Error('Invalid reverse-rate datum.');return datum.dataId+' '+datum.unidad;});
       });
-      if(pairs[0].some((id,i)=>id!==pairs[1][i]))throw new Error('An operation writes the same two data before and after.');
+      if(pairs[0].some((id,i)=>id!==pairs[1][i]))throw new Error('An operation writes the same two data, in the same units, before and after.');
     });
   }
   return value as ReverseRates;
