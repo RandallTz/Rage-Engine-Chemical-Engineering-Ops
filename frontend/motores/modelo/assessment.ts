@@ -64,10 +64,10 @@ export function readAssessment(value:unknown, result?:ConjuntoResultados):ModelA
     if(a.modelId!==result.modeloId||!a.resultSignature)return reject('published model identity differs.');
     const physical=result.procedencia.physicalCertification;
     // Roadmap RV-5: equilibrium-limit values are diagnostics and never decide the verdict.
-    const expected=physical?({cumple:'passed',no_cumple:'failed',no_evaluable:'not_evaluable'} as const)[physical.estado]:result.verificaciones.some(v=>v.valor>v.tolerancia&&!isDiagnosticCheck(v.id))?'failed':'not_evaluable';
+    const expected=physical?({cumple:'passed',no_cumple:'failed',no_evaluable:'not_evaluable'} as const)[physical.estado]:result.verificaciones.some(v=>v.valor!==null&&v.valor>v.tolerancia&&!isDiagnosticCheck(v.id))?'failed':'not_evaluable';
     if(a.certification.status!==expected){
       // Results saved before 8 November 2026 failed on diagnostics; read them, and show the published rule.
-      const legacy=!physical&&a.certification.status==='failed'&&result.verificaciones.some(v=>v.valor>v.tolerancia);
+      const legacy=!physical&&a.certification.status==='failed'&&result.verificaciones.some(v=>v.valor!==null&&v.valor>v.tolerancia);
       if(!legacy)return reject('verdict disagrees with the published certificate/checks.');
       return upgradeLegacyCertification(a,result);
     }
