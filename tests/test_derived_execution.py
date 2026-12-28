@@ -134,7 +134,10 @@ class DerivedExecutionTests(unittest.TestCase):
             for family in summary['families']:
                 for volume in family['volumes']:
                     for row in volume['steps']:
-                        self.assertEqual(actual[row['id']], row)
+                        # the workbench also lists the state quantities of each row, for its editor only
+                        editor = {'stateQuantityIds'}
+                        self.assertEqual(actual[row['id']], {key: value for key, value in row.items() if key not in editor})
+                        self.assertLessEqual(set(row['stateQuantityIds']), {q['id'] for q in system.report['equationWorkbench']['quantities']})
             total_ids = {row['quantityId'] for row in system.selection['reconstructions'] if 'total' in str(system._quantity(row['quantityId']))}
             self.assertTrue(total_ids)
             self.assertFalse(total_ids & set(system.state_ids))
