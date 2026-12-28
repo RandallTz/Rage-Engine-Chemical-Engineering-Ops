@@ -287,9 +287,10 @@ class PSRKMixture(PengRobinsonMixture):
 
     # --- temperature functions -------------------------------------------------
     def alpha_pure(self, T):
-        """alpha_i = a_i / (b_i R T), complex-safe in T. The read-only values of the last real T are kept."""
+        """alpha_i = a_i / (b_i R T), complex-safe in T. The read-only values of the last real T are kept;
+        a complex T, even with a zero imaginary part, is always evaluated."""
         c = self.__dict__.get("_alpha_T")
-        if c is not None and c[0] == T:
+        if c is not None and isinstance(T, float) and c[0] == T:
             return c[1]
         t = 1.0 - np.sqrt(T / self.Tc)
         c1, c2, c3 = self.mc[:, 0], self.mc[:, 1], self.mc[:, 2]

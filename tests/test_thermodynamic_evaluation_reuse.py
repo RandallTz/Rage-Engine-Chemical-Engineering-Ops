@@ -65,6 +65,33 @@ class UnifacTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             model.lngamma_malla(330.0, mz._malla_binaria()[1])[0] = 0.0
 
+    def test_memory_layout_of_a_composition_does_not_leak_between_calls(self):
+        """BLAS can give another last bit for a strided view of the same numbers, and both have the same bytes."""
+        species, rng, differ = [W, E, BZ, B], np.random.default_rng(0), 0
+        new = lambda: unifac.LiquidoUNIFAC(species, 'original')
+        for _ in range(200):
+            x, table = rng.dirichlet(np.ones(4)), np.zeros((4, 2))
+            table[:, 0] = x
+            view, model = table[:, 0], new()
+            batch = {layout: new().lngamma_lote(330.0, z[None, :])[0] for layout, z in (('own', x), ('view', view))}
+            differ += bits(batch['own']) != bits(batch['view'])
+            for layout, z in (('view', view), ('own', x), ('view', view), ('own', x)):
+                self.assertEqual(bits(model.lngamma(330.0, z)), bits(batch[layout]))
+        self.assertGreater(differ, 0, 'the case no longer distinguishes the two layouts')
+
+    def test_a_complex_temperature_never_receives_a_kept_real_value(self):
+        grid = mz._malla_binaria()[1]
+        for build, evaluate in (
+                (lambda: unifac.LiquidoUNIFAC([W, B], 'original'), lambda m, T: m.lngamma_malla(T, grid)),
+                (lambda: cubic_eos.PengRobinsonMixture((E, W)), lambda m, T: np.array(m.a_matrix(T))),
+                (lambda: psrk.PSRKMixture([CO2, E]), lambda m, T: m.alpha_pure(T))):
+            for T in (complex(330.0, 0.0), complex(330.0, -0.0), np.complex128(330.0), complex(330.0, 1e-20)):
+                kept = build()
+                self.assertEqual(evaluate(kept, 330.0).dtype, float)
+                result, expected = evaluate(kept, T), evaluate(build(), T)
+                self.assertEqual((result.dtype, expected.dtype), (complex, complex))
+                self.assertTrue(bits(result) == bits(expected), T)
+
     def test_grid_equals_the_batch(self):
         for variant in ('original', 'dortmund'):
             for species, grid in (([W, B], mz._malla_binaria()[1]), ([E, W, EA], mz._malla_ternaria()[1])):
@@ -205,6 +232,44 @@ class BridgeSystemTest(unittest.TestCase):
                     bridge._system(ORIGINAL, (E, W))
                 self.assertEqual(raised.exception.code, 'PARAMETER_MISSING')
         self.assertEqual(bridge._system(ORIGINAL, (E, W)).huella(), first.huella())
+
+    def test_every_listed_data_source_is_seen_when_it_is_replaced(self):
+        from chemicals import reaction as rx
+        from core.termodinamica import eos_package, psrk_data
+        PSRK_SPECIES = (CO2, E)
+        for package, species, patch in (
+                (ORIGINAL, (E, W), mock.patch.object(mz, 'P_MAX', 9e5)),
+                (ORIGINAL, (E, W), mock.patch.dict(unifac.RANGO_T, {'original': (283.0, 313.0)})),
+                ('psrk-unifac', PSRK_SPECIES, mock.patch.object(psrk_data, 'record', lambda c, f=psrk_data.record: f(c))),
+                ('psrk-unifac', PSRK_SPECIES, mock.patch.object(psrk, 'psrk_groups', lambda c, f=psrk.psrk_groups: f(c))),
+                ('peng-robinson-vdw1f', (BZ, TO), mock.patch.object(eos_package, 'T_BOUNDS', (400.0, 500.0)))):
+            first = bridge._system(package, species)
+            self.assertIs(bridge._system(package, species), first)
+            with patch:
+                self.assertIsNot(bridge._system(package, species), first)
+            self.assertEqual(bridge._system(package, species).huella(), first.huella())
+        system = bridge._system(ORIGINAL, (E, W))
+        before = bridge._shift(system, 'gas')[0]
+        with mock.patch.object(rx, 'Hfg', lambda c, method=None, f=rx.Hfg: f(c, method=method) + 1000.0):
+            self.assertTrue(np.allclose(bridge._shift(system, 'gas')[0] - before, 1000.0, rtol=0, atol=1e-6))
+        self.assertEqual(bits(bridge._shift(system, 'gas')[0]), bits(before))
+
+    def test_forget_packages_covers_a_table_edited_in_place(self):
+        first = bridge._system(ORIGINAL, (E, W))
+        pair = tuple(int(k) for k in next(iter(first.liq.interacciones_usadas)).split('-'))
+        with mock.patch.dict(unifac.tablas('original')['inter'], {pair: (999.0, 0.0, 0.0)}):
+            bridge.forget_packages()
+            self.assertNotEqual(bridge._system(ORIGINAL, (E, W)).huella(), first.huella())
+        bridge.forget_packages()
+        self.assertEqual(bridge._system(ORIGINAL, (E, W)).huella(), first.huella())
+
+    def test_state_dependent_records_do_not_outlive_a_call(self):
+        system, records = bridge._system(ORIGINAL, (E, W)), {'_gpuros', '_hs_puros', '_minimos_sin_refinar'}
+        liquid = bridge.phase_caloric(ORIGINAL, (E, W), 330.0, P, [1.0, 1.0])
+        bridge.close_state(ORIGINAL, (E, W), [1.0, 1.0], 'PH', P, liquid['H'])
+        self.assertLessEqual(records, set(system.__dict__))
+        self.assertIs(bridge._system(ORIGINAL, (E, W)), system)
+        self.assertFalse(records & set(system.__dict__))
 
     def test_objects_are_bounded_and_belong_to_one_thread(self):
         first, found = bridge._system(ORIGINAL, (E, W)), []

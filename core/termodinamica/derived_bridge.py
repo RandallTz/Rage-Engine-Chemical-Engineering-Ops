@@ -126,15 +126,31 @@ def _package_id(package):
 
 SYSTEMS_KEPT = 16                     # package objects kept per thread, least recently used first out
 _KEPT = threading.local()
+_generation = 0
+
+
+def forget_packages():
+    """Drop the package objects kept by every thread. Call it after editing package data in place (see
+    `_data_sources`), and again after restoring them."""
+    global _generation
+    _generation += 1
 
 
 def _data_sources():
-    """What a package object reads when it is built. A kept object is reused only while each one is the same object."""
+    """(values, objects) that a package object reads when it is built. A kept object is reused only while the values
+    (tolerances, windows, temperature ranges) are equal and the objects (tables, record and builder functions) are the
+    same ones, so replacing any of them is seen. Limit: an edit INSIDE a table (an interaction parameter, a group, a
+    field of a record) is not seen, because comparing whole tables at every closure would cost more than the reuse
+    saves. The product never edits them; a test or tool that does must call `forget_packages`."""
     from core import catalogo, mezclas_datos, unifac
-    from . import cubic_flash
-    return (mz.TOL_TM, mz.TOL_MU, cubic_flash.TOL_TM, cubic_flash.TOL_MU,
-            mz.Sistema, EOSSystem, mz.PAQUETES, catalogo.REGISTRO, catalogo.REGISTRO_SOLO_LIQUIDO, catalogo.faltantes,
-            mezclas_datos._ESPECIES, mezclas_datos.especie, unifac.LiquidoUNIFAC, unifac.tablas, unifac.asignacion)
+    from . import capa, cubic_eos, cubic_flash, eos_package, psrk, psrk_data
+    return (_generation, mz.TOL_TM, mz.TOL_MU, mz.P_MIN, mz.P_MAX, cubic_flash.TOL_TM, cubic_flash.TOL_MU,
+            eos_package.T_BOUNDS, eos_package.P_BOUNDS, tuple(unifac.RANGO_T.items())), (
+            mz.Sistema, EOSSystem, mz.PAQUETES, mz.REFERENCIA, catalogo.REGISTRO, catalogo.REGISTRO_SOLO_LIQUIDO,
+            catalogo.faltantes, mezclas_datos._ESPECIES, mezclas_datos._ESPECIES_SOLO_LIQUIDO, mezclas_datos.especie,
+            unifac.LiquidoUNIFAC, unifac.tablas, unifac.asignacion, capa._ecuacion_estado, cubic_eos.PengRobinsonMixture,
+            psrk.PSRKMixture, psrk.PSRKUnifac, psrk.psrk_table, psrk.psrk_groups, psrk.mathias_copeman,
+            psrk_data.record, psrk_data.ideal_gas_record)
 
 
 def _system(package, species, liquid_only=False):
@@ -143,18 +159,19 @@ def _system(package, species, liquid_only=False):
     Building it queries the group assignments in a database, and a new object starts without the values that it keeps
     of its own pure functions. What could depend on earlier calls is dropped here, so a call finds what a new object
     would give it: the records of the last stability search, and the pure-species potentials, whose key does not tell
-    a Python float T from a numpy one although the two can differ in the last bit of T**k. Rejections are not kept."""
+    a Python float T from a numpy one although the two can differ in the last bit of T**k. The pure h and s are
+    dropped as well, to bound the memory of a kept object. Rejections are not kept."""
     key = (_package_id(package), tuple(species), bool(liquid_only))
     kept = _KEPT.__dict__.setdefault("systems", OrderedDict())
-    sources = _data_sources()
+    values, objects = _data_sources()
     held = kept.get(key)
-    if held is not None and all(a is b for a, b in zip(held[0], sources)):
+    if held is not None and held[0] == values and all(a is b for a, b in zip(held[1], objects)):
         kept.move_to_end(key)
-        for record in ("_minimos_sin_refinar", "_ultima_estabilidad_general", "_gpuros"):
-            held[1].__dict__.pop(record, None)
-        return held[1]
+        for record in ("_minimos_sin_refinar", "_ultima_estabilidad_general", "_gpuros", "_hs_puros"):
+            held[2].__dict__.pop(record, None)
+        return held[2]
     system = _build_system(*key)
-    kept[key] = (sources, system)
+    kept[key] = (values, objects, system)
     kept.move_to_end(key)
     while len(kept) > SYSTEMS_KEPT:
         kept.popitem(last=False)
@@ -214,9 +231,11 @@ def _shift(sistema, anchor, formation_source=None):
         raise DerivedThermoError("INVALID_INPUT", f"anchor must be one of {ANCHORS}, not {anchor!r}.")
     if anchor is None:
         return np.zeros(len(sistema.cas)), None
+    from chemicals import reaction as rx
     from core.reactions import chemical_equilibrium as ce
     named = formation_source is None or isinstance(formation_source, str)       # a mapping can change between calls
-    key = (anchor, formation_source, ce.PackagePhase, ce.formation_reference) if named else None
+    key = (anchor, formation_source, ce.PackagePhase, ce.formation_reference,
+           rx.Hfg, rx.S0g, rx.Hfl, rx.S0l) if named else None
     kept = sistema.__dict__.setdefault("_formation_shifts", {})
     if named and key in kept:
         shift, formation = kept[key]

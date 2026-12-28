@@ -470,7 +470,7 @@ class Sistema:
         cache = self.__dict__.setdefault("_hs_puros", {})
         clave = (tipo, T, P, type(T), type(P), tuple(idx))
         if clave not in cache:
-            if len(cache) > 20000:
+            if len(cache) >= 2000:
                 cache.clear()
             if tipo == "vapor":
                 cache[clave] = [(self.esp[i].h_ig(T), self.esp[i].s_ig0(T)) for i in idx]

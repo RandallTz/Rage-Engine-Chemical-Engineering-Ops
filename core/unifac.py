@@ -279,8 +279,12 @@ class LiquidoUNIFAC:
     def lngamma(self, T, x):
         """ln gamma_i of one composition: the operations of `lngamma_lote` in the same order on one row, so the
         result is equal bit for bit. The last (T, x) pairs are kept: a Newton residual asks for the same
-        composition for mu, g^E and h. The match is on the exact bytes of x and the exact T."""
+        composition for mu, g^E and h. The match is on the exact bytes of x and the exact T. BLAS can round a
+        strided view of the same numbers differently, so such a view takes the batch path and is neither kept nor
+        served from the kept values."""
         x = np.asarray(x)
+        if not x.flags.c_contiguous:
+            return self.lngamma_lote(T, x[None, :])[0]
         clave = None
         if x.dtype == np.float64 and (isinstance(T, float) or isinstance(T, complex) and T.imag != 0):
             clave = (T, x.tobytes())
@@ -342,7 +346,7 @@ class LiquidoUNIFAC:
             parte = fijas[malla.id] = (malla, lnC, th / th.sum(axis=1, keepdims=True), {})
         _, lnC, th, ultimo = parte
         previo = ultimo.get("lg")
-        if previo is not None and previo[0] == T:
+        if previo is not None and isinstance(T, float) and previo[0] == T:
             return previo[1]
         psi, lnG_puro = self._por_T(T)
         S = th @ psi

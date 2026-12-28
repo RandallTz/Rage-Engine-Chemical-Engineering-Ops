@@ -190,9 +190,10 @@ class PengRobinsonMixture:
         return a, da
 
     def a_matrix(self, T):
-        """(A, dA/dT), read-only. They depend on T only: the pair of the last real T is kept."""
+        """(A, dA/dT), read-only. They depend on T only: the pair of the last real T is kept.
+        A complex T, even with a zero imaginary part, is always evaluated."""
         c = self.__dict__.get("_a_T")
-        if c is not None and c[0] == T:
+        if c is not None and isinstance(T, float) and c[0] == T:
             return c[1], c[2]
         a, da = self.a_pure(T)
         sq = np.sqrt(np.outer(a, a))
