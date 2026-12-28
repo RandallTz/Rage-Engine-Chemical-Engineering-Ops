@@ -6,6 +6,7 @@ read from the package. Transalkylation benzene + ethanol = toluene + methanol ha
 """
 
 import copy
+import json
 import os
 import sys
 import unittest
@@ -17,11 +18,16 @@ import sympy as sp
 sys.path[:0] = [os.path.abspath(os.path.join(os.path.dirname(__file__), '..')), os.path.dirname(os.path.abspath(__file__))]
 
 import derived_reactor_inputs as inputs                                            # noqa: E402
+from core.compilador.assessment import certification                               # noqa: E402
 from core.compilador.derived import DerivedSystem, LoweringError, resolve_system   # noqa: E402
+from core.compilador.indexed_network import IndexedDerivedSystem                    # noqa: E402
+from core.modelo.steady_transform import prepare_steady_transform                  # noqa: E402
 from core.reactions import chemical_equilibrium as ce                              # noqa: E402
+from core.resultados.formato import ErrorResultados, leer_resultados               # noqa: E402
 from core.termodinamica import derivation, derived_bridge as bridge                # noqa: E402
 from core.termodinamica.eos_closure import EOSPhase, EOSSystem                     # noqa: E402
-from eos_reaction_reference import ReactingPhase, deduction_roots                                   # noqa: E402
+from eos_reaction_reference import (FIXED, ISOBARIC, NEGLECTED, ReactingPhase, deduction_premises, energy_premises,
+                                    matter_premises)                               # noqa: E402
 
 PR, PSRK = 'peng-robinson-vdw1f', 'psrk-unifac'
 SPECIES, NU = ('71-43-2', '64-17-5', '108-88-3', '67-56-1'), np.array([-1.0, -1.0, 1.0, 1.0])
@@ -107,6 +113,18 @@ class Potentials(unittest.TestCase):
         rejected('ELEMENTS_NOT_CONSERVED', PR, SPECIES, [[-1, 0, 1, 0]], one, one, 400.0, 3e6, elements=list(ELEMENTS.values()))
 
 
+UNIFORM_SOURCES = ('uniform-generacion', 'uniform-consumo', 'integrate-generacion', 'integrate-consumo')
+JACKET = 'Eq(energy_heat_rate__cell(t), jacketConductance*(jacketTemperature - T__cell(t)))'
+FURTHER = {'matter.cell.total-definition', *(f'thermodynamics.cell.component-{k}-{i}' for k in ('amount', 'mass') for i in (1, 2, 3, 4))}
+
+
+def reaction_premises(c):
+    """Declared kinetics and stoichiometry that component c's balance uses."""
+    return {f'reaction.cell.{name}' for name in (
+        f'amount.{c}', f'generation.{c}', f'consumption.{c}', *(f'concentration.{i}' for i in (1, 2, 3, 4)),
+        *(f'{kind}.{r}' for r in ('esterification', 'hydrolysis') for kind in ('kinetics', 'element.C', 'element.H', 'element.O')))}
+
+
 def author(package, kind, anchor, data):
     journal = ('liquid_formation_reference' if anchor == 'liquid' else 'gas_formation_reference',)
     with mock.patch.multiple(inputs, SPECIES=SPECIES, ELEMENTS=ELEMENTS, PACKAGE_ID=package):
@@ -115,7 +133,7 @@ def author(package, kind, anchor, data):
     return model
 
 
-def isobaric_author(package, kind, anchor, data):
+def isobaric_author(package, kind, anchor, data, species=SPECIES, elements=ELEMENTS):
     """The closed isobaric reactor: component balances with a moving boundary and dH/dt from the local laws, with the
     volume of the package in the concentrations and in the integrated sources (kinetic declaration version 2)."""
     from core.balances import energy_derivation as energy, material_derivation as material
@@ -128,7 +146,7 @@ def isobaric_author(package, kind, anchor, data):
     from m1_acceptance import SharedAuthor
     o = inputs.OWNER
     journal = ('liquid_formation_reference' if anchor == 'liquid' else 'gas_formation_reference',)
-    with mock.patch.multiple(inputs, SPECIES=SPECIES, ELEMENTS=ELEMENTS, PACKAGE_ID=package):
+    with mock.patch.multiple(inputs, SPECIES=species, ELEMENTS=elements, PACKAGE_ID=package):
         model = inputs.reactor_model(data, journal, dict(inputs.LIQUID_POLICY, tiposPermitidos=[KIND[kind]]))
     volume, motores = model['volumenes'][0], model['motores']
     for key, module, actions in (
@@ -150,7 +168,7 @@ def isobaric_author(package, kind, anchor, data):
     config['volumes'][o]['volumeSource'] = {'kind': 'control_volume'}
     volume['inicial']['cantidades'] = {'base': 'masica', 'datoIds': {
         str(i): _datum(model, f'{o}.mass{i}', n * M, 'kg', 'inicial')
-        for i, (n, M) in enumerate(zip(data['n0'], bridge.molar_masses(package, SPECIES)), 1)}}
+        for i, (n, M) in enumerate(zip(data['n0'], bridge.molar_masses(package, species)), 1)}}
 
     author = SharedAuthor(model)
     f = lambda name: sp.Function(name + '__' + o)(T)
@@ -260,12 +278,186 @@ class PengRobinsonLiquid(JacketedReactor, unittest.TestCase):
 class PSRKVapour(JacketedReactor, unittest.TestCase):
     package, kind, anchor, isobaric = PSRK, 'vapor', 'gas', True
 
-    def test_every_state_row_descends_from_a_local_law(self):
+    def test_premises_are_exactly_the_declared_ones(self):
         data = reactor(self.package, self.kind, self.anchor)[0]
-        *masses, energy = deduction_roots(isobaric_author(self.package, self.kind, self.anchor, data)).values()
-        for c, ids in enumerate(masses, 1):
-            self.assertLessEqual({f'matter.cell.{c}.local', f'matter.cell.{c}.gauss', 'reaction.cell.kinetics.esterification'}, ids)
-        self.assertLessEqual({'energy.cell.local', 'energy.cell.enthalpy-inventory', 'energy.cell.prescribed-pressure'}, energy)
+        rows, further, journals = deduction_premises(isobaric_author(self.package, self.kind, self.anchor, data))
+        for c, row in enumerate(rows[:4], 1):
+            self.assertEqual(row, matter_premises('cell', c, *UNIFORM_SOURCES) | reaction_premises(c))
+        self.assertEqual(rows[4], energy_premises('cell', *ISOBARIC) | {JACKET})
+        self.assertEqual(further, FURTHER)
+        self.assertEqual(journals, {'material': {'restoImpermeable', 'generacionUniforme', 'consumoUniforme'},
+                                    'energy': NEGLECTED | {'entalpia', 'presionPrescrita', 'presionUniforme'},
+                                    'thermodynamic': {'monofasico', 'sinCambioFase'}})
+
+
+class CarbonDioxideVapour(unittest.TestCase):
+    """2 ethyl acetate = acetone + CO2 + 1-butanol, isobaric PSRK vapour: a species outside the catalog and a change of moles."""
+
+    def test_trajectory(self):
+        reference = ReactingPhase(EOSSystem(PSRK, KETO).package, 'vapor', 'gas')
+        data = dict(n0=(3.0, 0.2, 0.3, 0.1), P=1e5, T0=460.0, Tj=475.0, UA=4.0, E=5e4, Tref=470.0, V=1.0, tf=600.0, kf=2e-4,
+                    nu=[int(v) for v in NU_KETO], masses=list(bridge.molar_masses(PSRK, KETO)))
+        lnK = -float(NU_KETO @ reference.standard(data['Tref'])) / (R * data['Tref'])
+        data['kr'] = data['kf'] / (np.exp(lnK) * 1e5 / (R * data['Tref']))
+        data['Er'] = data['E'] - float(NU_KETO @ reference.enthalpies(data['Tref'], data['P'], np.ones(4)))
+        elements = {'C': (4, 3, 1, 4), 'H': (8, 6, 0, 10), 'O': (2, 1, 2, 1)}
+        model = isobaric_author(PSRK, 'vapor', 'gas', data, KETO, elements)
+        model['estudio']['muestras'] = 5
+        system = DerivedSystem(model)
+        result = resolve_system(system)
+        self.assertEqual(result['estado'], 'resuelto')
+        values = {row['id']: np.array(row['valores']) for row in result['series']}
+        ids, closure = [row['quantityId'] for row in model['motores']['derivedExecution']['states']], system.closures[0]
+        n = np.array([values['campo.' + i] for i in ids[:4]]) / np.array(closure.molar_masses)[:, None]
+        states, T = reference.batch(data, np.array(result['ejes'][0]['valores']), NU_KETO, isobaric=True)
+        self.assertLess(np.max(abs(n - states[:4])), 1e-6)
+        self.assertLess(np.max(abs(values[f'closure.{inputs.OWNER}.{system.ids[closure.T]}'] - T)), 1e-4)
+        self.assertGreater(n[2][-1], 1.0)
+        for row in elements.values():
+            self.assertLess(np.max(abs(np.array(row) @ (n - n[:, :1]))), 1e-9)
+
+
+class DeclaredVolume(unittest.TestCase):
+    """A volume datum beside the pressure: refused for a vapour, measured for a liquid, refused where no row can show it."""
+
+    def rejected(self, call, code):
+        with self.assertRaises(LoweringError) as caught:
+            call()
+        diagnostic = caught.exception.diagnostics[0]
+        self.assertEqual((diagnostic['code'], diagnostic['dataIds']), (code, ['reactingVolume']))
+        self.assertIn('version 2 of the kinetic declaration', diagnostic['message'])
+        return diagnostic
+
+    def test_vapour_is_refused_at_compilation(self):
+        data = dict(n0=(5.0, 4.0, 0.3, 0.2), P=1e5, T0=435.0, Tj=455.0, UA=4.0, E=5e4, Tref=450.0, V=0.034, tf=800.0, kf=2e-4, kr=8e-5, Er=4.9e4)
+        for package in (PR, PSRK):
+            model = author(package, 'vapor', 'gas', data)
+            self.assertEqual(self.rejected(lambda: DerivedSystem(model), 'vapour_volume_and_pressure')['path'], 'motores.kineticReactions.volumes.cell')
+            del model['motores']['derivedExecution']['parameters'][self.volume_quantity(model)]      # the kinetic datum alone
+            self.rejected(lambda: DerivedSystem(model), 'vapour_volume_and_pressure')
+
+    @staticmethod
+    def volume_quantity(model):
+        from core.mathematics.dimensions import catalog
+        from core.modelo.equation_workbench import build
+        replayed = build(model)
+        t = sp.Symbol('t', real=True)
+        return next(k for k, v in {**catalog(replayed.graph, replayed.units), **replayed.introduced}.items() if v == sp.Function('V__cell')(t))
+
+    def test_liquid_publishes_the_difference(self):
+        data = dict(n0=(5.0, 4.0, 0.3, 0.2), P=3e6, T0=385.0, Tj=405.0, UA=6.0, E=5e4, Tref=400.0, V=8.5e-4, tf=200.0, kf=1e-6, kr=5e-7, Er=4.7e4)
+        reference = ReactingPhase(EOSSystem(PR, SPECIES).package, 'liquid', 'liquid')
+        for V, passes in ((8.5e-4, True), (1.2e-3, False)):
+            model = author(PR, 'liquid', 'liquid', dict(data, V=V))
+            model['estudio']['muestras'] = 5
+            system = DerivedSystem(model)
+            result = resolve_system(system)
+            values = {row['id']: np.array(row['valores']) for row in result['series']}
+            n = np.array([values['campo.' + row['quantityId']] for row in model['motores']['derivedExecution']['states'][:4]])
+            T = values[f'closure.cell.{system.ids[system.closures[0].T]}']
+            exact = max(abs(V - reference.volume(t, data['P'], n[:, k])) / V for k, t in enumerate(T))
+            row = next(v for v in result['verificaciones'] if v['id'] == 'thermodynamics.declared_volume.cell')
+            self.assertAlmostEqual(row['valor'], exact, delta=1e-9)
+            self.assertEqual((row['tolerancia'], row['valor'] <= row['tolerancia']), (0.05, passes))
+            self.assertEqual(certification(result, {})['status'], 'not_evaluable' if passes else 'failed')
+
+    def test_steady_and_network_routes_refuse_it(self):
+        model = author(PR, 'liquid', 'liquid', reactor(PR, 'liquid', 'liquid')[0])
+        self.assertIn('steady', self.rejected(lambda: prepare_steady_transform(model), 'declared_volume_route')['message'])
+        network = object.__new__(IndexedDerivedSystem)                          # the assembly step alone, with one lowered stage
+        network.stages, network.location = [DerivedSystem(model)], 'indexSet'
+        self.assertEqual(self.rejected(lambda: network._assemble(None), 'declared_volume_route')['path'], 'indexSet.stages.1')
+
+
+def flow_reactor():
+    """(model, data, reference): the recorded continuous reactor of Demo 0.2 (feed, jacket, outlet momentum, version 2 of the
+    kinetic declaration) as a Peng-Robinson liquid. Package, species and data change; the recorded operations are replayed."""
+    from core.compilador.derived import source_signature
+    from core.modelo.equation_workbench import build
+    from core.modelo.operation_journal import replay
+    from demo02_cstr import DEMO, frozen_model
+    data = dict(DEMO, P=3e6, PF=3e6, Pout=3e6, TF=390.0, T0=398.0, Tj=400.0, Tref=400.0, n0=(6.0, 6.0, 6.0, 6.0), kf=2e-7)
+    reference = ReactingPhase(EOSSystem(PR, SPECIES).package, 'liquid', 'liquid')
+    end = reference.equilibrium(NU, np.array(data['n0']), data['Tj'], data['P'])
+    data['kr'] = float(data['kf'] * end[0] * end[1] / (end[2] * end[3]))
+    data['Er'] = data['E'] - float(NU @ reference.enthalpies(data['Tj'], data['P'], end))
+    model, owner, M = frozen_model(), inputs.OWNER, bridge.molar_masses(PR, SPECIES)
+    volume = model['volumenes'][0]
+    for component, cas in zip(model['componentes'], SPECIES):
+        component.update(nombre=cas, identidadQuimica={'cas': cas})
+    model['termodinamica']['paquetes'][0]['modelo']['id'] = PR
+    journal = {'format': derivation.FORMAT, 'version': 1, 'volumes': {}}
+    journal = derivation.edit_journal(journal, owner, {'kind': 'start'})
+    journal = derivation.edit_journal(journal, owner, {'kind': 'select_closure'}, derivation.expected_closure(model, volume))
+    journal = derivation.edit_journal(journal, owner, {'kind': 'liquid_formation_reference'})
+    model['motores']['thermodynamicDerivation']['volumes'][owner] = journal['volumes'][owner]
+    state = replay(journal['volumes'][owner], derivation.fundamental, derivation.normalize)[-1]
+    volume['supuestos']['energia'].pop('soloLiquido')
+    volume['supuestos']['energia'].update({k: v for k, v in state.items() if k != 'closure'})
+    model['motores']['kineticReactions']['volumes'][owner]['elements'] = {
+        e: {str(i): v for i, v in enumerate(row, 1)} for e, row in ELEMENTS.items()}
+    values = {'activation': data['E'], 'reverseActivation': data['Er'], 'forwardRate': data['kf'], 'reverseRate': data['kr'],
+              'rateTemperature': data['Tref'], 'cell.pressure': data['P'], 'cell.temperature': data['T0'], 'feed.P': data['PF'],
+              'feed.T': data['TF'], 'solve.Pout': data['Pout'], 'jacket.T': data['Tj'], 'jacket.UA': data['UA']}
+    for i, (n, m) in enumerate(zip(data['n0'], M), 1):
+        values.update({f'molarMass{i}': m, f'{owner}.mass' + ('' if i == 1 else str(i)): n * m, f'initial{i}': n})
+    for key, value in values.items():
+        model['datos'][key]['declaracion']['texto'] = repr(float(value))
+    model['motores']['derivedExecution']['sourceSignature'] = source_signature(model, build(model))
+    return model, data, reference
+
+
+class FlowReactors(unittest.TestCase):
+    """The steady and network routes with a kinetic volume of a cubic EOS package."""
+
+    def test_steady_reactor_and_train_against_reference(self):
+        from core.compilador.indexed_steady import IndexedSteadySystem
+        from core.compilador.indexed_publication import dynamic_result, steady_result
+        from core.compilador.steady import SteadySystem, read_result
+        from demo02_cstr import train_model
+        model, data, reference = flow_reactor()
+        M = np.array(bridge.molar_masses(PR, SPECIES))
+        rows = reference.steady_train(data, 2, NU, M)
+        solved = SteadySystem(prepare_steady_transform(model)['model']).solve()
+        read_result(solved)
+        ids = [row['quantityId'] for row in model['motores']['derivedExecution']['states'][:4]]
+        values = {row['id']: row['valores'] for row in solved['series']}
+        n = np.array([values['steady.' + i] for i in ids]) / M
+        self.assertLess(np.max(abs(n / rows[0][0] - 1)), 1e-6)
+        limit = [v for v in solved['verificaciones'] if v['id'] == 'reactions.equilibrium_limit.cell']
+        exact = reference.equilibrium(NU, n, rows[0][1], data['P'])
+        self.assertAlmostEqual(limit[0]['valor'], np.max(abs(n - exact)) / n.sum(), delta=1e-7)
+
+        model['datos']['solve.tf']['declaracion']['texto'] = '50'
+        model['estudio']['muestras'] = 3
+        train = IndexedDerivedSystem(train_model(model, 2))
+        steady = IndexedSteadySystem(train_model(model, 2), dynamic=train)
+        root, _ = steady.solve()
+        self.assertEqual(steady_result(steady)['estado'], 'resuelto')
+        for j, (expected, _) in enumerate(rows):
+            stage = root[sum(s.size for s in train.stages[:j]):][:4] / M
+            self.assertLess(np.max(abs(stage / expected - 1)), 1e-6)
+        transient = dynamic_result(train)
+        self.assertEqual(transient['estado'], 'resuelto')
+        self.assertEqual(sum('reactions.equilibrium_limit.' in v['id'] for v in transient['verificaciones']), 2)
+
+
+class UnavailableLimit(unittest.TestCase):
+    def test_trajectory_survives_a_limit_that_cannot_be_evaluated(self):
+        data = dict(n0=(5.0, 0.0, 0.0, 0.2), P=1e5, T0=435.0, Tj=455.0, UA=4.0, E=5e4, Tref=450.0, V=1.0, tf=50.0, kf=2e-4, kr=8e-5, Er=4.9e4)
+        result = resolve_system(DerivedSystem(isobaric_author(PSRK, 'vapor', 'gas', data)))
+        self.assertEqual((result['estado'], len(result['ejes'][0]['valores'])), ('resuelto', 9))
+        index, row = next((k, v) for k, v in enumerate(result['verificaciones']) if v['id'] == 'reactions.equilibrium_limit.cell')
+        self.assertIsNone(row['valor'])
+        self.assertIn('Not available', row['descripcion'])
+        self.assertEqual(result['procedencia']['reactionEquilibrium'][0]['unavailable']['code'], 'reaction_limit_no_interior')
+        result = json.loads(json.dumps(result))
+        leer_resultados(result)
+        verdict = certification(result, {})
+        self.assertEqual(verdict['status'], 'not_evaluable')                    # it neither passes nor fails
+        result['verificaciones'][index]['id'] = 'thermodynamics.closure.cell'   # a check without a value is not a valid result
+        with self.assertRaises(ErrorResultados):
+            leer_resultados(result)
 
 
 class Admission(unittest.TestCase):
@@ -282,13 +474,15 @@ class Admission(unittest.TestCase):
     def test_recorded_journal_admits_the_combination(self):
         self.assertTrue(derivation.validate_model_journal(copy.deepcopy(self.model)))
 
-    def test_every_state_row_descends_from_a_local_law(self):
+    def test_premises_are_exactly_the_declared_ones(self):
         """The balances are deduced by recorded operations; the rate laws enter as declared constitutive relations."""
-        *amounts, energy = deduction_roots(self.model).values()
-        for c, ids in enumerate(amounts, 1):
-            self.assertLessEqual({f'matter.cell.{c}.local', f'matter.cell.{c}.gauss', f'reaction.cell.amount.{c}',
-                                  'reaction.cell.kinetics.esterification', 'reaction.cell.kinetics.hydrolysis'}, ids)
-        self.assertLessEqual({'energy.cell.local', 'energy.cell.gauss', 'energy.cell.fixed-boundary'}, energy)
+        rows, further, journals = deduction_premises(self.model)
+        for c, row in enumerate(rows[:4], 1):
+            self.assertEqual(row, matter_premises('cell', c, 'fixed', 'fixed-volume', *UNIFORM_SOURCES) | reaction_premises(c))
+        self.assertEqual(rows[4], energy_premises('cell', *FIXED) | {JACKET})
+        self.assertEqual(further, FURTHER)
+        self.assertEqual(journals, {'material': {'fija', 'restoImpermeable', 'generacionUniforme', 'consumoUniforme'}, 'energy': NEGLECTED,
+                                    'thermodynamic': {'monofasico', 'sinCambioFase'}})
 
     def test_two_phase_policy_is_rejected_before_the_integration(self):
         policy = {'cantidad': 'sin_restriccion', 'cambioInterno': 'permitido', 'evaluacion': 'equilibrio_estable'}

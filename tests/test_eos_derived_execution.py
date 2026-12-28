@@ -19,12 +19,18 @@ import derived_closure_inputs as inputs                                         
 from core.compilador.derived import DerivedSystem, LoweringError, resolve_system   # noqa: E402
 from core.termodinamica import derivation, derived_bridge as bridge                # noqa: E402
 from core.termodinamica.eos_closure import EOSSystem                               # noqa: E402
-from eos_reaction_reference import deduction_roots                                  # noqa: E402
+from eos_reaction_reference import (FIXED, ISOBARIC, NEGLECTED, UNIFORM_PRESSURE, deduction_premises, energy_premises,
+                                    matter_premises)                               # noqa: E402
 from eos_reference import Reference                                                # noqa: E402
 
 PR, PSRK = 'peng-robinson-vdw1f', 'psrk-unifac'
 BZ, TO, ME, WA, CO2 = '71-43-2', '108-88-3', '67-56-1', '7732-18-5', '124-38-9'
 VESSEL = {'V': 0.15, 'm0': (1.0, 1.0), 'T0': 340.0, 'Q': 2.0e4}
+INVENTORY = {f'thermodynamics.drum.component-{k}-{i}' for k in ('amount', 'mass') for i in (1, 2)}
+FURTHER = {'vessel': INVENTORY, 'drum': INVENTORY | {
+    'matter.drum.total-definition', 'Eq(level(t), liquid_volume__drum(t)/drumArea)', 'Eq(vapourMolarOutflow(t), ventCoefficient*phase_amount__drum__V(t))',
+    'Eq(liquidMolarOutflow(t), sqrt(2)*dischargeCoefficient*orificeArea*sqrt(gravity*level(t))/phase_v__drum__L(t))',
+    *(f'Contains({q}, Interval.open(0, oo))' for q in ('drumArea', 'orificeArea', 'dischargeCoefficient', 'gravity', 'level(t)'))}}
 DRUM = dict(inputs.DRUM, T0=367.4, m0=(40.0, 60.0), zF=(0.5, 0.5), TF=350.0, tf=30.0)
 
 
@@ -300,12 +306,27 @@ class PolicyAndRejections(unittest.TestCase):
         self.assertEqual(result['estado'], 'parcial')
         self.assertTrue(any(e['codigo'] == 'closure_out_of_domain' for e in result['eventos']))
 
-    def test_every_state_row_descends_from_a_local_law(self):
-        for kind, data in (('vessel', dict(VESSEL, tf=1.0)), ('drum', DRUM)):
-            *masses, energy = deduction_roots(select(kind, author(kind, PSRK, (ME, TO), data), data, 'rk45')).values()
-            for c, ids in enumerate(masses, 1):
-                self.assertLessEqual({f'matter.{inputs.OWNER}.{c}.local', f'matter.{inputs.OWNER}.{c}.gauss'}, ids)
-            self.assertLessEqual({f'energy.{inputs.OWNER}.local', f'energy.{inputs.OWNER}.gauss'}, energy)
+    def test_premises_are_exactly_the_declared_ones(self):
+        o = inputs.OWNER
+        flows = lambda c: {f'Eq(q__feed__{c}(t), feedRate*inlet_mass_fraction_{c}__feed(t))',
+                           f'Eq(q__liquid__{c}(t), molar_mass_{c}__drum*liquidMolarOutflow(t)*phase_present__drum__L(t)*phase_x_{c}__drum__L(t))',
+                           f'Eq(q__vapour__{c}(t), molar_mass_{c}__drum*phase_present__drum__V(t)*phase_x_{c}__drum__V(t)*vapourMolarOutflow(t))'}
+        heat = {'Eq(energy_heat_rate__drum(t), heatDuty)'}
+        enthalpies = {'Eq(energy_average_0__feed(t), inlet_specific_enthalpy__feed(t))',
+                      *(f'Eq(energy_average_0__{s}(t), phase_h__drum__{k}(t)/phase_M__drum__{k}(t))' for s, k in (('liquid', 'L'), ('vapour', 'V')))}
+        uniform = NEGLECTED | {'presionUniforme'}
+        for kind, data, matter, flow, energy, laws, flags in (
+                ('vessel', dict(VESSEL, tf=1.0), ('terms', 'fixed', 'fixed-volume'), lambda c: set(), (*FIXED, *UNIFORM_PRESSURE), heat,
+                 {'material': {'fija', 'restoImpermeable'}, 'energy': uniform, 'thermodynamic': set()}),
+                ('drum', DRUM, ('terms',), flows, ISOBARIC, heat | enthalpies | flows(1) | flows(2),
+                 {'material': {'restoImpermeable'}, 'energy': uniform | {'entalpia', 'presionPrescrita'}, 'thermodynamic': set()})):
+            with self.subTest(kind=kind):
+                rows, further, journals = deduction_premises(select(kind, author(kind, PSRK, (ME, TO), data), data, 'rk45'))
+                for c in (1, 2):
+                    self.assertEqual(rows[c - 1], matter_premises(o, c, *matter) | flow(c))
+                self.assertEqual(rows[2], energy_premises(o, *energy) | laws)
+                self.assertEqual(further, FURTHER[kind])
+                self.assertEqual(journals, flags)
 
     def test_recorded_development_names_the_equation_of_state(self):
         for package, name in ((PR, 'Peng–Robinson'), (PSRK, 'PSRK')):

@@ -16,19 +16,59 @@ from scipy.optimize import brentq
 R, T0, P0 = 8.314462618, 298.15, 1e5
 
 
-def deduction_roots(model):
-    """{state quantity: ids of every recorded equation its selected rate row descends from}, over the replayed graph."""
+MATHEMATICAL = {'substitution', 'add_to_both_sides', 'volume_integration', 'divergence_theorem', 'differentiate', 'isolate', 'expand',
+                'factor', 'combine', 'collect'}
+
+
+def deduction_premises(model):
+    """What the selected rows rest on, over the replayed graph: (premises of each state row in order, the further premises of the
+    selected reconstructions and every other declared relation, the assumptions that are true in each recorded journal). A premise is any ancestor that is not a mathematical operation on other equations, or an
+    operation that carries an assumption of its own; it is named by its id, and a relation declared in the workbench by its equation."""
+    from core.balances import energy_derivation as energy, material_derivation as material
     from core.modelo.equation_workbench import build
-    nodes, out = build(model).graph.nodes, {}
-    for row in model['motores']['derivedExecution']['states']:
+    from core.modelo.operation_journal import replay
+    from core.termodinamica import derivation as thermodynamics
+    nodes, selection = build(model).graph.nodes, model['motores']['derivedExecution']
+
+    def premises(row):
         seen, pending = set(), [row['equationId']]
         while pending:
             key = pending.pop()
             if key not in seen:
                 seen.add(key)
                 pending += nodes[key].inputs
-        out[row['quantityId']] = seen
-    return out
+        return {str(nodes[k].equation) if k.startswith('operation.') else k for k in seen
+                if not nodes[k].inputs or nodes[k].rule not in MATHEMATICAL or nodes[k].assumptions and not k.startswith('operation.')}
+    rows = [premises(row) for row in selection['states']]
+    # a declared relation closes its left-hand quantity wherever that appears, without being an ancestor of a selected row
+    relations = {str(node.equation) for key, node in nodes.items() if key.startswith('operation.') and node.rule not in MATHEMATICAL}
+    further = relations.union(*map(premises, selection['reconstructions'])) - set().union(*rows)
+    owner, journals = model['volumenes'][0]['id'], {}
+    for name, module in (('material', material), ('energy', energy), ('thermodynamic', thermodynamics)):
+        entry = model['motores'][name + 'Derivation']['volumes'][owner]
+        state = material.replay_volume(entry)[-1] if module is material else replay(entry, module.fundamental, module.normalize)[-1]
+        journals[name] = {k for k, v in state.items() if v is True}
+    return rows, further, journals
+
+
+def matter_premises(owner, c, *names):
+    """Local mass law of component c, its volume definitions and theorems, and a boundary closed outside the declared streams."""
+    return {f'matter.{owner}.{c}.{name}' for name in ('local', 'inventory', 'generation', 'consumption', 'partition', 'reynolds', 'gauss',
+                                                      'closed', *names)}
+
+
+def energy_premises(owner, *names):
+    """Local energy law, its definitions and theorems, and the four neglected terms; no energy through the rest of the boundary."""
+    return {f'energy.{owner}.{name}' for name in (
+        'local', 'specific-definition', 'stress-definition', 'inventory-definition', 'reynolds', 'gauss', 'rate-heat', 'partition-0',
+        'remainder-0', 'kinetic-condition', 'sinTrabajoViscoso.condition', 'sinFuerzasVolumen.condition', 'sinFuenteVolumetrica.condition',
+        *names)}
+
+
+FIXED = ('fixed-boundary', 'partition-1', 'remainder-1')
+UNIFORM_PRESSURE = ('uniform-pressure', 'uniform-pressure-work', 'volume-transport')
+ISOBARIC = (*UNIFORM_PRESSURE, 'enthalpy-definition', 'enthalpy-inventory', 'prescribed-pressure')
+NEGLECTED = {'separarPresion', 'sinCinetica', 'sinTrabajoViscoso', 'sinFuerzasVolumen', 'sinFuenteVolumetrica', 'uniforme'}
 
 
 class ReactingPhase:
@@ -167,7 +207,7 @@ class ReactingPhase:
         return n0 + xi * nu
 
     def batch(self, data, times, nu, rtol=1e-9, isobaric=False):
-        """DOP853 of the jacketed one-phase batch reactor with forward and reverse second-order rates at a prescribed pressure:
+        """DOP853 of the jacketed one-phase batch reactor with forward and reverse mass-action rates at a prescribed pressure:
         dn/dt = nu r V, dU/dt = UA (Tj - T), T from U(T, P, n), at the declared V; isobaric: dH/dt = UA (Tj - T), T from
         H(T, P, n), with V = V(T, P, n) of the equation of state. Returns (states, temperatures)."""
         P, nu, last = data['P'], np.asarray(nu, dtype=float), [data['T0']]
@@ -193,9 +233,38 @@ class ReactingPhase:
             V = self.volume(T, P, y[:4]) if isobaric else data['V']
             c = y[:4] / V
             k = lambda name, E: data[name] * math.exp(-data[E] / R * (1 / T - 1 / data['Tref']))
-            rate = k('kf', 'E') * c[0] * c[1] - k('kr', 'Er') * c[2] * c[3]
+            rate = k('kf', 'E') * np.prod(c ** np.maximum(-nu, 0)) - k('kr', 'Er') * np.prod(c ** np.maximum(nu, 0))
             return [*(nu * rate * V), data['UA'] * (data['Tj'] - T)]
         n0 = np.asarray(data['n0'], dtype=float)
         start = [*n0, energy(data['T0'], n0)]
         sol = solve_ivp(rhs, (0, times[-1]), start, method='DOP853', rtol=rtol, atol=[1e-12] * 4 + [1e-6], t_eval=times)
         return sol.y, np.array([temperature(y) for y in sol.y.T])
+
+    def steady_train(self, data, count, nu, masses):
+        """Liquid reactors in series at rest, stage by stage: component balances, dH/dt = 0 with a jacket, and an outlet pipe whose
+        loss balances the liquid head. The molar production X of a stage is a scalar root; T, holdup and density follow from it.
+        Returns [(amounts, T)]."""
+        P, F, nu = data['P'], data['feed'], np.asarray(nu, dtype=float)
+        inlet = np.asarray(data['zF'], dtype=float)
+        inlet = F * inlet / (inlet @ masses)
+        entering = lambda T, flows: float(flows @ self.enthalpies(T, P, np.maximum(flows, 1e-30)))
+        H, rows = entering(data['TF'], inlet), []
+        for _ in range(count):
+            def stage(X):
+                outlet = inlet + nu * X
+                T = brentq(lambda t: H + data['UA'] * (data['Tj'] - t) - entering(t, outlet), 330.0, 450.0, xtol=1e-9)
+                v = self.volume(T, P, outlet) / outlet.sum()                    # molar volume of the liquid
+                rho = float(outlet @ masses) / outlet.sum() / v
+                mass = data['area'] / data['g'] * (data['Pout'] - P + data['loss'] * F ** 2 / (2 * rho * data['pipeArea'] ** 2))
+                return mass / F * outlet, T, mass / rho
+
+            def balance(X):
+                n, T, V = stage(X)
+                k = lambda name, E: data[name] * math.exp(-data[E] / R * (1 / T - 1 / data['Tref']))
+                return (k('kf', 'E') * n[0] * n[1] - k('kr', 'Er') * n[2] * n[3]) / V - X
+            X = brentq(balance, 0.0, inlet[:2].min() * (1 - 1e-9), xtol=1e-15, rtol=1e-14)
+            n, T, _ = stage(X)
+            rows.append((n, T))
+            inlet = inlet + nu * X
+            H = entering(T, inlet)
+        return rows
