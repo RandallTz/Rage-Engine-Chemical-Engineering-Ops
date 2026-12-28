@@ -30,10 +30,23 @@ from .compilador import temporal_method
 ANCHORS = {None: None, 'gas': 'gas', 'liquido': 'liquid'}
 RUNTIME_CODES = ('OUT_OF_DOMAIN', 'NOT_CONVERGED', 'UNSUPPORTED_STATE')
 T_INITIAL_TOLERANCE = 1e-9   # K, initial temperature datum reproduced by the closure
+# |V_declared - V_package| / V_declared of a liquid whose volume is a datum. The volume enters the concentrations, so a rate of
+# total order m is off by (m - 1) times this value: 5 % at second order. That is below the mean error of the packages' own liquid
+# volumes (pure benzene, ethanol, toluene and methanol at 298 to 400 K against the DIPPR 105 densities of Perry: 7 % for
+# Peng-Robinson, 18 % for PSRK), so a closer agreement would not make the result more accurate.
+DECLARED_VOLUME_TOLERANCE = 0.05
 
 
 def _phase_kind(phase):
     return 'vapor' if phase.kind == 'vapor' else 'liquid'
+
+
+def _stability_text(stability):
+    """The trial phase that destabilizes the declared one, and its tangent-plane distance."""
+    tm, phase = stability.get('min_tm'), stability.get('trial_phase')
+    if tm is None or not math.isfinite(tm):
+        return 'the declared phase does not exist there'
+    return 'minimum tm %.3g' % tm + (', trial phase ' + str(phase) if phase else '')
 
 
 class PackageClosure:
@@ -99,6 +112,7 @@ class PackageClosure:
         if self.single:
             if self.P not in bound:
                 raise LoweringError('closure_specification', 'A single-phase package closure needs the declared pressure.')
+            self._declared_volume(kinetic.get(owner), bound)
             self.spec = 'UV' if self.V in bound else 'PH'
         elif self.P in bound:
             self.spec = 'PH'
@@ -142,6 +156,23 @@ class PackageClosure:
         self.point_cache = {}
 
     # --- admission --------------------------------------------------------------------------------
+    def _declared_volume(self, reactions, bound):
+        """A cubic EOS phase at (T, P, n) has one volume. A second, declared one is contradictory: refused for a vapour, whose
+        volume follows the pressure; kept for a liquid, where the difference is small and `declared_volume_row` publishes it."""
+        selection = self.system.selection['parameters']
+        data = {selection[key] for key in selection if self.V in bound and self.system._quantity(key) == self.V}
+        if reactions and 'volumeDataId' in reactions:      # version 1 of the kinetic declaration: V of the concentrations
+            data.add(reactions['volumeDataId'])
+        self.declared_volumes = sorted(data) if self.eos else []
+        if self.declared_volumes and self.kind == 'vapor':
+            error = LoweringError('vapour_volume_and_pressure', 'Volume ' + self.owner + ': the vapour of ' + self.package + ' has the volume '
+                                  'V(T, P, n) of the package, so the declared volume (' + ', '.join(self.declared_volumes) + ') and the declared '
+                                  'pressure cannot both hold. Use an isobaric volume: a prescribed-pressure boundary with the volume of the closure'
+                                  + (", and version 2 of the kinetic declaration (volumeSource {kind: 'control_volume'})." if reactions else '.'))
+            error.diagnostics[0].update({'volumeId': self.owner, 'dataIds': self.declared_volumes,
+                                         'path': 'motores.kineticReactions.volumes.' + self.owner if reactions else 'motores.derivedExecution.parameters'})
+            raise error
+
     def _call(self, function, *args, stage, **kwargs):
         try:
             return function(*args, **kwargs)
@@ -272,7 +303,7 @@ class PackageClosure:
         r = self._call(bridge.phase_temperature, self.package, self.species, n, P, energy, quantity=quantity, phase=self.kind,
                        anchor=self.anchor, liquid_only=self.liquid_only, stage=stage)
         if not r['single_phase_stable']:
-            message = 'Volume ' + self.owner + ': the declared single ' + self.kind + ' phase is not stable at T = %.6g K (minimum tm %.3g); the policy no longer holds.' % (r['T'], r['stability'] if isinstance(r['stability'], float) else float('nan'))
+            message = 'Volume ' + self.owner + ': the declared single ' + self.kind + ' phase is not stable at T = %.6g K (%s); the policy no longer holds.' % (r['T'], _stability_text(r['stability']))
             if stage == 'runtime':
                 raise Detencion('politica_incumplida', message)
             raise LoweringError('invalid_initial_domain', message)
@@ -620,8 +651,13 @@ def _eos_reaction_limit(closure, config, NU, n0, n, temperature, pressure, time,
         r = bridge.reaction_equilibrium(closure.package, closure.species, NU, n, n0, temperature, pressure, phase=closure.kind,
                                         anchor=closure.anchor, elements=_element_rows(closure, config))
     except bridge.DerivedThermoError as error:
-        raise LoweringError('reaction_limit_' + error.code.lower(), 'Volume ' + closure.owner + ': the chemical-equilibrium limit of the '
-                            'declared ' + closure.kind + ' phase is not available: ' + error.message) from error
+        # The limit is a diagnostic: without it the integrated states stay valid, and the row carries no value.
+        reason = 'the chemical-equilibrium limit of the declared ' + closure.kind + ' phase could not be evaluated: ' + error.message
+        return ({'id': 'reactions.equilibrium_limit.' + closure.owner, 'valor': None, 'tolerancia': 1e-3,
+                 'descripcion': 'Not available, not a passed check: ' + reason},
+                {'volumeId': closure.owner, 'time': time, 'T': temperature, 'P': pressure, 'reactions': [q['id'] for q in config['reactions']],
+                 'finalAmounts': [float(v) for v in n], 'phase': closure.kind, 'anchor': closure.anchor,
+                 'unavailable': {'code': 'reaction_limit_' + error.code.lower(), 'message': 'Volume ' + closure.owner + ': ' + reason}})
     distance = float(np.max(np.abs(n - np.asarray(r['moles']))) / max(float(np.sum(n0)), 1e-300))
     detail = {'volumeId': closure.owner, 'time': time, 'T': temperature, 'P': pressure, 'reactions': [q['id'] for q in config['reactions']],
               'finalAmounts': [float(v) for v in n], 'equilibriumAmounts': r['moles'], 'affinityRT': r['affinity_RT'], 'lnK': r['lnK'],
@@ -634,6 +670,30 @@ def _eos_reaction_limit(closure, config, NU, n0, n, temperature, pressure, time,
         row['descripcion'] += (' The equilibrium composition is not a stable ' + closure.kind + ' phase of the package at this T and P: '
                                'the limit is the one constrained to the declared phase.')
     return row, detail
+
+
+def declared_volume_row(closure, samples):
+    """Check row of a liquid closure whose volume is also a datum: the largest relative difference from the package volume over
+    the published closure values, or None when no volume is declared."""
+    if not getattr(closure, 'declared_volumes', None) or not samples:
+        return None
+    declared = [float(closure.system._datum(key, {'L': 3})) for key in closure.declared_volumes]
+    return {'id': 'thermodynamics.declared_volume.' + closure.owner, 'tolerancia': DECLARED_VOLUME_TOLERANCE,
+            'valor': max(abs(V - values['V']) / V for V in declared for values in samples),
+            'descripcion': ('Largest |V_declared - V_package| / V_declared at published samples. The declared volume sets the concentrations and the '
+                            'package volume sets U = H - P V: a rate of total order m is off by (m - 1) times this value. The tolerance is below '
+                            'the mean error of the liquid volumes of the package itself.')}
+
+
+def refuse_declared_volumes(closures, route):
+    """Steady and network results have no row for the difference, so a declared liquid volume is refused there."""
+    for closure in closures:
+        if getattr(closure, 'declared_volumes', None):
+            error = LoweringError('declared_volume_route', 'Volume ' + closure.owner + ': ' + route + ' execution takes the liquid volume of ' + closure.package
+                                  + ' from the closure; the declared volume (' + ', '.join(closure.declared_volumes) + ') would be a second one. Use a '
+                                  "prescribed-pressure volume, with version 2 of the kinetic declaration (volumeSource {kind: 'control_volume'}) if it reacts.")
+            error.diagnostics[0].update({'volumeId': closure.owner, 'dataIds': closure.declared_volumes})
+            raise error
 
 
 class SteadyClosures:
@@ -649,6 +709,7 @@ class SteadyClosures:
     def __init__(self, system, volumes):
         self.system = system
         self.closures = [PackageClosure(system, volume) for volume in volumes]
+        refuse_declared_volumes(self.closures, 'steady')
         self.outputs = [q for closure in self.closures for q in closure.outputs]
         self.symbols = [sp.Dummy('closure' + str(i), real=True) for i in range(len(self.outputs))]
         self.symbol_map = dict(zip(self.outputs, self.symbols))
