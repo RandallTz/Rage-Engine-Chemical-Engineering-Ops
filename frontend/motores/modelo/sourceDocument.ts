@@ -6,6 +6,8 @@ export type SourceDocument = {
   format: 'rage.source-document'; version: 1; modelId: string; mathematical: Documento['modelo'];
   values: Record<string, { valor: string; unidad: string }>; descriptions: Record<string, string>;
   states: { componentId: number; fieldId: string }[];
+  /** Conditions that stop a run, applied by the server when it executes a scaled selection. */
+  constraints: unknown[];
 };
 export type SourceTransport = (model: ModeloComun, signal?: AbortSignal) => Promise<unknown>;
 

@@ -98,6 +98,18 @@ const rejected = [
 
 const models = cases.map(c => modelRequest(c.h).modelo);
 const answers = python([...models, ...rejected.map(r => modelRequest(r[1]).modelo), ...cases.slice(0, 1).map(c => modeloDesdeHojaMotor(c.h))]);
+// A sheet authored before Solve supplies data keeps its equations: missing data are omitted, not referenced.
+const drafts = [sheet("Volume draft", [], {}), sheet("Mass draft", [], {}, {}, total), sheet("Local draft", [], {}, {}, local)].map(h => modelRequest(h).modelo);
+for (const m of drafts) ok(Object.keys(m.volumenes[0].inicial.cantidades.datoIds).length === 0, `${m.nombre}: missing initial data are omitted`);
+const authored = spawnSync("python", ["-c", `
+import sys, json
+sys.path.insert(0, '.')
+from core.modelo.equation_workbench import describe_for_authoring
+from core.modelo.lector import leer_modelo_comun
+print(json.dumps([len(describe_for_authoring(leer_modelo_comun(m))['equations']) for m in json.load(sys.stdin)]))`],
+  { cwd: ROOT, input: JSON.stringify(drafts), encoding: "utf8", env: { ...process.env, PYTHONIOENCODING: "utf-8" } });
+ok(authored.status === 0 && JSON.parse(authored.stdout).every(k => k > 0), `drafts keep their authoring equations (${authored.stdout || authored.stderr})`);
+
 const report = [];
 for (const [k, c] of cases.entries()) {
   const name = c.h.nombre, model = models[k], answer = answers[k];
