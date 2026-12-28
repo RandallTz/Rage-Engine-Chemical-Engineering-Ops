@@ -256,6 +256,13 @@ class IndexedDerivedSystem:
         where = self.location
         if any(s.nonlinear or s.scaled is not None for s in self.stages):
             raise _failure('index_network_unsupported_formulation', 'Indexed assembly requires identity explicit stage selections.', where)
+        from .derived_closure import refuse_declared_volumes
+        for j, stage in enumerate(self.stages):
+            try:
+                refuse_declared_volumes(stage.closures, 'network')
+            except LoweringError as error:
+                error.diagnostics[0]['path'] = where+'.stages.'+str(j+1)
+                raise
         self.offsets = np.cumsum([0]+[len(s.initial()) for s in self.stages]).tolist()
         self.time = sp.Symbol('network_time', real=True)
         self.variables = list(sp.symbols('network_state:'+str(self.offsets[-1]), real=True))
