@@ -5,7 +5,8 @@ from core.modelo.equation_workbench import build, edit
 from core.mathematics.dimensions import catalog
 
 
-def matter_case(case, owner='region', component=7):
+def matter_case(case, owner='region', component=7, solved_sink=None):
+    """`solved_sink` (decay only): 3, 4 or 5 keeps the consumption as an algebraic unknown of that execution version."""
     model = {'formato': 'rage.modelo', 'version': 0, 'id': 'matter-'+case,
         'nombre': 'Matter lowering '+case, 'componentes': [{'id': component, 'nombre': 'Material', 'simbolo': 'M'}],
         'termodinamica': {'paquetes': []}, 'volumenes': [], 'corrientes': [], 'intercambios': [],
@@ -59,9 +60,17 @@ def matter_case(case, owner='region', component=7):
     parameters = {}; reconstructions = []
     if case == 'decay':
         append('declare_symbol', name='coefficient', unit='m3/(kg*s)')
+        if solved_sink:
+            append('declare_symbol', name='supply', unit='kg/s')
         # Constitutive sink, independently declared; conservation supplies the ODE.
-        append('declare_relation', left=named(f'G__{owner}__{component}(t)'), right='0', reason='No generation', relationKind='constitutive')
-        append('declare_relation', left=named(f'C__{owner}__{component}(t)'), right=f'coefficient*{geometric}*{density}^2', reason='Quadratic volumetric consumption', relationKind='constitutive')
+        append('declare_relation', left=named(f'G__{owner}__{component}(t)'), right='supply' if solved_sink else '0', reason='Constant supply' if solved_sink else 'No generation', relationKind='constitutive')
+        law = f'coefficient*{geometric}*{density}^2'
+        if solved_sink:
+            append('declare_function', name='sink', unit='kg/s', dependencies=[named('t')])
+            algebraic_row = append('declare_relation', left='sink', right=law, reason='Quadratic volumetric consumption', relationKind='constitutive')
+            law = 'sink'
+            parameters[named('supply')] = datum('supply', 0.2 if solved_sink == 5 else 0, 'kg/s')
+        append('declare_relation', left=named(f'C__{owner}__{component}(t)'), right=law, reason='Quadratic volumetric consumption', relationKind='constitutive')
         parameters[named('coefficient')] = datum('coefficient', 0.1, 'm3/(kg*s)')
         parameters[geometric] = 'volume'
         reconstructions.append({'quantityId': named(f'V__{owner}(t)'), 'equationId': prefix+'.fixed-volume'})
@@ -95,4 +104,21 @@ def matter_case(case, owner='region', component=7):
         'states': [{'quantityId': state, 'equationId': rate}], 'parameters': parameters,
         'initialValues': {state: initial, named(f'm__{owner}__{component}(t)'): 'mass'},
         'initialEquations': [], 'reconstructions': reconstructions, 'checks': []}
+    if solved_sink:
+        selection = model['motores']['derivedExecution']; sink = named('sink(t)')
+        settings = lambda name, seed, low, high, scale, unit: {field: datum(name+'.'+field, value, unit) for field, value in
+            zip(('seedDataId', 'lowerDataId', 'upperDataId', 'scaleDataId'), (seed, low, high, scale))}
+        selection.update(version=solved_sink, algebraic=[{'quantityId': sink, 'equationId': algebraic_row}],
+            nonlinear={'variables': {sink: settings('sink', 1, 0.001, 9, 1, 'kg/s')}, 'residualScales': {algebraic_row: datum('sink.residual', 1, 'kg/s')},
+                       'residualTolerance': 1e-10, 'stepTolerance': 1e-12, 'maxIterations': 30, 'maxBacktracks': 20})
+        if solved_sink == 4:
+            model['estudio']['metodoSolicitado'] = 'bdf'
+            selection['dae'] = {'driftTolerance': 1e-9, 'stateBounds': {state: {
+                'lowerDataId': datum('density.lower', 0.1, 'kg/m3'), 'upperDataId': datum('density.upper', 9, 'kg/m3')}}}
+        if solved_sink == 5:
+            del selection['initialValues'], selection['initialEquations']
+            selection.update(unknowns=[state, sink], invariants={})
+            selection['nonlinear']['variables'][state] = settings('density', 1.5, 0.1, 9, 1, 'kg/m3')
+            selection['nonlinear']['residualScales'][rate] = datum('density.residual', 1, 'kg/s')
+            model['estudio'] = {'tipo': 'steady', 'version': 1, 'metodoSolicitado': 'damped_newton'}
     return model

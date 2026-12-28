@@ -13,6 +13,8 @@ already decided to reject the system. Three exact questions are answered.
 """
 import sympy as sp
 
+from core.mathematics.graph import math_latex
+
 
 def structural_blocks(edges, columns):
     """edges[row] lists its unknown indices. Returns (matching complete, over rows, over columns, under rows, under columns)."""
@@ -81,6 +83,48 @@ def annotate(diagnostic, message, rows, quantities, names):
         diagnostic['equationIds'] = list(rows)
         diagnostic['equationId'] = rows[0]
     return diagnostic
+
+
+def recorded_origin(key, label, graph):
+    """The recorded domain behind a condition that `key` carries after substituting a relation q = value.
+
+    A substitution turns the domain of q into a predicate of the new row. The origin is
+    named only when the same substitution reproduces that exact predicate; otherwise the row stays.
+    """
+    if key in graph.domains or key not in graph.nodes:
+        return key
+    for source in graph.nodes[key].inputs:
+        equation = graph.nodes[source].equation
+        if not isinstance(equation, sp.Equality):
+            continue
+        for domain, premise in graph.domains.items():
+            if premise.quantity == equation.lhs:
+                membership = sp.Contains(premise.quantity/premise.scale, premise.allowed, evaluate=False).xreplace({equation.lhs: equation.rhs})
+                if membership in graph.nodes[key].predicates and math_latex(membership, graph.names) == label:
+                    return domain
+    return key
+
+
+def explain_domain(error, blocked, violated, unknowns, graph, located):
+    """Name the bound and the recorded domain that stopped a solve; `located` also points the row identity at them."""
+    rows, text = [], ''
+    if blocked is not None:
+        quantity = unknowns[blocked[0]]
+        rows = [key for key, premise in graph.domains.items() if premise.quantity == quantity]
+        text = f' The solution leaves the {blocked[1]} bound declared for {quantity}.'
+        if rows:
+            text += ' Recorded domain of this quantity: ' + '; '.join(key + ': ' + math_latex(graph.domains[key].expression, graph.names) for key in rows) + '.'
+    elif violated:
+        rows = [recorded_origin(*violated[0], graph)]
+        label = math_latex(graph.domains[rows[0]].expression, graph.names) if rows[0] in graph.domains else violated[0][1]
+        text = f' Violated recorded condition {rows[0]}: {label}.'
+    error.diagnostic['message'] += text
+    error.args = (error.diagnostic['message'],)
+    error.located = rows
+    if located and rows:
+        error.diagnostic['equationIds'] = list(rows)
+        error.diagnostic['equationId'] = rows[0]
+    return error
 
 
 def explain_singular(diagnostic, jacobian, symbols, point, bounds, row_ids, quantity_ids, names):

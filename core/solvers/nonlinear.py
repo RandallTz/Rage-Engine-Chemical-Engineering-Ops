@@ -157,14 +157,18 @@ def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
             # crosses a boundary. Backtracking alone can exhaust its budget
             # when the admissible interval is much smaller than the step.
             direction = xs * correction
-            factor = 1.
+            factor, blocked = 1., None
             for index, delta in enumerate(direction):
-                if delta > 0 and delta > bounds[index, 1] - z[index]:
-                    factor = min(factor, .99 * (bounds[index, 1] - z[index]) / delta)
-                elif delta < 0 and -delta > z[index] - bounds[index, 0]:
-                    factor = min(factor, .99 * (z[index] - bounds[index, 0]) / -delta)
+                room = bounds[index, 1] - z[index] if delta > 0 else z[index] - bounds[index, 0]
+                if abs(delta) > room and .99 * room / abs(delta) < factor:
+                    factor, blocked = .99 * room / abs(delta), (index, 'upper' if delta > 0 else 'lower')
             if factor <= 0 or not np.isfinite(factor) or np.array_equal(z + factor * direction, z):
-                fail('nonlinear_domain', 'The Newton direction cannot advance inside the declared bounds.')
+                try:
+                    fail('nonlinear_domain', 'The Newton direction cannot advance inside the declared bounds.' + ('' if blocked is None else
+                         f' Unknown {blocked[0]+1} of {n} is at its {blocked[1]} bound {bounds[blocked[0], int(blocked[1] == "upper")]:.12g}.'))
+                except NonlinearError as error:
+                    error.blocked = blocked  # (unknown index, side): the caller knows the quantity and its recorded domains.
+                    raise
             last_failure = 'nonlinear_line_search'
             for backtrack in range(max_backtracks):
                 trial = z + factor * direction

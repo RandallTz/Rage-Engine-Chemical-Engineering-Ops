@@ -645,7 +645,7 @@ class ReactionBlock(NonlinearBlock):
         for expr,strict,key,label in margins:
             value=si_magnitude(expr).subs(self.system.parameter_values)
             self._validate_condition(value)
-            self.conditions.append((sp.lambdify(self.condition_arguments,value,modules='math'),strict,key))
+            self.conditions.append((sp.lambdify(self.condition_arguments,value,modules='math'),strict,key,label))
 
     def _validate_condition(self,expression):
         if expression in self.condition_arguments or expression.is_Number:
@@ -672,7 +672,7 @@ class ReactionBlock(NonlinearBlock):
                 outputs=self._closure_row([*args,*z])
             except (ValueError,NonlinearError):
                 return False
-            for function,strict,key in self.conditions:
+            for function,strict,key,_ in self.conditions:
                 value=float(function(*args,*z,*outputs))
                 if not math.isfinite(value) or value<0 or strict and value==0:
                     if key in interval_keys:

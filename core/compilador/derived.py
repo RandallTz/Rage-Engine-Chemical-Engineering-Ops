@@ -1007,16 +1007,17 @@ class DerivedSystem(DerivedGraph):
         self.scaled = TransformedSystem(self.lowered)
 
     def _validate_initial(self):
-        for function, strict, key, _ in self.runtime_guards:
-            value = float(function(0.0, self.initial_state))
-            if not math.isfinite(value) or value < 0 or strict and value == 0:
-                raise LoweringError('invalid_initial_domain', 'Initial data violate a selected validity condition.', key)
         try:
+            for function, strict, key, _ in self.runtime_guards:
+                value = float(function(0.0, self.initial_state))
+                if not math.isfinite(value) or value < 0 or strict and value == 0:
+                    raise LoweringError('invalid_initial_domain', 'Initial data violate a selected validity condition.', key)
             self.rhs(0.0, self.initial_state)
         except Detencion as error:
             failure = LoweringError(error.codigo, str(error))
             if self.nonlinear and getattr(error, 'diagnostics', None):
-                failure.diagnostics = [{**row, 'stage': 'initialization'} for row in error.diagnostics]
+                rows = getattr(error, 'located', [])  # Recorded domains that the initial point leaves.
+                failure.diagnostics = [{**row, 'stage': 'initialization', **({'equationIds': rows, 'equationId': rows[0]} if rows else {})} for row in error.diagnostics]
             raise failure from error
 
     def _physical_admission(self):
@@ -1318,6 +1319,7 @@ class DerivedSystem(DerivedGraph):
             except NonlinearError as error:
                 stop = Detencion(error.code, str(error))
                 stop.diagnostics = error.diagnostics
+                stop.located = getattr(error, 'located', [])
                 raise stop from error
         try:
             return self.algebraic_block.solve([f(t, state) for f in self.algebraic_forcing])
@@ -1722,6 +1724,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
     nonlinear_failure = None
     if system.nonlinear:
         solved = []
+        system.algebraic_block.forget()  # Published samples are solved again, never read from the integration.
         for t, row in zip(physical_times, values):
             try:
                 candidate = system.solve_algebraic(t, row)

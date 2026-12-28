@@ -2,17 +2,21 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import numpy as np
 import sympy as sp
 
-from core.compilador import resolver
+from core.compilador import nonlinear_block, resolver
 from core.compilador.constraint_diagnostics import conflicting_rows, null_directions, structural_blocks
 from core.compilador.dae import certify_index
+from core.compilador.derived import DerivedSystem, resolve_system
 from core.compilador.derived_graph import LoweringError
 from core.solvers.nonlinear import NonlinearError
+from matter_lowering_inputs import matter_case
 from test_f3_steady_state import polynomial_case
 
 
@@ -85,6 +89,41 @@ class LocatedRejectionTests(unittest.TestCase):
             certify_index([u - v - x, v - u + x], [u, v], box)
         self.assertEqual(caught.exception.code, 'dae_index_unsupported')
         self.assertEqual(caught.exception.dependent, ([0, 1], [0, 1]))
+
+
+class RecordedDomainExecutionTests(unittest.TestCase):
+    def test_a_positive_domain_never_displaces_the_datum_of_a_typed_positive_quantity(self):
+        # The volume is typed positive, bound to a datum and carries a recorded positive domain.
+        for version, exact in ((3, 3/(1+.1*3*5)), (4, 3/(1+.1*3*5)), (5, 1.)):  # d(rho)/dt = -k rho^2; k V rho^2 = supply
+            with self.subTest(version=version):
+                result = resolver(matter_case('decay', solved_sink=version))
+                self.assertEqual(result['estado'], 'resuelto')
+                density = next(row for row in result['series'] if row['nombre'].startswith('rho_mean'))
+                self.assertAlmostEqual(float(np.ravel(density['valores'])[-1])/exact, 1, delta=1e-6)
+
+    def test_a_datum_outside_its_recorded_domain_is_named(self):
+        for version, code in ((3, 'nonlinear_domain'), (4, 'nonlinear_domain'), (5, 'steady_constraint_conflict')):
+            with self.subTest(version=version):
+                model = matter_case('decay', solved_sink=version)
+                model['datos']['volume']['declaracion']['texto'] = '-2'
+                with self.assertRaises(LoweringError) as caught:
+                    resolver(model)
+                found = caught.exception.diagnostics[0]
+                self.assertEqual(found['code'], code)
+                self.assertIn('violates its recorded domain ' + found['equationId'], found['message'])
+
+    def test_reused_roots_never_replace_the_published_evidence(self):
+        model = matter_case('decay', solved_sink=3)
+        result = resolver(model)
+        evidence, times = result['procedencia']['nonlinearDiagnostics'], result['ejes'][0]['valores']
+        self.assertEqual(evidence['lastEvaluation']['time'], times[-1])
+        system = DerivedSystem(model); solved, before = [], system.algebraic_block.calls  # Compilation solves the initial point.
+        original = nonlinear_block.solve
+        with patch.object(nonlinear_block, 'solve', side_effect=lambda *a, **k: solved.append(1) or original(*a, **k)):
+            result = resolve_system(system)
+            evidence = result['procedencia']['nonlinearDiagnostics']
+        self.assertEqual(evidence['evaluatedSolves'], len(solved) + before)
+        self.assertGreaterEqual(len(solved), len(times))
 
 
 if __name__ == '__main__':
