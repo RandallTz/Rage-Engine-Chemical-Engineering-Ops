@@ -122,11 +122,11 @@ def _reject_degenerate_relation(key,left,right):
 def replay_operations(source,selected,owners,declared_units,definition,*,require_same_family=False,unit_resolver=known_unit):
     read_definition(definition)
     graph=copy.deepcopy(source);final=list(selected);locations=dict(owners);units=dict(declared_units)
-    definition=copy.deepcopy(definition);introduced={};blocking=False;receipts=[]
+    definition=copy.deepcopy(definition);introduced={};blocking=False;receipts=[];independences=[]
     # Operations of an identical, already verified prefix are not executed again.
     prefix=Prefix(source,selected,owners,declared_units,definition['operations'][:definition['cursor']],require_same_family,unit_resolver)
     done,state=prefix.start()
-    if state:graph,final,locations,units,introduced,blocking,receipts=state
+    if state:graph,final,locations,units,introduced,blocking,receipts,independences=state
     def _dimension(value,local_units):return infer_dimension(value,local_units,unit_resolver)
     def _known_unit(value,local_units):return unit_resolver(value,local_units)
     def _parse(text,quantities,conditions=None,units=None):return parse_expression(text,quantities,conditions,units,unit_resolver)
@@ -403,6 +403,10 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                 graph.add(key,equation.lhs.xreplace({symbol:solution}).doit(),equation.rhs.xreplace({symbol:solution}).doit(),
                           'Substitute the relation and evaluate the chain rule','substitution',(sources[0],case_source or op['relation'],*op.get('domains',[])),conditions,op['family'])
                 graph.nodes[key].branches=branches
+            elif kind=='state_derivative':
+                from .state_derivative import differentiate_state
+                if any(id_ not in quantities for id_ in op['held']):raise _located(key,'unknown_quantity','A held quantity changed. Select it again from the current equation graph.')
+                independences.append(differentiate_state(graph,key,sources[0],symbol,[quantities[id_] for id_ in op['held']],op['reason'],op['family'],definition['operations']))
             elif kind=='differentiate':
                 if not isinstance(symbol,sp.Symbol):raise JournalError('Differentiation requires an independent coordinate.')
                 graph.differentiate(key,sources[0],symbol,'Differentiate both sides')
@@ -468,5 +472,8 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
         receipts.append(OperationReceipt(key,recorded_signatures,before,after,conditions,branches=tuple(branch for id_ in created for branch in graph.nodes[id_].branches),
                                          calculated_input_signatures=signatures,signature_status=signature_status,
                                          validity_predicates=tuple(dict.fromkeys(p for id_ in created for p in graph.predicates_for(id_)))))
-    prefix.finish(done,(graph,final,locations,units,introduced,blocking,receipts))
+    # A relation recorded after a partial derivative must leave its held quantities independent,
+    # including a derivative inside the reused prefix.
+    for independence in independences:independence.recheck(graph,definition['operations'])
+    prefix.finish(done,(graph,final,locations,units,introduced,blocking,receipts,independences))
     return ReplayResult(graph,final,locations,units,definition,blocking,introduced,tuple(receipts))

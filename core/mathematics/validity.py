@@ -18,6 +18,19 @@ class HoldsOnInterval(BooleanFunction):
         return r'\operatorname{HoldsOnInterval}_{' + printer._print(coordinate) + '}(' + printer._print(equation) + ')'
 
 
+class HoldsForState(HoldsOnInterval):
+    """An explicit premise that a relation is an identity in independent state coordinates.
+
+    The second argument lists the variable first and then the quantities held in one
+    partial derivative. It does not say that any of them is constant in time.
+    """
+    nargs = 2
+
+    def _latex(self, printer):
+        equation, coordinates = self.args
+        return r'\operatorname{HoldsForState}_{' + ',\\,'.join(printer._print(c) for c in coordinates) + '}(' + printer._print(equation) + ')'
+
+
 def finite(expression):
     if expression.has(sp.zoo, sp.nan, sp.oo, -sp.oo):
         raise MathematicsError('The derived equation is not finite on its declared domain.')

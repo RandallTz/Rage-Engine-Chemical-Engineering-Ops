@@ -231,16 +231,19 @@ def test_result_reader_rejects_an_altered_feed_record(liquid, mutate):
         leer_resultados(result)
 
 
-def test_feed_product_recorded_in_the_references_gives_the_actual_feed_state():
-    """The Model route for a feed with product: n_k = n_k0 + xi with n_ref_j = b_j - c_j n_k0, here (1, 1, 1, 1) mol."""
-    feed = (1, 1, 1, 1)
+@pytest.mark.parametrize('product, coordinates, guess, box', [(1, (2, 2, 0, 0), (.27, 341), (.24, .30)),
+                                                              (.1, (1.1, 1.1, 0, 0), (.6, 348), (.58, .62))])
+def test_feed_product_recorded_in_the_references_gives_the_actual_feed_state(product, coordinates, guess, box):
+    """The Model route for a feed with product: n_k = n_k0 + xi with n_ref_j = b_j - c_j n_k0, here 1 mol of each reactant.
+    A non-integer n_k0 leaves rational multiples of the amounts (10 xi + 1) in the activity-coefficient premise."""
+    feed = (1, 1, product, product)
     H0 = float(L.liquid_enthalpy(L.SPECIES, feed, LIQUID_FEED_T, LIQUID_P, 'original'))
-    xi, T = L.coupled_liquid_reference(L.SPECIES, L.NU, feed, H0, LIQUID_P, 'original', (.27, 341))
-    model = L.thermal_author('liquid', L.SPECIES, L.NU, (2, 2, 0, 0), 'unifac-original', 'liquid', 'liquid', LIQUID_P, 0.,
-                             (330, 370), (.24, .30), .275, product=1)
+    xi, T = L.coupled_liquid_reference(L.SPECIES, L.NU, feed, H0, LIQUID_P, 'original', guess)
+    model = L.thermal_author('liquid', L.SPECIES, L.NU, coordinates, 'unifac-original', 'liquid', 'liquid', LIQUID_P, 0.,
+                             (330, 370), box, sum(box) / 2, product=product)
     system = DerivedSystem(L.feed_temperature(model, 'liquid', LIQUID_FEED_T, (-3e6, 0)))
     row, = system.report['derivedExecution']['feedInitialization']
-    assert [i['amountSI'] for i in row['referenceInventory']] == list(feed)
+    assert [i['amountSI'] for i in row['referenceInventory']] == pytest.approx(list(feed), abs=1e-15)
     assert abs(row['initialEnergySI'] - H0) <= 1e-12 * abs(H0)
     assert abs(float(next(iter(system.initial_algebraic.values()))) - float(xi)) < 1e-12
     assert abs(float(system.initial_closure[system.closures[0].T]) - float(T)) < 1e-8

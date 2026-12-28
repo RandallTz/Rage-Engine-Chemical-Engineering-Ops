@@ -148,6 +148,7 @@ def leer_resultados(dato):
     if 'daeDiagnostics' in proc or proc.get('compilation', {}).get('derivedExecution', {}).get('version') == 4:
         _dae_evidence(dato)
     _feed_initialization_evidence(proc)
+    _thermal_proof_evidence(proc)
     if 'nonlinearDiagnostics' in proc:
         _nonlinear_evidence(dato)
     if 'assessment' in proc:
@@ -186,6 +187,25 @@ def _dae_evidence(result):
         _fallo(path, 'DAE drift evidence contradicts its accepted scope.')
 
 
+def _thermal_proof_evidence(provenance):
+    """The intervals of a coupled index-one proof, required by the determinant that it certifies (as in compilation.ts)."""
+    compilation = provenance.get('compilation')
+    derived = compilation.get('derivedExecution') if isinstance(compilation, dict) else None
+    dae = derived.get('dae') if isinstance(derived, dict) else None
+    if not isinstance(dae, dict):
+        return
+    determinant = str(dae.get('determinant'))
+    rigid = '/ C_v)' in determinant
+    expected = {'temperatureBox', 'heatCapacityBounds'} if rigid or '/ C_p)' in determinant else set()
+    expected |= {'pressureBox'} if rigid else set()
+    boxes = {key: dae[key] for key in ('temperatureBox', 'heatCapacityBounds', 'pressureBox') if key in dae}
+    if expected - set(boxes):
+        _fallo('procedencia.compilation.derivedExecution.dae', 'This saved result lacks its proof intervals. Run the model again.')
+    if set(boxes) != expected or any(not isinstance(box, list) or len(box) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in box)
+                                     or not 0 < box[0] <= box[1] for box in boxes.values()):
+        _fallo('procedencia.compilation.derivedExecution.dae', 'The certified determinant needs exactly its own proof intervals.')
+
+
 def _feed_initialization_evidence(provenance):
     """F5 item 3: one disclosed feed record per declared feed temperature (as in compilation.ts)."""
     compilation = provenance.get('compilation')
@@ -202,13 +222,18 @@ def _feed_initialization_evidence(provenance):
     number = lambda v: type(v) in (int, float) and math.isfinite(v)
     fields = {'volumeId', 'temperatureDataId', 'feedTemperatureSI', 'pressureSI', 'referenceInventory',
               'energyQuantityId', 'initialEnergySI', 'premise'}
-    if (not isinstance(feeds, dict) or not isinstance(rows, list) or any(not isinstance(row, dict) or set(row) != fields for row in rows)
-            or len(rows) != len(feeds) or {row['volumeId'] for row in rows if text(row['volumeId'])} != set(feeds)):
+    # A feed of a fixed-volume region names its volume, and no other feed does: the reader labels U(0) or H(0) by it.
+    closures = derived.get('thermodynamicClosures')
+    rigid = {row.get('volumeId') for row in (closures if isinstance(closures, list) else ()) if isinstance(row, dict)
+             and row.get('mode') == 'single_phase' and row.get('specification') == 'UV' and text(row.get('volumeId'))}
+    if (not isinstance(feeds, dict) or not isinstance(rows, list) or any(not isinstance(row, dict) or not text(row.get('volumeId'))
+                or set(row) != fields | ({'rigidVolumeSI'} if row['volumeId'] in rigid else set()) for row in rows)
+            or len(rows) != len(feeds) or {row['volumeId'] for row in rows} != set(feeds)):
         _fallo(path, 'Expected one feed initialization record per declared feed temperature.')
     for row in rows:
         inventory = row['referenceInventory']
         if (row['temperatureDataId'] != feeds[row['volumeId']] or not text(row['energyQuantityId']) or not text(row['premise'])
-                or not all(number(row[k]) and row[k] > 0 for k in ('feedTemperatureSI', 'pressureSI')) or not number(row['initialEnergySI'])
+                or not all(number(row[k]) and row[k] > 0 for k in ('feedTemperatureSI', 'pressureSI', *(('rigidVolumeSI',) if 'rigidVolumeSI' in row else ()))) or not number(row['initialEnergySI'])
                 or not isinstance(inventory, list) or not inventory
                 or any(not isinstance(item, dict) or set(item) != {'quantityId', 'species', 'amountSI'} or not text(item['quantityId'])
                        or not text(item['species']) or not number(item['amountSI']) or item['amountSI'] < 0 for item in inventory)):

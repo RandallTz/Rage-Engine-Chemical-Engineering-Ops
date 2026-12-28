@@ -440,6 +440,150 @@ class PackageClosure:
                 'source': 'core.termodinamica.derived_bridge'}
 
 
+class _PressureAsOutput:
+    """The compiled system as PackageClosure admits it, with the pressure counted as bound:
+    a rigid single-phase vapour obtains it from the volume instead of a datum."""
+
+    def __init__(self, system, pressure):
+        self._system = system
+        self.parameter_symbols = {**system.parameter_symbols, pressure: None}
+
+    def __getattr__(self, name):
+        return getattr(self._system, name)
+
+
+class RigidVapourClosure(PackageClosure):
+    """Single-phase vapour at fixed volume for a coupled equilibrium region (F5 item 4).
+
+    Inputs U, V and the amounts; outputs T from U = sum_i n_i u_i(T) and P = n R T/V, the
+    solution of the recorded volume property V = dG_pkg/dP for the ideal-gas potential.
+    When the Model records that solution (operation `state_derivative`), the recorded relation is
+    proved equal to the executed one and named in the report; an unequal one is rejected.
+    A separate class: PackageClosure keeps its own admission, where P is a datum."""
+
+    @staticmethod
+    def applies(system, volume):
+        q = lambda name: sp.Function(name + '__' + volume['id'])(system.time)
+        policy = volume['termodinamica'].get('politica') or {}
+        if (policy.get('cantidad') == 'monofasico' and policy.get('tiposPermitidos') == ['vapor']
+                and volume['frontera'].get('tipo') == 'rigida' and q('V') not in system.parameter_symbols):
+            from .reaction_extent import reject
+            reject('reaction_rigid_volume_unsupported', 'The boundary of ' + volume['id'] + ' is rigid, so its volume V(t) must be bound to the boundary datum'
+                   + (' and the pressure must not have one' if q('P') in system.parameter_symbols else '') + ': P = n R T / V is an output of the region.',
+                   'volumenes.' + volume['id'] + '.frontera')
+        return (policy.get('cantidad') == 'monofasico' and q('V') in system.parameter_symbols
+                and q('P') not in system.parameter_symbols)
+
+    def __init__(self, system, volume):
+        super().__init__(_PressureAsOutput(system, sp.Function('P__' + volume['id'])(system.time)), volume)
+        self.system = system
+        self.mechanical = self.V
+        self.output_map.insert(1, (self.P, ('P',)))
+        self.outputs = [quantity for quantity, _ in self.output_map]
+        self.pressure_relation = self._deduced_pressure()
+
+    def check_package_rows(self, keys, potentials):
+        """Prove each recorded row on the ideal-gas state that the recorded chemical potentials define.
+
+        potentials: (mu_i, its recorded right-hand side or None). Each standard potential is replaced by its
+        own smooth function of T, because a true consequence holds for any mu_i0(T). Then G_pkg = sum mu_i n_i,
+        V = n R T/P with the gas constant of the closure, S = -dG/dT, H = G + T S and U = H - P V are explicit
+        functions of (T, P, n), and both sides of every row are evaluated with 50 digits at two states."""
+        system = self.system
+        T, P = sp.symbols('T P', positive=True)
+        n = [sp.Symbol('amount_' + str(i), positive=True) for i in range(len(self.amounts))]
+        local = {self.T: T, self.P: P, **dict(zip(self.amounts, n))}
+        data = {q: system.parameter_values[s] for q, s in system.parameter_symbols.items() if q != self.V}
+        exact = lambda expression: si_magnitude(expression.xreplace(local)).xreplace(data)
+        R, total = sp.Rational(repr(bridge.R)), sum(n)
+        standard = lambda i: (3 + 2 * i) * 1000 * (1 + T / (300 + 7 * i) + (T / (400 + 11 * i)) ** 2)
+        state, G = {}, sp.S.Zero
+        for i, (quantity, relation) in enumerate(potentials):
+            value = exact(relation) if relation is not None else standard(i) + R * T * sp.log(n[i] * P / total)
+            free = {f: standard(i) for f in value.atoms(sp.core.function.AppliedUndef)}
+            state.update(free); state[quantity] = value.xreplace(free)
+            G += state[quantity] * n[i]
+        q = lambda name: sp.Function(name + '__' + self.owner)(system.time)
+        V, S = total * R * T / P, -sp.diff(G, T)
+        state.update({self.V: V, q('G'): G, q('S'): S, q('H'): G + T * S, q('U'): G + T * S - P * V,
+                      sp.Function('G_package__' + self.owner)(T, P, *n): G})
+        points = [{T: sp.Integer(353), P: sp.Integer(70123), **{x: sp.Rational(i + 2, 7) for i, x in enumerate(n)}},
+                  {T: sp.Integer(431), P: sp.Integer(260417), **{x: sp.Rational(11, 3 * i + 5) for i, x in enumerate(n)}}]
+        for key in keys:
+            equation = system.graph.nodes[key].equation
+            terms = [term for side, sign in zip(equation.args, (1, -1)) for term in sp.Add.make_args(sign * exact(side).xreplace(state).doit())]
+            states = [[sp.N(term.subs(point), 50) for term in terms] for point in points]
+            if not all(v.is_number and v.is_finite for values in states for v in values):
+                raise LoweringError('package_relation_unsupported', 'Volume ' + self.owner + ': the recorded relation ' + key + ' contains a quantity outside the ideal-gas state '
+                                    '(T, P, V, the amounts, G, S, H, U and the chemical potentials), so this rigid vapour region cannot prove it. Undo that operation to run the region.', key)
+            if any(abs(sum(values)) > 1e-12 * max(abs(v) for v in values) for values in states):
+                if equation.atoms(sp.core.function.AppliedUndef) <= {self.P, self.V, self.T, *self.amounts}:
+                    raise LoweringError('pressure_relation_mismatch', 'Volume ' + self.owner + ': the recorded relation ' + key + ' is not satisfied by P = n R T/V '
+                                        'with the gas constant of the package closure (' + repr(bridge.R) + ' J/(mol K)), which this rigid vapour region executes.', key)
+                raise LoweringError('package_relation_mismatch', 'Volume ' + self.owner + ': the recorded relation ' + key + ' is false for the ideal-gas package potential, whose '
+                                    'standard potentials depend on the temperature. A partial derivative with respect to the temperature cannot hold them.', key)
+
+    def _deduced_pressure(self):
+        """The recorded P = f(T, V, n) deduced from the package potential, or None when the Model has none."""
+        from core.mathematics.validity import HoldsForState
+        system, found = self.system, None
+        T, V = sp.symbols('T V', positive=True)
+        n = [sp.Symbol('amount_' + str(i), positive=True) for i in range(len(self.amounts))]
+        local = {self.T: T, self.V: V, **dict(zip(self.amounts, n))}
+        data = {q: system.parameter_values[s] for q, s in system.parameter_symbols.items() if q != self.V}
+        for key, node in system.graph.nodes.items():
+            if (not isinstance(node.equation, sp.Equality) or node.equation.lhs != self.P or node.rule == 'declared_relation'
+                    or not any(isinstance(p, HoldsForState) for p in system.graph.predicates_for(key))):
+                continue
+            ratio = sp.simplify(si_magnitude(node.equation.rhs.xreplace(local)).xreplace(data) * V / (T * sum(n)))
+            if not ratio.is_number or abs(float(ratio) / bridge.R - 1) > 1e-12:
+                raise LoweringError('pressure_relation_mismatch', 'Volume ' + self.owner + ': the recorded pressure relation ' + key + ' is not P = n R T/V '
+                                    'with the gas constant of the package closure (' + repr(bridge.R) + ' J/(mol K)), which this rigid vapour region executes.', key)
+            found = key
+        return found
+
+    def describe(self):
+        return {**super().describe(), **({'pressureRelationId': self.pressure_relation} if self.pressure_relation else {})}
+
+    def _state(self, n, energy, volume, stage, check_stability):
+        return self._call(bridge.vapour_at_volume, self.package, self.species, list(n), volume, energy, anchor=self.anchor,
+                          check_stability=check_stability, stage=stage)
+
+    def temperature_at(self, n, energy, volume, stage):
+        key = (tuple(float(v) for v in n), float(energy), float(volume), stage == 'runtime')
+        cached = self.point_cache.get(key)
+        if cached is None:
+            cached = self._state(n, energy, volume, stage, False)
+            if len(self.point_cache) > 4096:
+                self.point_cache.clear()
+            self.point_cache[key] = cached
+        return cached
+
+    def _single(self, n, energy, volume, stage):
+        r = self._state(n, energy, volume, stage, True)
+        if not r['single_phase_stable']:
+            message = ('Volume ' + self.owner + ': the declared single vapour phase is not stable at T = %.6g K and P = %.6g Pa (minimum tm %.3g); '
+                       'the policy no longer holds.' % (r['T'], r['P'], r['stability']['min_tm']))
+            if stage == 'runtime':
+                raise Detencion('politica_incumplida', message)
+            raise LoweringError('invalid_initial_domain', message)
+        return self._single_row(r, n, energy)
+
+    def _single_row(self, r, n, energy):
+        row, values = super()._single_row(r, n, energy)
+        values['P'] = row[1] = float(r['P'])
+        return row, values
+
+    def _vector(self, values, N, n):
+        return super()._vector({'P': math.nan, **values}, N, n)   # _single_row writes P
+
+    def initial_energy(self, n, volume, temperature):
+        """U(T, V, n): the package caloric state at the pressure n R T/V."""
+        pressure = float(sum(n)) * bridge.R * temperature / volume
+        return self._call(bridge.phase_caloric, self.package, self.species, temperature, pressure, list(n), phase='vapor',
+                          anchor=self.anchor, stage='initialization')['U']
+
+
 class ClosureRuntime:
     """The existing AST evaluator over states, budgets and closure outputs."""
 

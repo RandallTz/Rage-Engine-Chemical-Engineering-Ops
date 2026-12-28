@@ -87,3 +87,16 @@ export function reconcileDerived(previous:HojaMotor|undefined,next:HojaMotor):Ho
   if(next.commonModel.indexSet&&changed)return {...next,derivedSelection:undefined,transformation:undefined,resultado:undefined,resultadoRef:undefined};
   return changed||studyChanged||selectedChanged||dynamicChanged?{...next,resultado:undefined,resultadoRef:undefined}:next;
 }
+
+/** Regions that may take a feed temperature: equilibrium-reaction volumes closed by a package. A bound id stays listed so that it can be removed. */
+export function feedRegions(model:{volumenes:{id:string;termodinamica:{tipo:string}}[];motores:{equilibriumReactions?:{volumes:Record<string,unknown>}|null}},feeds:Record<string,string>){
+  const coupled=Object.keys(model.motores.equilibriumReactions?.volumes??{}).filter(id=>model.volumenes.some(v=>v.id===id&&v.termodinamica.tipo!=='supuesto'));
+  return [...new Set([...coupled,...Object.keys(feeds)])];
+}
+/** Bind or clear one feed temperature; the reader refuses an empty map, so the last removal drops the key. */
+export function bindFeedTemperature<T extends {feedTemperatures?:Record<string,string>}>(draft:T,volumeId:string,dataId:string):T {
+  const feeds={...draft.feedTemperatures},next={...draft};
+  if(dataId)feeds[volumeId]=dataId;else delete feeds[volumeId];
+  if(Object.keys(feeds).length)next.feedTemperatures=feeds;else delete next.feedTemperatures;
+  return next;
+}

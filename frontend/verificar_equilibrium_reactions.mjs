@@ -54,7 +54,7 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
   for(const mutate of [d=>delete d.feedInitialization,d=>d.feedInitialization=[],d=>d.feedInitialization.push(d.feedInitialization[0]),d=>d.feedInitialization[0].extra=1,
     d=>d.feedInitialization[0].volumeId='other',d=>d.feedInitialization[0].temperatureDataId='other',d=>d.feedInitialization[0].premise='',d=>d.feedInitialization[0].initialEnergySI=null,
     d=>d.feedInitialization[0].referenceInventory=[],d=>d.feedInitialization[0].referenceInventory[0].amountSI=-1,d=>delete d.selection.feedTemperatures,
-    d=>delete d.dae.temperatureBox,d=>d.dae.heatCapacityBounds=[0,1],d=>d.dae.temperatureBox=[2,1],d=>d.dae.extra=1]){
+    d=>delete d.dae.temperatureBox,d=>{delete d.dae.temperatureBox;delete d.dae.heatCapacityBounds;},d=>d.feedInitialization[0].rigidVolumeSI=1,d=>d.dae.heatCapacityBounds=[0,1],d=>d.dae.temperatureBox=[2,1],d=>d.dae.extra=1]){
     const bad=structuredClone(report);mutate(bad.derivedExecution);assert.throws(()=>readCompilationReport(bad));checks++;}}
 // The feed premise is visible in the existing summary, not inside its closed provenance section.
 {const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-feed-temperature-result.json'),'utf8')),React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
@@ -70,6 +70,51 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
   for(const version of [1,2,3,5]){const next=change(structuredClone(draft),version);assert.ok(!('feedTemperatures' in next)&&!('dae' in next));checks++;}
   assert.deepEqual(change(structuredClone(draft),4).feedTemperatures,draft.feedTemperatures);checks++;
   assert.equal(readDerivedExecution(change(structuredClone(draft),3),model.datos).version,3);checks++;}
+// F5 item 4: the rigid run of tests/test_f5_rigid_region.py (U(0) at fixed volume, pressure interval of the certificate).
+{const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-rigid-region-result.json'),'utf8')),report=run.procedencia.compilation,React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+  assert.deepEqual(leerResultados(run),run);checks++;
+  assert.deepEqual(readCompilationReport(structuredClone(report)),report);checks++;
+  for(const mutate of [d=>delete d.dae.pressureBox,d=>d.dae.pressureBox=[2,1],d=>d.dae.pressureBox=[0,1],d=>d.feedInitialization[0].rigidVolumeSI=0,d=>d.feedInitialization[0].rigidVolumeSI=null,
+    d=>delete d.feedInitialization[0].rigidVolumeSI,d=>{for(const k of ['pressureBox','temperatureBox','heatCapacityBounds'])delete d.dae[k];},d=>delete d.dae.temperatureBox,
+    d=>d.thermodynamicClosures[0].specification='PH']){const bad=structuredClone(report);mutate(bad.derivedExecution);assert.throws(()=>readCompilationReport(bad));checks++;}
+  const Summary=load(path.join(here,'app/models/CompilationSummary')).default,html=renderToStaticMarkup(React.createElement(Summary,{report}));
+  assert.ok(html.includes('U(0) = ')&&html.includes('rigid volume 4 m³')&&!html.includes('H(0) = '));checks++;
+  // The Solve field binds and clears the selection key; only coupled package regions are offered.
+  const {feedRegions,bindFeedTemperature}=load(path.join(here,'app/models/derivedSelection')),draft=report.derivedExecution.selection;
+  const cleared=bindFeedTemperature(draft,'gas','');assert.ok(!('feedTemperatures' in cleared)&&draft.feedTemperatures.gas);checks++;
+  assert.deepEqual(bindFeedTemperature(cleared,'gas',draft.feedTemperatures.gas),draft);checks++;
+  const volumes=['gas','other'].map(id=>({id,termodinamica:{tipo:'equilibrio'}})),motores={equilibriumReactions:{volumes:{gas:{}}}};
+  assert.deepEqual(feedRegions({volumenes:volumes,motores},{}),['gas']);checks++;
+  assert.deepEqual(feedRegions({volumenes:[{id:'gas',termodinamica:{tipo:'supuesto'}}],motores},{}),[]);checks++;
+  assert.deepEqual(feedRegions({volumenes:volumes,motores:{}},{other:'datum'}),['other']);checks++;
+  assert.ok(fs.readFileSync(path.join(here,'app/models/DerivedExecution.tsx'),'utf8').includes('draft.version===4&&feedTemperatures()'));checks++;
+  // The field shows the located cause, not the placeholder of a lowering without draft inspection.
+  const {rejectedAssessment}=load(path.join(here,'motores/modelo/assessment')),sourceSignature='a'.repeat(64),placeholder={code:'STRUCTURE_NOT_EVALUATED',path:'motores',message:'placeholder'},cause={code:'reaction_feed_temperature_competing',path:'motores.derivedExecution.feedTemperatures.gas',message:'cause'};
+  const verdict=(kind,status,diagnostics)=>({kind,status,code:kind.toUpperCase()+'_'+status.toUpperCase(),sourceSignature,scope:{},diagnostics});
+  const assessed=initialization=>({format:'rage.model-assessment',version:1,modelId:'m',sourceSignature,inspection:{variables:[],equations:[],scope:'not inspected'},
+    structure:verdict('structure','not_evaluated',[placeholder]),initialization,certification:verdict('certification','not_evaluated',[])});
+  assert.equal(rejectedAssessment(assessed(verdict('initialization','unsupported',[cause]))).message,'cause');checks++;
+  assert.equal(rejectedAssessment(assessed(verdict('initialization','not_evaluated',[]))).message,'placeholder');checks++;}
+// The same region with P = n R T/V deduced by recorded operations (state_derivative with an explicit held set).
+{const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-rigid-pressure-result.json'),'utf8')),report=run.procedencia.compilation,React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+  assert.deepEqual(leerResultados(run),run);checks++;
+  assert.ok(/^operation\.\d+$/.test(report.derivedExecution.thermodynamicClosures[0].pressureRelationId));checks++;
+  const Summary=load(path.join(here,'app/models/CompilationSummary')).default,html=renderToStaticMarkup(React.createElement(Summary,{report}));
+  assert.ok(html.includes('pressure deduced in '+report.derivedExecution.thermodynamicClosures[0].pressureRelationId));checks++;
+  const {readThermodynamicClosures}=load(path.join(here,'motores/modelo/thermodynamicClosureContract'));
+  for(const mutate of [c=>c.pressureRelationId='',c=>c.pressureRelationId=1,c=>c.pressureRelationId=null,c=>c.specification='PH',c=>c.mode='equilibrium',c=>delete c.source]){const bad=structuredClone(report.derivedExecution.thermodynamicClosures);mutate(bad[0]);assert.throws(()=>readThermodynamicClosures(bad));checks++;}
+  const history=op=>({format:'rage.equation-workbench',version:1,operations:[op],cursor:1}),row={kind:'state_derivative',family:'thermodynamics',sources:['a'],symbol:'x1',held:['x2'],reason:'r'};
+  for(const good of [row,{...row,held:[]}]){readEquationWorkbench(history(good));checks++;}
+  const {held,reason,...bare}=row;
+  for(const bad of [{...bare,reason},{...bare,held},{...row,held:['x2','x2']},{...row,held:[1]},{...row,held:'x2'},{...row,sources:['a','b']},{...row,kind:'differentiate'}]){assert.throws(()=>readEquationWorkbench(history(bad)));checks++;}
+  // The premise is an identity in the state coordinates; a result without its proof intervals says what to do.
+  assert.ok(report.derivedExecution.proofConditions.some(row=>row.kind==='state_identity'&&row.latex.includes('HoldsForState')));checks++;
+  {const bad=structuredClone(report);bad.derivedExecution.proofConditions[0].kind='identity';assert.throws(()=>readCompilationReport(bad));checks++;}
+  for(const key of ['pressureBox','temperatureBox','heatCapacityBounds']){const old=structuredClone(report);delete old.derivedExecution.dae[key];assert.throws(()=>readCompilationReport(old),/This saved result lacks its proof intervals\. Run the model again\./);checks++;}
+  const controls=fs.readFileSync(path.join(here,'app/models/EquationWorkbenchPanel.tsx'),'utf8');
+  // Held quantities come from the selected equation, as Python names them, and a new operation or variable clears them.
+  assert.ok(controls.includes('stateQuantityIds')&&controls.includes('setKind(value);setHeld([])')&&controls.includes('setSymbol(e.target.value);setHeld([])'));checks++;
+  assert.ok(controls.includes('Partial derivative at held quantities')&&controls.includes('they are not constant in time'));checks++;}
 const malformed=structuredClone(model.motores.equationWorkbench);
 delete malformed.operations.find(op=>op.kind==='state_variation').reason;
 assert.throws(()=>readEquationWorkbench(malformed));checks++;

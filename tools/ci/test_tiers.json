@@ -39,6 +39,7 @@
   "pytest_fast": [
     "test_test_slot.py",
     "test_catalog_species_domains.py",
+    "test_state_derivative.py",
     "test_chemical_equilibrium.py",
     "test_assessment_roundtrip.py",
     "test_run_timeline_results.py",
@@ -208,6 +209,7 @@
       "test_eos_work_term.py"
     ],
     "group-15": [
+      "test_f5_rigid_region.py",
       "test_jacketed_reactor.py",
       "test_flowsheet_heat.py",
       "test_eos_derived_bridge.py",
@@ -286,10 +288,11 @@
     "test_f3_nonlinear_algebraic.py": 78.1,
     "test_f3_root_regularity.py": 41.31,
     "test_f3_steady_state.py": 44.75,
-    "test_f5_feed_temperature.py": 522.29,
+    "test_f5_feed_temperature.py": 1061.08,
     "test_f5_newton_resolution.py": 36.11,
     "test_f5_newton_resolution_componentwise.py": 5.09,
     "test_f5_newton_roundoff.py": 25.84,
+    "test_f5_rigid_region.py": 1322,
     "test_f5_standard_potential.py": 717.51,
     "test_flowsheet_network.py": 1221.72,
     "test_hydraulic_execution.py": 71.67,

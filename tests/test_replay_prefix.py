@@ -314,7 +314,7 @@ def test_operation_text_distinguishes_equal_values_of_different_type():
     replay_prefix.clear()
     one = make([{'flag': 1}])
     assert one.start() == (0, None)
-    one.finish(0, (*[_small()[i] for i in (0, 1, 2, 3)], {}, False, []))
+    one.finish(0, (*[_small()[i] for i in (0, 1, 2, 3)], {}, False, [], []))
     assert make([{'flag': True}]).start() == (0, None) == make([{'flag': 1.0}]).start()
     assert make([{'flag': 1}]).start()[0] == 1
 

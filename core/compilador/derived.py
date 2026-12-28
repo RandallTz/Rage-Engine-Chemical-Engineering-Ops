@@ -16,7 +16,7 @@ from core.mathematics.constants import UnitBasis, si_magnitude
 from core.mathematics.dimensions import catalog, dimension, parse_expression
 from core.mathematics.graph import math_latex, solve_unique
 from core.mathematics.linear_system import ConstantAffineBlock, AffineBlockError
-from core.mathematics.validity import HoldsOnInterval
+from core.mathematics.validity import HoldsForState, HoldsOnInterval
 from core.solvers.nonlinear import NonlinearError
 from .nonlinear_block import NonlinearBlock, NonlinearRuntime
 from core.modelo import leer_modelo_comun
@@ -676,7 +676,7 @@ class DerivedSystem(DerivedGraph):
                 if source is None:
                     raise LoweringError('unsupported_identity_premise', 'An interval identity has no replayed source equation.', key)
                 self.proof_conditions.append({'equationId': key, 'sourceEquationId': source,
-                    'kind': 'interval_identity', 'latex': math_latex(predicate, self.graph.names)})
+                    'kind': 'state_identity' if isinstance(predicate, HoldsForState) else 'interval_identity', 'latex': math_latex(predicate, self.graph.names)})
                 continue
             value = si_magnitude(self._expand(predicate))
             # Local-coordinate premises belong to the already replayed physical
@@ -1394,8 +1394,9 @@ class DerivedSystem(DerivedGraph):
 
     # --- package closures (FD-1 to FD-4, F5-C2) -----------------------------------------------------
     def _package_closures(self, volumes):
-        from .derived_closure import PackageClosure
-        self.closures = [PackageClosure(self, volume) for volume in volumes]
+        from .derived_closure import PackageClosure, RigidVapourClosure
+        self.closures = [(RigidVapourClosure if self.thermal_reaction and RigidVapourClosure.applies(self, volume) else PackageClosure)(self, volume)
+                         for volume in volumes]
         self.closure_quantities = [q for closure in self.closures for q in closure.outputs]
         reverse = {value: key for key, value in self.quantities.items()}
         kinetic = (self.model['motores'].get('kineticReactions') or {}).get('volumes', {})
@@ -1488,11 +1489,12 @@ class DerivedSystem(DerivedGraph):
         return feeds
 
     def _feed_initialization(self, closure, data, initial, pending):
-        """H(0) = H(T_f, P, n_ref) of the region's recorded closure (F5 item 3).
+        """H(0) = H(T_f, P, n_ref), or U(0) = U(T_f, V, n_ref) in a rigid region, of the
+        region's recorded closure (F5 items 3 and 4).
 
-        The recorded balances of a closed, adiabatic, isobaric region, dH/dt = 0 and
-        db/dt = 0, carry the unreacted feed's enthalpy into the equilibrated state at
-        t0. The extents and T(0) then follow from the existing coupled solve."""
+        The recorded balances of a closed, adiabatic region, dH/dt = 0 (isobaric) or
+        dU/dt = 0 (rigid) and db/dt = 0, carry the unreacted feed's energy into the
+        equilibrated state at t0. The extents and T(0) then follow from the coupled solve."""
         from .derived_closure import numeric_value
         owner = closure.owner
         entry = self.model['motores']['equilibriumReactions']['volumes'][owner]
@@ -1503,12 +1505,12 @@ class DerivedSystem(DerivedGraph):
         for q in sorted(coordinates, key=str):
             rate = self.rates.get(sp.Derivative(q, self.time))
             if rate is None or sp.simplify(si_magnitude(self._expand(rate)).subs(self.parameter_values)) != 0:
-                self._reject_feed(owner, 'reaction_feed_region_not_isolated', 'The feed enthalpy is carried into the initial state only by a closed, adiabatic, '
-                                  'isobaric region; the recorded balance of ' + str(q) + ' does not reduce to a zero rate.')
+                self._reject_feed(owner, 'reaction_feed_region_not_isolated', 'The feed energy is carried into the initial state only by a closed, adiabatic, '
+                                  'isobaric or rigid region; the recorded balance of ' + str(q) + ' does not reduce to a zero rate.')
         amounts = [numeric_value(self, q, initial) for q in references]
         mechanical = numeric_value(self, closure.mechanical, initial)
         if None in amounts or mechanical is None:
-            self._reject_feed(owner, 'missing_initialization', 'The unreacted reference inventory and the pressure must be determined at t0.')
+            self._reject_feed(owner, 'missing_initialization', 'The unreacted reference inventory and the pressure (or rigid volume) must be determined at t0.')
         if any(n < 0 for n in amounts) or not sum(amounts) > 0:
             self._reject_feed(owner, 'reaction_feed_inventory_invalid', 'The unreacted reference inventory must be nonnegative with a positive total: '
                               + ', '.join('%.9g' % n for n in amounts) + ' mol.')
@@ -1527,13 +1529,15 @@ class DerivedSystem(DerivedGraph):
             self._reject_feed(owner, 'invalid_initialization', 'The package closure does not reproduce the feed temperature of ' + owner + '.')
         initial[closure.energy] = sp.Float(energy, 17)
         pending.remove(closure.energy)
+        rigid = closure.mechanical == closure.V   # the feed pressure is then n_ref R T_f / V, not a datum
         self.feed_initialization.append({
-            'volumeId': owner, 'temperatureDataId': data, 'feedTemperatureSI': temperature, 'pressureSI': float(mechanical),
+            'volumeId': owner, 'temperatureDataId': data, 'feedTemperatureSI': temperature,
+            'pressureSI': float(values['P'] if rigid else mechanical), **({'rigidVolumeSI': float(mechanical)} if rigid else {}),
             'referenceInventory': [{'quantityId': qid, 'species': cas, 'amountSI': float(n)}
                                    for qid, cas, n in zip(entry['referenceIds'], entry['species'], amounts)],
             'energyQuantityId': self.ids[closure.energy], 'initialEnergySI': float(energy),
             'premise': 'The reference inventory n_ref(0) (zero extent) is taken as the actual feed at T_f. A feed that already contains '
-                       'product has another H(0): record it in the reference amounts of the Model.'})
+                       'product has another ' + ('U' if rigid else 'H') + '(0): record it in the reference amounts of the Model.'})
 
     def _declared_feed(self, closure, amounts, temperature):
         """Compare n_ref(0) and T_f with the volume's own declared initial state, when the Model has one.

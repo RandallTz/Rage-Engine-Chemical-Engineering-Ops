@@ -62,8 +62,8 @@ def _same_graph(a,b):
 
 
 def _copy(state):
-    graph,final,locations,units,introduced,blocking,receipts=state
-    return independent_graph(graph),list(final),dict(locations),dict(units),dict(introduced),blocking,list(receipts)
+    graph,final,locations,units,introduced,blocking,receipts,independences=state
+    return independent_graph(graph),list(final),dict(locations),dict(units),dict(introduced),blocking,list(receipts),list(independences)
 
 
 class Prefix:
