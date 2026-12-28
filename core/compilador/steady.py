@@ -24,6 +24,7 @@ from .derived_graph import DerivedGraph, LoweringError, source_signature
 # are both normal binary64 values; beyond them a trial point could overflow, or an exponential could silently round
 # to zero and remove its own term from a row. Such points are inadmissible, never clipped.
 EXPONENT_LIMIT = 700
+ROUNDOFF = 64*np.finfo(float).eps   # relative to the terms of a constraint: no residual closes below it
 
 
 def signature(value):
@@ -485,7 +486,7 @@ class SteadySystem(DerivedGraph):
         self.fail('steady_unsupported_structure', 'Only finite rational arithmetic with integer powers, guarded division and exponentials is admitted: '+str(expression))
 
     def require_consequence(self, value, key, sides):
-        """Keep (key, value, undecided sides): final_check confirms a proved consequence and decides any other."""
+        """Keep (key, value, recorded sides): final_check confirms a proved consequence and decides any other."""
         expression = value.xreplace(self.symbol_map)
         self.arithmetic(expression)
         if self.basis is None:
@@ -505,13 +506,13 @@ class SteadySystem(DerivedGraph):
                 self.fail('steady_constraint_conflict', 'An active constraint is not a consequence of the selected steady equations.', key)
         except (sp.PolynomialError, sp.polys.polyerrors.CoercionFailed) as error:
             self.fail('steady_unsupported_structure', str(error), key)
-        self.extra_checks.append((key, value, None))
+        self.extra_checks.append((key, value, sides))
 
-    def _undecided_scale(self, value, sides, point):
+    def _constraint_scale(self, value, sides, point):
         """Size of a constraint at the root, from the constraint itself, so that its unit does not decide the verdict.
 
         Its terms, those of its recorded sides, and its change for a full-size change of each quantity (the declared
-        scale bounds an unknown that vanishes). None means it has no size of its own: only an exact zero passes.
+        scale bounds an unknown that vanishes). Zero means that every term vanishes: only an exact zero passes.
         """
         expression = self._merged(value.xreplace(self.symbol_map))
         parts = list(sp.Add.make_args(expression)) if expression.is_Add else []
@@ -529,7 +530,7 @@ class SteadySystem(DerivedGraph):
                 size = max(abs(point[j]), self.scales[j]) if j < len(self.symbols) else abs(point[j])
                 moved = list(point); moved[j] += 1e-4*size
                 sizes.append(abs(float(function(moved)[0])-base[0])/1e-4)
-        return sum(s for s in sizes if math.isfinite(s)) or None
+        return sum(s for s in sizes if math.isfinite(s))
 
     def audit_graph(self):
         active = {v['id']: v['balances'] for v in self.model['volumenes']}
@@ -669,13 +670,14 @@ class SteadySystem(DerivedGraph):
         point = [float(v) for v in root]+([float(v) for v in self.closures.vector(root)] if self.closures else [])
         for key, expression, sides in self.extra_checks:
             value = float(expression.subs(substitutions))
-            # A selected row keeps its declared scale; a proved consequence is only confirmed; anything
-            # else is decided here and is measured by its own terms. No residual is dropped.
+            # A selected row keeps its declared scale. Any other constraint, proved or not, is measured by its
+            # own terms: an absolute scale accepts small contradictions and refuses large consistent rows.
             scale = next((s for (rid, _, _), s in zip(self.rows, self.residual_scales) if rid == key), None)
-            if scale is None and sides is not None and value != 0 and math.isfinite(value):
-                scale = self._undecided_scale(expression, sides, point) or abs(value)
-            scale = 1. if scale is None else scale
-            if not math.isfinite(value) or abs(value)/scale > self.config['residualTolerance']:
+            tolerance = self.config['residualTolerance']
+            if scale is None and value != 0 and math.isfinite(value):
+                scale = self._constraint_scale(expression, sides, point)   # zero when every term vanishes: value fails
+                tolerance = max(tolerance, ROUNDOFF)
+            if not math.isfinite(value) or value != 0 and abs(value) > tolerance*scale:
                 self.fail('steady_original_residual', 'A retained active constraint failed final evaluation.', key)
         checks = []
         for key, expression, scale in self.checks:

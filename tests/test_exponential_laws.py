@@ -243,6 +243,28 @@ def test_true_undecided_constraints_hold_at_any_magnitude():
         assert recorded_case(EXPONENTIAL_ROWS, (left, right)).solve()['estado'] == 'resuelto', left
 
 
+@pytest.mark.parametrize('size', ['1', '1e6', '1.3e7', '1.5e7', '1e9'])
+def test_a_large_consistent_constraint_is_accepted_and_a_false_one_is_not(size):
+    """Terms of 1e7 Pa cannot close to 1e-10 Pa: the residual is relative to the terms, proved or undecided."""
+    rational, exponential = ('u-v/3', 'v^2-2'), ('u-exp(-v)', 'v^2-2')
+    for rows, left, right in ((rational, size+'*v*u*3', size+'*2'), (exponential, size+'*exp(-2*v)', size+'*u*u')):
+        assert recorded_case(rows, (left, right)).solve()['estado'] == 'resuelto', left
+        with pytest.raises(LoweringError) as caught:
+            recorded_case(rows, (left, right+'*1.0000001')).solve()
+        assert caught.value.diagnostics[0]['code'] in ('steady_constraint_conflict', 'steady_original_residual')
+
+
+def test_a_constraint_whose_terms_all_vanish_admits_only_an_exact_zero():
+    system = recorded_case(RATIONAL_ROWS)
+    system.extra_checks = [('operation.1', sp.S.Zero, (sp.S.Zero, sp.S.Zero))]
+    system.final_check([.5, 1.])
+    assert system._constraint_scale(sp.S.Zero, (sp.S.Zero, sp.S.Zero), [.5, 1.]) == 0
+    system.extra_checks = [('unlisted', sp.Float(1e-30), (sp.S.Zero, sp.S.Zero))]
+    with pytest.raises(LoweringError) as caught:
+        system.final_check([.5, 1.])
+    assert caught.value.diagnostics[0]['code'] == 'steady_original_residual'
+
+
 def test_every_evaluated_exponent_is_conditioned():
     """R-3: a reconstruction never publishes zero for an exponential that binary64 cannot represent."""
     zed = [('zed', '1', None)]
