@@ -8,6 +8,7 @@ import {prepararEnsamblajeTermodinamico} from './prepararEnsamblajeTermodinamico
 import {balancesHoja} from './seleccionBalances';
 import type {PropiedadPura} from './contratoCatalogo';
 import { emptyMaterialJournal, journalFromHistory, journalInRequest, journalMatches } from './materialDerivation';
+import { withReactionFlag } from '../models/materialSources';
 
 /** The v2 document is authoritative once explicitly adopted. Legacy derivations
  * remain archived on the worksheet; they never supply a second set of inputs. */
@@ -109,6 +110,10 @@ export function copiarARed(h:HojaMotor):HojaMotor{
     const source = h.ensamblaje?.volumenes.find(item => item.id === volume.id)?.historial ?? h.historial;
     const entry = journalFromHistory(source);
     if (!journalMatches(entry, volume.formulacionMateria)) throw new Error('The adopted network changes material assumptions without a recorded operation.');
+    // A model recorded before the shared rule removed both sources without stating "no reaction". The copy states it in
+    // the operation that removed the second one, as the editors do now, so one Undo restores that source.
+    volume.formulacionMateria = { ...volume.formulacionMateria, ...withReactionFlag({ campo: volume.formulacionMateria.campo }) };
+    for (const operation of entry.operations) operation.changes = withReactionFlag(operation.changes);
     material.volumes[volume.id] = entry;
   }
   const energy=emptyEnergyJournal();

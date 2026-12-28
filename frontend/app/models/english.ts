@@ -2,6 +2,8 @@
  * Protocol keys, equations, identifiers and user-authored names are never rewritten.
  */
 const labels: Record<string, string> = {
+  'Sin reacción ni fuentes de materia.': 'This equilibrium calculation has no reaction or matter source. In the matter balance, remove Generation and Consumption. If both are already removed, restore one of them and remove it again.',
+  'El primer régimen no ejecuta intercambio restante ni fuentes materiales sin energía asociada.': 'This calculation needs a closed remaining boundary and no matter source. In the matter balance, declare no flow through the remaining boundary and remove Generation and Consumption.',
   'Volumen': 'Volume', 'Volumen fijo': 'Fixed volume', 'Frontera móvil': 'Moving boundary',
   'Presión exterior dada': 'Specified external pressure', 'La frontera no se mueve': 'The boundary does not move',
   'El volumen puede cambiar': 'The volume can change', 'Frontera móvil · presión uniforme': 'Moving boundary · uniform pressure',
@@ -287,18 +289,30 @@ const requirements: [RegExp, string | ((...match: string[]) => string)][] = [
 /** Presentation of a server requirement: one English sentence that says what to do.
  * Unknown messages pass through unchanged; the original stays under Technical details. */
 const VALUES: Record<string, string> = {tf: 'final time', T0: 'initial temperature', U0: 'initial internal energy', cu: 'specific heat du/dT', Q: 'heat into the region'};
-/** One diagnostic as a sentence. A missing datum is named, because the server message alone does not say which one. */
+/** Region that owns a diagnostic path, so the same datum missing in two regions reads as two requirements. */
+const REGION_ID = /^(?:datos\.)?(?:volumen\.([^.]+)\.|([^._]+)__)/;
+function regionOf(path: string, names: Record<string, string>): string {
+  const index = /^volumenes\[(\d+)\]/.exec(path)?.[1], owner = REGION_ID.exec(path), id = owner?.[1] ?? owner?.[2];
+  if (index !== undefined) return names[`region:${index}`] ?? `region ${Number(index) + 1}`;
+  if (id === undefined) return '';
+  // An unknown `owner__` prefix may be something else than a region; it stays in the name of the datum.
+  return names[`region:${id}`] ?? (owner?.[1] || /^v\d+$/.test(id) ? `region ${id.replace(/^v(?=\d+$)/, '')}` : '');
+}
+/** One diagnostic as a sentence. A missing datum is named, because the server message alone does not say which one.
+ * `names` holds component names by id and region names by `region:<index>` and `region:<id>`. */
 export function diagnosticText(diagnostic: {path: string; message: string}, names: Record<string, string> = {}): string {
   const named = (text: string) => text.replace(/\bcomponent (\d+)\b/g, (all, id) => names[id] ?? all);
   if (!/^A numerical datum is pending\.?$|^An initial datum is pending/.test(diagnostic.message)) return named(requirementText(diagnostic.message));
-  const id = diagnostic.path.replace(/^datos\./, '').replace(/^estudio\./, '').replace(/^energia_/, '');
-  const initial = /(?:inicial|cantidades).*?(\d+)$/.exec(diagnostic.path);
+  const region = regionOf(diagnostic.path, names);
+  const id = (region ? diagnostic.path.replace(REGION_ID, '') : diagnostic.path).replace(/^datos\./, '').replace(/^estudio\./, '').replace(/^energia_/, '');
+  const initial = /(?:inicial|cantidades|\bn0\.).*?(\d+)$/.exec(diagnostic.path);
   const name = VALUES[id] ?? (initial ? `initial amount of component ${initial[1]}` : /^(volumenes|corrientes|intercambios|modelo|estudio|datos)\b/.test(id) ? '' : datumLabel(id));
+  if (region) return named(`Missing value in ${region}: ${name || 'some required values'}. Enter ${name ? 'it' : 'them'} in Solve.`);
   return named(name ? `Missing value: ${name}. Enter it in Solve.` : 'Some required values are missing. Enter them in Solve.');
 }
 /** Headline of a rejected request. Several located problems are listed under it, never joined in one line. */
-export function problemText(error: Error & {diagnostics?: {path: string; message: string}[]}): string {
-  const texts = new Set((error.diagnostics ?? []).map(item => diagnosticText(item)));
+export function problemText(error: Error & {diagnostics?: {path: string; message: string}[]}, names: Record<string, string> = {}): string {
+  const texts = new Set((error.diagnostics ?? []).map(item => diagnosticText(item, names)));
   return texts.size > 1 ? 'The model is not ready to run. Complete the points below.' : [...texts][0] ?? requirementText(error.message);
 }
 const ROLES:Record<string,string>={inicial:'initial value',frontera:'boundary value',geometria:'geometry',estudio:'study setting',parametro:'parameter'};

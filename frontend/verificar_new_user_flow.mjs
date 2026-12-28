@@ -84,7 +84,7 @@ const {diagnosticText,problemText,datumLabel,englishLabel}=app('models/english')
 const {ModelDiagnosticError}=load(path.join(here,'motores/modelo/assessment'));
 const pending=['datos.estudio.tf','volumenes[0].inicial.cantidades.2'].map(route=>({codigo:'missing_data',code:'missing_data',path:route,message:'A numerical datum is pending.'}));
 assert.equal(diagnosticText(pending[0]),'Missing value: final time. Enter it in Solve.');
-assert.equal(diagnosticText(pending[1],{2:'Ethanol'}),'Missing value: initial amount of Ethanol. Enter it in Solve.');checks+=2;
+assert.equal(diagnosticText(pending[1],{2:'Ethanol','region:0':''}),'Missing value: initial amount of Ethanol. Enter it in Solve.');checks+=2;
 const rejected=new ModelDiagnosticError(pending.map(d=>d.message).join('; '),422,{code:'missing_data',diagnostics:pending});
 const list=renderToStaticMarkup(createElement(AssessmentText,{error:rejected}));
 ok(!problemText(rejected).includes(';')&&list.includes('final time')&&!list.split('<details>')[0].includes('datos.'),list);
@@ -96,7 +96,7 @@ for(const text of ['Energía · relación de estado','Energía · transferencias
   ok(energyForm.includes(text),`The form no longer uses ${text}; update this check.`);ok(!SPANISH.test(englishLabel(text)),text);
 }
 // Removing generation and consumption one by one is the same premise as "no reaction" for every reader.
-const {withReactionFlag}=app('models/MaterialJournalEditor');
+const {withReactionFlag}=app('models/materialSources');
 const field={sinReaccion:false,sinDifusion:false,sinConveccion:false,estacionario:false,difusion:'flujo'};
 assert.equal(withReactionFlag({campo:{...field,sinGeneracion:true,sinConsumo:false}}).campo.sinReaccion,false);
 assert.equal(withReactionFlag({campo:{...field,sinGeneracion:true,sinConsumo:true}}).campo.sinReaccion,true);checks+=2;
@@ -112,4 +112,118 @@ print(json.dumps(['MOTOR_ENS_FUENTES' in codes({**base,'sinReaccion':False}),'MO
 `],{cwd:root,encoding:'utf8',input:JSON.stringify(both),env:{...process.env,PYTHONUTF8:'1'}});
 assert.equal(equivalence.status,0,equivalence.stderr);
 assert.equal(JSON.parse(equivalence.stdout)[1],false,'The equilibrium route must accept a model without generation and consumption.');checks++;
+// A1. The same premise through the ordinary Matter editor, and in an equilibrium copy of a model saved before the rule.
+{
+  const {default:MateriaFundamental}=app('motor/MateriaFundamental'),{MaterialAssumptions}=app('motor/ModelAssumptions'),{copiarARed}=app('motor/redTermodinamica');
+  const fixed=step(step(total,'Fixed boundary',{fija:true}),'No flow through the remainder',{restoImpermeable:true});
+  // Send the change that the Generation or Consumption box of the panel sends, through the editor that receives it.
+  const press=(history,role)=>{
+    let next=history;
+    const tree=callComponent(MateriaFundamental,{historialInicial:history,onHistorial:value=>{next=value;}});
+    const panel=findElement(tree,item=>item.type===MaterialAssumptions);
+    const field=history.pasos[history.activo].formulacion.campo;
+    panel.props.cambiar(`Remove ${role}`,{campo:{...field,sinReaccion:false,[role==='generation'?'sinGeneracion':'sinConsumo']:true}});
+    return next;
+  };
+  for(const order of [['generation','consumption'],['consumption','generation']]){
+    const history=order.reduce(press,fixed.historial),model={...fixed,historial:history};
+    ok(history.pasos[history.activo].formulacion.campo.sinReaccion===true,`${order}: the ordinary editor records no reaction`);
+    ok(press(fixed.historial,order[0]).pasos.at(-1).formulacion.campo.sinReaccion===false,`${order[0]} alone keeps the other source`);
+    checkCopy(copiarARed(model),model,order.join());
+  }
+  const old=step(step(fixed,'Remove generation',{campo:{...field,sinGeneracion:true,sinConsumo:false}}),'Remove consumption',{campo:{...field,sinGeneracion:true,sinConsumo:true}});
+  const frozen=JSON.stringify(old),oldCopy=copiarARed(old);checkCopy(oldCopy,old,'saved before the rule');
+  // One Undo in the copy restores the source that was removed last, instead of leaving both removed without the flag.
+  const journal=structuredClone(oldCopy.redTermodinamica.solicitud.derivacion.materialDerivation),operations=journal.volumes[oldCopy.redTermodinamica.solicitud.volumenes[0].id].operations;
+  operations.pop();const undone=operations.at(-1).changes.campo;
+  ok(undone.sinGeneracion===true&&undone.sinConsumo===false&&undone.sinReaccion===false,`one Undo: ${JSON.stringify(undone)}`);
+  assert.equal(JSON.stringify(old),frozen,'copying does not edit the source model');checks++;
+  const one=step(fixed,'Remove generation',{campo:{...field,sinGeneracion:true,sinConsumo:false}});
+  ok(copiarARed(one).redTermodinamica.solicitud.volumenes[0].formulacionMateria.campo.sinReaccion===false,'one remaining source is still a source');
+  ok(!SPANISH.test(requirementText('Sin reacción ni fuentes de materia.'))&&/Generation and Consumption/.test(requirementText('Sin reacción ni fuentes de materia.')),'MOTOR_ENS_FUENTES in English');
+  ok(!SPANISH.test(requirementText('El primer régimen no ejecuta intercambio restante ni fuentes materiales sin energía asociada.')),'first-regime sources in English');
+  ok(!/[^(]d\.mensaje\}|[^(]diagnostico\.mensaje\}/.test(fs.readFileSync(path.join(here,'app/motor/EspacioRedTermodinamica.tsx'),'utf8')),'the network view translates its diagnostics');
+}
+function checkCopy(copy,source,label){
+  const request=copy.redTermodinamica.solicitud,volume=request.volumenes[0];
+  ok(volume.formulacionMateria.campo.sinReaccion===true,`${label}: the copy states no reaction`);
+  const run=spawnSync('python',['-c',`
+import json,sys
+from backend.motor_ensamblaje_v2 import _comprobar_formulacion
+from core.balances.material_derivation import describe_volume
+value=json.load(sys.stdin)
+volume=value['request']['volumenes'][0]
+def codes(matter):
+    # The formulation check itself: the full validation stops earlier, because this copy has no package or data yet.
+    out=[];_comprobar_formulacion(lambda code,*rest,**kw:out.append(code),matter,volume['formulacionEnergia'],volume['politica'],volume['frontera']['tipo'],volume['frontera'],'','')
+    return out
+matter=volume['formulacionMateria']
+print(json.dumps([codes(matter),codes({**matter,'campo':{**matter['campo'],'sinReaccion':False}}),describe_volume(value['request']['derivacion']['materialDerivation'],value['id'])['formulation']]))
+`],{cwd:root,encoding:'utf8',input:JSON.stringify({request,id:volume.id}),env:{...process.env,PYTHONUTF8:'1'}});
+  assert.equal(run.status,0,run.stderr);
+  const [found,without,replayed]=JSON.parse(run.stdout);
+  ok(!found.includes('MOTOR_ENS_FUENTES'),`${label}: ${found}`);
+  ok(without.includes('MOTOR_ENS_FUENTES'),`${label}: the same copy without the flag must be rejected`);
+  ok(replayed.campo.sinReaccion===true,`${label}: Python replays the journal of the copy`);
+}
+/** Evaluate one component with React's server renderer and keep the element tree that it returns. */
+function callComponent(component,props){let tree;renderToStaticMarkup(createElement(function Probe(){tree=component(props);return null;}));return tree;}
+function findElement(node,test){
+  if(Array.isArray(node)){for(const item of node){const found=findElement(item,test);if(found)return found;}return;}
+  if(!node||typeof node!=='object')return;
+  if(node.props&&test(node))return node;
+  for(const value of Object.values(node.props??{})){const found=findElement(value,test);if(found)return found;}
+}
+// A2. No client gives up on an assembly run before the common path does: one hour for runs, five minutes for checks.
+{
+  const timeout=AbortSignal.timeout,saved=globalThis.fetch,asked=[];
+  AbortSignal.timeout=ms=>{asked.push(ms);return timeout.call(AbortSignal,ms);};globalThis.fetch=async()=>{throw new Error('offline');};
+  try{
+    const v2=app('motor/servicioEnsamblajeV2'),v1=app('motor/servicioEnsamblaje');
+    for(const [call,limit] of [[()=>v2.resolverV2({},'x'),3600000],[()=>v2.validarV2({}),300000],[()=>v1.resolverEnsamblaje({},'x'),3600000],[()=>v1.validarEnsamblaje({}),300000]]){
+      await assert.rejects(call(),/offline/);assert.equal(asked.pop(),limit);checks++;
+    }
+  }finally{AbortSignal.timeout=timeout;globalThis.fetch=saved;}
+}
+// A3. The same datum missing in two regions stays two located requirements.
+{
+  const {modelNames}=app('models/AssessmentText'),row=route=>({code:'missing_data',path:route,message:'A numerical datum is pending.'});
+  for(const routes of [['volumenes[0].inicial.cantidades.1','volumenes[1].inicial.cantidades.1'],['datos.v1__inicial_1','datos.v2__inicial_1'],['datos.volumen.v1.n0.1','datos.volumen.v2.n0.1']]){
+    const twice=new ModelDiagnosticError('x',422,{code:'missing_data',diagnostics:routes.map(row)}),html=renderToStaticMarkup(createElement(AssessmentText,{error:twice,names:modelNames(coupled)})).split('<details>')[0];
+    ok((html.match(/<li>/g)??[]).length===2&&html.includes('Region 1: initial amount of Water')&&html.includes('Region 2: initial amount of Water'),html);
+    ok(problemText(twice).startsWith('The model is not ready'),'two regions are two problems');
+    ok(new Set(routes.map(route=>diagnosticText(row(route)))).size===2,'also without the names of the model');
+  }
+  const single=new ModelDiagnosticError('x',422,{code:'missing_data',diagnostics:[row('volumenes[0].inicial.cantidades.1')]});
+  assert.equal(problemText(single,modelNames(total)),'Missing value: initial amount of Water. Enter it in Solve.','the headline uses the names of the model');checks++;
+  ok(!renderToStaticMarkup(createElement(AssessmentText,{error:single,names:modelNames(total)})).split('<details>')[0].includes('<li>'),'the headline is not repeated in the list');
+  ok(!/egion/.test(diagnosticText(row('volumenes[0].inicial.cantidades.1'),modelNames(total))),'a single region is not named');
+}
+// A4. The stale code and an original message sent as plain text stay under Technical details.
+{
+  const {staleFlowsheet,solveFlowsheet}=app('models/flowsheetLifecycle'),{responseError}=load(path.join(here,'motores/modelo/assessment'));
+  const split=error=>renderToStaticMarkup(createElement(AssessmentText,{error})).split('<details>');
+  const [plain,details]=split(staleFlowsheet());ok(!plain.includes('stale_')&&details.includes('stale_flowsheet_execution'),details);ok(!details.includes('HTTP'),'the interface found it, not the API');
+  await assert.rejects(solveFlowsheet({commonModel:{flowsheet:{}}}),error=>error.code==='stale_flowsheet_execution');checks++;
+  const text='volumen v1: falta la energía o la temperatura inicial',error=responseError({detail:text},422,'fallback'),[shown,technical]=split(error);
+  ok(!SPANISH.test(error.message)&&!shown.includes('falta')&&technical.includes(text)&&technical.includes('HTTP 422'),technical);
+  // A rejected attempt stores the sentence and the detail; the original is read back from the detail.
+  ok(split(new ModelDiagnosticError(error.message,422,error.detail))[1].includes(text),'a stored attempt keeps the original');
+  for(const file of ['FlowsheetWorkspace','CompilationPanel'])ok(/flowsheetStale&&(<>[\s\S]{0,260})?<AssessmentText error=\{staleFlowsheet\(\)\}/.test(fs.readFileSync(path.join(here,`app/models/${file}.tsx`),'utf8')),`${file} shows the stale code under Technical details`);
+}
+// A5. A newer file is named as such; a cancelled or abandoned import stores nothing.
+{
+  const {importModelFile,openModelFile}=app('models/modelImport'),valid={format:'rage.model-file',version:1,model:total};
+  for(const value of [{...valid,version:2},{...valid,model:{...total,version:2}}])await assert.rejects(importModelFile(value),/newer version/),checks++;
+  for(const value of [{format:'other',version:2},{...valid,version:0},null])await assert.rejects(importModelFile(value),/not a Rage model file/),checks++;
+  const saved=globalThis.fetch,file={size:10,text:async()=>JSON.stringify(valid)},answer=()=>new Response(JSON.stringify({format:'rage.formulation-summary',version:1}));
+  let stored=0;const store=model=>{stored++;return model;};
+  try{
+    globalThis.fetch=async()=>answer();await openModelFile(file,new AbortController().signal,store);assert.equal(stored,1);checks++;
+    let leave=new AbortController();globalThis.fetch=(_,{signal})=>new Promise((_,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason));leave.abort();});
+    await assert.rejects(openModelFile(file,leave.signal,store));assert.equal(stored,1,'cancelling ends the request');checks++;
+    leave=new AbortController();globalThis.fetch=async()=>{leave.abort();return answer();};// an answer that arrives after leaving
+    await assert.rejects(openModelFile(file,leave.signal,store));assert.equal(stored,1,'a late answer stores nothing');checks++;
+  }finally{globalThis.fetch=saved;}
+}
 console.log(JSON.stringify({checks,stages:Object.keys(stages),messages:messages.length,scope:'new-user authoring without data; plain English requirements'}));

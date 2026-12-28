@@ -2,7 +2,7 @@ import type {SolicitudEnsamblajeV2} from './contratoEnsamblajeV2';
 import {leerCapacidadesV2,leerValidacionV2,leerResolucionV2} from './lectorEnsamblajeV2';
 const API=(process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004')+'/motor/ensamblajes';
 async function leer(ruta:string,s?:SolicitudEnsamblajeV2,signal?:AbortSignal){
-  const tiempo=AbortSignal.timeout(ruta==='resolver'?600000:120000);
+  const tiempo=AbortSignal.timeout(ruta==='resolver'?3600000:300000);
   const r=await fetch(`${API}/${ruta}`,{method:s?'POST':'GET',headers:s?{'Content-Type':'application/json'}:undefined,body:s?JSON.stringify(s):undefined,cache:'no-store',signal:signal?AbortSignal.any([signal,tiempo]):tiempo});
   if(!r.ok||!r.headers.get('content-type')?.includes('application/json'))throw new Error(`Servicio multifásico no disponible (HTTP ${r.status}).`);
   return r.json() as Promise<unknown>;

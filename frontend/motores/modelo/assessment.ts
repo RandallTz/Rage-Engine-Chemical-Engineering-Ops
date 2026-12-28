@@ -85,9 +85,12 @@ export class ModelDiagnosticError extends Error {
   readonly diagnostics:Diagnostic[];
   readonly code?:string;
   readonly path?:string;
+  /** The message as received; `message` is its reading for the user. Technical details show this one. */
+  readonly original:string;
   constructor(message:string,readonly httpStatus:number,readonly detail:unknown){
     super(requirementText(message));this.name='ModelDiagnosticError';
     const d=object(detail)?detail:{};
+    this.original=[detail,d.mensaje,d.message].find((item):item is string=>typeof item==='string')??message;
     this.code=typeof d.codigo==='string'?d.codigo:typeof d.code==='string'?d.code:undefined;
     this.path=typeof d.ruta==='string'?d.ruta:typeof d.path==='string'?d.path:undefined;
     if(d.assessment!==undefined)this.assessment=readAssessment(d.assessment);

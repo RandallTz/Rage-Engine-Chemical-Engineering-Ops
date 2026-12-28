@@ -5,7 +5,7 @@ import type {HojaMotor} from '../motor/hojasMotor';
 import {guardarHoja,leerHojas} from '../motor/hojasMotor';
 import {prepareIndexedExecution} from '../../motores/modelo/indexedExecution';
 import {applyIndexed,currentIndexed,indexedSource} from './indexedSelection';
-import AssessmentText from './AssessmentText';
+import AssessmentText, {modelNames} from './AssessmentText';
 import {problemText} from './english';
 import EquationRows from './EquationRows';
 import styles from './workspace.module.css';
@@ -26,7 +26,7 @@ export default function IndexedTransform({model}:{model:HojaMotor}){
     <button disabled={busy} onClick={()=>void prepare('dynamic')}>Validate and use dynamic formulation</button>
     <button disabled={busy} onClick={()=>void prepare('steady')}>Steady state (zero accumulation)</button>
     {busy&&<p role="status">Preparing the connected equations…</p>}
-    {error&&<><p role="alert">{problemText(error)}</p><AssessmentText error={error}/></>}
+    {error&&<><p role="alert">{problemText(error,modelNames(model))}</p><AssessmentText error={error} names={modelNames(model)}/></>}
     {current?<><p role="status">{current.report.count} stages · {current.report.selection.mode} · {current.report.rateRows.length} original rate rows</p>
       {current.report.selection.mode==='steady'&&current.report.stages.map(stage=>stage.steadyReport?.version===2&&<EquationRows key={stage.index} label={`Stage ${stage.index}: zero accumulation`} steps={stage.steadyReport.rows.map(row=>({id:row.id,title:row.id,latex:row.before,description:`Zero accumulation: ${row.after}`}))}/>)}
       <p>Changing the model, count or Solve data invalidates this selection and its results.</p><Link href={`/models/${model.id}/solve`}>Continue to Solve →</Link></>:<p>No current indexed formulation selected.</p>}
