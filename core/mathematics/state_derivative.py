@@ -11,6 +11,8 @@ an identity in the state coordinates. That is why only state relations are
 admitted (no balance, condition, imposed variation or rate in the ancestry) and
 why the identity is recorded as a typed premise of the result.
 """
+from dataclasses import dataclass
+
 import sympy as sp
 from sympy.core.function import AppliedUndef
 from .errors import MathematicsError
@@ -119,6 +121,15 @@ def _recorded(graph, source, operations):
         yield key, node.equation, kind
 
 
+def _substituted(expression, values):
+    """Replace defined quantities, also inside rates, until none is left (one pass per definition at most)."""
+    for _ in values:
+        if not any(expression.has(q) for q in values):
+            break
+        expression = expression.xreplace(values).doit()
+    return expression
+
+
 def _reduced(rows, first, function, definition, variable, kept):
     """Eliminate every quantity that is free to follow the variable, and return the relations that remain.
 
@@ -135,10 +146,13 @@ def _reduced(rows, first, function, definition, variable, kept):
         residual = {key: expression.xreplace({function: definition}).doit() for key, expression in residual.items()}
 
     def definitions():
-        inside = {q for expression in residual.values() for d in expression.atoms(sp.Derivative) for q in d.atoms(AppliedUndef)}
-        inside |= {a for expression in residual.values() for f in expression.atoms(AppliedUndef) for a in f.args}
+        # A definition holds along the motion, so it may be substituted inside a rate, but not as the coordinate of a partial derivative.
+        partial = {q for expression in residual.values() for d in expression.atoms(sp.Derivative)
+                   if not all(isinstance(v, sp.Symbol) for v in d.variables) for q in d.atoms(AppliedUndef)}
+        inside = partial | {a for expression in residual.values() for f in expression.atoms(AppliedUndef) for a in f.args}
         for key, expression in residual.items():
-            for q in sorted(expression.atoms(AppliedUndef) - inside, key=str):
+            rated = {q for d in expression.atoms(sp.Derivative) for q in d.atoms(AppliedUndef)}
+            for q in sorted(expression.atoms(AppliedUndef) - inside - rated, key=str):
                 if follows(q):
                     slope = sp.diff(expression, q)
                     if slope != 0 and not slope.has(q):
@@ -165,14 +179,17 @@ def _reduced(rows, first, function, definition, variable, kept):
 
 
 def _varies(expression, quantity):
-    """Whether an expression really changes with a quantity: its exact derivative, evaluated in 60 digits at three points.
+    """Whether an expression really changes with a quantity or its rate: exact derivatives, evaluated in 60 digits at three points.
 
     A derivative that vanishes at three unrelated points is an identity here, because piecewise terms are refused as varying."""
     if expression.has(sp.Min, sp.Max, sp.Piecewise, sp.Heaviside, sp.sign, sp.Abs, sp.Sum, sp.Integral):
         return expression.has(quantity)
     slots = {q: sp.Dummy('slot%04d' % k) for k, q in enumerate(sorted(expression.atoms(AppliedUndef, sp.Derivative), key=str))}
     plain = expression.xreplace(slots)
-    slope = sp.diff(plain, slots[quantity])
+    return any(_nonzero(sp.diff(plain, slot)) for q, slot in slots.items() if q == quantity or isinstance(q, sp.Derivative) and q.has(quantity))
+
+
+def _nonzero(slope):
     names = sorted(slope.free_symbols, key=lambda s: s.name)
     terms = sp.Add.make_args(slope)
     for index in range(1, 4):
@@ -190,7 +207,9 @@ def _links(graph, source, variable, independent, parameters, function, operation
     An empty result proves independence. The held coordinates are fixed, so a chain through them
     carries nothing. Definitions already substituted into the selected equation are resolved: they
     are not a chain by themselves, but they are eliminated from every other relation, and what then
-    restricts a parameter together with the variable is a link."""
+    restricts a parameter together with the variable is a link. A definition or law between rates takes
+    part in that elimination like the relation it differentiates. A balance only restricts the motion, so
+    nothing is eliminated with it: the substituted definitions are written into it and it stays a link."""
     fixed = independent - {variable}
     ancestry = _ancestry(graph, source)
     selected = graph.nodes[source].equation
@@ -202,8 +221,16 @@ def _links(graph, source, variable, independent, parameters, function, operation
     if found or not resolved or not parameters:
         return found
     definition = next((right for left, right in _alone(selected) if left == function), None)
-    state = [(key, equation) for key, equation, kind in rows if kind not in RESTRICTED and not _has_rate(equation) and not _typed(equation)]
+    balance = lambda key, equation: _has_rate(equation) and graph.nodes[key].kind == 'balance'
+    state = [(key, equation) for key, equation, kind in rows if kind not in RESTRICTED and not _typed(equation) and not balance(key, equation)]
+    values = {q: right for key, equation, _ in rows if key in resolved for q, right in _alone(equation) if q == function or q not in present}
+    if definition is not None:
+        values[function] = definition
     remaining = []
+    for key, equation, kind in rows:
+        if (balance(key, equation) or kind in RESTRICTED and _has_rate(equation)) and not _typed(equation) and any(equation.has(q) for q in values):
+            expression = _substituted(equation.lhs - equation.rhs, values)
+            remaining.append((key, expression.atoms(AppliedUndef) - {q for q in parameters if expression.has(q) and not _varies(expression, q)}))
     for key, expression in _reduced(state, resolved, function, definition, variable, independent | parameters).items():
         # Dependent relations cancel here, so a consistent model leaves no parameter.
         cancelled = {q for q in parameters if expression.has(q) and not _varies(expression, q)}
@@ -211,8 +238,62 @@ def _links(graph, source, variable, independent, parameters, function, operation
     return {q: path for q in parameters if (path := _path(remaining, q, variable, fixed))}
 
 
+@dataclass(frozen=True)
+class Independence:
+    """The independence that one recorded partial derivative rests on, to be proved again when relations are added."""
+    key: str
+    source: str
+    variable: object
+    independent: frozenset
+    parameters: tuple
+    function: object
+    recorded: frozenset
+
+    def _touched(self, graph, operations):
+        """Whether a relation recorded after the proof shares a chain with a held parameter."""
+        rows = [(key, equation.atoms(AppliedUndef) - self.independent) for key, equation, _ in _recorded(graph, self.source, operations)]
+        if all(key in self.recorded for key, _ in rows):
+            return False
+        reached, size = {self.function, *self.parameters}, 0
+        while size != len(reached):
+            size = len(reached)
+            for _, quantities in rows:
+                if quantities & reached:
+                    reached |= quantities
+        return any(key not in self.recorded and quantities & reached for key, quantities in rows)
+
+    def recheck(self, graph, operations):
+        """Refuse the later relation that makes a quantity held by this derivative follow its variable."""
+        if not self.parameters or not self._touched(graph, operations):
+            return
+        prove = lambda shown: _links(shown, self.source, self.variable, self.independent, set(self.parameters), self.function, operations)
+        if not prove(graph):
+            return
+        # Only a refusal pays for this search: the first relation after which the proof fails.
+        for later in [key for key, _, _ in _recorded(graph, self.source, operations) if key not in self.recorded]:
+            keys = list(graph.nodes)
+            shown = _Prefix({k: graph.nodes[k] for k in keys[:keys.index(later) + 1]})
+            links = prove(shown)
+            if links:
+                break
+        quantity, relation = min(links.items(), key=lambda item: str(item[0]))
+        # A recorded row belongs to its operation: `operation.7.condition` was recorded by operation 7.
+        location = '.'.join(later.split('.')[:2]) if later.startswith('operation.') else later
+        reject(location, 'state_derivative_dependent', 'This relation links ' + str(quantity) + ' with ' + str(self.variable) + ' (' + ', '.join(relation) + '), but '
+               + self.key + ' is a partial derivative with respect to ' + str(self.variable) + ' that holds ' + str(quantity) + ' as independent of it. '
+               'Undo ' + self.key + ' first, then record the relation and substitute it before differentiating.')
+
+
+@dataclass(frozen=True)
+class _Prefix:
+    """The graph as it stood after one of its rows."""
+    nodes: dict
+
+
 def differentiate_state(graph, key, source, variable, held, reason, family, operations):
-    """Record (d source / d variable) at the named held quantities as one graph node."""
+    """Record (d source / d variable) at the named held quantities as one graph node.
+
+    Returns the independence it rests on; the replay proves it again on its final graph."""
     if isinstance(variable, sp.Symbol):
         reject(key, 'state_derivative_variable', 'The selected variable is an independent coordinate or a constant. Use Differentiate for a coordinate; a partial derivative needs a state quantity.')
     if not is_state_quantity(variable):
@@ -265,8 +346,9 @@ def differentiate_state(graph, key, source, variable, held, reason, family, oper
         relation = (source,) if own else links.get(quantity)
         if relation:
             reject(key, 'state_derivative_dependent', str(quantity) + ' is linked to ' + str(variable) + ' by ' + ', '.join(relation)
-                   + ', so its independence is not proved and it cannot be held. Substitute that relation first, or record ' + str(quantity)
-                   + ' as a function of the quantities that determine it.')
+                   + ', so its independence is not proved and it cannot be held. Substitute that relation first. If ' + str(quantity)
+                   + ' occurs in several laws, substitution does not remove it: declare it as a function of the state quantities that determine it '
+                   '(a standard potential, of the temperature) and use that function in every law.')
     missing = present - set(held) - {variable}
     if missing:
         reject(key, 'state_derivative_incomplete', 'The held set is incomplete. Name every other state quantity of the equation: ' + _names(missing) + '.')
@@ -287,3 +369,5 @@ def differentiate_state(graph, key, source, variable, held, reason, family, oper
         conditions.append('Not an argument of the state function; taken as independent of ' + str(variable) + ' because no recorded relation gives a dependence: ' + _names(parameters))
     graph.add(key, *sides, 'Partial derivative at the named held quantities', 'state_derivative', (source,), conditions, family,
               predicates=(HoldsForState(equation, sp.Tuple(variable, *held), evaluate=False),))
+    return Independence(key, source, variable, frozenset(independent), tuple(parameters), dependent[0],
+                        frozenset(item for item, _, _ in _recorded(graph, source, operations)))

@@ -75,6 +75,14 @@ def _graph(names):
     add('entropy', S, -sp.Derivative(pkg, T))
     add('work-chain', P, X * P0)
     add('work-inverse', X, W / (n * b * P0))
+    add('full', pkg, V * P0 + n * g0 + n * R * T * sp.log(P / P0), 'constitutive')
+    add('full-work', G, W + n * g0 + n * R * T * sp.log(P / P0))
+    add('work-rate', sp.Derivative(W, t), n * b * sp.Derivative(P, t))
+    add('work-balance', sp.Derivative(W, t), n * b * sp.Derivative(P, t), 'balance')
+    add('work-scale', W, X * n * b * P0)
+    add('scale-rate', sp.Derivative(P, t), P0 * sp.Derivative(X, t))
+    add('free-rate', sp.Derivative(W, t), n * b * sp.Derivative(P, t) + R * T * Y * n / tau)
+    add('energy-balance', sp.Derivative(U, t), -P * sp.Derivative(V, t), 'balance')
     add('history', pkg, P * sp.Integral(W, t) / (tau * P0) + n * g0 + n * R * T * sp.log(P / P0), 'constitutive')
     add('state-integral', pkg, n * R * sp.Integral(theta / T0, (theta, T0, T)) + n * R * T * sp.log(P / P0), 'constitutive')
     for name in names.split():
@@ -291,6 +299,80 @@ def test_a_chain_through_a_substituted_quantity_is_followed():
     with pytest.raises(MathematicsError) as caught:
         author.partial(row, P, [V, *CLOSED])
     assert caught.value.code == 'state_derivative_dependent' and 'V(t) is linked to P(t)' in str(caught.value) and 'work-' in str(caught.value)
+
+
+def _resolved_work(laws):
+    author = Author('choice-g full-work work-law ' + laws)
+    row = author.append('substitute', sources=['full-work'], relation='choice-g', symbol=author.id(G))
+    return author, author.append('substitute', sources=[row], relation='work-law', symbol=author.id(W))
+
+
+@pytest.mark.parametrize('laws,named', [('work-rate', 'work-rate'), ('work-balance', 'work-balance'), ('work-scale scale-rate', 'scale-rate')])
+def test_a_rate_of_a_substituted_quantity_is_a_link(laws, named):
+    author, row = _resolved_work(laws)
+    with pytest.raises(MathematicsError) as caught:
+        author.partial(row, P, [V, *CLOSED])
+    assert caught.value.code == 'state_derivative_dependent' and 'V(t) is linked to P(t) by ' in str(caught.value) and named in str(caught.value)
+
+
+@pytest.mark.parametrize('laws', ['', 'free-rate', 'energy-balance'])
+def test_a_rate_that_only_determines_another_quantity_is_not_a_link(laws):
+    if laws == 'energy-balance':   # no substituted definition occurs in it, and nothing joins g0 to P
+        author, row = _substituted(laws)
+        assert author.partial(row, P, CLOSED)
+        return
+    author, row = _resolved_work(laws)
+    assert sp.simplify(author.equation(author.partial(row, P, [V, *CLOSED])).rhs - n * R * T / P) == 0
+
+
+def _declare(author, left, right):
+    return author.append('declare_relation', left=left, right=right, relationKind='constitutive', reason='Recorded after the derivative')
+
+
+def test_a_relation_recorded_after_the_derivative_is_checked():
+    author = Author('full'); i = author.id
+    ideal = lambda: (i(P), '*'.join((i(n), i(R), i(T))) + '/' + i(V))
+    author.partial('full', P, [V, *CLOSED])
+    kept = copy.deepcopy(author.definition)
+    with pytest.raises(MathematicsError) as caught:
+        _declare(author, *ideal())
+    assert caught.value.code == 'state_derivative_dependent' and caught.value.location == 'operation.2'
+    assert 'operation.1 is a partial derivative' in str(caught.value) and 'links V(t) with P(t)' in str(caught.value)
+    assert author.definition == kept
+    # The same history, saved or reached by Redo, is refused; Undo stays available.
+    law = Author('full'); _declare(law, *ideal())
+    saved = {**kept, 'operations': kept['operations'] + law.definition['operations'], 'cursor': 2}
+    with pytest.raises(MathematicsError, match='operation.2: This relation links'):
+        replay_operations(author.source, list(author.source.nodes), author.owners, UNITS, saved, require_same_family=True)
+    history = lambda action, definition: edit_history(author.source, list(author.source.nodes), author.owners, UNITS, definition, {'kind': action}, require_same_family=True)
+    undone = history('undo', saved)
+    assert undone['cursor'] == 1
+    with pytest.raises(MathematicsError, match='operation.2: This relation links'):
+        history('redo', undone)
+
+
+def test_the_first_later_relation_that_completes_a_chain_is_named():
+    author = Author('full'); i = author.id
+    author.partial('full', P, [V, *CLOSED])
+    author.append('declare_function', name='fill', unit='1', dependencies=[i(t)]); fill = sp.Function('fill')(t)
+    _declare(author, i(V), i(fill) + '*' + i(n) + '*' + i(b))          # determines fill: harmless
+    with pytest.raises(MathematicsError) as caught:
+        _declare(author, i(P), i(fill) + '*' + i(P0))
+    assert caught.value.location == 'operation.4' and 'operation.1 is a partial derivative' in str(caught.value) and 'operation.3, operation.4' in str(caught.value)
+
+
+def test_the_proof_is_repeated_only_for_a_relation_that_reaches_a_held_quantity(monkeypatch):
+    from core.mathematics import state_derivative
+    calls, proof = [], state_derivative._links
+    monkeypatch.setattr(state_derivative, '_links', lambda *a: calls.append(1) or proof(*a))
+    author = Author('full'); i = author.id
+    author.partial('full', P, [V, *CLOSED])
+    count = lambda: (calls.clear(), author.replay(), len(calls))[-1]
+    assert count() == 1
+    author.append('differentiate', sources=['full'], symbol=i(t)); assert count() == 1   # a consequence
+    author.append('declare_function', name='fill', unit='1', dependencies=[i(t)]); fill = sp.Function('fill')(t)
+    _declare(author, i(fill), i(T) + '*' + i(R) + '/(' + i(R) + '*' + i(T) + ')*2'); assert count() == 1   # no held parameter
+    _declare(author, i(V), i(fill) + '*' + i(n) + '*' + i(b)); assert count() == 2
 
 
 def test_a_reference_that_depends_only_on_held_coordinates_is_consistent():
