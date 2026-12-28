@@ -2892,8 +2892,8 @@ No other scientific calculation was found under `app/models`: `DerivedSolve.tsx`
 
 **Differences, all intended:**
 
-- A sheet of these forms saved with `euler_implicito` was solved by the browser's first-order Euler. Its mass-state forms now go to Python, which rejects that name and asks for BDF, as it already did for every other matter sheet.
-- An initial volume of zero, or an initial mass of zero with a prescribed density, is a valid Python start; the browser rejects it.
+- A sheet of these forms saved with `euler_implicito` was solved by the browser's first-order Euler. Python does not run that method: Solve keeps the saved value, explains it and blocks the run until the user selects RK45 or BDF.
+- An initial volume of zero with a source, or an initial mass of zero with a prescribed density, is a valid Python start; the browser rejects it.
 - Python locates the instant a prescribed V or ρ stops being positive and stops there; the browser raises an error.
 - Python derives the scaled equations of a volume with sources and of a prescribed density, which the browser writer refused. Solve cannot read that second closure yet, so selecting it is refused with its reason.
 - A failed request for the source equations shows the server's reason and a retry. Nothing falls back to the browser equations.
@@ -2910,12 +2910,19 @@ No other scientific calculation was found under `app/models`: `DerivedSolve.tsx`
 - A stream whose flow datum had disappeared was solved as a zero flow (older than this change). The balance path now refuses it at `corrientes.<id>.materia.caudalIds.<component>`. A zero flow is a declared datum with value 0. A flow may be absent only when the assumptions remove the transport through the boundary of the volumes it joins; hydraulic and derived models compute their flows and do not use this path. A constant inflow without exterior temperature is refused at `corrientes.<id>.estadoExterior`, and an initial state outside its domain names the violated condition.
 - One result label and the nested expression and unit errors were in Spanish. `core/messages.py` translates them for the common Engine; the shared parser keeps its text because `/motor` matches on it.
 
-Dependency: a mass sheet with m = ρV and the implicit option still asks for BDF. The repair of that option is commit `5c16955`, on another branch.
+**Solve runs the volume and density states in Python (27 December 2026; user decision `dec-engine-python-states`; independent review pending).**
+
+- `cabeEnBalances` is true for the three states. `resolverEngine.ts` reads `campo.V_dominio` (m³) and `campo.rho_<symbol>_dominio` (kg/m³). For these two states `stateIdentity` takes names, units and tolerances from the formulation; the browser neither compiles nor evaluates them.
+- The implicit option stores `bdf`. The code under `frontend/app/motor` is the same as in commit `5c16955` (another branch), so both merge without a second version; the hydraulic page and its page verifier arrive with that commit. Its verifier uses a volume sheet as the browser-only example and needs a sheet with state rules instead.
+- A server rejection or an unavailable service ends in an error with its reason. Nothing falls back to the browser solver.
+- Evidence: `frontend/verificar_volume_substitution.mjs` (250 checks) runs the complete Solve path on 14 cases and compares the values Solve shows with the analytic solutions and with the old browser solver at the same times (largest relative difference 4e-11). It covers L and kg/L, zero initial volume, depletion, V(t) and a gross rate reaching zero, BDF, missing data and an unavailable service, and counts the calls to the browser compiler and solver (none). Checked in the app on own ports: a saved implicit Euler explained and blocked, a volume run with BDF, a density run that stops at depletion, and the message with the API stopped.
+
+**What the browser solver still covers:** 1D fields, and temporal sheets with state rules (`reglasEstado`, for example a constant concentration declared as a rule). Python has no form for either.
 
 **Remaining under `frontend/app/motor` (not modified; each needs the user's decision):**
 
-- `resolverEngine.ts:79` (`idsEstados`) maps component masses only. The volume state (`campo.V_dominio`, m³) and local densities (`campo.rho_<symbol>_dominio`, kg/m³) are generated and verified in Python, but Solve still runs `resolverHoja` for them, and says so on screen. The change is two lines there (choose the identifier by `balanceEngineState`) and then `cabeEnBalances` returns true for the three states.
-- `modeloNumerico.ts:119`, `integracionMotor.ts:39`, `modeloEnergia.ts:87` and `ensamblajeMateria.ts:138` are the browser compiler and integrator. After the change above only 1D fields and state rules need them. `resolverEngine.ts:45` also calls `compilarHoja` to name states.
+- `transformationSelection.ts` still refuses scaled execution with a mean-density closure: the scaled-result reader names its states with the browser document, which has no such closure.
+- `modeloNumerico.ts:119`, `integracionMotor.ts:39`, `modeloEnergia.ts:87` and `ensamblajeMateria.ts:138` are the browser compiler and integrator. As solvers, only 1D fields and state rules need them. `resolverEngine.ts` still calls `compilarHoja` to name the states of mass, coupled, energy and scaled sheets, which evaluates their initial rates.
 - `modeloNumerico.ts:95` and `modeloEnergia.ts:38` count unknowns and pending data for Solve; `POST /modelo/assessment` already does.
 - `expresionesMotor.ts` and `unidadesMotor.ts` are a second expression evaluator and unit table; `datosGraficasMotor.ts` converts chart units with it.
 - `recorridoMateria.ts:153` and its neighbours write balance equations as LaTeX.

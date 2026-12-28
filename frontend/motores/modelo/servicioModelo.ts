@@ -17,14 +17,14 @@ export const transporteHTTP: TransporteModelo = async (modelo, signal) => {
   try {
     r = await fetch(`${API}/resolver`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ modelo, assessmentVersion:1 }), cache: "no-store", signal: signal ? AbortSignal.any([signal, tiempo]) : tiempo });
   } catch (e) {
-    if (signal?.aborted) throw new Error("Cálculo cancelado.");
-    throw new Error(`Servicio del Engine no disponible (${(e as Error).message}).`);
+    if (signal?.aborted) throw new Error("Calculation canceled.");
+    throw new Error(`The calculation service is not available (${(e as Error).message}). Nothing was calculated; start the service and run the model again.`);
   }
   const cuerpo = r.headers.get("content-type")?.includes("application/json") ? await r.json() : null;
   if (r.status === 422) {
     throw responseError(cuerpo,r.status,'The Engine rejected the model.');
   }
-  if (!r.ok || !cuerpo) throw new Error(`Servicio del Engine no disponible (HTTP ${r.status}).`);
+  if (!r.ok || !cuerpo) throw new Error(`The calculation service is not available (HTTP ${r.status}). Nothing was calculated; start the service and run the model again.`);
   return cuerpo;
 };
 

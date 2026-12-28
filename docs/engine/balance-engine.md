@@ -89,6 +89,8 @@ The initial basis must be that of the state: `masica` or `molar`, `volumetrica`,
 
 The Engine's Resolver (`frontend/app/motor/resolverEngine.ts`) translates all of this into the `ResultadoMotor` the views read, without recalculating physics.
 
+**In Solve.** The three retained states (component masses, control volume, uniform local densities) run on the server. The Solve reader takes `campo.m_<symbol>_<volume>`, `campo.V_dominio` in m³ or `campo.rho_<symbol>_dominio` in kg/m³, each with its budget `campo.aux_…`.
+
 ## 4. Variables in the expressions
 
 The data are numbers or expressions (grammar of `core/expresiones_motor.py`). The variables are defined once, as expressions of the states:

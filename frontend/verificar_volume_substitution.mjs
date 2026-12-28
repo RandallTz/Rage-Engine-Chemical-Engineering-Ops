@@ -1,6 +1,6 @@
-// Density-volume and uniform local forms: parity between the retained browser solver
-// (app/motor, used by Solve for the forms its reader cannot map yet) and the common
-// Python path, for every closure of m = rho V. Each case also has an analytic solution.
+// Density-volume and uniform local forms: Solve runs them on the common Python path, for every
+// closure of m = rho V. What its reader returns is compared with the analytic solution and with
+// the old browser solver (app/motor), which Solve can no longer reach for these states.
 // One Python process solves all models through the function behind POST /modelo/resolver.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -26,8 +26,9 @@ function load(route) {
 const engine = n => load(path.join(HERE, "app/motor", n));
 const { crearHojasPruebaMateria } = engine("hojasPruebaMateria");
 const { resolverMotor } = engine("integracionMotor");
-const { resultadoDesdeComun, resuelveEngineComun } = engine("resolverEngine");
-const { compilarHoja } = engine("modeloHojaMotor");
+const { resolverHojaEngine, resuelveEngineComun, executionPath, stateIdentity, MOTOR_ENGINE_COMUN } = engine("resolverEngine");
+const { methodIssue, methodOptions } = engine("integrationMethods");
+const { datosGraficasMotor } = engine("datosGraficasMotor");
 const { iniciarRecorrido, recorridoMateria } = engine("recorridoMateria");
 const { modelRequest } = load(path.join(HERE, "app/models/modelRequest"));
 const { balanceEngineState } = load(path.join(HERE, "motores/modelo/desdeHojaBalances"));
@@ -86,6 +87,16 @@ const cases = [
   { h: sheet("Constant rho, mass flows", [["Constant mean density", { densidadMediaConstante: true }], source], { inicial_1: d(4, "kg"), densidad: d(2, "kg/m3"), entrada_1_1: d(1, "kg/s"), salida_1_2: d(.5, "kg/s"), consumo_1: d(.4, "kg/(m3 s)") }, {}, total), field: ["m_A"], exact: t => [2.5 + 1.5 * exp(-.2 * t)] },
   { h: sheet("Uniform local densities", [], { inicial_1: d(2, "kg/m3"), inicial_2: d(0, "kg/m3"), generacion_1: d(0, "kg/(m3 s)"), consumo_1: d("0.2*rho_A", "kg/(m3 s)"), generacion_2: d("0.2*rho_A", "kg/(m3 s)"), consumo_2: d(0, "kg/(m3 s)") }, {}, local), field: ["rho_A", "rho_B"], exact: t => [2 * exp(-.2 * t), 2 - 2 * exp(-.2 * t)] },
 ];
+// Limits and units of the volume and density states.
+const flows = (inicial, entrada, salida) => ({ inicial_1: inicial, entrada_1_1: entrada, salida_1_2: salida }), none = d(0, "kg/(m3 s)");
+cases.push(
+  { h: sheet("Zero initial volume", [], flows(d(0, "L"), d(3, "L/s"), d(1, "L/s"))), field: ["V"], exact: t => [.002 * t] },
+  { h: sheet("Volume state, BDF", [source], { ...flows(d(2000, "L"), d(3, "L/s"), d(1, "L/s")), densidad: d(.8, "kg/L"), consumo_1: d("0.05*rho", "kg/(m3 s)") }, { metodo: "bdf" }), browserMethod: "rk45", field: ["V"], exact: t => [.04 + 1.96 * exp(-.05 * t)] },
+  { h: sheet("Prescribed V(t) reaching zero", [source], { inicial_1: d(4, "kg"), volumen: d("2-0.4*t", "m3"), entrada_1_1: d(0, "kg/s"), salida_1_2: d(0, "kg/s"), consumo_1: d("0.2*rho", "kg/(m3 s)") }, { cierre: "volumen" }, total), field: ["m_A"], exact: t => [4 * exp(-.2 * t)], stop: 5 },
+  { h: sheet("Local density in kg/L until depleted", [], { inicial_1: d(.002, "kg/L"), inicial_2: d(1, "kg/m3"), generacion_1: none, consumo_1: d(.4, "kg/(m3 s)"), generacion_2: d(.4, "kg/(m3 s)"), consumo_2: none }, {}, local), field: ["rho_A", "rho_B"], exact: t => [2 - .4 * t, 1 + .4 * t], stop: 5 },
+  { h: sheet("Gross rate reaching zero", [], { inicial_1: d(2, "kg/m3"), inicial_2: d(1, "kg/m3"), generacion_1: d("1-0.5*t", "kg/(m3 s)"), consumo_1: none, generacion_2: none, consumo_2: none }, {}, local), field: ["rho_A", "rho_B"], exact: t => [2 + t - .25 * t * t, 1], stop: 2 },
+);
+cases[3].stop = 5;
 const STATES = { V: "volume", m_A: "mass", rho_A: "density" };
 
 // Forms the server must reject, with the reason and the located datum.
@@ -111,12 +122,16 @@ print(json.dumps([len(describe_for_authoring(leer_modelo_comun(m))['equations'])
 ok(authored.status === 0 && JSON.parse(authored.stdout).every(k => k > 0), `drafts keep their authoring equations (${authored.stdout || authored.stderr})`);
 
 const report = [];
+// Any use of the browser compiler or solver while Solve runs a volume or density state is counted.
+let browserCalls = 0;
+for (const [module, names] of [["modeloNumerico", ["compilarMotor"]], ["integracionMotor", ["resolverMotor", "resolverSistemaMotor"]]])
+  for (const name of names) { const original = engine(module)[name]; engine(module)[name] = (...args) => { browserCalls++; return original(...args); }; }
 for (const [k, c] of cases.entries()) {
   const name = c.h.nombre, model = models[k], answer = answers[k];
   leerModeloComun(structuredClone(model)); n++;
   ok(balanceEngineState(c.h) === STATES[c.field[0]] && model.matematico === null, `${name}: the browser sends assumptions and data, not equations`);
   ok(!!answer.ok, `${name}: solved by Python (${JSON.stringify(answer.error)})`);
-  const result = leerResultados(answer.ok), browser = await resolverMotor(form(c.h.historial), c.h.config);
+  const result = leerResultados(answer.ok), browser = await resolverMotor(form(c.h.historial), { ...c.h.config, metodo: c.browserMethod ?? c.h.config.metodo });
   const t = result.ejes[0].valores, series = c.field.map(f => result.series.find(s => s.id === `campo.${f}_dominio`)?.valores);
   ok(result.estado === browser.estado && Math.abs(t.at(-1) - browser.tiempos.at(-1)) <= 1e-6 * t.at(-1), `${name}: same status and final time (${result.estado} ${t.at(-1)} / ${browser.estado} ${browser.tiempos.at(-1)})`);
   // Each solver is compared with the analytic solution at its own times, so no interpolation error enters.
@@ -125,17 +140,49 @@ for (const [k, c] of cases.entries()) {
   ok(py < 1e-6, `${name}: Python agrees with the analytic solution (${py})`);
   ok(js < 1e-6, `${name}: the browser agrees with the analytic solution (${js})`);
   ok(result.verificaciones.length >= c.field.length && result.verificaciones.every(v => v.valor <= v.tolerancia), `${name}: integrated budgets close`);
-  const common = STATES[c.field[0]] === "mass";
-  ok(resuelveEngineComun(c.h) === common, `${name}: ${common ? "Solve runs on the server" : "Solve keeps the browser solver until its reader maps this state"}`);
-  if (common) {
-    const read = resultadoDesdeComun(c.h, compilarHoja(c.h), result);
-    ok(read.unidadEstado === browser.unidadEstado && read.valores.every((v, q) => v[0][0] === series[0][q]) && read.conservacion.length === 1, `${name}: the Solve reader maps the server result`);
-  }
-  report.push(`  ${name}: Python ${py.toExponential(1)}, browser ${js.toExponential(1)}`);
+  if (c.stop) ok(result.estado === "parcial" && Math.abs(t.at(-1) - c.stop) < 1e-6 * c.stop && !!result.procedencia.mensaje, `${name}: stops at t = ${c.stop} s with a reason (${t.at(-1)}: ${result.procedencia.mensaje})`);
+  ok(resuelveEngineComun(c.h) && executionPath(c.h) === "common", `${name}: Solve runs on the server`);
+  // What the user gets: the complete Solve path, with this answer as the server's response.
+  browserCalls = 0;
+  const read = await resolverHojaEngine(c.h, { transporte: async () => structuredClone(answer.ok) });
+  ok(STATES[c.field[0]] === "mass" || browserCalls === 0, `${name}: Solve does not call the browser compiler or solver`);
+  ok(read.motor === MOTOR_ENGINE_COMUN && read.estado === browser.estado && read.mensaje === (result.procedencia.mensaje ?? ""), `${name}: status and reason reach Solve`);
+  ok(read.unidadEstado === browser.unidadEstado && JSON.stringify(read.componentes) === JSON.stringify(browser.componentes) && JSON.stringify(read.variablesNumericas) === JSON.stringify(browser.variablesNumericas), `${name}: same names, units and tolerances`);
+  ok(read.valores.every((v, q) => v.length === c.field.length && v.every((x, j) => x[0] === series[j][q])), `${name}: Solve shows the published series`);
+  const solve = error(read.tiempos, (q, j) => read.valores[q][j][0]);
+  ok(solve < 1e-6, `${name}: Solve agrees with the analytic solution (${solve})`);
+  const same = read.tiempos.map((x, q) => [q, browser.tiempos.findIndex(y => Math.abs(x - y) <= 1e-9 * c.h.config.muestras)]).filter(([, q]) => q >= 0);
+  const size = Math.max(...browser.valores.flat(2).map(Math.abs)), gap = Math.max(...same.flatMap(([q, b]) => read.valores[q].map((v, j) => Math.abs(v[0] - browser.valores[b][j][0])))) / size;
+  ok(same.length >= read.tiempos.length - 1 && gap < 1e-6, `${name}: Solve agrees with the old browser solver at ${same.length} common times (${gap})`);
+  ok(read.conservacion.length === c.field.length && read.conservacion.every(x => Math.abs(x) < 1e-8 * Math.max(size, 1)), `${name}: budget of every state closes`);
+  const charts = datosGraficasMotor(c.h, read, "tiempo"), before = datosGraficasMotor(c.h, browser, "tiempo");
+  ok(charts.filas.length === read.tiempos.length && JSON.stringify(charts.variables) === JSON.stringify(before.variables), `${name}: Results offers the same variables`);
+  report.push(`  ${name}: Python ${py.toExponential(1)}, browser ${js.toExponential(1)}, difference ${gap.toExponential(1)}`);
 }
 for (const [k, [name, , reason]] of rejected.entries()) {
   const { error } = answers[cases.length + k];
   ok(error && reason.test(error.mensaje), `${name}: located rejection (${JSON.stringify(error ?? "solved")})`);
+}
+// A rejected model and an unavailable service end in an error; the browser never answers instead.
+{
+  const volume = cases[0].h, density = cases[8].h; browserCalls = 0;
+  const refused = answers[cases.length + 2].error, missing = rejected[2][1];
+  await assert.rejects(() => resolverHojaEngine(missing, { transporte: async () => { throw new Error(refused.mensaje); } }), /corrientes\.puerto\.2/); n++;
+  const original = globalThis.fetch;
+  try {
+    for (const h of [volume, density]) for (const [failure, reason] of [
+      [async () => { throw new TypeError("fetch failed"); }, /calculation service is not available \(fetch failed\)\. Nothing was calculated/],
+      [async () => new Response("", { status: 503 }), /calculation service is not available \(HTTP 503\)\. Nothing was calculated/],
+    ]) { globalThis.fetch = failure; await assert.rejects(() => resolverHojaEngine(h), reason); n++; }
+  } finally { globalThis.fetch = original; }
+  ok(browserCalls === 0, "no failure falls back to the browser solver");
+}
+// A saved implicit Euler stays in the document, is explained and is not offered; BDF is stored under its own name.
+for (const k of [0, 8]) {
+  const h = structuredClone(cases[k].h); h.config.metodo = "euler_implicito";
+  ok(stateIdentity(h).unidadEstado === (k ? "kg/m3" : "m3") && modelRequest(h).modelo.estudio.metodoSolicitado === "euler_implicito" && h.config.metodo === "euler_implicito", "the saved method is read and sent unchanged");
+  ok(/saved with implicit Euler.*not changed.*Adaptive implicit BDF/.test(methodIssue(h.config.metodo, executionPath(h))), "the saved method is explained");
+  ok(JSON.stringify(methodOptions("bdf", executionPath(h)).map(o => o.value)) === '["rk45","bdf"]', "the implicit option stores bdf");
 }
 // Models exported before this change carry their own equations; they still solve to the same trajectory.
 const legacy = answers.at(-1);

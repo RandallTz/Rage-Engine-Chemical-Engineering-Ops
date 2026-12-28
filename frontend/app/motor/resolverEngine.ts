@@ -3,7 +3,8 @@ import {steadySignature} from '../../motores/modelo/steadyContract';
 import {selectedDerivedModel} from '../models/derivedSelection';
 /** Resolver del Engine: el cálculo lo hace el Engine común del servidor (motor de balances +
  * compilador + solvers, POST /modelo/resolver) para toda hoja que llega a él; el solver del
- * navegador queda solo para lo que todavía no llega (campos 1D y sustitución por volumen).
+ * navegador queda solo para lo que todavía no llega: campos 1D y hojas con reglas de estado
+ * (reglasEstado). Un fallo del servidor se informa; nunca se recalcula en el navegador.
  *
  * El resultado común se traduce al ResultadoMotor que ya leen las vistas (tablero, CSV,
  * detalles), sin recalcular física: estados, observables y cierres de presupuesto son series
@@ -15,18 +16,22 @@ import { compilarHoja, firmaHoja, formulacionHoja, resolverHoja } from './modelo
 import { balancesHoja, bloqueosBalances } from './seleccionBalances';
 import { bloqueosCierreTermodinamico } from './estadoTermodinamicoHoja';
 import type { SistemaEnergia } from './modeloEnergia';
-import { cabeEnBalances, modeloBalancesDesdeHoja } from '../../motores/modelo/desdeHojaBalances';
+import { balanceEngineState, cabeEnBalances, modeloBalancesDesdeHoja } from '../../motores/modelo/desdeHojaBalances';
 import { resolverModelo, type TransporteModelo } from '../../motores/modelo/servicioModelo';
 import type { ConjuntoResultados } from '../../motores/resultados/contrato';
 import { selectedTransformedModel } from '../models/transformationSelection';
 import { importarHojaMotor } from '../adimensionalizacion/desdeMotor';
+import type { ExecutionPath } from './integrationMethods';
 import { igualdadProfunda } from '../adimensionalizacion/lecturaNucleo';
 
 export const MOTOR_ENGINE_COMUN = 'rage.compilador.explicito';
+type StateIdentity = Pick<ReturnType<typeof compilarHoja>, 'unidadEstado' | 'variablesNumericas' | 'evaluacionReglas' | 'estadosAcoplados' | 'gruposGlobales'>;
 export type OpcionesResolver = { signal?: AbortSignal; progreso?: (v: number) => void; transporte?: TransporteModelo };
 
 /** ¿Resuelve esta hoja el Engine común? */
 export const resuelveEngineComun = (h: HojaMotor) => !!h.transformation || cabeEnBalances(h);
+/** The path whose methods Solve offers for this model. */
+export const executionPath = (h: HojaMotor): ExecutionPath => resuelveEngineComun(h) ? 'common' : 'browser';
 
 export async function resolverHojaEngine(h: HojaMotor, opciones: OpcionesResolver = {}): Promise<ResultadoMotor> {
   if(h.commonModel){opciones.signal?.throwIfAborted();const result=await resolverModelo(selectedDerivedModel(h),opciones.signal,opciones.transporte);opciones.signal?.throwIfAborted();return derivedResult(h,result);}
@@ -43,7 +48,7 @@ export async function resolverHojaEngine(h: HojaMotor, opciones: OpcionesResolve
   if (bloqueos.length) throw new Error(bloqueos[0]);
   // Local compilation supplies display identities only. Workbench operations
   // are always replayed and admitted by Python, including new constraints.
-  const s = compilarHoja({...h,equationWorkbench:undefined});
+  const s = stateIdentity({...h,equationWorkbench:undefined});
   const common=modeloBalancesDesdeHoja(h);
   if(h.equationWorkbench)common.motores={...common.motores,equationWorkbench:h.equationWorkbench};
   const c = await resolverModelo(common, opciones.signal, opciones.transporte);
@@ -75,16 +80,30 @@ function transformedResult(model: HojaMotor, result: ConjuntoResultados): Result
     firma: firmaHoja(model), compilation: report, ...(result.procedencia.assessment?{commonResult:result}:{}) };
 }
 
-function idsEstados(h: HojaMotor, s: ReturnType<typeof compilarHoja>): string[] {
+/** Names, units and tolerances of the states that Solve shows; the values come from the server. The volume and
+ * local-density states are read from the recorded formulation alone: the browser neither compiles nor evaluates them. */
+export function stateIdentity(h: HojaMotor): StateIdentity {
+  const state = balanceEngineState(h);
+  if (h.transformation || (state !== 'volume' && state !== 'density')) return compilarHoja(h);
+  const bloqueos = [...bloqueosBalances(h), ...bloqueosCierreTermodinamico(h)];
+  if (bloqueos.length) throw new Error(bloqueos[0]);
+  const unidad = state === 'volume' ? 'm3' : 'kg/m3';
+  return { unidadEstado: unidad, variablesNumericas: (formulacionHoja(h).componentes ?? []).map(k => ({ id: `c${k.id}_celda0`, propietarioId: 'dominio', componenteId: k.id,
+    magnitud: state === 'volume' ? 'volumen' : 'concentracion_masica', unidad, rol: 'diferencial', restriccion: 'no_negativo', toleranciaAbsoluta: h.config.atol })) };
+}
+
+function idsEstados(h: HojaMotor, s: StateIdentity): string[] {
   if (s.estadosAcoplados) return s.estadosAcoplados.map(e => `campo.m_${e.simbolo}_${e.volumenId}`);
   const cs = formulacionHoja(h).componentes ?? [];
   if (balancesHoja(h).energia) return [...(balancesHoja(h).materia ? [`campo.m_${cs[0].simbolo}_dominio`] : []), 'campo.U_dominio'];
-  return cs.map(k => `campo.m_${k.simbolo}_dominio`);
+  const state = balanceEngineState(h);
+  if (state === 'volume') return ['campo.V_dominio'];
+  return cs.map(k => `campo.${state === 'density' ? 'rho' : 'm'}_${k.simbolo}_dominio`);
 }
 
-export function resultadoDesdeComun(h: HojaMotor, s: ReturnType<typeof compilarHoja>, c: ConjuntoResultados): ResultadoMotor {
+export function resultadoDesdeComun(h: HojaMotor, s: StateIdentity, c: ConjuntoResultados): ResultadoMotor {
   const serie = new Map(c.series.map(x => [x.id, x.valores as (number | null)[]]));
-  const valor = (id: string) => { const v = serie.get(id); if (!v) throw new Error(`El Engine no publicó la serie ${id}.`); return v.map(x => x ?? NaN); };
+  const valor = (id: string) => { const v = serie.get(id); if (!v) throw new Error(`The server did not publish the series ${id}.`); return v.map(x => x ?? NaN); };
   const ids = idsEstados(h, s), t = c.ejes[0].valores, fin = t.length - 1;
   const estados = ids.map(valor);
   // Cierre del presupuesto integrado (como el solver local): cambio del estado menos la integral de su balance, al final.

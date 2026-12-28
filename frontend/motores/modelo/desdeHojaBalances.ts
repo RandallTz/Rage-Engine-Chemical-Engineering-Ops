@@ -42,10 +42,10 @@ export function balanceEngineState(h: HojaMotor): "mass" | "volume" | "density" 
   return esVolumetrico(f) ? "volume" : "mass";
 }
 
-/** Can Solve run this sheet on the server? The Solve reader (app/motor/resolverEngine.ts) maps component
- * masses only; volume and local-density states have server equations but no reader entry yet. */
+/** Does Solve run this sheet on the server? Every state of the balance engine does (user decision
+ * dec-engine-python-states, 27 December 2026); 1D fields and sheets with state rules have no such state. */
 export function cabeEnBalances(h: HojaMotor): boolean {
-  return balanceEngineState(h) === "mass";
+  return balanceEngineState(h) !== null;
 }
 
 export function modeloBalancesDesdeHoja(h: HojaMotor): ModeloComun {
