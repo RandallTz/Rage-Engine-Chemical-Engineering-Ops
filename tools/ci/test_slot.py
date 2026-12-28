@@ -9,7 +9,8 @@ Waiting commands start in order of arrival. The command runs below normal priori
 code is returned unchanged. A command started inside a slot does not take a second one.
 The operating system releases a slot when its owner ends, also after a crash. On Windows the
 command and its children end with their owner, and together they may commit at most
-ENGINE_TEST_MEMORY_GB (default 8), so a runaway probe fails alone.
+ENGINE_TEST_MEMORY_GB (default 8), so a runaway probe fails alone. A --light command is ended
+after ENGINE_TEST_LIGHT_MINUTES (default 10) with exit code 124: run it again without --light.
 """
 import os
 import subprocess
@@ -116,14 +117,27 @@ def _confine(process, gigabytes):
     return job  # never closed here: the system closes it when this process ends
 
 
-def _run(command, env, gigabytes=None):
+def _end_tree(process):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
+    else:
+        process.terminate()
+    process.wait()
+
+
+def _run(command, env, gigabytes=None, minutes=None):
     options = {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS} if os.name == "nt" else {}
     process = subprocess.Popen(command, env=env, **options)
     if os.name == "nt" and gigabytes:
         _confine(process, gigabytes)
     print(f"[test-slot] running PID {process.pid}", file=sys.stderr, flush=True)
     try:
-        return process.wait()
+        return process.wait(timeout=minutes and minutes * 60)
+    except subprocess.TimeoutExpired:
+        _end_tree(process)
+        print(f"[test-slot] ended after {minutes:g} min in the light lane: run it without --light",
+              file=sys.stderr, flush=True)
+        return 124
     except KeyboardInterrupt:
         process.terminate()
         process.wait()
@@ -141,17 +155,19 @@ def main(arguments):
         slots = int(os.environ.get("ENGINE_TEST_SLOTS" if lane == "heavy" else "ENGINE_TEST_LIGHT_SLOTS",
                                    "4" if lane == "heavy" else "2"))
         gigabytes = float(os.environ.get("ENGINE_TEST_MEMORY_GB", "8"))
+        minutes = float(os.environ.get("ENGINE_TEST_LIGHT_MINUTES", "10"))
     except ValueError:
-        slots = gigabytes = 0
-    if slots < 1 or not gigabytes > 0:
-        print("The slot counts and ENGINE_TEST_MEMORY_GB must be positive numbers", file=sys.stderr)
+        slots = gigabytes = minutes = 0
+    if slots < 1 or not gigabytes > 0 or not minutes > 0:
+        print("The slot counts, ENGINE_TEST_MEMORY_GB and ENGINE_TEST_LIGHT_MINUTES must be positive numbers", file=sys.stderr)
         return 2
     if os.environ.get(INSIDE):
         return _run(command, dict(os.environ))
     index, handle, waited = acquire(lane, slots)
     print(f"[test-slot] {lane} slot {index + 1} of {slots} after {waited:.0f} s", file=sys.stderr, flush=True)
     try:
-        return _run(command, {**os.environ, INSIDE: f"{lane}-{index}"}, gigabytes)
+        return _run(command, {**os.environ, INSIDE: f"{lane}-{index}"}, gigabytes,
+                    minutes if lane == "light" else None)
     finally:
         handle.close()
 

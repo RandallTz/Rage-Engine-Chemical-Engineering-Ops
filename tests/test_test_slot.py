@@ -103,3 +103,16 @@ def test_runaway_memory_fails_alone_and_children_end_with_their_owner(tmp_path):
     size = beat.stat().st_size
     time.sleep(1)
     assert beat.stat().st_size == size
+
+
+def test_long_light_command_is_ended_with_its_children(tmp_path):
+    env = {**environment(tmp_path, 1), "ENGINE_TEST_LIGHT_MINUTES": "0.05", "ENGINE_TEST_LIGHT_SLOTS": "1"}
+    marker = tmp_path / "child.txt"
+    child = f"import time;time.sleep(8);open({str(marker)!r},'w').close()"
+    parent = f"import subprocess,sys;subprocess.run([sys.executable,'-c',{child!r}])"
+    run = subprocess.run([sys.executable, TOOL, "--light", "--", sys.executable, "-c", parent],
+                         env=env, capture_output=True, text=True, timeout=30)
+    assert run.returncode == 124 and "without --light" in run.stderr
+    time.sleep(7)
+    assert not marker.exists()
+    assert start(env, sys.executable, "-c", "import time;time.sleep(4)").wait(timeout=30) == 0
