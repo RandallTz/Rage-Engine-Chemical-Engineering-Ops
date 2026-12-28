@@ -1,0 +1,88 @@
+"""Templates that use later Engine features give the same result fresh, kept in memory and read from the store.
+
+Cold (no store) is the reference: exponential laws with their recorded guards, a deduced reverse rate, the
+contact powers of a rotor, and the premise recorded by a partial derivative of state.
+"""
+import copy
+import json
+
+import pytest
+import sympy as sp
+
+from core.compilador import template_lowering
+from core.compilador.derived import DerivedSystem, LoweringError
+from core.mathematics.expression_codec import pack, unpack
+from core.mathematics.validity import HoldsForState
+from core.modelo import template_store
+from core.modelo.equation_workbench import build
+from test_compiled_templates import counting, forget, prepare, published, store, text  # noqa: F401 (store is a fixture)
+
+
+def brake():
+    from flowsheet_work_inputs import authored_exponential
+    return authored_exponential()
+
+
+def reverse_rate():
+    from test_reverse_rate import equipment_template
+    return equipment_template()
+
+
+@pytest.mark.parametrize('case', [brake, reverse_rate])
+def test_an_instance_is_the_same_without_and_with_the_store(case, store, monkeypatch):  # noqa: F811
+    folder, counted = store
+    source = case()
+    template_store.disable()
+    forget()
+    reference = published(prepare(source))
+    template_store.configure(cache=folder, shipped=[])
+    forget()
+    assert published(prepare(source)) == reference
+    assert counted('written') == 4 and counted('unencodable') == 0
+    count = counting(monkeypatch)
+    forget()
+    assert published(prepare(source)) == reference
+    assert (count.replays, count.lowerings) == (0, 0)
+
+
+def test_a_stale_reverse_rate_is_refused_with_a_filled_store(store):  # noqa: F811
+    from core.compilador.flowsheet_network import prepare as network
+    from test_reverse_rate import two_reactors
+    template = reverse_rate()
+    network(two_reactors(template, {}), 'dynamic')
+    for clean in (lambda: None, forget):
+        clean()
+        for data, message in (({'initial1': '10'}, 'initial charge'), ({'forwardRate': '2e-7'}, 'forward rate constant')):
+            with pytest.raises(LoweringError, match=message) as caught:
+                network(two_reactors(template, data), 'dynamic')
+            assert caught.value.diagnostics[0]['code'] == 'stale_reverse_rate'
+
+
+def test_the_contact_powers_of_a_rotor_survive_the_store(store):  # noqa: F811
+    folder, counted = store
+    from rotor_clutch_inputs import authored
+    source = authored()['model']
+    direct = DerivedSystem(copy.deepcopy(source))
+    assert direct.contact_powers, 'the case must have something to report'
+    for _ in range(2):
+        forget()
+        plan = template_lowering.compile_template(source)
+        assert plan.contact_powers == direct.contact_powers
+        assert text(plan.report) == text(direct.report)
+        assert plan.rhs(0., plan.initial()).tolist() == direct.rhs(0., direct.initial()).tolist()
+    assert counted('unencodable') == 0 and counted('hits') >= 1
+
+
+def test_only_plans_with_the_closure_that_can_be_restored_are_stored():
+    from types import SimpleNamespace
+    from core.compilador.derived_closure import PackageClosure, RigidVapourClosure
+    plan = lambda *kinds: SimpleNamespace(closures=[kind.__new__(kind) for kind in kinds])
+    assert template_lowering._storable(plan()) and template_lowering._storable(plan(PackageClosure))
+    assert not template_lowering._storable(plan(PackageClosure, RigidVapourClosure))
+
+
+def test_the_premise_of_a_state_derivative_is_stored_exactly():
+    x, y = sp.Symbol('x', real=True), sp.Symbol('y', real=True)
+    premise = HoldsForState(sp.Eq(x, 2*y, evaluate=False), sp.Tuple(x, y), evaluate=False)
+    read = unpack(json.loads(json.dumps(pack(premise))))
+    assert type(read) is HoldsForState and sp.srepr(read) == sp.srepr(premise)

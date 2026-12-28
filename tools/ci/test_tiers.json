@@ -72,6 +72,7 @@
     ],
     "group-7": [
       "test_compiled_templates.py",
+      "test_stored_template_laws.py",
       "test_demo02_app_prerequisites.py",
       "test_derived_package_closure.py",
       "test_equilibrium_reaction_repairs.py",
@@ -252,6 +253,7 @@
     "test_local_api_guard.py": 4,
     "test_reverse_rate.py": 1100.0,
     "test_compiled_templates.py": 903.06,
+    "test_stored_template_laws.py": 70,
     "test_assessment_roundtrip.py": 9.59,
     "test_run_timeline_results.py": 2.5,
     "test_boundary_conditions.py": 36.34,

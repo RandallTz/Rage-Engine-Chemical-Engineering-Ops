@@ -470,7 +470,7 @@ def forged_body(value):
 def test_a_crafted_entry_never_runs_code(store, tmp_path, monkeypatch):
     """Names reach the source text of generated functions; a valid digest must not make them executable."""
     from core.mathematics import expression_codec
-    from core.mathematics.numeric_lowering import lambdify_numeric
+    from core.mathematics.numeric_lowering import UnboundQuantity, lambdify_numeric
     folder, counted = store
     source = reactor()
     reference = published(prepare(source))
@@ -499,13 +499,17 @@ def test_a_crafted_entry_never_runs_code(store, tmp_path, monkeypatch):
         assert published(prepare(source)) == reference
         assert counted('ignored') == ignored + 2 and not marker.exists()
         assert {path: path.read_bytes() for path in files} == good
-        # Without the check the same expression does run, so this test would notice its loss.
+        # Without that check the generator still refuses the name (core/mathematics/numeric_lowering.py).
         with monkeypatch.context() as patch:
             patch.setattr(expression_codec, 'checked_name', lambda name, function=False: name)
             decoded = unpack(forged_body(attack))
         x = sp.Symbol('x', real=True)
+        with pytest.raises(UnboundQuantity):
+            lambdify_numeric([[x]], x + decoded, modules='numpy', cse=True)
+        assert not marker.exists()
+        # Without both the expression does run, so this test would notice their loss.
         try:
-            lambdify_numeric([[x]], x + decoded, modules='numpy', cse=True)([1.0])
+            sp.lambdify([[x]], x + decoded, modules='numpy', cse=True)([1.0])
         except TypeError:
             pass   # the payload ran; its result is not a number to add
         assert marker.exists()
