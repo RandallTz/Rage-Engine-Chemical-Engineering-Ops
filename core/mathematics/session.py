@@ -361,8 +361,11 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             if kind in ('isolate','substitute') and op.get('domains'):
                 if any(id_ not in graph.domains for id_ in op['domains']):raise JournalError('Select recorded domain conditions, not arbitrary equations.')
                 source=op['relation'] if kind=='substitute' else sources[0]
-                signed=graph.specialize_signs(key+'.sign',source,op['domains'])
+                # Opt-in per operation: a history recorded without the field replays
+                # with its original rows, identities and signatures.
+                signed=graph.specialize_signs(key+'.sign',source,op['domains']) if op.get('applySigns') else source
                 if signed!=source:locations[signed]=locations.get(source,'system')
+                elif op.get('applySigns'):raise JournalError('The selected domains fix the sign of no magnitude |q| in this equation.')
                 case_source=graph.specialize_domains(key+'.case',signed,symbol,op['domains'])
                 if case_source!=signed:locations[case_source]=locations.get(source,'system')
                 # Domains that only fix a sign (|q| = q) select no root branch: the

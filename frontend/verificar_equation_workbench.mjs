@@ -38,6 +38,9 @@ assert.deepEqual(equationSource({...blank,equationWorkbench:symbolicEdit}).draft
 readEquationWorkbench(symbolicEdit);
 const pinnedEdit={format:'rage.equation-workbench',version:1,operations:[{kind:'substitute',family:'matter',sources:['law'],relation:'closure',symbol:'quantity',sourceSignatures:{law:'a'.repeat(64),closure:'b'.repeat(64)}}],cursor:1};
 assert.deepEqual(readEquationWorkbench(pinnedEdit),pinnedEdit);
+const signedEdit={...pinnedEdit,operations:[{kind:'substitute',family:'matter',sources:['law'],relation:'closure',symbol:'quantity',domains:['direction'],applySigns:true}]};
+assert.deepEqual(readEquationWorkbench(signedEdit),signedEdit);
+for(const change of [{applySigns:false},{domains:undefined},{kind:'expand'}])assert.throws(()=>readEquationWorkbench(JSON.parse(JSON.stringify({...signedEdit,operations:[{...signedEdit.operations[0],...change}]}))));
 const domainEdit={format:'rage.equation-workbench',version:1,operations:[{kind:'declare_domain',family:'matter',sources:['law'],symbol:'x',domain:'positive',reason:'Positive validity regime'}],cursor:1};
 assert.deepEqual(readEquationWorkbench(domainEdit),domainEdit);
 const intervalEdit={...domainEdit,operations:[{...domainEdit.operations[0],domain:'interval',lower:'1/2',upper:'2',lowerOpen:false,upperOpen:true}]};

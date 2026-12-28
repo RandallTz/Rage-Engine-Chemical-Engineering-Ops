@@ -1,0 +1,103 @@
+{
+ "recordedAt": "1468471",
+ "definition": {
+  "format": "rage.equation-workbench",
+  "version": 1,
+  "operations": [
+   {
+    "kind": "declare_domain",
+    "family": "neutral",
+    "sources": [
+     "root"
+    ],
+    "symbol": "x8241fc1c33",
+    "domain": "positive",
+    "reason": "Explicit test validity regime",
+    "sourceSignatures": {
+     "root": "630931c7ac6cbd58dc01ef61e2129ae241226d46e6afd552318ab0f19a6eec72"
+    }
+   },
+   {
+    "kind": "declare_domain",
+    "family": "neutral",
+    "sources": [
+     "root"
+    ],
+    "symbol": "x8bca80790b",
+    "domain": "real",
+    "reason": "Explicit test validity regime",
+    "sourceSignatures": {
+     "root": "630931c7ac6cbd58dc01ef61e2129ae241226d46e6afd552318ab0f19a6eec72"
+    }
+   },
+   {
+    "kind": "declare_domain",
+    "family": "neutral",
+    "sources": [
+     "law"
+    ],
+    "symbol": "xbabba093cc",
+    "domain": "real",
+    "reason": "Real result",
+    "sourceSignatures": {
+     "law": "86b6ce8a44c669e5bc6cabb6a12564c86d34da1858bb5f472037ac11c23c777a"
+    }
+   },
+   {
+    "kind": "substitute",
+    "family": "neutral",
+    "sources": [
+     "use"
+    ],
+    "relation": "law",
+    "symbol": "xbabba093cc",
+    "domains": [
+     "operation.1",
+     "operation.2",
+     "operation.3"
+    ],
+    "sourceSignatures": {
+     "use": "c4a62ef029af66e3683e4af08a805e6225e9b54cf09371e8195076462b76b058",
+     "law": "86b6ce8a44c669e5bc6cabb6a12564c86d34da1858bb5f472037ac11c23c777a",
+     "operation.1": "c11bbb54afe2d36513d2e82b8079f6bc367dee9ce52ad2770002373908257955",
+     "operation.2": "f78788d90e29d6eb37ddd85f9af82d8f78fbdadc2f0fa03c64de6609d8351823",
+     "operation.3": "c58931005d385e242d3c6be6b06074e674a3cce2d11ef8eb376eb46cda751669"
+    }
+   },
+   {
+    "kind": "multiply",
+    "family": "neutral",
+    "sources": [
+     "operation.4"
+    ],
+    "right": "2",
+    "sourceSignatures": {
+     "operation.4": "0542cd3d0aa65d21ee66572457fb60061507b6422df2c387dbffa3dedfd42920"
+    }
+   }
+  ],
+  "cursor": 5
+ },
+ "rows": {
+  "operation.1": [
+   "domain_assumption",
+   "Contains(arbitrary_quantity, Interval.open(0, oo))"
+  ],
+  "operation.2": [
+   "domain_assumption",
+   "Contains(arbitrary_parameter, Reals)"
+  ],
+  "operation.3": [
+   "domain_assumption",
+   "Contains(arbitrary_result, Reals)"
+  ],
+  "operation.4": [
+   "substitution",
+   "Eq(arbitrary_parameter**2 + arbitrary_parameter*arbitrary_quantity*Abs(arbitrary_quantity), 0)"
+  ],
+  "operation.5": [
+   "multiply",
+   "Eq(2*arbitrary_parameter**2 + 2*arbitrary_parameter*arbitrary_quantity*Abs(arbitrary_quantity), 0)"
+  ]
+ }
+}

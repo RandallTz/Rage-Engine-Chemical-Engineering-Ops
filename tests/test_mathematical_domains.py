@@ -1,5 +1,6 @@
 """Domain premises, complete quadratic branches and independent references."""
 import copy
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -8,6 +9,7 @@ import sympy as sp
 from core.mathematics import EquationGraph,MathematicsError
 from core.mathematics.contract import FORMAT,read_definition
 from core.mathematics.dimensions import catalog,dimension
+from core.mathematics.domains import DomainPremise,recorded_signs
 from core.mathematics.constants import unit_basis,si_magnitude,UnitBasis
 from core.unidades import exact_conversion
 from core.mathematics.session import replay_operations,edit_history
@@ -333,9 +335,9 @@ class RecordedSignTests(unittest.TestCase):
                                      {'kind':kind,**({'operation':operation} if operation else {})})
         return self.replay()
 
-    def substitute(self,domains):
+    def substitute(self,domains,**extra):
         return self.action('append',{'kind':'substitute','family':'neutral','sources':['use'],'relation':'law',
-                                     'symbol':self.quantity(self.y),'domains':domains})
+                                     'symbol':self.quantity(self.y),'domains':domains,'applySigns':True,**extra})
 
     def test_a_recorded_direction_replaces_the_magnitude_and_stays_a_guard(self):
         for domain,sign in (('positive',1),('nonnegative',1),('negative',-1),('nonpositive',-1)):
@@ -356,6 +358,31 @@ class RecordedSignTests(unittest.TestCase):
                 kind=bounds.pop('domain');premise=self.domain(self.x,kind,**bounds)
                 with self.assertRaises(MathematicsError):self.substitute([premise])
                 self.action('undo')
+
+    def test_the_field_is_explicit_and_validated(self):
+        premise=self.domain(self.x,'positive')
+        operation={'kind':'substitute','family':'neutral','sources':['use'],'relation':'law','symbol':self.quantity(self.y),'domains':[premise]}
+        # Without the field the domains keep their original meaning: they select a branch of the target.
+        with self.assertRaises(MathematicsError):self.action('append',operation)
+        for bad in ({**operation,'applySigns':False},{**operation,'applySigns':1},{k:v for k,v in {**operation,'applySigns':True}.items() if k!='domains'},
+                    {'kind':'expand','family':'neutral','sources':['law'],'applySigns':True}):
+            with self.assertRaisesRegex(MathematicsError,'Recorded signs apply only'):self.action('append',bad)
+        other=self.domain(self.a,'positive')
+        with self.assertRaisesRegex(MathematicsError,'sign of no magnitude'):self.substitute([other])
+
+    def test_a_history_recorded_before_the_field_replays_identically(self):
+        # Written by the kernel at 1468471, with |x| in the relation and x > 0 selected.
+        path=Path(__file__).parent/'reference_data'/'domain_history_before_recorded_signs.json'
+        saved=json.loads(path.read_text(encoding='utf-8'))
+        result=self.replay(saved['definition'])
+        self.assertEqual({key:[node.rule,str(node.equation)] for key,node in result.graph.nodes.items() if key.startswith('operation')},saved['rows'])
+        self.assertTrue(result.graph.nodes['operation.5'].equation.has(sp.Abs))
+        self.assertTrue(all(receipt.signature_status!='legacy/unsigned' for receipt in result.receipts))
+
+    def test_a_quantity_typed_positive_has_no_magnitude_to_rewrite(self):
+        volume=sp.Symbol('typed_volume',positive=True)
+        self.assertEqual(recorded_signs([DomainPremise(volume,'positive'),DomainPremise(self.x,'negative')]),
+                         {sp.Abs(self.x):(-self.x,DomainPremise(self.x,'negative'))})
 
 
 if __name__=='__main__':unittest.main()
