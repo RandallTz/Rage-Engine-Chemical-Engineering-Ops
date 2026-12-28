@@ -194,7 +194,9 @@
       "test_numeric_lowering.py"
     ],
     "group-13": [
-      "test_research_replay.py"
+      "test_research_replay.py",
+      "test_rotor_admission.py",
+      "test_rotor_dynamics.py"
     ],
     "group-14": [
       "test_equilibrium_reaction_thermal.py",
@@ -367,6 +369,7 @@
     "test_workspace_handoffs.py": 11.913,
     "test_jacketed_reactor.py": 3000.0,
     "test_flowsheet_heat.py": 1450.0,
-    "test_flowsheet_work.py": 130.0
+    "test_flowsheet_work.py": 130.0,
+    "test_rotor_dynamics.py": 660.0
   }
 }

@@ -83,7 +83,8 @@ def equation_graph(model,owner):
         key=prefix+'gauss';graph.transform(key,current,lambda expression:expression.replace(lambda n:isinstance(n,VI) and isinstance(n.args[0],Div),lambda n:BF(n.args[0].args[0])),
                                          'Apply Gauss to each flux divergence','divergence_theorem',('Regular fields; outward-oriented boundary',));current=key
     if state['forma'] in ('integral','total'):
-        local_rate=VI(sp.Derivative(rho*specific,t,evaluate=False))
+        # The equation holds the expanded density; with kinetic energy retained the factored form never matched.
+        local_rate=VI(sp.Derivative(sp.expand(rho*specific),t,evaluate=False))
         reynolds=relation('reynolds',sp.Derivative(inventory,t,evaluate=False),local_rate+BF(rho*specific*boundary),
                           'Reynolds transport identity for the defined inventory',conditions=('Regular moving domain',),inputs=(inventory_definition,))
         substitute('transport',{local_rate:sp.Derivative(inventory,t,evaluate=False)-BF(rho*specific*boundary)},'Apply Reynolds transport',(reynolds,))

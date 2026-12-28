@@ -879,7 +879,7 @@ class DerivedSystem(DerivedGraph):
             scale = self._datum(row['scaleDataId'], self._dim(inventory))
             if scale <= 0:
                 raise LoweringError('invalid_scale', 'A conservation scale must be positive.', key)
-            checks.append((row, inventory, self._expand(equation.rhs), scale))
+            checks.append((row, inventory, self._expand(equation.rhs).doit(), scale))
         return checks
 
     def _ast(self, expression):
@@ -1088,7 +1088,8 @@ class DerivedSystem(DerivedGraph):
         """Active momentum without a hydraulic-network definition (demo-02-momentum).
 
         Only the reduced journals are admitted: a straight hydraulic path whose path balance is in
-        the ancestry of a selected differential row (its flow is integrated, inertia retained), and
+        the ancestry of a selected differential row (its flow is integrated, inertia retained), a
+        rigid rotor whose rotor equation is in that ancestry (its speed is integrated), and
         a vertical-gravity storage whose static pressure is integrated from a declared reference.
         Density, port pressures and losses enter as recorded relations of the selected graph, never
         as network data; their domains are enforced at run time like any other selected condition.
@@ -1119,6 +1120,12 @@ class DerivedSystem(DerivedGraph):
                 if key not in used:
                     raise LoweringError('unsupported_momentum_regime', 'Select the differential row deduced from the path momentum balance of ' + owner + '; the flow of a reduced path is integrated, not prescribed.', key)
                 self.momentum_paths.append(owner)
+            elif state['contactTorques']:
+                key = 'momentum.' + owner + '.rigid.rotor'
+                if key not in used:
+                    raise LoweringError('unsupported_momentum_regime', 'Select the differential row deduced from the rotor equation of ' + owner + '; the speed of a rigid rotor is integrated, not prescribed.', key)
+                from .rotor_admission import check as check_rotor_energy
+                check_rotor_energy(self, owner, state)
             elif not (state['form'] == 'local' and state['verticalGravity'] and state['pressureReference']):
                 raise LoweringError('unsupported_momentum_regime', 'Active momentum of ' + owner + ' needs the reduced hydraulic path or the hydrostatic storage reduction; general momentum/DAE execution is not supported.')
 
@@ -1187,6 +1194,8 @@ class DerivedSystem(DerivedGraph):
                                 'through core.termodinamica.derived_bridge at every RHS evaluation, BDF Jacobian probe and event probe, seeded with its previous state.')
             report['limits'] = ('Package closures cover one vapour and one liquid candidate phase (a second liquid stops execution), the identity explicit selection '
                                 'and a prescribed pressure or rigid volume. Phase-set changes are located by the shared signature events.')
+        if getattr(self, 'contact_powers', None):
+            report['derivedExecution']['contactPowers'] = self.contact_powers
         if self.feed_initialization:
             report['derivedExecution']['feedInitialization'] = self.feed_initialization
         if self.hydraulic_guards:
