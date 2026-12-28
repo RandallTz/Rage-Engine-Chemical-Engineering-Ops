@@ -33,7 +33,7 @@ export default function ModelWorkspace({ id, children }: { id: string; children:
 
   return <div className={styles.shell}>
     <header className={styles.modelHeader}>
-      <div><Link href="/models" className={styles.back}>← Models</Link><form onSubmit={event => { event.preventDefault(); rename(String(new FormData(event.currentTarget).get('name') ?? '')); }}><label htmlFor="model-name" className={styles.srOnly}>Model name</label><input id="model-name" name="name" key={model.nombre} defaultValue={model.nombre} onBlur={event => { if (!event.target.value.trim()) event.target.value = model.nombre; else rename(event.target.value); }} maxLength={100}/></form></div>
+      <div><Link href="/models" className={styles.back}>← Models</Link><form onSubmit={event => { event.preventDefault(); rename(String(new FormData(event.currentTarget).get('name') ?? '')); }}><label htmlFor="model-name" className={styles.srOnly}>Model name</label><input id="model-name" name="name" key={model.nombre} title={model.nombre} defaultValue={model.nombre} onBlur={event => { if (!event.target.value.trim()) event.target.value = model.nombre; else rename(event.target.value); }} maxLength={100}/></form></div>
       <span className={styles.saveStatus}>Saved in this browser</span>
     </header>
     {error && <p className={styles.error} role="alert">{error}</p>}

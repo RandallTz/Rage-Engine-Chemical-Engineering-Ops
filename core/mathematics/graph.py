@@ -7,6 +7,7 @@ from dataclasses import dataclass,replace
 import re
 import sympy as sp
 from sympy.printing.latex import LatexPrinter
+from core.cancellation import check as check_cancelled
 from .errors import MathematicsError as JournalError
 from .validity import finite, expression_guards, calculus_premise, validate
 
@@ -88,6 +89,7 @@ def math_latex(expression,names=None):
     argument `exp`. Neither a display name nor an operator's own `_latex` can print it,
     so it is written here.
     """
+    check_cancelled()
     names=names or {}
     class NamedPrinter(LatexPrinter):
         def _print(self,expr,**kwargs):
@@ -223,6 +225,7 @@ class EquationGraph:
         return solution,conditions,branches
 
     def add(self, id_, lhs, rhs, title, rule='declared_law', inputs=(), assumptions=(), family='mathematics',kind=None,dependent=False,predicates=()):
+        check_cancelled()
         if id_ in self.nodes or any(i not in self.nodes for i in inputs):
             raise JournalError('Equation operation has a repeated ID or missing input.')
         if kind is None:kind=self.nodes[inputs[0]].kind if inputs else ('definition' if rule in ('definition','geometry') else 'balance')

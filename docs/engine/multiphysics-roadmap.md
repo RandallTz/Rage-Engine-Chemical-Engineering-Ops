@@ -247,6 +247,31 @@ Verification: `tests/test_derived_execution.py` passes **22 tests** (467.568 s);
 
 
 
+**New-user walkthrough, 27 December 2026 (Claude; independent review pending).** Two models were built from a blank one in a browser through the interface alone: a heated water tank and an ethanol + water flash drum. A saved file, a flowsheet (reactor, drum, reactor) and the Demo 0.3 controlled reactor were then opened. The U1 verdict above is unchanged. This is a repair pass, with no layout change and no new page, card or example.
+
+Evidence in an isolated browser origin (ports 3054 and 8054). Heated tank (100 kg of water, 5 kW, 3600 s): +0.4302 K per 36 s, equal to the hand value of 43.02 K over the hour. Flash drum (1 kg + 1 kg, 340 K, 1 m³, UNIFAC): 21.707 and 55.508 mol, 52.09 kPa, and +500 J in 0.5 s at 1 kW. Demo 0.3 reactor: selected in Transform, solved with BDF for 0–60 s (301 samples) in under 3 min; its full 3000 s horizon did not finish within 10 min on the loaded machine. Flowsheet (three units, dynamic): prepared in 15 min and solved in about 7 min on the loaded machine; all closure and matter checks pass.
+
+| P | Problem | Steps | State |
+|---|---|---|---|
+| 1 | All equations disappear | Blank model → add Water → choose Total form | Fixed; `verificar_new_user_flow.mjs` |
+| 1 | **Run model** stays off for a complete flash ("Sin reacción ni fuentes de materia.") | Equilibrium copy → Matter → remove Generation, then Consumption → Solve | Fixed: both removals now record "no reaction"; verifier. A model saved before the fix needs one of the two boxes changed again |
+| 1 | A long run is lost: the client stops at 10 min (20 to 60 s for compilation and import) with "signal timed out" | Demo 0.3 reactor → Run on a busy machine | Fixed: 1 h for runs, 2 to 5 min for checks. `EquationWorkbenchPanel` and `ReactionControls` keep 30 s (reported) |
+| 1 | **Cancel** stops the wait, not the calculation: the API keeps computing and slows every later request | Run → Cancel → Run | Fixed, independent review pending: `/modelo/resolver`, `/modelo/compilation`, `/modelo/flowsheet-execution`, `/modelo/indexed-execution` and `/motor/ensamblajes/resolver` stop computing when the client disconnects ([Cooperative stop](vertical-slice.md#cooperative-stop)); `test_request_cancellation.py`. Other routes keep the old behavior |
+| 2 | Codes, internal paths, Spanish text and several errors joined in one line | Blank or incomplete model → Model, Solve | Fixed: sentences with the next step, one per point, codes under Technical details |
+| 2 | An invalid or foreign file shows a parser message | Import a truncated file | Fixed |
+| 2 | A valid model that needs a selected formulation reads "Not ready to solve yet" | Demo 0.3 → select in Transform → Model | Fixed: Model says that Solve checks it |
+| 2 | Internal ids as labels (`cell.maximumTemperature`, `seedDataId`, `dominio`) | Derived or flowsheet Solve, Transform | Fixed in `models/`; ids remain in `CompilationSummary` (reported) |
+| 3 | Slow operations show no time and no way out | Import, compile, solve, flowsheet, live run | Fixed: elapsed time, and Cancel for solve, flowsheet and live-run start |
+| 3 | The page collapses and jumps while equations are replayed | Any assumption change | Fixed |
+| 3 | Results of the earlier model after a change | Heat 5 → 8 kW after a run | No defect: the old result is removed. "No current results" does not say why (reported) |
+| 4 | The button that enables the assumptions sits below the disabled controls | Equilibrium copy → Energy | Fixed: moved above them, with the reason |
+| 4 | Muted text below 4.5:1 | Model, Solve | Fixed in `models/`; `groupHint` in `motor.module.css` is 3.9:1 (reported) |
+| 4 | Keyboard, focus, names, reduced motion | Tab through the library; four workspaces | No defect. The product has a light theme only |
+| 5 | Overflow at 375 px | Four workspaces | No page overflow; long equations scroll inside their row |
+| 6 | Spanish names in the Solve form and tables; "Import" control in the browser language | Heated tank → Solve | Fixed through `english.ts` |
+
+Reported, not changed (`frontend/app/motor/` or the Engine): chart titles and series in Spanish (`TableroMotor`) and "resuelto" with `j=1: R1` in the flowsheet results (`ResultadosHoja`); copied models named "· multifásico" and regions "Volumen de control"; "No flow elsewhere" against "No flow through the remaining boundary"; raw JSON under "Balances and assumptions"; the "Linear u(T)" note shown while its box is off; raw paths in `EquationWorkbenchPanel` (`termodinamica.paquetes[0].modelo.id: Text required`) and codes in `FlowsheetDiagram`; Spanish diagnostics raised in Python, which the interface translates by pattern. Optional scaling supports only one-region matter models, and Transform says so.
+
 #### Scope limits, evidence and immediate order
 
 **Outside M1:** exhaustive coefficient partitions, general inequalities, arbitrary transcendental inversions, a universal symbolic solver, general residual/DAE/index reduction, new spatial meshes/discretization, hierarchical model instances, complete proof migration of unused adapters, new thermodynamic-package extensions, and a full distillation tower. Keep existing capabilities and regressions; defer additional development in these areas. A full tower may later require equilibrium/DAE and network extensions; M1 must not be advertised as tower readiness.

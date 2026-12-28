@@ -38,6 +38,7 @@ import numpy as np
 from scipy.optimize import brentq, minimize
 
 from core import mezclas_datos as datos
+from core.cancellation import check as check_cancelled
 from core.unifac import MallaFija
 
 R = datos.R
@@ -523,6 +524,7 @@ class Sistema:
         liquidas: (trials, unrefined minima) of the liquid search already done by the caller with exactly the same
         T, P, mu_ref and idx; only the vapour trial is then evaluated. The liquid search is deterministic and does
         not depend on `incluir_vapor`, so repeating it returns the same numbers."""
+        check_cancelled()
         RT = R * T
         sal = []
         # Binary grid minima left unrefined (tm >= 1e-4): not trials, but the appearance margin (_tm_nueva) reads

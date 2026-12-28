@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass,field
 from types import MappingProxyType
 import sympy as sp
+from core.cancellation import check as check_cancelled
 from core.unidades import interpretar,unidad_SI,exact_conversion,ErrorUnidad
 from .constants import unit_basis
 from .errors import MathematicsError as JournalError
@@ -131,6 +132,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
     def _known_unit(value,local_units):return unit_resolver(value,local_units)
     def _parse(text,quantities,conditions=None,units=None):return parse_expression(text,quantities,conditions,units,unit_resolver)
     for index,op in enumerate(definition['operations'][done:definition['cursor']],done):
+        check_cancelled()
         key='operation.'+str(index+1);kind=op['kind'];quantities={**catalog(graph,units),**introduced};sources=op.get('sources',[])
         inputs=input_ids(op)
         if any(source not in graph.nodes for source in inputs):raise JournalError('An input equation changed or was removed. Undo this operation or rebuild from its law.')

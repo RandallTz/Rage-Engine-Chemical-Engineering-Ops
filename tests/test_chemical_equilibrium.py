@@ -14,6 +14,8 @@
 Run: python tests/test_chemical_equilibrium.py
 """
 import math
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -51,6 +53,35 @@ class IdealGasReference(unittest.TestCase):
             out = ce.solve_extents(gas, [[-1, -3, 2]], [1.0, 3.0, 0.0], T, P, A)
             self.assertLess(abs(out["extents"][0] - xi_ref), 1e-11, P)
             self.assertTrue(out["certificate"]["certified"])
+
+
+class ConcurrentFirstUse(unittest.TestCase):
+    def test_simultaneous_first_requests_find_loaded_tables(self):
+        """The `chemicals` tables load lazily and once per process, so each case needs a fresh one."""
+        script = """
+import sys, threading
+sys.path[:0] = [sys.argv[1]]
+sys.setswitchinterval(1e-5)
+from core.reactions import chemical_equilibrium as ce
+calls = {'reference': lambda: ce.formation_reference('64-17-5'), 'elements': lambda: ce.element_matrix(['64-17-5']),
+         'ideal_gas': lambda: ce.IdealGasPhase(['7664-41-7'])}
+gate, failures = threading.Barrier(6), []
+def first():
+    gate.wait()
+    try:
+        calls[sys.argv[2]]()
+    except BaseException as error:
+        failures.append(repr(error))
+threads = [threading.Thread(target=first) for _ in range(6)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+sys.exit('; '.join(failures) or 0)
+"""
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+        for case in ('reference', 'elements', 'ideal_gas'):
+            with self.subTest(case=case):
+                run = subprocess.run([sys.executable, '-c', script, root, case], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr[-600:])
 
 
 class LiquidPackage(unittest.TestCase):

@@ -7,6 +7,8 @@ import { analizarHoja, firmaHoja, transformationSourceSignature } from '../motor
 import { requestCompilationAssessment } from '../../motores/modelo/servicioModelo';
 import type {ModelAssessment} from '../../motores/modelo/assessment';
 import AssessmentText from './AssessmentText';
+import Progress from './Progress';
+import { problemText, requirementText } from './english';
 import {saveRejectedAttempt} from '../motor/resultadosMotor';
 import type { CompilationReport } from '../../motores/modelo/compilation';
 import { modelRequest } from './modelRequest';
@@ -39,7 +41,7 @@ export default function CompilationPanel({ id }: { id: string }) {
   if (model.commonModel?.flowsheet) {
     const selected=currentFlowsheet(model);
     return <section className={styles.executionSelection} aria-label="Formulation entering Solve"><span className={styles.kicker}>Transform → Solve</span><h2>Formulation entering Solve</h2>
-      {selected?<p>{selected.selection.mode} flowsheet · {selected.count} instances · {selected.rateRowCount} original rate rows</p>:<p role="alert">{model.flowsheetStale?'stale_flowsheet_execution: The topology or data changed.':'No flowsheet formulation is selected.'} Prepare the network in Transform.</p>}
+      {selected?<p>{selected.selection.mode} flowsheet · {selected.count} instances · {selected.rateRowCount} original rate rows</p>:<p role="alert">{model.flowsheetStale?'The topology or data changed.':'No flowsheet formulation is selected.'} Prepare the network in Transform.</p>}
       <Link href={modelUrl(id,'transform')}>Review Transform →</Link>
     </section>;
   }
@@ -47,16 +49,16 @@ export default function CompilationPanel({ id }: { id: string }) {
   const outdated = selected && selected.sourceSignature !== transformationSourceSignature(model);
   const current = result?.signature === signature ? result.report : null;
   const typedError=failure?.signature===signature?failure.error:undefined;
-  const error = preparationError || typedError?.message;
+  const error = typedError&&!preparationError?problemText(typedError):requirementText(preparationError);
   const spatial = !model.commonModel && !model.redTermodinamica && !model.hydraulicNetwork && analizarHoja(model).modo === '1d';
   return <section className={styles.executionSelection} aria-label="Formulation entering Solve">
     <span className={styles.kicker}>Transform → Solve</span><h2>Formulation entering Solve</h2>
-    <p>{selected ? `${selected.label} · selected in Transform${outdated ? ' · outdated' : ''}` : spatial ? 'Physical formulation with the finite-volume mesh configured in Transform' : 'Identity transformation · the deduced physical model passes through unchanged'} · <Link href={modelUrl(id, 'transform')}>Review Transform →</Link></p>
+    <p>{selected ? `${selected.label} · selected in Transform${outdated ? ' · outdated' : ''}` : spatial ? 'Physical formulation with the finite-volume mesh configured in Transform' : model.derivedSelection ? 'Derived graph formulation · selected in Transform' : 'Identity transformation · the deduced physical model passes through unchanged'} · <Link href={modelUrl(id, 'transform')}>Review Transform →</Link></p>
     {spatial && <p>Transform output: {model.config.celdas} finite-volume cells · fixed 1D Cartesian mesh. Time integration is configured below in Solve. Common Python spatial compilation remains pending.</p>}
     {outdated && <p role="alert" className={styles.error}>The physical inputs changed. Recalculate the transformation or explicitly select the physical formulation before running.</p>}
-    {!current && !error && <p role="status">Compiling equations, compatible methods and the mathematical solution plan…</p>}
+    {!current && !error && <Progress key={signature+attempt} label="Compiling equations, compatible methods and the mathematical solution plan…"/>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
-    {(current||typedError)&&<AssessmentText assessment={result?.signature===signature?result.assessment:undefined} error={typedError}/>}
+    {(current&&result?.assessment||typedError)&&<AssessmentText assessment={current?result?.assessment:undefined} error={typedError}/>}
     {typedError&&<Link href={modelUrl(id,'results')}>Review rejected attempt in Results</Link>}
     {error && !outdated && <button className={styles.secondary} onClick={() => setAttempt(value => value + 1)}>Retry compilation</button>}
     {current && <CompilationSummary report={current}/>}

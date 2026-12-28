@@ -49,6 +49,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.integrate import BDF, RK45
 
+from core.cancellation import check as check_cancelled
+
 METODOS = {"RK45": RK45, "BDF": BDF}
 
 # Same dimensionless margin resolution used by the network coordinator. The
@@ -59,6 +61,7 @@ MARGIN_MIN_STEP = 1e-8
 
 
 def _event_state(system, t, y):
+    check_cancelled()
     _check_domain(system, t, y)
     if not hasattr(system, 'event_state'):
         return system.firma(t, y), ()
@@ -159,10 +162,12 @@ def _rk(sistema, t0, y0, tf, rtol, atol, max_step, metodo="RK45", first_step=Non
     # a stop raised beyond the current point that probe could land past the same stop.
     extra = {"first_step": min(first_step, tf - t0)} if first_step is not None and tf - t0 > 0 else {}
     def rhs(t, y):
+        check_cancelled()      # an abandoned request stops here; a run without a stop scope is unaffected
         _check_domain(sistema, t, y)
         return sistema.rhs(t, y)
     if metodo == 'BDF' and callable(getattr(sistema, 'jacobian', None)):
         def jacobian(t, y):
+            check_cancelled()
             _check_domain(sistema, t, y)
             return sistema.jacobian(t, y)
         extra['jac'] = jacobian

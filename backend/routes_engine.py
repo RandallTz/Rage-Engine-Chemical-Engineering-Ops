@@ -6,6 +6,7 @@ The Model workbench routes stay in backend/api_modelo.py.
 from fastapi import APIRouter
 from typing import Any
 from fastapi import Body
+from backend.cancellable import cancellable_post
 from backend.motor_termodinamica import (
     capacidades as capacidades_motor_termodinamica,
     evaluar as evaluar_motor_termodinamica,
@@ -113,7 +114,7 @@ def motor_ensamblajes_validar(cuerpo: Any = Body(...)):
     return validar_motor_ensamblaje(cuerpo)[0]
 
 
-@router.post("/motor/ensamblajes/resolver",
+@cancellable_post(router, "/motor/ensamblajes/resolver",
           summary="Validacion y, si esta lista, trayectoria de materia y energia")
 def motor_ensamblajes_resolver(cuerpo: Any = Body(...)):
     if _es_revision_2(cuerpo):

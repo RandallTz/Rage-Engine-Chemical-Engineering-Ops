@@ -1,5 +1,6 @@
 'use client';
 
+import {requirementText} from './english';
 import { useId, useRef, type ReactNode } from 'react';
 import ModelWorksheet from './ModelWorksheet';
 import FormulaLatex from '../motor/FormulaMateria';
@@ -13,11 +14,10 @@ export default function RecordedDerivation({ family, steps, notes, sidebar, vari
   undo: () => void; start?: () => void; restore?: () => void; error: string; rebuilt: boolean;
 }) {
   const id = useId(), rows = useRef<(HTMLElement | null)[]>([]);
-  return <ModelWorksheet family={family==='Material'?'materia':family==='Energy'?'energia':family==='Momentum'?'momento':'termodinamica'} label={`${family} deduction`} assumptions={<>{sidebar}<div className={styles.integrationBridge}>
-    {start&&<><p>{startDescription??`Start the ${family.toLowerCase()} journal explicitly from its fundamental law. The earlier formulation remains available to restore.`}</p><button disabled={pending} onClick={start}>Start {family.toLowerCase()} derivation</button></>}
+  return <ModelWorksheet family={family==='Material'?'materia':family==='Energy'?'energia':family==='Momentum'?'momento':'termodinamica'} label={`${family} deduction`} assumptions={<>{start&&<div className={styles.integrationBridge}><p>{startDescription??`Start the ${family.toLowerCase()} derivation from its fundamental law to change the assumptions below. The earlier formulation remains available to restore.`}</p><button disabled={pending} onClick={start}>Start {family.toLowerCase()} derivation</button></div>}{sidebar}<div className={styles.integrationBridge}>
     <button disabled={pending||!canUndo} onClick={undo}>Undo last {family.toLowerCase()} assumption</button>
     {restore&&<button disabled={pending} onClick={restore}>Restore previous {family.toLowerCase()} formulation</button>}
-    {error&&<p role="alert">{error}</p>}
+    {error&&<p role="alert">{requirementText(error)}</p>}
     {rebuilt&&<p>Explicit rebuild · the original history is preserved separately.</p>}
   </div></>} variables={variables}>
       {family === 'Material' && <article className={styles.equation}><header><h2>Fundamental balance</h2></header><div className={styles.wordBalance}>Accumulation = Inflow − Outflow + Generation − Consumption</div></article>}
@@ -38,7 +38,7 @@ export default function RecordedDerivation({ family, steps, notes, sidebar, vari
           </article>))}
         {result}
         {notes?.length ? <details className={styles.integrationBridge}><summary>Mathematical scope</summary>{notes.map(note => <p key={note}>{note}</p>)}</details> : null}
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{requirementText(error)}</p>}
       </section>
   </ModelWorksheet>;
 }

@@ -23,7 +23,7 @@ export function readSteadyTransform(value:unknown,source:ModeloComun):SteadyTran
   return v;
 }
 export async function requestSteadyTransform(model:ModeloComun,signal?:AbortSignal){
-  const response=await fetch(`${process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004'}/modelo/steady-transform`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({format:'rage.steady-transform.request',version:1,model}),cache:'no-store',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(60000)]):AbortSignal.timeout(60000)});
+  const response=await fetch(`${process.env.NEXT_PUBLIC_API_URL??'http://localhost:8004'}/modelo/steady-transform`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({format:'rage.steady-transform.request',version:1,model}),cache:'no-store',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(300000)]):AbortSignal.timeout(300000)});
   const value=await response.json();
   if(!response.ok)throw responseError(value,response.status,'The steady Transform was rejected.');
   return readSteadyTransform(value,model);
