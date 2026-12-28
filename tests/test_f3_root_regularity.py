@@ -136,6 +136,65 @@ class RegularRoots(unittest.TestCase):
             for outcome in (one, two):
                 self.assertIsInstance(outcome, NonlinearError, (a, s))
 
+    def none_published(self, build, cases):
+        """No double root a is published, alone or coupled to a second unknown."""
+        for a, s, *data in cases:
+            f, d = build(a, *data)
+            box = [max(a - 1, .1*a), a + 1]
+            one = attempt(lambda z: f(z[0]), lambda z: d(z[0]), [s], [box])
+            two = attempt(lambda z: [f(z[0]), z[1] - z[0]], lambda z: [[d(z[0]), 0], [-1, 1]], [s, s], [box]*2, (1., 1.), (1., 1.))
+            for outcome in (one, two):
+                self.assertIsInstance(outcome, NonlinearError, (a, s, *data))
+
+    def test_double_root_whose_terms_are_far_above_the_row_scale(self):
+        # The rounding of H shows as one step of the samples, or as none. The first case was published 2.2e-6 off.
+        def build(a, H):
+            return lambda x: (H + (x - a)**2) - H, lambda x: 2*(x - a)
+        rng = np.random.default_rng(6)
+        cases = [(0.5238212906514849, 0.8324807711527011, 201971.58782287958)]
+        for H in (3e5, 1e6, 1e7, 1e8, 1e10):
+            for a in rng.uniform(.5, 5, 15):
+                cases.append((a, a + rng.choice([-1, 1])*rng.uniform(.1, .4), H*rng.uniform(.5, 2)))
+        self.none_published(build, cases)
+
+    def test_double_root_that_rounds_on_one_side_only(self):
+        # The noisy branch lies below or above the root. The first two cases, one of each, were published.
+        def build(a, side, kappa, H=None):
+            noisy = (lambda x: x*x - 2*a*x + a*a) if H is None else (lambda x: (H + (x - a)**2) - H)
+            return (lambda x: noisy(x) if (x - a)*side >= 0 else kappa*(x - a)**2,
+                    lambda x: 2*x - 2*a if (x - a)*side >= 0 else 2*kappa*(x - a))
+        rng = np.random.default_rng(8)
+        cases = [(2.4275961747919124, 1.8810093893054631, -1, .01),
+                 (1.4962975346912495, 1.6700948171388, 1, .01, 901559.2574317965)]
+        for side in (-1, 1):
+            for kappa in (0., .01, .5):
+                for a in rng.uniform(.5, 5, 15):
+                    cases.append((a, a + side*rng.uniform(.1, .4), side, kappa))
+        self.none_published(build, cases)
+
+    def test_double_root_in_the_difference_of_two_equal_unknowns(self):
+        # Moving both unknowns together leaves the row constant and hides the rounding of H: 195 of 200 were published.
+        rng = np.random.default_rng(21)
+        for H in (1e3, 1e5):
+            for a in rng.uniform(.5, 5, 20):
+                h, u = H*rng.uniform(.5, 2), rng.uniform(.1, .4)*min(a, 1)
+                outcome = attempt(lambda z: [(h + (z[0] - z[1])**2) - h, z[0] + z[1] - 2*a],
+                                  lambda z: [[2*(z[0] - z[1]), -2*(z[0] - z[1])], [1, 1]],
+                                  [a + u, a - .7*u], [[.1*a, a + 1]]*2, (1., 1.), (1., 1.))
+                self.assertIsInstance(outcome, NonlinearError, (a, h))
+
+    def test_regular_roots_keep_their_certificate(self):
+        # Terms far above the row scale and kinks that almost touch the root, on either side.
+        rng = np.random.default_rng(5)
+        for a in rng.uniform(.5, 5, 40):
+            H = 1e5*rng.uniform(.5, 2)
+            outcome = attempt(lambda z: (H + 2*(z[0] - a) + .3*(z[0] - a)**2) - H, lambda z: 2 + .6*(z[0] - a), [a + .2], [[a-.4, a+.4]])
+            self.assertNotIsInstance(outcome, NonlinearError, (a, H, str(outcome)))
+            distance = rng.choice([-1, 1])*10**rng.uniform(-9, -6)*a
+            beyond = lambda x: (x - a - distance)*np.sign(distance) > 0
+            outcome = attempt(lambda z: z[0] - a + 4*(z[0] - a - distance)*beyond(z[0]), lambda z: 1. + 4*beyond(z[0]), [a + .02], [[a-.4, a+.4]])
+            self.assertNotIsInstance(outcome, NonlinearError, (a, distance, str(outcome)))
+
     def test_sparse_and_dense_agree(self):
         f = lambda z: np.array([z[0]**2 + z[1] - 6, z[0] - z[1]])
         d = lambda z: np.array([[2*z[0], 1], [1, -1]])

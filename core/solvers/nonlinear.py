@@ -47,8 +47,8 @@ only to its evaluation error:
 
 - rho_i bounds the scaled residual that may really be present in row i at z: the
   evaluated |r_i|, one rounding of the declared row scale and of each coordinate,
-  eps (1 + sum_j |J_ij| |z_j| / x_j), and twice the measured evaluation error
-  (see ``evaluation_error``);
+  eps (1 + sum_j |J_ij| |z_j| / x_j), and twice the evaluation error measured on
+  both sides of z (see ``sampled_side`` and ``row_errors``);
 - eta = |J^-1| rho is the displacement of the root that this error permits. The
   theorem places the root in the ball of radius 2 eta, and its condition
   2 beta K eta < 1 says that the Jacobian changes over that ball by less than what
@@ -68,7 +68,7 @@ rejected earlier. Matched row scales make the test independent of the units.
 For an exact root of multiplicity m >= 2 the condition fails at every distance:
 f = (x - a)^2 gives E = 1 with rho = |r| alone. Two simple roots a gap g apart are
 separated from a double root when g exceeds about 2 sqrt(rho), which is when the
-evaluated residual can tell them apart. No tolerance enters the test. Two
+evaluated residual can tell them apart. No tolerance enters the condition. Two
 displacements are examined, each in both directions: along the weakest singular
 vector, and the sum over all of them, so that a singular direction hidden behind
 a weaker linear row is also seen. This is numerical evidence and not an interval
@@ -78,9 +78,16 @@ What the test does not do:
 - A double root that Newton does not reach within its budget (a distant seed, a
   very small row scale) ends as nonlinear_iteration_limit or nonlinear_line_search
   and not as an irregular root. It is not published either way.
-- The rows are assumed to be smooth over the sampled segment, about 6e-6 |z|. A
-  kink on one side of z (a phase boundary of a package closure) is recognised, and
-  the smooth side is used. A regular root at a kink itself, between two kinks that
+- The measured error is an estimate from 13 samples on each side of z along one
+  line, about 6e-6 |z| long (up to 256 times longer when the samples do not follow
+  the Jacobian). Its thresholds are judgements and not bounds: a tenth of the spread
+  and six samples for a kink, 12 spreads or one per cent for the Jacobian. The line
+  follows the signs of the weakest direction. Rounding that it does not show is not
+  counted: a large term that is almost constant along it, or a noisy patch narrower
+  than a few samples.
+- The rows are assumed to be smooth over the sampled segment. A kink on one side of
+  z (a phase boundary of a package closure) is recognised, and the smooth side is
+  used. A regular root at a kink itself, between two kinks that
   close, or beside a cusp can still be rejected, because there the Jacobian does
   change by its own size within the round-off displacement.
 - The Jacobian is taken as exact. A finite-difference Jacobian with noise of about
@@ -114,7 +121,9 @@ def roundoff_step(n, residual_norm, smallest_singular_value):
 
 
 # Irregular fractions of the sampling interval, so that the samples do not repeat one rounding pattern.
-SAMPLES = np.array([.0713, .1429, .2237, .3011, .3819, .4603, .5387, .6197, .6971, .7793, .8609, 1.])
+SAMPLES = np.array([0., .0713, .1429, .2237, .3011, .3819, .4603, .5387, .6197, .6971, .7793, .8609, 1.])
+CUBIC, _ = np.linalg.qr(np.vander(SAMPLES, 4))
+SLOPE = np.linalg.pinv(np.vander(SAMPLES, 4))[2]  # derivative at z of the fitted cubic
 
 
 def _inward(admitted, z, span):
@@ -137,9 +146,34 @@ def _inward(admitted, z, span):
     return point - z
 
 
+def _sample(evaluate, z, segment):
+    """Rows of ``evaluate`` at z + SAMPLES * segment, or None. The far end first: it is the likeliest one outside the domain."""
+    end = evaluate(z + segment)
+    if end is None:
+        return None
+    rows = []
+    for fraction in SAMPLES[:-1]:
+        row = evaluate(z + fraction * segment)
+        if row is None:
+            return None
+        rows.append(row)
+    return np.array([*rows, end])
+
+
+def _spread(rows):
+    """Peak-to-peak remainder of each row after a cubic fit."""
+    return np.ptp(rows - CUBIC @ (CUBIC.T @ rows), axis=0)
+
+
 def evaluation_error(evaluate, z, span, bounds, admitted=None, start=None):
-    """Spread of the rounding error of ``evaluate`` near z, per row, and the sampled segment; (None, None) when it
-    cannot be sampled.
+    """Spread of the rounding error of ``evaluate`` near z, per row, on one side of z, and the sampled segment;
+    (None, None) when it cannot be sampled. ``row_errors`` measures both sides."""
+    segment, rows = sampled_side(evaluate, z, span, bounds, admitted, start)
+    return (None, None) if segment is None else (_spread(rows), segment)
+
+
+def sampled_side(evaluate, z, span, bounds, admitted=None, start=None):
+    """An admitted segment from z and the rows sampled on it; (None, None) when there is none.
 
     The rows are sampled on a segment of length ``span`` that starts at z and points into the domain. A cubic fit
     removes the smooth part; what is left is evaluation error. With span = eps^(1/3) |z| the fourth-order
@@ -148,26 +182,10 @@ def evaluation_error(evaluate, z, span, bounds, admitted=None, start=None):
     the directions that ``admitted`` accepts (``_inward``) or points towards ``start``, a point known to be
     admitted, and is halved while it is not evaluable.
     """
-    candidates = [np.where(z + span > bounds[:, 1], -span, span)]
-    basis, _ = np.linalg.qr(np.vander(np.concatenate(([0.], SAMPLES)), 4))
-
-    def sample(segment):
-        # The far end first: it is the likeliest point outside the domain.
-        end = evaluate(z + segment)
-        if end is None:
-            return None
-        rows = []
-        for fraction in (0., *SAMPLES[:-1]):
-            row = evaluate(z + fraction * segment)
-            if row is None:
-                return None
-            rows.append(row)
-        rows = np.array([*rows, end])
-        return np.ptp(rows - basis @ (basis.T @ rows), axis=0)
-
-    spread = sample(candidates[0])
-    if spread is not None:
-        return spread, candidates[0]
+    candidates = [np.where((z + span > bounds[:, 1]) | (z + span < bounds[:, 0]), -span, span)]
+    rows = _sample(evaluate, z, candidates[0])
+    if rows is not None:
+        return candidates[0], rows
     candidates.append(_inward(admitted or (lambda point: evaluate(point) is not None), z, span))
     if start is not None:
         active = (span != 0) & (start != z)
@@ -178,32 +196,110 @@ def evaluation_error(evaluate, z, span, bounds, admitted=None, start=None):
         for segment in candidates:
             segment = segment / 2**halving
             if np.any(segment != 0):
-                spread = sample(segment)
-                if spread is not None:
-                    return spread, segment
+                rows = _sample(evaluate, z, segment)
+                if rows is not None:
+                    return segment, rows
     return None, None
 
 
-def broken_remainder(evaluate, z, segment):
-    """Smallest remainder per row when the samples of ``evaluation_error`` are split once and each part has its own cubic.
-
-    Rounding scatters over the whole segment and survives any split; a kink does not. A part of fewer than six samples
-    is not judged, because a cubic nearly interpolates it. None when a sample cannot be evaluated.
-    """
-    t = np.concatenate(([0.], SAMPLES))
-    rows = [evaluate(z + fraction * segment) for fraction in t]
-    if any(row is None for row in rows):
-        return None
-    rows = np.array(rows)
-    best = np.full(rows.shape[1], np.inf)
-    for cut in range(1, len(t)):
-        worst = np.zeros(rows.shape[1])
+def _broken_remainder(values):
+    """Smallest remainder of one sampled row when it is split once and each part has its own cubic. Rounding scatters
+    over the segment and survives any split; one kink does not. A part of fewer than six samples is not judged,
+    because a cubic nearly interpolates it."""
+    best = np.inf
+    for cut in range(1, len(SAMPLES)):
+        worst = 0.
         for part in (slice(None, cut), slice(cut, None)):
-            if len(t[part]) >= 6:
-                basis, _ = np.linalg.qr(np.vander(t[part], 4))
-                worst = np.maximum(worst, np.ptp(rows[part] - basis @ (basis.T @ rows[part]), axis=0))
-        best = np.minimum(best, worst)
+            if len(SAMPLES[part]) >= 6:
+                basis, _ = np.linalg.qr(np.vander(SAMPLES[part], 4))
+                worst = max(worst, float(np.ptp(values[part] - basis @ (basis.T @ values[part]))))
+        best = min(best, worst)
     return best
+
+
+def _jumps(evaluate, z, segment, values, row, size):
+    """Whether one row steps by more than ``size`` between neighbouring points of the segment.
+
+    The interval of the samples with the most unusual slope is bisected towards the larger change, down to the
+    resolution of binary64. The change of a continuous row, kinks included, vanishes with the interval; a rounding
+    step keeps its height."""
+    slopes = np.diff(values) / np.diff(SAMPLES)
+    k = int(np.argmax(np.abs(slopes - np.median(slopes))))
+    low, high, first, last = SAMPLES[k], SAMPLES[k + 1], values[k], values[k + 1]
+    for _ in range(45):
+        if abs(last - first) <= size:
+            return False
+        middle = (low + high) / 2
+        value = evaluate(z + middle * segment)
+        if value is None:
+            return True  # not shown to be continuous
+        if abs(value[row] - first) >= abs(last - value[row]):
+            high, last = middle, value[row]
+        else:
+            low, first = middle, value[row]
+    return True
+
+
+def row_errors(evaluate, z, segment, rows, jacobian, floor):
+    """Evaluation error of each row near z from both sides of it. ``rows`` are the samples along ``segment``,
+    ``jacobian`` is dF/dz at z and ``floor`` the rounding already counted for each row.
+
+    The larger spread of the two sides counts, because a row can change branch at z and round less on one side. Two
+    properties of an exact residual separate rounding from shape:
+
+    - it is continuous. A side is discounted as a kink (a phase boundary, for example) only when the other side is
+      more than ten times smoother and follows the Jacobian, one break explains its samples, and bisection finds no step;
+    - it follows its Jacobian at z. When the samples do not, although their spread is too small to explain it, the
+      rounding step is longer than the segment (terms far above the row scale) or lies outside the samples. The
+      segment is then lengthened by 4, up to 256 times, until a step is seen or the row follows the Jacobian. If
+      neither happens on any side, the disagreement itself is the error.
+    """
+    sides = [(segment, rows)]
+    for halving in range(8):
+        opposite = _sample(evaluate, z, -segment / 2**halving)
+        if opposite is not None:
+            sides.append((-segment / 2**halving, opposite))
+            break
+
+    def follows(part, sampled):
+        # A step or scatter of the measured spread moves the fitted slope by at most about 12 spreads. One per cent
+        # is left to an approximate Jacobian.
+        predicted = jacobian @ part
+        disagreement = np.abs(SLOPE @ sampled - predicted)
+        return disagreement, disagreement <= np.maximum(np.maximum(12 * _spread(sampled), 12 * floor), .01 * np.abs(predicted))
+
+    spreads = np.array([_spread(sampled) for _, sampled in sides])
+    agrees = np.array([follows(*side)[1] for side in sides])
+    errors = np.max(spreads, axis=0)
+    if len(sides) == 2 and np.array_equal(sides[1][0], -segment):
+        for i in np.flatnonzero(10 * np.min(spreads, axis=0) < errors):
+            low = int(np.argmin(spreads[:, i]))
+            part, sampled = sides[1 - low]
+            smooth = max(spreads[low, i], _broken_remainder(sampled[:, i]))
+            if agrees[low, i] and 10 * smooth < errors[i] and not _jumps(evaluate, z, part, sampled[:, i], i, errors[i] / 10):
+                errors[i] = smooth
+    longer = {}
+    for side, i in zip(*np.nonzero(~agrees)):
+        part, sampled = sides[side]
+        disagreement = follows(part, sampled)[0][i]
+        for power in range(1, 5):
+            if (side, power) not in longer:
+                longer[side, power] = _sample(evaluate, z, 4**power * part)
+            sampled = longer[side, power]
+            if sampled is None:
+                break
+            spread = _spread(sampled)[i]
+            if spread > errors[i] and _jumps(evaluate, z, 4**power * part, sampled[:, i], i, spread / 10):
+                errors[i] = spread
+                break
+            missed, agreed = follows(4**power * part, sampled)
+            if agreed[i]:
+                break
+            disagreement = missed[i]
+        else:
+            if not np.any(agrees[:, i]):
+                errors[i] = max(errors[i], disagreement)
+    return errors
 
 
 def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
@@ -413,8 +509,12 @@ def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
             return np.abs(left).T @ rho / sigma
         base = np.abs(scaled_residual(z)) + eps * (1 + np.abs(j) @ (np.abs(z) / xs))
         span = np.maximum(np.cbrt(eps) * np.abs(z), xs * (np.abs(right).T @ amplitudes(base)))
-        spread, segment = evaluation_error(scaled_residual, z, span, bounds, inside, seed)
-        if spread is None:
+        # The line follows the signs of the weakest direction, in which a multiple root is flat, and its lengths are
+        # irregular: with equal ones, a row in the difference of two equal unknowns would be constant along it.
+        weakest = right[-1] * np.sign(right[-1][np.argmax(np.abs(right[-1]))])
+        span = span * np.where(weakest < 0, -1., 1.) * (1 - .4 * (np.arange(n) * .6180339887 % 1))
+        segment, rows = sampled_side(scaled_residual, z, span, bounds, inside, seed)
+        if segment is None:
             reject('The evaluation error of the residual cannot be sampled inside the admitted domain, so the regularity of this root is not established.')
 
         def failure(spread):
@@ -433,19 +533,7 @@ def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
                             'binary64 cannot separate, is not excluded.', variable)
             return None
 
-        reason = failure(spread)
-        if reason is not None:
-            # The first segment may cross a kink (a phase boundary, for example), which is not rounding. That needs
-            # evidence from both segments: one break explains the samples of the first, so that its two parts leave
-            # less than a tenth of the spread, and the opposite segment is as smooth. A cleaner opposite side alone
-            # proves nothing: the row can change branch at z and only round less there. The larger remainder is used.
-            other, reflected = evaluation_error(scaled_residual, z, -segment, bounds, inside)
-            if other is not None and np.array_equal(reflected, -segment) and np.any(10 * other < spread):
-                parts = broken_remainder(scaled_residual, z, segment)
-                if parts is not None:
-                    other = np.maximum(other, parts)
-                    if np.any(10 * other < spread):
-                        reason = failure(np.where(10 * other < spread, other, spread))
+        reason = failure(row_errors(scaled_residual, z, segment, rows, j / xs, base))
         if reason is not None:
             reject(*reason)
 
