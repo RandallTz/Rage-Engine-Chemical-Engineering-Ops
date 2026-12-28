@@ -52,14 +52,14 @@ class TemplatePlan(DerivedSystem):
     @property
     def report(self):
         if self._published is None:
-            # The report states the closures as admitted, whatever was evaluated since.
-            for closure, row in zip(self.closures, self._admitted):
+            # The report states the closures as admitted, whatever was evaluated since. It is written
+            # over a copy, so threads that share this plan never see each other's replacement.
+            self.replayed, self.graph   # found once here, not once more by the copy
+            view = copy.copy(self)
+            view.closures = [copy.copy(closure) for closure in self.closures]
+            for closure, row in zip(view.closures, self._admitted):
                 closure.describe = lambda row=row: copy.deepcopy(row)
-            try:
-                self._published = super()._report()
-            finally:
-                for closure in self.closures:
-                    del closure.describe
+            self._published = DerivedSystem._report(view)
         return self._published
 
     @report.setter

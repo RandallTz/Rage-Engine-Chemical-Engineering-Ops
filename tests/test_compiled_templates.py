@@ -17,7 +17,7 @@ from core.compilador import template_lowering
 from core.compilador.derived import DerivedSystem
 from core.compilador.derived_graph import source_signature
 from core.mathematics import domains, proofs
-from core.mathematics.expression_codec import Unencodable, pack, unpack
+from core.mathematics.expression_codec import Encoder, Unencodable, pack, unpack
 from core.mathematics.preparation import preparation_policy
 from core.mathematics.validity import validate
 from core.modelo import compiled_template, preparation_cache, template_instance, template_store
@@ -458,6 +458,179 @@ def test_damaged_or_foreign_files_are_ignored_and_recomputed(store):
     ignored = counted('ignored')
     assert published(prepare(source)) == reference
     assert counted('ignored') >= ignored + 2
+
+
+def forged_body(value):
+    """The body of a crafted file: encoded without the check that `pack` makes."""
+    encoder = Encoder()
+    encoded = encoder.value(value)
+    return {'nodes': encoder.nodes, 'value': encoded}
+
+
+def test_a_crafted_entry_never_runs_code(store, tmp_path, monkeypatch):
+    """Names reach the source text of generated functions; a valid digest must not make them executable."""
+    from core.mathematics import expression_codec
+    from core.mathematics.numeric_lowering import lambdify_numeric
+    folder, counted = store
+    source = reactor()
+    reference = published(prepare(source))
+    marker = tmp_path / 'executed.txt'
+    code = "__import__('pathlib').Path(%r).write_text('x')" % marker.as_posix()
+    payload = sp.Tuple(*map(sp.Integer, code.encode()))
+    attacks = (sp.Symbol(code, real=True), sp.Function(code)(sp.Integer(1)),
+               sp.Function('eval')(sp.Function('bytes')(payload)))   # identifiers and integers only
+    files = [path for path in folder.glob('*.template.json') if json.loads(path.read_bytes().split(b'\n')[0])['kind'] in ('plan', 'stage')]
+    assert len(files) == 2
+    good = {path: path.read_bytes() for path in files}
+    for attack in attacks:
+        for path, data in good.items():
+            head, body = data.split(b'\n')[:2]
+            state = unpack(json.loads(body))
+            first = next(iter(state['rates']))
+            state['rates'][first] += attack
+            for atom in attack.atoms(sp.Symbol):
+                state['ids'][atom] = state['ids'][state['time']]
+            content = template_store.text(forged_body(state)).encode()
+            path.write_bytes(template_store.text({**json.loads(head), 'bodyDigest': hashlib.sha256(content).hexdigest()}).encode() + b'\n' + content + b'\n')
+            with pytest.raises(ValueError):
+                unpack(json.loads(content))
+        forget()
+        ignored = counted('ignored')
+        assert published(prepare(source)) == reference
+        assert counted('ignored') == ignored + 2 and not marker.exists()
+        assert {path: path.read_bytes() for path in files} == good
+        # Without the check the same expression does run, so this test would notice its loss.
+        with monkeypatch.context() as patch:
+            patch.setattr(expression_codec, 'checked_name', lambda name, function=False: name)
+            decoded = unpack(forged_body(attack))
+        x = sp.Symbol('x', real=True)
+        try:
+            lambdify_numeric([[x]], x + decoded, modules='numpy', cse=True)([1.0])
+        except TypeError:
+            pass   # the payload ran; its result is not a number to add
+        assert marker.exists()
+        marker.unlink()
+
+
+def test_only_names_of_model_quantities_are_read():
+    from core.mathematics.expression_codec import checked_name
+    for name in ('rho', 'E', 'b_y__cell', 'phase_h__volume_8be44194579cb640728e0bbb__L', 'datum_b15526c9c0e7', '_z', 'x1'):
+        assert checked_name(name) == checked_name(name, function=True) == name
+    assert checked_name('gamma_1') and checked_name('beta')
+    for name in ('', 'a b', 'a.b', 'a-b', 'a(1)', 'f\n', '1x', '__import__', '__builtins__', 'eval', 'lambda', 'None', 'numpy', 'caf\u00e9', 'x'*257, 3, None):
+        with pytest.raises(ValueError):
+            checked_name(name)
+    for name in ('exp', 'load', 'inv', 'fromfunction', 'gamma'):   # what numpy, numpy.linalg and math define
+        with pytest.raises(ValueError):
+            checked_name(name, function=True)
+    for row in (['symbol', 'eval', []], ['text', 'a b'], ['function', 'exec', [], []], ['symbol', 'x', [['_imp_', True]]], ['unit', 'eval']):
+        with pytest.raises(ValueError):
+            unpack({'nodes': [row], 'value': {'x': 0}})
+    with pytest.raises(Unencodable):
+        pack(sp.Symbol('a b'))
+
+
+def test_every_name_of_the_saved_histories_can_be_stored():
+    """No name in a stored document makes its template unstorable. Names come from the documents, without a replay."""
+    from core.mathematics.expression_codec import checked_name
+    from test_replay_prefix import stored
+    declared, owners = set(), set()
+    for model in stored().values():
+        for operation in model['motores']['equationWorkbench']['operations']:
+            if isinstance(operation.get('name'), str):
+                declared.add(operation['name'])
+        owners |= {str(row['id']) for key in ('volumenes', 'corrientes') for row in model.get(key) or []}
+    assert declared and owners
+    for name in declared | {'q__' + owner for owner in owners}:
+        assert checked_name(name, function=True) == name
+
+
+def test_an_entry_that_sympy_cannot_build_is_ignored(store, monkeypatch):
+    folder, counted = store
+    compiled_template.save('replay', ['x'], {}, 1)
+
+    def fail(body):
+        raise NotImplementedError
+    monkeypatch.setattr(compiled_template, 'unpack', fail)
+    ignored = counted('ignored')
+    assert compiled_template.load('replay', ['x'], {}) is None and counted('ignored') == ignored + 1
+
+
+def test_two_threads_read_the_report_of_one_plan(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    forget()
+    source = reactor()
+    reference = text(template_lowering.compile_template(source).report)
+    plan = template_lowering.compile_template(source)
+    ordinary = DerivedSystem._report
+    barrier = Barrier(4, timeout=120)
+
+    def together(self):
+        barrier.wait()   # every thread is inside the report at the same time
+        try:
+            return ordinary(self)
+        finally:
+            barrier.wait()
+    monkeypatch.setattr(DerivedSystem, '_report', together)
+    for _ in range(3):
+        plan.report = None
+        with ThreadPoolExecutor(4) as pool:
+            assert set(pool.map(lambda _: text(plan.report), range(4))) == {reference}
+    assert not any('describe' in vars(closure) for closure in plan.closures)
+    forget()
+
+
+def test_only_own_files_are_removed(store):
+    folder, _ = store
+    folder.mkdir()
+    foreign = [folder / name for name in ('.my-notes.tmp', '.12-abc.tmp', 'other.template.json', '.1234-' + 'g'*32 + '.tmp')]
+    own, recent = (folder / ('.%d-%s.tmp' % (pid, 'a'*32)) for pid in (1234, 1235))
+    for path in (*foreign, own, recent):
+        path.write_text('kept')
+    for path in (*foreign, own):
+        os.utime(path, (1, 1))
+    compiled_template.save('replay', ['x'], {}, 1)
+    assert all(path.exists() for path in (*foreign, recent)) and not own.exists()
+
+
+@pytest.mark.parametrize('setting', ['off', 'OFF', ' Off ', '0'])
+def test_the_store_can_be_switched_off(setting, tmp_path, monkeypatch):
+    monkeypatch.setenv('RAGE_TEMPLATE_STORE', setting)
+    template_store.configure()
+    try:
+        assert not template_store.enabled()
+        compiled_template.save('replay', ['x'], {}, 1)
+        assert compiled_template.load('replay', ['x'], {}) is None
+    finally:
+        template_store.disable()
+
+
+def test_a_source_file_changed_before_the_first_digest_turns_the_store_off(tmp_path, monkeypatch):
+    """Even when the edited file carries an old modification time."""
+    path = tmp_path / 'module.py'
+    path.write_text('A = 1')
+    os.utime(path, (1, 1))
+    stat = path.stat()
+    monkeypatch.setattr(template_store, '_compute_code', lambda: ('digest', {str(path): (path.stat().st_mtime_ns, path.stat().st_size)}))
+    monkeypatch.setitem(template_store._state, 'code', None)
+    monkeypatch.setitem(template_store._state, 'sources', {template_store._key(path): (stat.st_mtime_ns, stat.st_size)})
+    assert template_store.code_version() == 'digest'
+    path.write_text('A = 22')
+    os.utime(path, (1, 1))
+    template_store._state['code'] = None
+    assert template_store.code_version() is None
+
+
+def test_configure_records_the_running_sources(tmp_path, monkeypatch):
+    monkeypatch.setitem(template_store._state, 'sources', None)
+    monkeypatch.setitem(template_store._state, 'code', None)
+    try:
+        template_store.configure(cache=tmp_path, shipped=[])
+        assert template_store._key(template_store.__file__) in template_store._state['sources']
+        assert template_store.code_version() is not None
+    finally:
+        template_store.disable()
 
 
 def test_files_can_be_shipped_read_only(store, tmp_path, monkeypatch):

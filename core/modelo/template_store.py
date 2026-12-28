@@ -10,12 +10,18 @@ body by its SHA-256. The file name is the SHA-256 of the header without the body
 path, date, user or machine datum in it.
 
 Reading is strict and fails closed: any difference, damage or unknown construction means "not
-there", and the template is replayed and certified again. Nothing is unpickled or evaluated.
-A digest detects damage, not forgery; `compiled_template.load_replay` therefore also recomputes the
-signatures of each replay. Shipped files deserve the trust of the application folder.
+there", and the template is replayed and certified again. Nothing is unpickled, and no text of a file
+is evaluated: only listed node and record types are built. Stored expressions are later printed as
+generated numerical code (`lambdify`), so the decoder accepts only identifiers as names and refuses
+those that this code would resolve to a builtin or library function (`expression_codec.checked_name`).
 
-The store is off until the application calls `configure` (or RAGE_TEMPLATE_STORE names a folder;
-`off` disables it). Deleting the folder is always safe.
+Trust: a digest detects damage, not forgery. `compiled_template.load_replay` recomputes the signatures
+of `replay` and `instance` entries. `plan` and `stage` entries have no semantic check: a forged one
+with a correct digest changes equations or numbers unnoticed. A store must therefore come from a
+trusted source: this user's own folder, or files installed with the application.
+
+The store is off until the application calls `configure`. RAGE_TEMPLATE_STORE names another folder;
+`off` (any case) or `0` disables it. Deleting the folder is always safe.
 """
 import hashlib
 import importlib.util
@@ -23,6 +29,7 @@ import json
 import os
 from pathlib import Path
 import pkgutil
+import re
 from threading import RLock
 import time
 import types
@@ -37,9 +44,12 @@ MAX_FILE = 64 * 2**20
 LIMIT_FILES = 128
 LIMIT_BYTES = 256 * 2**20
 
+_ENTRY = re.compile(r'[0-9a-f]{64}' + re.escape(SUFFIX))
+_TEMPORARY = re.compile(r'\.[0-9]+-[0-9a-f]{32}\.tmp')
+
 _loaded = time.time()
 _lock = RLock()
-_state = {'cache': None, 'shipped': [], 'code': None, 'configured': False}
+_state = {'cache': None, 'shipped': [], 'code': None, 'sources': None, 'configured': False}
 _counts = {'hits': 0, 'shippedHits': 0, 'misses': 0, 'ignored': 0, 'unencodable': 0, 'written': 0, 'removed': 0}
 
 
@@ -56,8 +66,11 @@ def shipped_directory():
 def configure(cache=None, shipped=None):
     """Turn the store on. `cache=False` leaves only the shipped files, which are never written."""
     setting = os.environ.get('RAGE_TEMPLATE_STORE')
+    off = (setting or '').strip().lower() in ('off', '0')
     with _lock:
-        _state['configured'] = setting != 'off'
+        if _state['sources'] is None:
+            _state['sources'] = _source_files()
+        _state['configured'] = not off
         _state['cache'] = None if cache is False else Path(cache or setting or default_directory())
         _state['shipped'] = [Path(p) for p in ([shipped_directory()] if shipped is None else shipped)]
 
@@ -109,6 +122,22 @@ def _modules(package):
             yield name
 
 
+def _source_files():
+    """Time and size of the source files of `core`, taken at start: the digest itself waits for its first use."""
+    found = {}
+    for path in Path(__file__).resolve().parents[1].rglob('*.py'):
+        try:
+            stat = path.stat()
+            found[_key(path)] = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            pass
+    return found
+
+
+def _key(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
 def _compute_code():
     digest = hashlib.sha256()
     files = {}
@@ -130,11 +159,17 @@ def code_version():
 
     A development server keeps running old code after a file is edited. Its results must not be
     stored under the version of the new files, so an edit during the process turns the store off.
+    The first digest is computed later than the imports (it takes about a second), so it must also find
+    the files as `configure` saw them.
     """
     with _lock:
         if _state['code'] is None:
             try:
-                _state['code'] = _compute_code()
+                version, files = _compute_code()
+                known = _state['sources']
+                if known is not None and any(known.get(_key(path)) != seen for path, seen in files.items()):
+                    raise ImportError('A source file changed after the application started.')
+                _state['code'] = (version, files)
             except (ImportError, OSError, AttributeError, SyntaxError):
                 _state['code'] = (None, {})
         version, files = _state['code']
@@ -242,6 +277,8 @@ def write(head, body, directory=None):
 def _trim(directory):
     entries = []
     for path in directory.glob('*' + SUFFIX):
+        if not _ENTRY.fullmatch(path.name):
+            continue
         try:
             stat = path.stat()
             entries.append((stat.st_mtime_ns, stat.st_size, path))
@@ -258,6 +295,8 @@ def _trim(directory):
             except OSError:
                 pass
     for path in directory.glob('.*.tmp'):   # left by a process that was stopped while writing
+        if not _TEMPORARY.fullmatch(path.name):
+            continue
         try:
             if time.time() - path.stat().st_mtime > 3600:
                 path.unlink()

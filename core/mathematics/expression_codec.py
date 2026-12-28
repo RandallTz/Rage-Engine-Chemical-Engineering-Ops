@@ -6,12 +6,16 @@ node (same class, same arguments in the same order, unevaluated forms kept) and 
 else. What cannot be encoded raises `Unencodable`; the caller then keeps nothing on disk.
 The text is deterministic: it holds no address, path, date or hash-order dependence.
 """
+import builtins
 from dataclasses import fields, is_dataclass
+import keyword
+import math
 import re
 from types import MappingProxyType
 
 import numpy as np
 import sympy as sp
+from sympy.core.assumptions import _assume_defined
 from sympy.core.symbol import Str
 
 from . import operators
@@ -24,6 +28,22 @@ from .validity import HoldsOnInterval
 
 class Unencodable(ValueError):
     pass
+
+
+# Names of symbols and functions end up in the source text that `lambdify` generates, where builtins,
+# numpy, numpy.linalg and math are in scope. An identifier alone is not enough: `eval(bytes((...)))`
+# needs nothing but identifiers and integers.
+_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*', re.ASCII)
+_RESERVED = frozenset(dir(builtins)) | frozenset(keyword.kwlist) | {'builtins', 'math', 'numpy', 'scipy', 'sympy'}
+_CALLABLE = _RESERVED | frozenset(dir(np)) | frozenset(dir(np.linalg)) | frozenset(dir(math))
+
+
+def checked_name(name, function=False):
+    """A name that generated code can only read as a quantity of the model; anything else is refused."""
+    if (not isinstance(name, str) or not _NAME.fullmatch(name) or name.startswith('__') or len(name) > 256
+            or name in (_CALLABLE if function else _RESERVED)):
+        raise ValueError('Not a name of a model quantity.')
+    return name
 
 
 CONSTANTS = {'pi': sp.pi, 'e': sp.E, 'oo': sp.oo, '-oo': -sp.oo, 'true': sp.true, 'false': sp.false,
@@ -169,8 +189,8 @@ class Decoder:
         kind = row[0]
         if kind == 'symbol':
             _, name, assumptions = row
-            assumptions = self._typing(name, assumptions)
-            return sp.Symbol(name, **assumptions)
+            assumptions = self._typing(assumptions)
+            return sp.Symbol(checked_name(name), **assumptions)
         if kind == 'integer':
             return sp.Integer(int(row[1]))
         if kind == 'rational':
@@ -189,13 +209,13 @@ class Decoder:
         if kind == 'unit':
             return UnitBasis(row[1])
         if kind == 'text':
-            return Str(row[1])
+            return Str(checked_name(row[1]))
         if kind == 'constant':
             return CONSTANTS[row[1]]
         if kind == 'function':
             _, name, assumptions, indices = row
-            assumptions = self._typing(name, assumptions)
-            value = sp.Function(name, **assumptions)
+            assumptions = self._typing(assumptions)
+            value = sp.Function(checked_name(name, function=True), **assumptions)
             value = _uncached(value, self._arguments(indices))
             if value.func._kwargs != assumptions:
                 raise ValueError('A declared function lost its assumptions.')
@@ -213,10 +233,10 @@ class Decoder:
         return value
 
     @staticmethod
-    def _typing(name, assumptions):
+    def _typing(assumptions):
         # In the declared order: it is part of the printed text, and so of every signature.
         assumptions = dict(assumptions)
-        if not isinstance(name, str) or not name or any(not isinstance(k, str) or type(v) is not bool for k, v in assumptions.items()):
+        if any(k not in _assume_defined or type(v) is not bool for k, v in assumptions.items()):
             raise ValueError('Invalid symbol or function declaration.')
         return assumptions
 

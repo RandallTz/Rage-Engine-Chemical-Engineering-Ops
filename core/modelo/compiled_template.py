@@ -64,7 +64,7 @@ def load(kind, content, model):
         return None
     try:
         return unpack(body)
-    except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError):
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError, NotImplementedError):
         template_store.count('ignored')
         return None
 
