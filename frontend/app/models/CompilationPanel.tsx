@@ -50,7 +50,7 @@ export default function CompilationPanel({ id }: { id: string }) {
   const outdated = selected && selected.sourceSignature !== transformationSourceSignature(model);
   const current = result?.signature === signature ? result.report : null;
   const typedError=failure?.signature===signature?failure.error:undefined;
-  const error = typedError&&!preparationError?problemText(typedError):requirementText(preparationError);
+  const error = typedError&&!preparationError?problemText(typedError,modelNames(model)):requirementText(preparationError);
   const spatial = !model.commonModel && !model.redTermodinamica && !model.hydraulicNetwork && analizarHoja(model).modo === '1d';
   return <section className={styles.executionSelection} aria-label="Formulation entering Solve">
     <span className={styles.kicker}>Transform → Solve</span><h2>Formulation entering Solve</h2>

@@ -10,7 +10,7 @@ import {currentIndexed,indexedSource,indexedResult} from './indexedSelection';
 import {solveIndexedExecution} from '../../motores/modelo/indexedExecution';
 import {firmaHoja} from '../motor/modeloHojaMotor';
 import {guardarResultadoMotor,saveRejectedAttempt} from '../motor/resultadosMotor';
-import AssessmentText from './AssessmentText';
+import AssessmentText, {modelNames} from './AssessmentText';
 import {problemText} from './english';
 import styles from '../motor/trabajoMotor.module.css';
 
@@ -46,9 +46,9 @@ export default function IndexedStageSolve({model}:{model:HojaMotor}){
   const current=published?.signature===signature?published:undefined;
   return <section className={styles.page}><h2>Indexed stage Solve data</h2>
     <fieldset><legend>Declared data</legend><label>{set.countDataId}<input aria-label={`Value ${set.countDataId}`} type="number" min={1} max={256} step={1} value={draft} onChange={e=>edit(e.target.value)}/></label><p>Unit: 1 · Integer stage count. Changing n clears Transform selections and results.</p></fieldset>
-    {error&&<><p role="alert">{problemText(error)}</p><AssessmentText error={error}/></>}
+    {error&&<><p role="alert">{problemText(error,modelNames(model))}</p><AssessmentText error={error} names={modelNames(model)}/></>}
     {!current?<p role="status">Expanding recorded stages…</p>:<><p>Expanded stages: {current.expansion.count}</p><ul>{current.expansion.ports.map(({port})=><li key={port.id}>{port.id} · {port.kind} {port.direction}</li>)}</ul>
-    {current.rejection&&<><p role="alert">{problemText(current.rejection)}</p><AssessmentText error={current.rejection}/></>}</>}
+    {current.rejection&&<><p role="alert">{problemText(current.rejection,modelNames(model))}</p><AssessmentText error={current.rejection} names={modelNames(model)}/></>}</>}
     {selected?<><p>Selected {selected.report.selection.mode} network · {selected.report.rateRows.length} original rate rows · {selected.report.method}</p><button disabled={busy} onClick={()=>void run()}>{busy?'Solving connected stages…':'Solve network'}</button>{busy&&<button onClick={()=>controller.current?.abort()}>Cancel</button>}</>:<p><Link href={`/models/${model.id}/transform`}>Prepare the indexed formulation in Transform.</Link></p>}
   </section>;
 }

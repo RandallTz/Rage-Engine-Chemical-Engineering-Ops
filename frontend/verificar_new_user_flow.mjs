@@ -132,7 +132,11 @@ assert.equal(JSON.parse(equivalence.stdout)[1],false,'The equilibrium route must
     checkCopy(copiarARed(model),model,order.join());
   }
   const old=step(step(fixed,'Remove generation',{campo:{...field,sinGeneracion:true,sinConsumo:false}}),'Remove consumption',{campo:{...field,sinGeneracion:true,sinConsumo:true}});
-  const frozen=JSON.stringify(old);checkCopy(copiarARed(old),old,'saved before the rule');
+  const frozen=JSON.stringify(old),oldCopy=copiarARed(old);checkCopy(oldCopy,old,'saved before the rule');
+  // One Undo in the copy restores the source that was removed last, instead of leaving both removed without the flag.
+  const journal=structuredClone(oldCopy.redTermodinamica.solicitud.derivacion.materialDerivation),operations=journal.volumes[oldCopy.redTermodinamica.solicitud.volumenes[0].id].operations;
+  operations.pop();const undone=operations.at(-1).changes.campo;
+  ok(undone.sinGeneracion===true&&undone.sinConsumo===false&&undone.sinReaccion===false,`one Undo: ${JSON.stringify(undone)}`);
   assert.equal(JSON.stringify(old),frozen,'copying does not edit the source model');checks++;
   const one=step(fixed,'Remove generation',{campo:{...field,sinGeneracion:true,sinConsumo:false}});
   ok(copiarARed(one).redTermodinamica.solicitud.volumenes[0].formulacionMateria.campo.sinReaccion===false,'one remaining source is still a source');
@@ -145,14 +149,21 @@ function checkCopy(copy,source,label){
   ok(volume.formulacionMateria.campo.sinReaccion===true,`${label}: the copy states no reaction`);
   const run=spawnSync('python',['-c',`
 import json,sys
-from backend.motor_ensamblaje_v2 import validar_v2
+from backend.motor_ensamblaje_v2 import _comprobar_formulacion
 from core.balances.material_derivation import describe_volume
 value=json.load(sys.stdin)
-print(json.dumps([[d['codigo'] for d in validar_v2(value['request'])[0]['diagnosticos']],describe_volume(value['request']['derivacion']['materialDerivation'],value['id'])['formulation']]))
+volume=value['request']['volumenes'][0]
+def codes(matter):
+    # The formulation check itself: the full validation stops earlier, because this copy has no package or data yet.
+    out=[];_comprobar_formulacion(lambda code,*rest,**kw:out.append(code),matter,volume['formulacionEnergia'],volume['politica'],volume['frontera']['tipo'],volume['frontera'],'','')
+    return out
+matter=volume['formulacionMateria']
+print(json.dumps([codes(matter),codes({**matter,'campo':{**matter['campo'],'sinReaccion':False}}),describe_volume(value['request']['derivacion']['materialDerivation'],value['id'])['formulation']]))
 `],{cwd:root,encoding:'utf8',input:JSON.stringify({request,id:volume.id}),env:{...process.env,PYTHONUTF8:'1'}});
   assert.equal(run.status,0,run.stderr);
-  const [found,replayed]=JSON.parse(run.stdout);
+  const [found,without,replayed]=JSON.parse(run.stdout);
   ok(!found.includes('MOTOR_ENS_FUENTES'),`${label}: ${found}`);
+  ok(without.includes('MOTOR_ENS_FUENTES'),`${label}: the same copy without the flag must be rejected`);
   ok(replayed.campo.sinReaccion===true,`${label}: Python replays the journal of the copy`);
 }
 /** Evaluate one component with React's server renderer and keep the element tree that it returns. */
@@ -183,6 +194,9 @@ function findElement(node,test){
     ok(problemText(twice).startsWith('The model is not ready'),'two regions are two problems');
     ok(new Set(routes.map(route=>diagnosticText(row(route)))).size===2,'also without the names of the model');
   }
+  const single=new ModelDiagnosticError('x',422,{code:'missing_data',diagnostics:[row('volumenes[0].inicial.cantidades.1')]});
+  assert.equal(problemText(single,modelNames(total)),'Missing value: initial amount of Water. Enter it in Solve.','the headline uses the names of the model');checks++;
+  ok(!renderToStaticMarkup(createElement(AssessmentText,{error:single,names:modelNames(total)})).split('<details>')[0].includes('<li>'),'the headline is not repeated in the list');
   ok(!/egion/.test(diagnosticText(row('volumenes[0].inicial.cantidades.1'),modelNames(total))),'a single region is not named');
 }
 // A4. The stale code and an original message sent as plain text stay under Technical details.

@@ -110,12 +110,10 @@ export function copiarARed(h:HojaMotor):HojaMotor{
     const source = h.ensamblaje?.volumenes.find(item => item.id === volume.id)?.historial ?? h.historial;
     const entry = journalFromHistory(source);
     if (!journalMatches(entry, volume.formulacionMateria)) throw new Error('The adopted network changes material assumptions without a recorded operation.');
-    // A model recorded before the shared rule removed both sources without stating "no reaction". The copy records that consequence as its own operation.
-    const campo = withReactionFlag({ campo: volume.formulacionMateria.campo }).campo!;
-    if (campo.sinReaccion !== volume.formulacionMateria.campo?.sinReaccion) {
-      volume.formulacionMateria = { ...volume.formulacionMateria, campo };
-      entry.operations.push({ id: 'copy-no-reaction', title: 'Generation and consumption are both removed: no reaction', changes: { campo: structuredClone(campo) } });
-    }
+    // A model recorded before the shared rule removed both sources without stating "no reaction". The copy states it in
+    // the operation that removed the second one, as the editors do now, so one Undo restores that source.
+    volume.formulacionMateria = { ...volume.formulacionMateria, ...withReactionFlag({ campo: volume.formulacionMateria.campo }) };
+    for (const operation of entry.operations) operation.changes = withReactionFlag(operation.changes);
     material.volumes[volume.id] = entry;
   }
   const energy=emptyEnergyJournal();

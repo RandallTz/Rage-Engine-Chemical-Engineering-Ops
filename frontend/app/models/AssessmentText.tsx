@@ -22,7 +22,7 @@ const TITLES={structure:'Structure',initialization:'Initialization',certificatio
 /** Component and region names that turn a located diagnostic into a sentence about this model. */
 export function modelNames(model:HojaMotor):Record<string,string>{
   const names:Record<string,string>={},regions=model.redTermodinamica?.solicitud.volumenes??model.commonModel?.volumenes??model.ensamblaje?.volumenes??[];
-  for(const item of model.redTermodinamica?.solicitud.componentes??model.historial.pasos[model.historial.activo].formulacion.componentes??[])names[String(item.id)]=item.nombre;
+  for(const item of model.redTermodinamica?.solicitud.componentes??model.commonModel?.componentes??model.historial.pasos[model.historial.activo].formulacion.componentes??[])names[String(item.id)]=item.nombre;
   regions.forEach((region,index)=>{const name=model.redTermodinamica?.nombres[`volumen:${region.id}`]??('nombre' in region?region.nombre:region.id);names[`region:${index}`]=names[`region:${region.id}`]=name;});
   if(regions.length<=1)names['region:0']='';// a single region needs no name
   return names;
@@ -33,8 +33,8 @@ export function modelNames(model:HojaMotor):Record<string,string>{
 export default function AssessmentText({assessment,error,only,names}:{names?:Record<string,string>;assessment?:ModelAssessment;error?:Error;only?:readonly (keyof typeof TITLES)[]}){
   const typed=error instanceof ModelDiagnosticError?error:undefined;
   const value=assessment??typed?.assessment;
-  const shown=error&&problemText(error);// the caller's alert already says it
-  const lines=(rows:readonly {path:string;message:string}[])=>[...new Set(rows.filter(d=>diagnosticText(d)!==shown).map(d=>diagnosticText(d,names)))];
+  const shown=error&&problemText(error,names);// the caller's alert already says it, with the same names
+  const lines=(rows:readonly {path:string;message:string}[])=>[...new Set(rows.map(d=>diagnosticText(d,names)))].filter(text=>text!==shown);
   const texts=(kind:keyof typeof TITLES)=>lines(value![kind].diagnostics);
   const kinds=only??(Object.keys(TITLES) as (keyof typeof TITLES)[]);
   return <div className={styles.assessment}>
@@ -75,6 +75,6 @@ export function ModelAssessmentText({model}:{model:HojaMotor}){
   if(selected&&current?.assessment?.structure.status==='unsupported')return <p className={styles.assessment}>A solver formulation is selected for this model. Solve checks it together with its data.</p>;
   // Initialization and certification belong to Solve and Results; a draft shows only its structure.
   if(!current)return <p className={styles.assessment} role="status">{body?'Checking whether these equations can be solved…':empty?'Add a component in Assumptions to start. The law below is written for any component i.':'These equations are not connected to a solver yet.'}</p>;
-  return <>{current.error&&<p role="alert">{problemText(current.error)}</p>}
+  return <>{current.error&&<p role="alert">{problemText(current.error,names)}</p>}
     <AssessmentText assessment={current.assessment} error={current.error} only={['structure']} names={names}/></>;
 }

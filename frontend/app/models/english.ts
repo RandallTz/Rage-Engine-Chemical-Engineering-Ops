@@ -2,7 +2,7 @@
  * Protocol keys, equations, identifiers and user-authored names are never rewritten.
  */
 const labels: Record<string, string> = {
-  'Sin reacción ni fuentes de materia.': 'This equilibrium calculation has no reaction or matter source. In the matter balance, remove Generation and Consumption.',
+  'Sin reacción ni fuentes de materia.': 'This equilibrium calculation has no reaction or matter source. In the matter balance, remove Generation and Consumption. If both are already removed, restore one of them and remove it again.',
   'El primer régimen no ejecuta intercambio restante ni fuentes materiales sin energía asociada.': 'This calculation needs a closed remaining boundary and no matter source. In the matter balance, declare no flow through the remaining boundary and remove Generation and Consumption.',
   'Volumen': 'Volume', 'Volumen fijo': 'Fixed volume', 'Frontera móvil': 'Moving boundary',
   'Presión exterior dada': 'Specified external pressure', 'La frontera no se mueve': 'The boundary does not move',
@@ -311,8 +311,8 @@ export function diagnosticText(diagnostic: {path: string; message: string}, name
   return named(name ? `Missing value: ${name}. Enter it in Solve.` : 'Some required values are missing. Enter them in Solve.');
 }
 /** Headline of a rejected request. Several located problems are listed under it, never joined in one line. */
-export function problemText(error: Error & {diagnostics?: {path: string; message: string}[]}): string {
-  const texts = new Set((error.diagnostics ?? []).map(item => diagnosticText(item)));
+export function problemText(error: Error & {diagnostics?: {path: string; message: string}[]}, names: Record<string, string> = {}): string {
+  const texts = new Set((error.diagnostics ?? []).map(item => diagnosticText(item, names)));
   return texts.size > 1 ? 'The model is not ready to run. Complete the points below.' : [...texts][0] ?? requirementText(error.message);
 }
 const ROLES:Record<string,string>={inicial:'initial value',frontera:'boundary value',geometria:'geometry',estudio:'study setting',parametro:'parameter'};
