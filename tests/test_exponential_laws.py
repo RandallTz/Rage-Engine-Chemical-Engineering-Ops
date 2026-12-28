@@ -258,11 +258,60 @@ def test_a_constraint_whose_terms_all_vanish_admits_only_an_exact_zero():
     system = recorded_case(RATIONAL_ROWS)
     system.extra_checks = [('operation.1', sp.S.Zero, (sp.S.Zero, sp.S.Zero))]
     system.final_check([.5, 1.])
-    assert system._constraint_scale(sp.S.Zero, (sp.S.Zero, sp.S.Zero), [.5, 1.]) == 0
-    system.extra_checks = [('unlisted', sp.Float(1e-30), (sp.S.Zero, sp.S.Zero))]
+    assert system._constraint_scale(sp.S.Zero, [sp.S.Zero], [.5, 1.]) == 0
+    system.extra_checks = [('unlisted', sp.Float(1e-30), ())]
     with pytest.raises(LoweringError) as caught:
         system.final_check([.5, 1.])
     assert caught.value.diagnostics[0]['code'] == 'steady_original_residual'
+
+
+COMMON = [('1e3*v', '1e3*v'), ('1.5e7*v', '1.5e7*v'), ('1.5e7*(v+1)', '1.5e7*v+1.5e7'), ('0.1*v*1.5e8', '3*v*0.5e7'),
+          ('1.5e7*v', '1e7*v+5e6*v'), ('1.5e7*(u+v)^2', '1.5e7*u^2+3e7*u*v+1.5e7*v^2'), ('1.5e7*exp(v+1)', '1.5e7*exp(v)*exp(1)'),
+          ('1.5e7/3*v', '0.5e7*v')]
+
+
+@pytest.mark.parametrize('left, right', COMMON)
+@pytest.mark.parametrize('tolerance', [None, 1e-14])
+def test_a_common_term_neither_hides_a_contradiction_nor_refuses_a_true_constraint(left, right, tolerance):
+    """S-1: P on both sides, in any expanded or numeric form, says nothing about the size of what is left."""
+    def solved(extra):
+        system = recorded_case(EXPONENTIAL_ROWS, (left+'+1e-12*exp(-2*v)', right+extra))
+        if tolerance: system.config['residualTolerance'] = tolerance
+        return system.solve()
+    if not tolerance: assert solved('+1e-12*u^2')['estado'] == 'resuelto'
+    with pytest.raises(LoweringError) as caught:
+        solved('+2e-12*u')
+    assert caught.value.diagnostics[0]['code'] == 'steady_original_residual'
+
+
+def test_binary_coefficients_cancel_to_round_off_and_a_changed_one_does_not():
+    x, y = sp.symbols('x y', real=True)
+    common = SteadySystem._without_common_terms
+    third = sp.Float(1.5e7, 17)/3
+    assert common([third*3*x, -sp.Float(1.5e7, 17)*x*(1+sp.Float(1e-16)), y]) == [y]
+    assert common([sp.Float(1.5e7)*x, -sp.Float(1.5e7+1e-3)*x]) == [sp.Float(1.5e7)*x, -sp.Float(1.5e7+1e-3)*x]
+    assert common([(x-1)**2, y, -y]) == [(x-1)**2]
+
+
+def test_the_declared_scale_sets_the_resolution_of_an_unknown():
+    """u = 1e-11 with scale 1 is not resolved: a wrong value of that size passes until the scale is declared."""
+    def solved(scale):
+        system = recorded_case(('u-1e-11*v', 'v-1'), symbols=())
+        system.bounds[0] = [-1., 1.]; system.scales[0] = system.residual_scales[0] = scale
+        u, v = system.unknowns
+        system.extra_checks = [('unlisted', u*sp.exp(-3*v)-sp.Rational(2, 10**11)*sp.exp(-3*v), (u*sp.exp(-3*v), sp.Rational(2, 10**11)*sp.exp(-3*v)))]
+        return system.final_check([1e-11, 1.])
+    solved(1.)
+    with pytest.raises(LoweringError):
+        solved(1e-11)
+
+
+def test_the_row_numerators_stay_available_with_their_generators():
+    """The rows named in a contradiction are searched over these polynomials and generators."""
+    system = recorded_case(EXPONENTIAL_ROWS)
+    generators = [*system.symbols, *system.exponentials.values()]
+    assert len(system.polynomials) == len(system.rows) and len(generators) == 3
+    assert list(sp.groebner(system.polynomials, *generators, domain='QQ')) == list(system.basis)
 
 
 def test_every_evaluated_exponent_is_conditioned():

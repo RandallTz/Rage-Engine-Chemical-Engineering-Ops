@@ -422,10 +422,11 @@ class SteadySystem(DerivedGraph):
         Exponentials enter as independent generators. That is sound in one direction only: a
         consequence or a contradiction proved for arbitrary generator values holds for the
         exponentials, while an unproved consequence is undecided and is checked at the root.
+        The numerators stay in self.polynomials, over self.symbols and the exponential generators.
         """
         self.exponentials = {}
-        polynomials = [sp.fraction(sp.cancel(self._generic_exponentials(value)))[0] for value in expressions]
-        return sp.groebner(polynomials, *self.symbols, *self.exponentials.values(), domain='QQ')
+        self.polynomials = [sp.fraction(sp.cancel(self._generic_exponentials(value)))[0] for value in expressions]
+        return sp.groebner(self.polynomials, *self.symbols, *self.exponentials.values(), domain='QQ')
 
     def _exponent_conditions(self):
         """Representable-exponent conditions of every exponential the solve evaluates.
@@ -508,19 +509,58 @@ class SteadySystem(DerivedGraph):
             self.fail('steady_unsupported_structure', str(error), key)
         self.extra_checks.append((key, value, sides))
 
-    def _constraint_scale(self, value, sides, point):
+    @staticmethod
+    def _without_common_terms(terms):
+        """The terms of a sum without the parts that cancel between them.
+
+        Terms are compared by their expanded monomials, so P*(v + 1) - P*v leaves P whatever the written form.
+        Exact coefficients cancel exactly and binary ones to round-off. A term that shares nothing keeps its form.
+        """
+        def opposite(a, b):
+            total = a+b
+            return total == 0 or total.has(sp.Float) and abs(total) <= ROUNDOFF*(abs(a)+abs(b))
+        groups, expanded = {}, []
+        for term in terms:
+            parts = [SteadySystem._merged(p).as_coeff_Mul() for p in sp.Add.make_args(sp.expand(SteadySystem._merged(term)))]
+            expanded.append(parts)
+            for coefficient, monomial in parts: groups.setdefault(monomial, []).append(coefficient)
+        touched = {}
+        for monomial, coefficients in groups.items():
+            kept = []
+            for coefficient in coefficients:
+                match = next((i for i, other in enumerate(kept) if opposite(coefficient, other)), None)
+                if match is None: kept.append(coefficient)
+                else: del kept[match]
+            if kept and opposite(sum(kept), sp.S.Zero) or len(kept) > 1 and sum(kept) == 0: kept = []
+            if len(kept) != len(coefficients): touched[monomial] = kept
+        result = [coefficient*monomial for monomial, kept in touched.items() for coefficient in kept]
+        for term, parts in zip(terms, expanded):
+            if any(monomial in touched for _, monomial in parts):
+                result += [coefficient*monomial for coefficient, monomial in parts if monomial not in touched]
+            else: result.append(term)
+        return result
+
+    def _constraint_terms(self, value, sides):
+        """(expression, terms) of a constraint in the solve symbols, without the terms common to its recorded sides."""
+        terms, complete = [], bool(sides)
+        for sign, side in zip((1, -1), sides):
+            for term in sp.Add.make_args(side):
+                try: terms.append(sign*self.specialize(term).xreplace(self.symbol_map))
+                except LoweringError: complete = False   # a rate or time that only cancels between terms
+        terms = self._without_common_terms(terms)
+        own = terms if complete else self._without_common_terms(sp.Add.make_args(value.xreplace(self.symbol_map)))
+        expression = self._merged(sp.Add(*own))
+        return expression, [self._merged(t) for t in terms]+(list(expression.args) if expression.is_Add else [])
+
+    def _constraint_scale(self, expression, terms, point):
         """Size of a constraint at the root, from the constraint itself, so that its unit does not decide the verdict.
 
-        Its terms, those of its recorded sides, and its change for a full-size change of each quantity (the declared
-        scale bounds an unknown that vanishes). Zero means that every term vanishes: only an exact zero passes.
+        Its terms and its change for a full-size change of each quantity (the declared scale bounds an unknown that
+        vanishes, and so sets the resolution of that unknown). Zero means that every term vanishes: only an exact
+        zero passes.
         """
-        expression = self._merged(value.xreplace(self.symbol_map))
-        parts = list(sp.Add.make_args(expression)) if expression.is_Add else []
-        for term in (term for side in sides for term in sp.Add.make_args(side)):
-            try: parts.append(self._merged(self.specialize(term).xreplace(self.symbol_map)))
-            except LoweringError: pass   # a rate or time that only cancels between terms
         variables = [*self.symbols, *(self.closures.symbols if self.closures else [])]
-        parts = [p for p in parts if p.free_symbols <= set(variables)]
+        parts = [p for p in terms if p.free_symbols <= set(variables)]
         function = lambdify_numeric([variables], [expression, *parts], modules='numpy')
         with np.errstate(all='ignore'):
             base = np.asarray(function(point), dtype=float)
@@ -531,6 +571,13 @@ class SteadySystem(DerivedGraph):
                 moved = list(point); moved[j] += 1e-4*size
                 sizes.append(abs(float(function(moved)[0])-base[0])/1e-4)
         return sum(s for s in sizes if math.isfinite(s))
+
+    def _constraint_value(self, expression, point):
+        """The constraint at the binary64 root in 50 digits: terms that cancel only in value leave no round-off."""
+        import mpmath
+        variables = [*self.symbols, *(self.closures.symbols if self.closures else [])]
+        with mpmath.workdps(50):
+            return float(sp.lambdify([variables], expression, modules='mpmath')([mpmath.mpf(v) for v in point]))
 
     def audit_graph(self):
         active = {v['id']: v['balances'] for v in self.model['volumenes']}
@@ -669,13 +716,15 @@ class SteadySystem(DerivedGraph):
             residuals.append(value)
         point = [float(v) for v in root]+([float(v) for v in self.closures.vector(root)] if self.closures else [])
         for key, expression, sides in self.extra_checks:
-            value = float(expression.subs(substitutions))
+            expression, terms = self._constraint_terms(expression, sides)
+            value = self._constraint_value(expression, point)
             # A selected row keeps its declared scale. Any other constraint, proved or not, is measured by its
-            # own terms: an absolute scale accepts small contradictions and refuses large consistent rows.
+            # own terms, without those common to both sides: an absolute scale, or a large common term, accepts small
+            # contradictions, and an absolute scale also refuses large consistent rows.
             scale = next((s for (rid, _, _), s in zip(self.rows, self.residual_scales) if rid == key), None)
             tolerance = self.config['residualTolerance']
             if scale is None and value != 0 and math.isfinite(value):
-                scale = self._constraint_scale(expression, sides, point)   # zero when every term vanishes: value fails
+                scale = self._constraint_scale(expression, terms, point)   # zero when every term vanishes: value fails
                 tolerance = max(tolerance, ROUNDOFF)
             if not math.isfinite(value) or value != 0 and abs(value) > tolerance*scale:
                 self.fail('steady_original_residual', 'A retained active constraint failed final evaluation.', key)
