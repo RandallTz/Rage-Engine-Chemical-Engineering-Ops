@@ -5,6 +5,7 @@ from core.mathematics.numeric_lowering import lambdify_numeric
 
 from core.resultados import conjunto, eje, evento, serie, leer_resultados
 from core.solvers import integrar
+from .derived import premise_stop
 from .indexed_network import discharge, _failure
 from .indexed_display import Namer, stage_display, port_display
 
@@ -17,6 +18,7 @@ def dynamic_result(system):
                    | {float(trajectory.t_fin)})
     samples = [trajectory.y(t) for t in times]
     events = []
+    stop = premise_stop(trajectory)
     owners = {closure.owner:f'{system.expansion["indexSetId"]}.stage.{j+1}'
               for j, stage in enumerate(system.stages) for closure in stage.closures}
     for code, t, before, after, message in trajectory.eventos:
@@ -27,11 +29,14 @@ def dynamic_result(system):
                 for phase in sorted(set(previous)-set(current)):
                     events.append(evento('desaparicion_fase','t',t,phase+' disappears',owners[owner]))
         else:
-            events.append(evento(code,'t',t,message))
-    return _publish(system, times, samples, 'dynamic', events=events,
+            events.append(evento(code,'t',t,message,f'{system.expansion["indexSetId"]}.stage.{stop["stage"]}' if stop else None))
+    result = _publish(system, times, samples, 'dynamic', events=events,
         status='parcial' if trajectory.detenida else 'resuelto',
         evidence={'steps':trajectory.pasos,'rejections':trajectory.rechazos,
                   'stop':str(trajectory.detenida) if trajectory.detenida else None})
+    if stop:
+        result['procedencia'].update(stop=stop, mensaje=str(trajectory.detenida))
+    return result
 
 
 def port_name(port_id, stage):

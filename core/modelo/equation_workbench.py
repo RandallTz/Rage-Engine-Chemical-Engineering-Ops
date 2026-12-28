@@ -4,9 +4,11 @@ import re
 import sympy as sp
 from .equation_manipulation import EquationGraph,math_latex
 from core.mathematics.dimensions import catalog,dimension,parse_expression
-from core.mathematics.session import replay_operations,edit_history
+from core.mathematics.session import replay_operations,edit_history,_located
 from core.mathematics.contract import FORMAT,read_definition as read_operation_definition
 from core.mathematics.provenance import input_ids
+from core.mathematics.expression_bounds import admit_expressions
+from core.expresiones_motor import FUNCIONES
 from .operation_journal import JournalError,keys,replay
 
 SOURCE_REVISION='physical-equation-graphs-8'
@@ -386,6 +388,32 @@ def describe_for_authoring(model,definition=None,*,unbound=False):
     return report
 
 
+def _reject_reserved_name(operation):
+    """New names only; a saved history keeps replaying with the names it recorded."""
+    name=operation.get('name')
+    if operation.get('kind') in ('declare_symbol','declare_function','integrate') and isinstance(name,str):
+        if name in FUNCIONES or name in ('pi','e'):
+            raise JournalError('The name '+name+' is reserved: an expression reads it as a number or function. Choose another name.')
+        if re.fullmatch(r'q_[0-9]+|x[0-9a-f]{10}',name):
+            raise JournalError('The name '+name+' is reserved for listed quantity identifiers. Choose another name.')
+
+
+def _reject_repeated_operation(definition):
+    """New operations only: an equation recorded twice adds nothing, and its substitution into itself gives 0 = 0."""
+    earlier,operation=definition['operations'][:definition['cursor']-1],definition['operations'][definition['cursor']-1]
+    if operation['kind']=='substitute' and operation['relation'] in operation['sources']:
+        raise JournalError('The relation '+operation['relation']+' cannot be substituted into itself: the result is an identity. Select another equation to substitute into.')
+    if operation['kind']!='declare_relation':return
+    def side(text):
+        names=set(re.findall(r'[A-Za-z_]\w*',text))-{*FUNCIONES,'pi','e'}
+        return parse_expression(text,{name:sp.Symbol(name,real=True) for name in names})
+    def sides(op):return {side(op['left']),side(op['right'])}
+    recorded=sides(operation)
+    for index,op in enumerate(earlier):
+        if op['kind']=='declare_relation' and op['family']==operation['family'] and sides(op)==recorded:
+            raise JournalError('This relation is already recorded as operation.'+str(index+1)+'. Use that equation; to limit its range, record a domain condition on it.')
+
+
 def edit(model,action,*,unbound=False):
     definition=copy.deepcopy(model.get('motores',{}).get('equationWorkbench') or {'format':FORMAT,'version':1,'operations':[],'cursor':0})
     keys(action,['kind'],['operation'])
@@ -393,6 +421,9 @@ def edit(model,action,*,unbound=False):
         if 'operation' not in action:raise JournalError('An equation operation is required.')
         operation=copy.deepcopy(action['operation'])
         read_operation_definition({'format':FORMAT,'version':1,'operations':[operation],'cursor':1})
+        _reject_reserved_name(operation)
+        try:admit_expressions([operation[side] for side in ('left','right','coefficient') if isinstance(operation.get(side),str)])
+        except JournalError as error:raise _located('operation.'+str(definition['cursor']+1),'expression_out_of_bounds',str(error)) from error
         if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition'):
             aliases={q['input']:q['id'] for q in describe(model,definition,unbound=unbound)['quantities']}
             for side in ('left','right','coefficient'):
@@ -400,6 +431,7 @@ def edit(model,action,*,unbound=False):
         action={**action,'operation':operation}
     graph,final,locations,units=_source_graph(model,unbound=unbound)
     definition=edit_history(graph,final,locations,units,definition,action,require_same_family=True,unit_resolver=_known_unit)
+    if action['kind']=='append':_reject_repeated_operation(definition)
     return describe_for_authoring(model,definition,unbound=unbound) if action['kind'] in ('undo','rewind') else describe(model,definition,unbound=unbound)
 
 

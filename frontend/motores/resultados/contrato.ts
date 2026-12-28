@@ -15,6 +15,8 @@ export type ConjuntoResultados = {
   formato: "rage.resultados"; version: 0; id: string; nombre: string; modeloId: string | null;
   estado: "resuelto" | "parcial" | "fallido";
   procedencia: { motor: string; metodo: string | null; firma: string | null; mensaje?: string; pasos?: number; rechazos?: number; compilation?: import('../modelo/compilation').CompilationReport;
+    /** The recorded premise or prescribed boundary that stopped the run; the premise fields are absent in runs stored before 27 December 2026. */
+    stop?:{code:string;equationId:string;condition:string;time:number;lastValidTime:number;quantity?:string;side?:'lower'|'upper'|'excluded';strict?:boolean;unit?:string;boundSI?:number;stage?:number;instanceId?:string};
     steadyDiagnostics?:import('../modelo/steadyContract').SteadyDiagnostics;
     daeDiagnostics?:{version:1;method:'scipy_bdf_nested_newton';acceptedChecks:number;maxResidual:number;maxConservation:number;driftTolerance:number;scope:string};
     nonlinearDiagnostics?:{version:1;method:'damped_newton';sourceSignature:string;settings:NonNullable<import('../modelo/derivedExecution').DerivedExecution['nonlinear']>;evaluatedSolves:number;lastEvaluation:Record<string,unknown>;failures:Record<string,unknown>[];publishedSamples:number;scope:string};

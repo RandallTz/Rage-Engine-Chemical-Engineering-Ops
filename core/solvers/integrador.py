@@ -27,8 +27,8 @@ detiene.
 
 Si un valor de dominio se vuelve negativo dentro de un paso, el instante se
 localiza por bisección sobre la salida densa y la trayectoria se DETIENE ahí
-(código `agotamiento`): nunca se recorta ni se sigue con valores fuera de
-dominio. Un valor nulo en t = 0 con derivada negativa detiene en t = 0.
+(código `agotamiento`, o el que dé `domain_stop(k, t)` si el sistema lo
+declara): nunca se recorta ni se sigue con valores fuera de dominio. Un valor nulo en t = 0 con derivada negativa detiene en t = 0.
 
 Métodos: Dormand-Prince 5(4) (scipy RK45, por omisión) o BDF implícito de
 orden variable (scipy BDF, para sistemas rígidos), con tolerancias por componente.
@@ -103,6 +103,14 @@ class DomainViolation(Detencion):
         self.variable, self.bound = str(name), 'declared margin >= 0'
         super().__init__('agotamiento', f'{name}: declared margin >= 0 violated at t = {t:.12g}' +
                          (f'; step h = {step:.12g}' if step is not None else ''))
+        named = _domain_stop(system, index, self.time)
+        if named is not None:
+            self.args, self.codigo, self.mensaje, self.premise = named.args, named.codigo, named.mensaje, named.premise
+
+
+def _domain_stop(system, index, t):
+    """The system's own reason for leaving domain `index` (a Detencion with its `premise`), or None for depletion."""
+    return system.domain_stop(index, t) if hasattr(system, 'domain_stop') else None
 
 
 def _check_domain(system, t, y):
@@ -289,8 +297,9 @@ def _fuera(sistema, t, y):
 
 def _detener_dominio(sistema, tray, k, t):
     nombre = sistema.describir_dominio(k) if hasattr(sistema, "describir_dominio") else f"variable {k}"
-    tray.detenida = Detencion("agotamiento", f"{nombre} abandonaría su dominio (no negativo) en t = {t:.12g}: la trayectoria se detiene antes")
-    tray.eventos.append(("agotamiento", t, None, None, tray.detenida.mensaje))
+    tray.detenida = _domain_stop(sistema, k, t) or \
+        Detencion("agotamiento", f"{nombre} abandonaría su dominio (no negativo) en t = {t:.12g}: la trayectoria se detiene antes")
+    tray.eventos.append((tray.detenida.codigo, t, None, None, tray.detenida.mensaje))
 
 
 def integrar(sistema, y0, t_final, rtol=1e-8, atol=1e-10, max_step=np.inf, h_min=1e-10, max_pasos=200000,

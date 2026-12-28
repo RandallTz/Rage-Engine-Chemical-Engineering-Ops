@@ -37,3 +37,6 @@ verificar_flowsheet_work.mjs :: ../tests/test_flowsheet_work.py   # ~130 s with 
 # Left the quarantine on 27 December 2026:
 verificar_compilador_explicito.mjs    # 17; RK45 and BDF, and implicit Euler rejected as an unsupported method
 verificar_bateria_multifisica.mjs     # 810 (one worker, loaded machine); network sheets identical to a parity archive are checked for identity and equal compilation
+verificar_flowsheet_heat.mjs :: ../tests/test_flowsheet_heat.py::test_heat_rejections_are_located_and_shared_with_the_client, ../tests/test_flowsheet_heat.py::test_compilation_rows_name_their_kind, ../tests/test_flowsheet_heat.py::test_steady_two_instances_match_the_joint_stationary_balances   # the three tests that write what it reads; a missing publication fails
+verificar_stream_modes.mjs :: ../tests/test_stream_modes.py   # ~3 s
+verificar_domain_stops.mjs :: ../tests/test_domain_stops.py   # a missing publication fails

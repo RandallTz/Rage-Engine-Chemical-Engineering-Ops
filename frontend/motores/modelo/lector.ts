@@ -91,9 +91,25 @@ export function leerModeloComun(dato: unknown): ModeloComun {
     for (const k of ["desde", "hasta"] as const) if (o[k] !== null) ref(o[k], vols, `${r}.${k}`, "volumen");
     if (o.desde === null && o.hasta === null) fallo(r, "una corriente necesita al menos un extremo en un volumen");
     const mat = obj(o.materia, r + ".materia");
-    if (mat.modo === "por_componente") Object.values(obj(mat.caudalIds, r + ".materia.caudalIds")).forEach(d => dato_(d, r + ".materia.caudalIds"));
-    else if (mat.modo === "total_desde_donante") dato_(mat.caudalId, r + ".materia.caudalId");
-    else fallo(r + ".materia.modo", "valor no admitido");
+    // The three stream modes of docs/contracts/common-model.md, with the rules and paths of core/modelo/lector.py.
+    const at = r + ".materia", component = (k: string, where: string) => ref(/^-?\d+$/.test(k) ? Number(k) : k, comps, where, "component");
+    if (mat.modo === "total_y_composicion") {
+      claves(mat, at, ["modo", "base", "caudalId", "fracciones"]);
+      dato_(mat.caudalId, at + ".caudalId");
+      const fractions = Object.entries(obj(mat.fracciones, at + ".fracciones"));
+      for (const [k, x] of fractions) {
+        component(k, `${at}.fracciones.${k}`);
+        if (typeof x !== "number" || !Number.isFinite(x)) fallo(`${at}.fracciones.${k}`, "Finite number required");
+      }
+      const values = fractions.map(([, x]) => x as number);
+      if (Math.abs(values.reduce((a, b) => a + b, 0) - 1) > 1e-12 || values.some(x => x < 0)) fallo(at + ".fracciones", "Fractions must be nonnegative and sum to one");
+    } else if (mat.modo === "por_componente") {
+      claves(mat, at, ["modo", "base", "caudalIds"]);
+      for (const [k, d] of Object.entries(obj(mat.caudalIds, at + ".caudalIds"))) { component(k, `${at}.caudalIds.${k}`); dato_(d, `${at}.caudalIds.${k}`); }
+    } else if (mat.modo === "total_desde_donante") {
+      claves(mat, at, ["modo", "base", "caudalId"]);
+      dato_(mat.caudalId, at + ".caudalId");
+    } else fallo(at + ".modo", "valor no admitido");
     if (!["masica", "molar", "volumetrica"].includes(mat.base as string)) fallo(r + ".materia.base", "valor no admitido");
     if ('extraccion' in o) for (const key of Object.keys(obj(o.extraccion,r+'.extraccion'))) ref(key,vols,r+'.extraccion.'+key,'volume');
     if ('estadoExterior' in o) dato_(obj(o.estadoExterior,r+'.estadoExterior').temperaturaId,r+'.estadoExterior.temperaturaId');

@@ -96,6 +96,7 @@ def interpretar(unidad):
     try:
         u = _registro()
         q = u.Quantity(1.0, norm)
+        q.to_base_units()   # an exponent can take the SI factor out of range
     except Exception as e:      # noqa: BLE001 - pint lanza varios tipos
         raise ErrorUnidad(f"unidad no reconocida: {unidad!r}") from e
     dim = {}

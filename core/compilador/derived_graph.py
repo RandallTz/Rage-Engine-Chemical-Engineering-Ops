@@ -70,5 +70,16 @@ class DerivedGraph:
             if current == previous:
                 return current
             previous = current
-        raise LoweringError('cyclic_reconstruction', 'Algebraic reconstruction is cyclic; an implicit constraint needs a different compiler.')
+        # Name the quantities that define each other, so the reader can find the relations to change.
+        links = {q: [d for d in replacements if value.has(d)] for q, value in replacements.items()}
+        def reaches(start):
+            seen, frontier = set(), list(links[start])
+            while frontier:
+                q = frontier.pop()
+                if q not in seen:
+                    seen.add(q); frontier.extend(links[q])
+            return start in seen
+        names = ', '.join(sorted(str(q) for q in links if reaches(q)))
+        raise LoweringError('cyclic_reconstruction', 'Algebraic reconstruction is cyclic; an implicit constraint needs a different compiler.'
+                            + (' Quantities defined through each other: ' + names + '.' if names else ''))
 

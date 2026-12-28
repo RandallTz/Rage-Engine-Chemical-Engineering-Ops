@@ -119,12 +119,11 @@ class InverseSteadySystem(SteadySystem):
             self.fail('nonlinear_invalid_settings', 'Scales must be positive and bounds strictly ordered.')
         self.symbols = self.symbols+[sp.Dummy('released'+str(i), real=True) for i in range(len(freed))]
         self.symbol_map = dict(zip(self.unknowns, self.symbols))
-        expressions = [value.xreplace(self.symbol_map) for _, value, _ in self.rows]
-        for expression in expressions: self.arithmetic(expression)
+        expressions = self._row_expressions()
         labels = [key for key, _, _ in self.rows]
         incidence = [[expression.has(s) for s in self.symbols] for expression in expressions]
         inverse_spec.check_structure(incidence, n_forward, labels)
-        self.basis = sp.groebner([sp.fraction(sp.cancel(v))[0] for v in expressions], *self.symbols, domain='QQ')
+        self.basis = self._proof_basis(expressions)
         if list(self.basis) == [1]:
             raise inverse_spec.InverseError('inverse_target_unattainable',
                 'The specification contradicts the steady equations for every value of the freed input(s); the target is not clipped.')
@@ -132,15 +131,16 @@ class InverseSteadySystem(SteadySystem):
         self.residual = lambdify_numeric([self.symbols], expressions, modules='numpy', cse=True)
         self.jacobian = lambdify_numeric([self.symbols], self.jacobian_expression, modules='numpy', cse=True)
         # Guards, consequences and checks are re-derived with the inputs released.
-        self.extra_checks = []; self.conditions = []; self.proof_conditions = []
+        self.extra_checks = []; self.conditions = []; self.proof_conditions = []; self.guard_expressions = []
         self.audit_graph()
         self.checks = []
         for row in selection['checks']:
             equation = super()._equation(row['equationId']).equation
             value = self.specialize(equation.lhs-equation.rhs)
-            self.require_consequence(value, row['equationId'])
+            self.require_consequence(value, row['equationId'], equation.args)
             scale = float(self._datum(row['scaleDataId'], self._dim(equation.lhs-equation.rhs)))
             self.checks.append((row['equationId'], value, scale))
+        self._exponent_conditions()
         if not self.admissible(self.seed):
             self.fail('nonlinear_invalid_seed', 'The declared seed violates its bounds or a retained guard.')
         self.problem = inverse_spec.InverseProblem(

@@ -138,7 +138,7 @@ def declare_condition(graph,key,op,quantities,units,parse,dimension,family):
         factor=sp.S.One
         if 'instantUnit' in op:
             try:conversion=exact_conversion(op['instantUnit'])
-            except ErrorUnidad as error:raise JournalError('The instant unit has no supported exact conversion: '+str(error)) from error
+            except ErrorUnidad as error:raise JournalError('The instant unit "'+str(op['instantUnit'])+'" is not recognized or has no supported exact conversion.') from error
             if conversion['afin'] or conversion['dimension']!={'T':1}:raise JournalError('The initial instant needs a time unit.')
             factor=sp.Rational(conversion['factor'])
         try:instant=exact_endpoint(op['instant'])*factor

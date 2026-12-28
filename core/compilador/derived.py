@@ -327,11 +327,15 @@ class DerivedSystem(DerivedGraph):
         analysis = analizar_modelo(self.lowered['matematico'])
         if analysis['estado'] != 'compatible':
             raise LoweringError('incompatible_lowering', 'The lowered AST does not preserve the declared equation dimensions: ' + str(analysis))
-        if self.closures:
-            from .derived_closure import ClosureRuntime, ReactionClosureRuntime
-            self.numeric = ReactionClosureRuntime(self) if self.thermal_reaction else ClosureRuntime(self)
-        else:
-            self.numeric = NonlinearRuntime(self) if self.nonlinear else SistemaExplicito(self.lowered)
+        try:
+            if self.closures:
+                from .derived_closure import ClosureRuntime, ReactionClosureRuntime
+                self.numeric = ReactionClosureRuntime(self) if self.thermal_reaction else ClosureRuntime(self)
+            else:
+                self.numeric = NonlinearRuntime(self) if self.nonlinear else SistemaExplicito(self.lowered)
+        except NoSoportado as error:
+            self._name_initial_violation(error)
+            raise
         if self.algebraic_block is not None and not self.nonlinear:
             evaluator = copy.copy(self.numeric)
             evaluator.indice = {**self.numeric.indice, **{self.ids[q]: len(self.numeric.campos)+i for i, q in enumerate(self.algebraic_quantities)}}
@@ -642,6 +646,7 @@ class DerivedSystem(DerivedGraph):
 
     def _collect_conditions(self):
         self.margins = []
+        self.premises = {}
         selected_keys = {r['equationId'] for r in [*self.selection['states'], *self.selection['reconstructions'], *self.selection['checks'], *self.algebraic_rows]}
         selected_keys.update(key for key in self.graph.nodes if key.startswith('operation.'))
         predicates = [(p, key) for key in sorted(selected_keys) for p in self.graph.predicates_for(key)] + self.guards
@@ -696,6 +701,7 @@ class DerivedSystem(DerivedGraph):
             for index in range(first_margin, len(self.margins)):
                 expression, strict, source, _ = self.margins[index]
                 self.margins[index] = (expression, strict, source, math_latex(predicate, self.graph.names))
+            self.premises.update(zip(range(first_margin, len(self.margins)), self._premise_bounds(predicate)))
         for volume in self.model['volumenes']:
             closure = volume['termodinamica']
             if closure.get('supuesto') != 'u_lineal' or not volume['balances']['energia']:
@@ -716,6 +722,8 @@ class DerivedSystem(DerivedGraph):
             upper = self._datum(parameters['TMaxId'], {'Theta': 1})
             if lower >= upper:
                 raise LoweringError('invalid_caloric_interval', 'The declared caloric validity interval is empty or reversed.')
+            q = self._quantity(row['quantityId'])
+            self.premises.update({len(self.margins): (q, q, lower, False, False), len(self.margins)+1: (q, q, upper, True, False)})
             self.margins.extend([(expression-lower, False, row['equationId'], 'Declared caloric lower temperature'),
                                  (upper-expression, False, row['equationId'], 'Declared caloric upper temperature')])
         hydraulic = self.model['motores'].get('hydraulicNetwork')
@@ -724,6 +732,72 @@ class DerivedSystem(DerivedGraph):
                 for q, row in zip(self.states, self.selection['states']):
                     if self.replayed.owners[row['equationId']] == storage['volumeId'] and self._dim(q) == {'M': 1}:
                         self.margins.append((q, False, row['equationId'], 'Nonnegative material inventory'))
+
+    def _premise_bounds(self, predicate):
+        """(quantity, expression with its dimension, bound, is upper bound, depletion) of each margin of a recorded premise, in margin order.
+
+        Depletion is an amount, a mass or their concentration reaching a zero lower bound or an excluded zero: the
+        material runs out. Every other bound is a limit of the recorded premise. The fourth entry is None for an excluded value."""
+        # A constant-density inventory is integrated as a volume: its zero is also depletion.
+        matter_states = {q for q, state in zip(self.states, self.selection['states'])
+                         if self.graph.nodes[state['equationId']].family == 'matter'}
+        def row(original, bound, upper):
+            # Recorded domains compare a pure number (quantity over its unit); name the quantity itself, in SI.
+            factor, quantity = si_magnitude(original).as_coeff_Mul()
+            if factor.is_positive and quantity != 1:
+                bound = si_magnitude(bound)/factor
+            else:
+                quantity, bound = factor*quantity, si_magnitude(bound)
+            measured = quantity if quantity.is_Symbol or quantity.is_Function else original
+            # A difference of two amounts can vanish without running out of either.
+            total = all(term.as_coeff_Mul()[0].is_positive for term in sp.Add.make_args(quantity))
+            dimension = self._dim(measured) if bound == 0 and upper is not True and total else {}
+            material = ({k: v for k, v in dimension.items() if (k, v) != ('L', -3)} in ({'M': 1}, {'N': 1})
+                        or bool(dimension) and quantity in matter_states)
+            return (quantity, measured, bound, upper, material)
+        if isinstance(predicate, sp.Contains) and isinstance(predicate.args[1], sp.Interval):
+            q, allowed = predicate.args
+            return [row(q, bound, upper) for bound, upper in ((allowed.start, False), (allowed.end, True)) if bound.is_finite]
+        if isinstance(predicate, sp.Unequality):
+            return [row(predicate.lhs, predicate.rhs, None)]
+        if isinstance(predicate, (sp.GreaterThan, sp.StrictGreaterThan, sp.LessThan, sp.StrictLessThan)):
+            low = isinstance(predicate, (sp.GreaterThan, sp.StrictGreaterThan))
+            # `0 < q` bounds q from below, like `q > 0`.
+            return [row(predicate.rhs, predicate.lhs, low) if predicate.lhs.is_number else row(predicate.lhs, predicate.rhs, not low)]
+        return []
+
+    def _name_initial_violation(self, error):
+        """Add the violated condition and its equation to an initial-domain rejection; its code is unchanged."""
+        [row, *_] = getattr(error, 'diagnostics', None) or [{}]
+        if row.get('code') != 'INITIALIZATION_OUT_OF_DOMAIN':
+            return
+        values = {**self.parameter_values, **self.initial_values, **getattr(self, 'initial_algebraic', {}),
+                  **getattr(self, 'initial_closure', {}), self.time: sp.S.Zero}
+        for expression, _, key, condition in self.margins:
+            margin = expression.xreplace(values)
+            if margin.is_number and margin.is_negative:
+                row.update(message=row['message'] + ' Violated condition: ' + condition + ' (equation ' + key + ').', equationId=key)
+                error.args = (row['message'],)
+                return
+
+    def domain_stop(self, index, t, owner=''):
+        """Name the recorded premise of margin `index`; None when it is depletion or not a recorded premise."""
+        quantity, measured, bound, upper, depletion = self.premises.get(index, (*[None]*4, True))
+        if depletion:
+            return None
+        _, strict, key, condition = self.margins[index]
+        side = 'excluded' if upper is None else 'upper' if upper else 'lower'
+        name, unit, value = math_latex(quantity, self.graph.names), self._unit(measured), bound
+        limit = f'{float(value):.12g} {unit}' if value.is_number else math_latex(bound, self.graph.names)
+        if side == 'excluded':
+            limit = 'value ' + limit
+        else:
+            limit = 'bound ' + limit
+        stop = Detencion('derived_validity', f'{owner}Recorded domain limit reached at t = {t:.12g} s: {condition} (equation {key}). '
+                         f'{name} is at its {side} {limit}; the run stops there.')
+        stop.premise = {'equationId': key, 'condition': condition, 'quantity': name, 'side': side, 'strict': strict, 'unit': unit,
+                        **({'boundSI': float(value)} if value.is_number else {})}
+        return stop
 
     def _predicate_margin(self, predicate, key):
         if predicate is sp.S.true:
@@ -996,12 +1070,13 @@ class DerivedSystem(DerivedGraph):
         self.lowered['motores']['adimensionalizacion'] = {'version': 2, 'formas': [form], 'activaId': form['id'],
             'execution': {'version': 1, 'objectives': [], 'freeScales': free}}
         self.scaled = TransformedSystem(self.lowered)
+        self.scaled.domain_stop = lambda index, tau: self.domain_stop(index, tau*self.scaled.time_scale)
 
     def _validate_initial(self):
-        for function, strict, key, _ in self.runtime_guards:
+        for function, strict, key, label in self.runtime_guards:
             value = float(function(0.0, self.initial_state))
             if not math.isfinite(value) or value < 0 or strict and value == 0:
-                raise LoweringError('invalid_initial_domain', 'Initial data violate a selected validity condition.', key)
+                raise LoweringError('invalid_initial_domain', 'Initial data violate a selected validity condition: ' + label + ' (equation ' + key + ').', key)
         try:
             self.rhs(0.0, self.initial_state)
         except Detencion as error:
@@ -1282,11 +1357,11 @@ class DerivedSystem(DerivedGraph):
                 stop.diagnostics = [failure.diagnostic]
                 raise stop from error
             return value
-        for function, strict, key, label in self.runtime_guards:
+        for index, (function, strict, key, label) in enumerate(self.runtime_guards):
             if strict:
                 margin = float(function(t, state))
                 if not math.isfinite(margin) or margin <= 0:
-                    raise Detencion('derived_validity', key + ': ' + label)
+                    raise (self.domain_stop(index, t) if math.isfinite(margin) else None) or Detencion('derived_validity', key + ': ' + label)
         if self.algebraic_block is None:
             value = self.numeric.rhs(t, state)
         else:
@@ -1703,6 +1778,13 @@ def resolve_system(system):
     return publish_trajectory(system, trajectory, requested_times, stop)
 
 
+def premise_stop(trajectory, time_scale=1):
+    """`procedencia.stop` of a run stopped by a recorded premise, or None."""
+    premise = getattr(trajectory.detenida, 'premise', None)
+    end = float(trajectory.t_fin*time_scale)
+    return premise and {'code': trajectory.detenida.codigo, **premise, 'time': end, 'lastValidTime': end}
+
+
 def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=None, rows=None):
     """Publish an integrated trajectory as a result set (Demo 0.3 C7 split: integration is `resolve_system`'s part).
 
@@ -1809,6 +1891,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
         else:
             events.append(evento(code, 't', time, message))
     signature = system.report['signature']
+    stop = stop or premise_stop(trajectory, time_scale)
     partial = bool(trajectory.detenida)
     if timeline is not None:
         from core.resultados.run_timeline import run_timeline, timeline_events

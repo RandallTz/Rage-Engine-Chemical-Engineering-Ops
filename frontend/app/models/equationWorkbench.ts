@@ -1,5 +1,14 @@
 /** Storage and transport only; Python owns equation operations and dimensions. */
 export const equationSourceRevision='physical-equation-graphs-8';
+/** An expression being typed, with the quantities its positional identifiers (q_1, q_2, ...) referred to. */
+export type ExpressionDraft={text:string;quantities?:{id:string;input:string}[]};
+/** The same expression under the current identifiers: they are positions, so recording an operation can renumber them.
+ * A quantity that no longer exists keeps its internal identity, which Python rejects as unknown instead of binding another one. */
+export function currentExpression(draft:ExpressionDraft,quantities?:{id:string;input:string}[]):string{
+  if(!draft.quantities||!quantities||draft.quantities===quantities)return draft.text;
+  const before=new Map(draft.quantities.map(q=>[q.input,q.id])),after=new Map(quantities.map(q=>[q.id,q.input]));
+  return draft.text.replace(/\b[A-Za-z][A-Za-z0-9_]*\b/g,name=>{const id=before.get(name);return id===undefined?name:after.get(id)??id;});
+}
 export type EquationFamily='matter'|'momentum'|'energy'|'thermodynamics'|'signal';
 export type RelationSource={kind:string;citation:string;validRange:string;url?:string;table?:string};
 export type SpatialInterval={lower:string;upper:string;lowerOpen:boolean;upperOpen:boolean;endpointUnit?:string};

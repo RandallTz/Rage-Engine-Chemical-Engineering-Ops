@@ -1,5 +1,6 @@
 """Dimensional algebra and safe arithmetic for explicitly declared quantities."""
 import hashlib
+import re
 from functools import lru_cache
 import sympy as sp
 from core import expresiones_motor as expressions
@@ -102,9 +103,31 @@ def dimension(expression,units,unit_resolver=known_unit):
     raise JournalError('A quantity has no declared dimension. Declare its unit before introducing this relation.')
 
 
+_REJECTIONS=[(r'Variable no admitida: (\S+?)\. .*',r'Unknown quantity \1. Use a declared name or insert a listed quantity.'),
+    (r'Falta un valor o expresión\.','An expression is required.'),(r'La expresión es demasiado larga\.','The expression is longer than 500 characters.'),
+    (r'Símbolo no permitido en «(.*)»\.',r'Unsupported text at "\1".'),(r'Demasiadas operaciones\.','The expression has more than 200 operations.'),
+    (r'Expresión incompleta\.','The expression is incomplete.'),(r'Falta cerrar el paréntesis\.','A parenthesis is not closed.'),
+    (r'Número no finito\.','A number is too large.'),(r'(\w+) necesita paréntesis\.',r'\1 requires parentheses.'),
+    (r'Falta cerrar la función\.','A function call is not closed.'),(r'Cantidad de argumentos no admitida\.','A function has an unsupported number of arguments.'),
+    (r'Operación o paréntesis inesperado\.','Unexpected operation or parenthesis.')]
+
+
+def _syntax_tree(text,quantities):
+    """The shared grammar, with its rejections stated in English and without internal identifiers."""
+    try:return expressions.analizar(text,list(quantities))
+    except expressions.ErrorExpresion as error:
+        constant=re.fullmatch(r'Variable no admitida: (\S+?)\. Este dato debe ser constante\.',str(error))
+        if constant:raise JournalError('This value must be a constant number; '+constant[1]+' is not admitted.') from error
+        for pattern,message in _REJECTIONS:
+            match=re.fullmatch(pattern,str(error),re.DOTALL)
+            if match:raise JournalError(match.expand(message)) from error
+        raise
+    except RecursionError as error:raise JournalError('The expression is nested too deeply.') from error
+
+
 def parse_expression(text,quantities,conditions=None,units=None,unit_resolver=known_unit):
     def infer(value,local_units):return dimension(value,local_units,unit_resolver)
-    tree=expressions.analizar(text,list(quantities))
+    tree=_syntax_tree(text,quantities)
     def convert(node):
         if node[0]=='num':return sp.Rational(str(node[1]))
         if node[0]=='var':return quantities[node[1]]

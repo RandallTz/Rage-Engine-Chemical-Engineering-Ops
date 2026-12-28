@@ -138,6 +138,29 @@ class FlashDrumSteady(unittest.TestCase):
         self.assertLess(abs(final[2] - self.root[2]) / abs(self.root[2]), 2e-5)
         self.assertLess(np.max(np.abs(rate[:2])), 1e-2)
 
+    def test_a_recorded_constraint_is_measured_by_its_own_size(self):
+        # Review finding R-1: with package closures every constraint is decided at the root. A small one
+        # used to be compared with the scale of a selected row, or with 1, and a false one passed.
+        from core.compilador.derived import source_signature
+        from m1_acceptance import SharedAuthor
+
+        ratio = 1e-12 * float(self.root[0] / self.root[1])
+
+        def constrained(factor):
+            model = copy.deepcopy(self.model)
+            author = SharedAuthor(model)
+            author.definition = copy.deepcopy(model['motores']['equationWorkbench'])
+            author.refresh()
+            first, second = self.ids[:2]
+            author.relation('1e-12*' + first, repr(factor) + '*' + second, 'Independently recorded constraint', kind='constraint')
+            model, replayed, _ = author.finish({})
+            model['motores']['derivedExecution']['sourceSignature'] = source_signature(model, replayed)
+            return SteadySystem(model)
+        self.assertEqual(constrained(ratio).solve()['estado'], 'resuelto')
+        with self.assertRaises(LoweringError) as caught:
+            constrained(2 * ratio).solve()
+        self.assertEqual(caught.exception.diagnostics[0]['code'], 'steady_original_residual')
+
     def test_publication_passes_the_strict_steady_readers(self):
         from core.compilador.steady import read_result
         read_result(copy.deepcopy(self.result))
