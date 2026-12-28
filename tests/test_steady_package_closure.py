@@ -146,6 +146,32 @@ class FlashDrumSteady(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_result(tampered)
 
+    def test_regular_root_just_below_the_bubble_point(self):
+        """Heat 0.01 % short of the bubble point (about 3 mK): all the feed leaves as liquid, so the root is a hand
+        calculation. The phase boundary is a kink of the closure, not evaluation error of the residual."""
+        from core import mezclas
+        s = mezclas.Sistema('unifac-dortmund-public', [ETHANOL, WATER])
+        M, zF, P = np.asarray(s.M, dtype=float), np.asarray(DEMO['zF']), DEMO['P']
+        flow = DEMO['feed'] / float(zF @ M)
+        feed = s.equilibrio_TP(DEMO['TF'], DEMO['PF'], zF).H
+        low, high = feed, feed + 3e4
+        for _ in range(60):
+            middle = (low + high) / 2
+            boiling = any(phase.tipo == 'vapor' for phase in s.equilibrio_PH(P, middle, zF).fases)
+            low, high = (low, middle) if boiling else (middle, high)
+        heat = flow * (low - feed) * (1 - 1e-4)
+        liquid, = s.equilibrio_PH(P, feed + heat / flow, zF).fases
+        level = (flow * liquid.v / (DEMO['Cd'] * DEMO['orifice']))**2 / (2 * DEMO['g'])
+        amount = level * DEMO['area'] / liquid.v
+        expected = np.array([*(amount * zF * M), amount * (feed + heat / flow)])
+        dynamic = copy.deepcopy(self.dynamic)
+        dynamic['datos']['solve.Q']['declaracion'].update(texto=repr(heat), unidad='W')
+        seeds = {self.ids[0]: (1.02 * expected[0], 0.0, 1000.0, 10.0, 'kg'), self.ids[1]: (.99 * expected[1], 1.0, 5000.0, 100.0, 'kg'),
+                 self.ids[2]: (1.01 * expected[2], -5e10, -1e5, 1e8, 'J')}
+        result = SteadySystem(steady_selection(dynamic, seeds, [(0.01, 'kg/s'), (0.01, 'kg/s'), (1000.0, 'W')])).solve()
+        values = {row['id']: row['valores'] for row in result['series']}
+        np.testing.assert_allclose([values['steady.' + qid] for qid in self.ids], expected, rtol=1e-8)
+
     def test_rows_are_the_dynamic_rows_at_zero_rate(self):
         report = self.result['procedencia']['compilation']
         dynamic_rows = [row['equationId'] for row in self.dynamic['motores']['derivedExecution']['states']]

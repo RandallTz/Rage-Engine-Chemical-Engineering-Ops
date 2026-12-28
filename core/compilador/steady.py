@@ -635,6 +635,8 @@ class SteadySystem(DerivedGraph):
             return result
         except nonlinear.NonlinearError as error:
             failure = LoweringError(error.code, str(error)); failure.diagnostics = [error.diagnostic]
+            if error.variable is not None:
+                error.diagnostic['quantityIds'] = [self.selection['unknowns'][error.variable]]
             locate(self.model, failure, 'solve')
             raise failure from error
         except LoweringError as error:

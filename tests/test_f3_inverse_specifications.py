@@ -283,6 +283,109 @@ class NonSquareAndInvalid(unittest.TestCase):
         self.assertEqual(code(caught.exception), 'steady_invalid_units')
 
 
+class ReachabilityClassification(unittest.TestCase):
+    """F3 review, 27 December 2026: the generic kernel over u - g(b) = 0, u = target, with closed-form g."""
+
+    @staticmethod
+    def problem(g, slope, target, seed, interval, scale=1.):
+        return inverse_spec.InverseProblem(lambda w: np.array([w[0]-g(w[1]), w[0]-target]),
+            lambda w: np.array([[1., -slope(w[1])], [1., 0.]]), 1, [target], [g(seed), seed], [[-1e3, 1e3], list(interval)],
+            [1., scale], [1., 1.], [[1, 1], [1, 0]])
+
+    def failure(self, *args, **kwargs):
+        with self.assertRaises(inverse_spec.InverseError) as caught:
+            self.problem(*args, **kwargs).solve()
+        return caught.exception
+
+    def test_turning_point_of_a_small_input_is_not_called_a_bound(self):
+        # u = q (4 - q), q = b/k: the maximum 4 is at b = 2k, inside [0, 5k], for every unit size k.
+        for k in (1., 1e-9, 1e-14):
+            error = self.failure(lambda b: b/k*(4-b/k), lambda b: (4-2*b/k)/k, 5., .5*k, (0., 5*k), scale=k)
+            self.assertEqual(error.code, 'inverse_target_unattainable')
+            self.assertEqual(error.diagnostic['reachability']['kind'], 'turning_point', k)
+            self.assertAlmostEqual(error.diagnostic['reachability']['extremumInput']/k, 2., delta=.1)
+        error = self.failure(lambda b: b/1e-14, lambda b: 1e14, 5., 1e-14, (0., 4e-14), scale=1e-14)
+        self.assertEqual(error.diagnostic['reachability']['kind'], 'bound')
+
+    def test_attainable_target_between_samples_is_not_called_unattainable(self):
+        # g = exp(-4 (b - 2.03)^2) reaches 1 at b = 2.03, between the scan samples 1.875, 2.03125 and 2.1875. The target
+        # 1 - 3e-6 is attained at b = 2.03 +/- sqrt(-ln(1 - 3e-6)/4); from this far seed Newton itself fails.
+        g = lambda b: math.exp(-4*(b-2.03)**2); slope = lambda b: -8*(b-2.03)*g(b)
+        target = 1-3e-6
+        self.assertAlmostEqual(g(2.03+math.sqrt(-math.log(target)/4)), target, delta=1e-15)
+        for seed in (.51, 3.28):
+            error = self.failure(g, slope, target, seed, (0., 5.))
+            self.assertNotEqual(error.code, 'inverse_target_unattainable')
+            self.assertEqual(error.diagnostic['reachability']['kind'], 'inconclusive')
+        # Above the true maximum the verdict stands, and the published range now ends at that maximum.
+        error = self.failure(g, slope, 1+1e-6, 3.28, (0., 5.))
+        self.assertEqual(error.code, 'inverse_target_unattainable')
+        self.assertEqual(error.diagnostic['reachability']['kind'], 'turning_point')
+        self.assertAlmostEqual(error.diagnostic['reachability']['sampledRange'][1], 1., delta=1e-8)
+        self.assertAlmostEqual(error.diagnostic['reachability']['extremumInput'], 2.03, delta=1e-3)
+
+    def test_the_turning_value_itself_is_not_called_unattainable(self):
+        # u = b (4 - b) = 4 is attained at the double root b = 2: singular for Newton, never out of reach.
+        g = lambda b: b*(4-b); slope = lambda b: 4-2*b
+        for seed in (1., 1.5, 3., 4.):
+            error = self.failure(g, slope, 4., seed, (0., 5.))
+            self.assertNotEqual(error.code, 'inverse_target_unattainable')
+        error = self.failure(g, slope, 4.001, 1., (0., 5.))
+        self.assertEqual(error.code, 'inverse_target_unattainable')
+
+    def test_every_sampled_peak_is_refined(self):
+        # Two peaks: the sampled values order them wrongly (.9999 on a sample, 1 between samples).
+        g = lambda b: .9999*math.exp(-40*(b-.9375)**2)+math.exp(-40*(b-3.36)**2)
+        slope = lambda b: -80*(b-.9375)*.9999*math.exp(-40*(b-.9375)**2)-80*(b-3.36)*math.exp(-40*(b-3.36)**2)
+        self.assertLess(max(g(b) for b in np.linspace(0, 5, 33) if b > 2), .9999)
+        samples = [(float(b), g(b)) for b in np.linspace(0, 5, 33)]
+        scan = lambda lo, hi, n: ([(float(b), g(b)) for b in np.linspace(lo, hi, n)], [])
+        points, failures = inverse_spec.refine_extrema(scan, samples, [], .99995)
+        self.assertIsNone(inverse_spec.classify_unattainable(points, failures, .99995, [0., 5.]))
+        points, failures = inverse_spec.refine_extrema(scan, samples, [], 1.1)
+        self.assertEqual(inverse_spec.classify_unattainable(points, failures, 1.1, [0., 5.])['kind'], 'turning_point')
+
+    def test_fold_on_or_beside_a_bound_is_not_called_unattainable(self):
+        # b (2a - b) = a^2 is attained at b = a, which is the upper bound or just inside it.
+        for beyond in (0., 1e-8, 1e-6, 1e-4):
+            for a in np.random.default_rng(3).uniform(.5, 5, 40):
+                error = self.failure(lambda b: b*(2*a-b), lambda b: 2*a-2*b, a*a, .7*a, (0., a*(1+beyond)))
+                self.assertNotEqual(error.code, 'inverse_target_unattainable', (beyond, a))
+        error = self.failure(lambda b: b*(2.26-b), lambda b: 2.26-2*b, 1.2769+1e-9, .8, (0., 1.13))
+        self.assertEqual((error.code, error.diagnostic['reachability']['kind']), ('inverse_target_unattainable', 'bound'))
+
+    def test_target_within_the_output_error_of_a_bound(self):
+        # exp(b) on [0, a]: one unit in the last place above exp(a) is not evidence; 1e-12 relative is.
+        for a in np.random.default_rng(3).uniform(.5, 5, 40):
+            for excess, conclusive in ((2.3e-16, False), (1e-12, True)):
+                try:
+                    self.problem(math.exp, math.exp, math.exp(a)*(1+excess), .5*a, (0., a)).solve()
+                    self.assertFalse(conclusive)
+                except inverse_spec.InverseError as error:
+                    self.assertEqual(error.code == 'inverse_target_unattainable', conclusive, (a, excess, error.code))
+
+    def test_fold_at_a_bound_through_the_common_steady_system(self):
+        model, name = parameter_case([('u-b*(113/50-b)', '1')], {'u': ('1', 1, -50, 50, 1)}, {'b': ('1', '0.565')}, 'fold-bound')
+        for target, conclusive in (('1.2769', False), ('1.2770', True)):
+            record = specification(model, [('p', name('u'), target, '1', 1)], [(name('b'), '0.791', 0, '1.13', 1, '1')])
+            with self.assertRaises(LoweringError) as caught:
+                InverseSteadySystem(model, record).solve()
+            self.assertEqual(code(caught.exception) == 'inverse_target_unattainable', conclusive)
+            self.assertEqual(caught.exception.diagnostics[0]['reachability']['kind'], 'bound' if conclusive else 'inconclusive')
+
+    def test_plateau_costs_a_bounded_scan_and_is_not_a_turning_point(self):
+        for ripple in (0., 1e-13):
+            calls = [0]
+            def g(b):
+                calls[0] += 1
+                return math.tanh(20*b)+ripple*math.sin(1e5*b)
+            error = self.failure(g, lambda b: 20*(1-math.tanh(20*b)**2), 2., .05, (0., 5.))
+            self.assertEqual(error.code, 'inverse_target_unattainable')
+            self.assertEqual(error.diagnostic['reachability']['kind'], 'plateau')
+            self.assertIn('plateau', str(error))
+            self.assertLess(calls[0], 8000)
+
+
 ETHANOL, WATER = '64-17-5', '7732-18-5'
 P = 101325.
 
