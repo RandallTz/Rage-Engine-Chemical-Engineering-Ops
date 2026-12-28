@@ -22,7 +22,7 @@ a false inequality, so the law is refused there.
 import sympy as sp
 from sympy.core.function import AppliedUndef
 
-from .admissibility import DERIVED, VECTORS, establish, implied, name, reject, states
+from .admissibility import EXACT, VECTORS, establish, implied, name, reject, states
 from .errors import MathematicsError
 from .operators import BoundaryFlux, Divergence, StateDifferential, VolumeIntegral, is_coordinate
 
@@ -489,8 +489,16 @@ def check_signs(graph, key, rates):
 
 
 def recheck(graph, key, operations, quantities, locations):
-    """A premise recorded after a result must not remove the premises of that result."""
-    if operations[-1]['kind'] in DERIVED or operations[-1]['kind'] == 'equilibrium_condition':
+    """A premise recorded after a result must not remove the premises of that result.
+
+    Only a consequence of the recorded equations is not checked again. Isolation, differentiation and a boundary
+    trace are checked, because they may add a branch or a validity condition."""
+    if operations[-1]['kind'] == 'equilibrium_condition':
+        return
+    created = 'operation.' + str(len(operations))
+    new = {id_ for id_ in graph.nodes if id_ == created or id_.startswith(created + '.')}
+    known = {p for id_, n in graph.nodes.items() if id_ not in new for p in n.predicates}
+    if operations[-1]['kind'] in EXACT and all(p in known for id_ in new for p in graph.nodes[id_].predicates):
         return
     for id_, node in list(graph.nodes.items()):
         if node.rule == 'two_sided_inequality':
@@ -499,10 +507,19 @@ def recheck(graph, key, operations, quantities, locations):
             rates = list(dict.fromkeys(graph.domains[d].quantity for d in domains if graph.domains[d].quantity != production))
             try:
                 check_signs(graph, key, rates)
-                establish(graph, key, production, rates, operations)
+                level = establish(graph, key, production, rates, operations, [sp.diff(graph.nodes[source].equation.rhs, rate) for rate in rates])
             except MathematicsError as error:
                 reject(key, getattr(error, 'code', 'rate_not_established'), 'After this premise the equilibrium condition ' + id_ + ' is no longer established. ' + str(error).split(': ', 1)[-1])
+            node.assumptions = (*(a for a in node.assumptions if not a.startswith(DIVISORS)), *divisors(level))
     check_partitions(graph, key, operations, quantities, locations)
+
+
+DIVISORS = 'Constants by which the recorded relations were divided: '
+
+
+def divisors(level):
+    """The premises on constants that the elimination used, stated in the result."""
+    return (DIVISORS + '; '.join(level.premises()),) if level.premises() else ()
 
 
 def equilibrium_condition(graph, key, source, direction, domain_ids, reason, operations, family):
@@ -531,8 +548,8 @@ def equilibrium_condition(graph, key, source, direction, domain_ids, reason, ope
         reject(key, 'production_not_reduced', 'The production still contains rates or integrals. Substitute the recorded balances first.')
     if sp.simplify(expression.xreplace({rate: sp.S.Zero for rate in rates})) != 0:
         reject(key, 'production_other_process', 'The production does not vanish when the named rates vanish: another process also produces entropy.')
-    level = establish(graph, key, production, rates, operations)
     coefficients = {rate: sp.diff(expression, rate) for rate in rates}
+    level = establish(graph, key, production, rates, operations, list(coefficients.values()))
     if any(sp.simplify(c).has(*rates) for c in coefficients.values()):
         reject(key, 'production_not_linear', 'The production must be linear in the process rates, with coefficients that depend on the state only.')
     described = states(graph) | {p.quantity for id_, p in graph.domains.items() if '.surfaces.' in id_}
@@ -549,7 +566,7 @@ def equilibrium_condition(graph, key, source, direction, domain_ids, reason, ope
               (reason, 'Equilibrium state: no admissible process produces entropy, so ' + str(production) + ' <= 0 for every admissible ' + ', '.join(map(str, rates)),
                str(direction) + ' may take both signs, with the other rates at zero; a coefficient c with c r <= 0 for both signs is zero',
                'The rates ' + ', '.join(map(str, rates)) + ' are independent: every recorded relation was reduced to an identity or to a relation without them',
-               'The state is interior to the recorded sign domains of its quantities; the sources of the region conserve total mass'),
+               'The state is interior to the recorded sign domains of its quantities; the sources of the region conserve total mass', *divisors(level)),
               family, kind='constraint')
 
 

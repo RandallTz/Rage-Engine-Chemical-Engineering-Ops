@@ -347,7 +347,87 @@ class RejectedSteps(unittest.TestCase):
         def constant_amount(e):
             e.add('declare_symbol', name='amount', unit='mol')
             e.author.relation(e.q(n1), 'amount', 'Constant amount')
-        return {'zero rate': (lambda e: e.thermo('zero', self.out['production'], symbol=e.q(r), reason='No catalyst'), 'rate_restricted'),
+
+        # Third review: a constant named like a coordinate, a slope, a divisor that is zero, a fixed temperature.
+        def named(symbol, unit, right, domain=None):
+            def record(e):
+                e.add('declare_symbol', name=symbol, unit=unit)
+                law = e.author.relation(e.q(r), right.replace('n1', e.q(n1)), 'Rate law', kind='constitutive')
+                if domain:
+                    e.add('declare_domain', sources=[law], symbol=symbol, domain=domain, reason='Rate constant')
+            return record
+
+        def slope(e):
+            e.add('declare_symbol', name='aa', unit='1')
+            e.add('declare_function', name='gg', unit='mol/s', dependencies=['aa'])
+            e.add('declare_symbol', name='g0', unit='mol/s')
+            e.add('differentiate', sources=[e.author.relation('gg', 'g0*aa', 'Linear function')], symbol='aa')
+            a = sp.Symbol('aa', real=True)
+            e.author.relation(e.q(r), e.q(sp.Derivative(sp.Function('gg')(a), a)), 'The rate is a slope')
+
+        def divisor(product, *facts):
+            """product*free = r, where the product of constants is zero."""
+            def record(e):
+                for name in ('ka', 'kb'):
+                    e.add('declare_symbol', name=name, unit='1')
+                for name, unit in (('stored', 'mol'), ('free', 'mol/s')):
+                    e.add('declare_function', name=name, unit=unit, dependencies=[e.q(time)])
+                e.add('declare_rate', symbol=e.q(f('stored')), right='free', reason='Storage')
+                law = e.author.relation(product + '*free', e.q(r), 'Contact')
+                for fact in facts:
+                    if len(fact) == 1:
+                        e.add('declare_domain', sources=[law], symbol='ka', domain=fact[0], reason='No contact')
+                    else:
+                        e.author.relation(*fact, 'No contact')
+            return record
+
+        def bath(e, *relations):
+            for name, unit in (('Tb', 'K'), ('Pb', 'Pa'), ('Rg', 'J/(mol*K)'), ('ua', 'J/mol'), ('ub', 'J/mol')):
+                e.add('declare_symbol', family='thermodynamics', name=name, unit=unit)
+            e.author.relation(e.q(author.local('T__region')), 'Tb', 'Constant temperature', kind='constitutive', family='thermodynamics')
+            for left, right in relations:
+                e.author.relation(left, right, 'State', kind='constitutive', family='thermodynamics')
+
+        def bath_gas(e):
+            P, n = e.q(f('P__region')), '(' + e.q(n1) + '+' + e.q(f('n_2__region')) + ')'
+            bath(e, (P, 'Pb'), (P + '*' + e.q(f('V__region')), n + '*Rg*' + e.q(f('T__region'))))
+
+        def bath_energy(e):
+            bath(e, (e.q(f('U__region')), e.q(n1) + '*ua+' + e.q(f('n_2__region')) + '*ub'))
+
+        def affinity_divisor(e):
+            e.add('declare_function', name='free', unit='mol2/(J*s)', dependencies=[e.q(time)])
+            e.author.relation('free', e.q(r) + '/(' + e.q(f('mu_1__region')) + '-2*' + e.q(f('mu_2__region')) + ')', 'Finite away from equilibrium only')
+
+        def affinity_sign(e):
+            e.add('declare_function', family='thermodynamics', name='affinity', unit='J/mol', dependencies=[e.q(time)])
+            law = e.author.relation('affinity', e.q(f('mu_1__region')) + '-2*' + e.q(f('mu_2__region')), 'Affinity', kind='definition', family='thermodynamics')
+            e.thermo('declare_domain', law, symbol=e.q(f('affinity')), domain='positive', reason='The reaction advances')
+
+        def catalyst(e):
+            e.add('declare_function', name='active', unit='mol', dependencies=[e.q(time)])
+            e.add('declare_symbol', name='kc', unit='1/s')
+            e.author.relation(e.q(r), 'kc*active', 'Proportional to the active amount', kind='constitutive')
+            e.add('declare_rate', symbol=e.q(f('active')), right='-kc*active', reason='Decay: the active amount is a state')
+
+        def two_laws(e):
+            self.two_way(e, None)
+            for name in ('kf', 'kr'):
+                e.add('declare_symbol', name=name, unit='1/s')
+            e.author.relation('forward', 'kf*' + e.q(n1), 'Mass action', kind='constitutive')
+            e.author.relation('backward', 'kr*' + e.q(f('n_2__region')), 'Mass action', kind='constitutive')
+        return {'zero rate constant named s': (named('s', 'mol/s', 's', 'zero'), 'rate_restricted'),
+                'positive rate constant named r': (named('r', 'mol/s', 'r', 'positive'), 'rate_restricted'),
+                'first-order law with a constant named s': (named('s', '1/s', 's*n1'), 'rate_restricted'),
+                'the rate is a slope': (slope, 'field_not_supported'), 'zero divisor': (divisor('ka', ('zero',)), 'rate_restricted'),
+                'divisor that is a zero sum': (divisor('(ka+kb)', ('ka+kb', '0*ka')), 'rate_restricted'),
+                'divisor with a zero square': (divisor('ka', ('ka^2', '0*ka')), 'rate_not_established'),
+                'constant local temperature, isolated': (bath, 'rate_restricted'), 'constant temperature and pressure, ideal gas': (bath_gas, 'rate_restricted'),
+                'constant temperature, energy of the amounts': (bath_energy, 'rate_restricted'),
+                'divisor that vanishes at equilibrium': (affinity_divisor, 'rate_restricted'), 'positive affinity': (affinity_sign, 'equilibrium_excluded'),
+                'proportional to another state': (catalyst, 'rate_restricted'), 'difference of two rate laws': (two_laws, 'rate_restricted'),
+                'irreversible forward rate': (lambda e: self.two_way(e, 'zero'), 'one_sided_direction'),
+                'zero rate': (lambda e: e.thermo('zero', self.out['production'], symbol=e.q(r), reason='No catalyst'), 'rate_restricted'),
                 'positive law': (positive_law, 'rate_restricted'), 'kinetic law': (hidden_law, 'rate_restricted'), 'two extents': (coupled, 'rate_restricted'),
                 'constant amount': (constant_amount, 'rate_restricted'),
                 'zero amount rate': (lambda e: e.add('zero', family='matter', sources=[self.out['components'][0]], symbol=e.q(sp.diff(n1, time)), reason='Steady amount'), 'rate_restricted'),
@@ -364,6 +444,15 @@ class RejectedSteps(unittest.TestCase):
                 'no entropy production': (lambda e: e.thermo('declare_domain', self.out['production'], symbol=e.q(f('entropy_production_rate__region')), domain='zero', reason='Reversible'), 'rate_restricted'),
                 'one-sided domain': (lambda e: self.domain(e, domain='nonnegative'), 'one_sided_direction'),
                 'one-sided amount source': (lambda e: self.source_domain(e), 'one_sided_direction')}
+
+    def two_way(self, e, backward):
+        for name in ('forward', 'backward'):
+            e.add('declare_function', name=name, unit='mol/s', dependencies=[e.q(time)])
+        e.author.relation(e.q(f('reactionRate')), 'forward-backward', 'Net rate', kind='definition')
+        law = 'operation.' + str(e.author.definition['cursor'])
+        for name, domain in (('forward', 'positive'), ('backward', backward)):
+            if backward:
+                e.add('declare_domain', sources=[law], symbol=e.q(f(name)), domain=domain, reason='Elementary rate')
 
     def source_domain(self, e):
         g = f('g__region__1')
@@ -414,6 +503,58 @@ class RejectedSteps(unittest.TestCase):
         e.add('declare_symbol', family='energy', name='conductance', unit='W/K')
         e.add('declare_symbol', family='energy', name='bath', unit='K')
         e.author.relation(e.q(f('energy_heat_rate__region')), 'conductance*(bath-' + e.q(f('T__region')) + ')', 'Heating jacket', family='energy', kind='constitutive')
+        author.equilibrium(e, out)
+
+    def test_a_free_quantity_that_carries_the_rate_leaves_the_condition(self):
+        # Third review: r = omega V as well as omega = r/V, and r = forward - backward with free elementary rates.
+        e = fork(self.d, number(self.out['directions'][0]))
+        e.add('declare_function', name='omega', unit='mol/(m3*s)', dependencies=[e.q(time)])
+        law = e.author.relation(e.q(f('reactionRate')), 'omega*' + e.q(f('V__region')), 'Rate per volume', kind='definition')
+        self.condition(e)
+        self.rejected('one_sided_direction', lambda: e.add('declare_domain', sources=[law], symbol=e.q(f('omega')), domain='positive', reason='Irreversible'))
+        e = fork(self.d, number(self.out['directions'][0]))
+        self.two_way(e, 'positive')
+        self.condition(e)
+        # A later divisor becomes a stated premise of the condition.
+        condition = 'operation.' + str(e.author.definition['cursor'])
+        e.add('declare_symbol', name='contact', unit='1')
+        e.add('declare_function', name='free', unit='mol/s', dependencies=[e.q(time)])
+        law = e.author.relation('contact*free', e.q(f('reactionRate')), 'Contact')
+        self.assertTrue(any('contact is nonzero' in a for a in e.author.result.graph.nodes[condition].assumptions))
+        self.rejected('rate_restricted', lambda: e.add('declare_domain', sources=[law], symbol='contact', domain='zero', reason='No contact'))
+
+    def test_recorded_ideal_gas_potentials_lead_to_the_mass_action_law(self):
+        # Third review: the potentials and the equation of state may be recorded before the condition.
+        def record(e):
+            for name, unit in (('Rg', 'J/(mol*K)'), ('m10', 'J/mol'), ('m20', 'J/mol'), ('P0', 'Pa')):
+                e.add('declare_symbol', family='thermodynamics', name=name, unit=unit)
+            n, P, temperature = [e.q(f(f'n_{i}__region')) for i in (1, 2)], e.q(f('P__region')), e.q(f('T__region'))
+            laws = [e.author.relation(e.q(f(f'mu_{i}__region')), f'm{i}0+Rg*{temperature}*log({P}*{n[i - 1]}/(({n[0]}+{n[1]})*P0))', 'Ideal gas', kind='constitutive',
+                                      family='thermodynamics') for i in (1, 2)]
+            e.author.relation(P + '*' + e.q(f('V__region')), f'({n[0]}+{n[1]})*Rg*{temperature}', 'Ideal gas', kind='constitutive', family='thermodynamics')
+            return laws
+        values = {'Rg': 8.314, 'm10': -5200.0, 'm20': -3100.0, 'P0': 1e5, 'T__region': 410.0, 'P__region': 2.3e5, 'n_1__region': 0.7}
+        K = math.exp(-(2 * values['m20'] - values['m10']) / (values['Rg'] * values['T__region']))
+        # Mass action, written here: (y2 P/P0)^2 = K y1 P/P0, solved for y2.
+        p = values['P__region'] / values['P0']
+        y2 = (-K + math.sqrt(K ** 2 + 4 * p * K)) / (2 * p)
+        values['n_2__region'] = values['n_1__region'] * y2 / (1 - y2)
+        for case in ('rigid adiabatic', 'isobaric heated'):
+            with self.subTest(case=case):
+                d, out = region(case)
+                e = fork(d, number(out['directions'][0]))
+                laws = record(e)
+                row = author.equilibrium(e, out)[1]
+                for i, law in enumerate(laws, 1):
+                    row = e.substitute(row, law, f(f'mu_{i}__region'))
+                residual = e.equation(row).lhs - e.equation(row).rhs
+                at = lambda shift: float(residual.xreplace({q: sp.Float(values[str(q).split('(')[0]] * (shift if 'n_2' in str(q) else 1), 30)
+                                                            for q in residual.atoms(sp.core.function.AppliedUndef, sp.Symbol) if q != time}))
+                self.assertLess(abs(at(1)), 1e-8 * values['Rg'] * values['T__region'])
+                self.assertGreater(abs(at(1.01)), 10.0)
+        # A constant temperature is a bath when heat may enter.
+        e.add('declare_symbol', family='thermodynamics', name='Tb', unit='K')
+        e.author.relation(e.q(author.local('T__region')), 'Tb', 'Bath', kind='constitutive', family='thermodynamics')
         author.equilibrium(e, out)
 
     def test_coupled_rates_give_only_the_condition_of_the_overall_reaction(self):
