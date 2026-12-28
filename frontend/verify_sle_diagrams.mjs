@@ -23,12 +23,12 @@ function load(file){
 const BZ='71-43-2',CY='110-82-7',ETOH='64-17-5';
 const request=(model='ideal-solution',cas=[BZ,CY],extra={})=>({revision:1,requestId:'v',operation:'binary_liquidus',liquidModel:{id:model,version:'1'},components:cas.map((c,k)=>({id:k+1,identidadQuimica:{cas:c}})),condition:{P:{valor:101325,unidad:'Pa'}},temperatureUnit:'K',points:9,...extra});
 const diagrams=[{label:'ideal',request:request()},{label:'benzene + cyclohexane, Dortmund, °C',request:request('unifac-dortmund',[BZ,CY],{temperatureUnit:'degC'})},{label:'cyclohexane + benzene, original, °F',request:request('unifac-original',[CY,BZ],{temperatureUnit:'degF'})},
-  {label:'liquid-liquid gap',request:request('ideal-solution',[BZ,CY],{points:21}),system:'gap'},{label:'record limit above the eutectic',request:request('ideal-solution',[BZ,CY],{points:17}),system:'limit'},{label:'exhausted budget',request:request(),system:'budget'},{label:'no melting data',request:request('ideal-solution',[BZ,ETOH])}];
+  {label:'liquid-liquid gap',request:request('ideal-solution',[BZ,CY],{points:21}),system:'gap'},{label:'record limit above the eutectic',request:request('ideal-solution',[BZ,CY],{points:17}),system:'limit'},{label:'gap below the liquidus',request:request('ideal-solution',[BZ,CY],{points:25}),system:'submerged'},{label:'exhausted budget',request:request(),system:'budget'},{label:'no melting data',request:request('ideal-solution',[BZ,ETOH])}];
 const P=(valor,unidad='Pa')=>({condition:{P:{valor,unidad}}}),base=request(),omit=k=>Object.fromEntries(Object.entries(base).filter(([a])=>a!==k));
-const requests=[base,[1],null,{},...Object.keys(base).map(omit),...[{extra:1},{revision:2},{revision:true},{revision:'1'},{requestId:''},{requestId:3},{operation:'ternary'},{liquidModel:{id:'nrtl',version:'1'}},{liquidModel:{id:'ideal-solution',version:'2'}},{liquidModel:{id:['ideal-solution'],version:'1'}},{liquidModel:{id:'ideal-solution'}},{liquidModel:null},
+const requests=[base,[1],null,{},...Object.keys(base).map(omit),...[{extra:1},{revision:2},{revision:true},{revision:'1'},{requestId:''},{requestId:3},{requestId:'\ud800'},{'\udfff':1},{operation:'ternary'},{liquidModel:{id:'nrtl',version:'1'}},{liquidModel:{id:'ideal-solution',version:'2'}},{liquidModel:{id:['ideal-solution'],version:'1'}},{liquidModel:{id:'ideal-solution'}},{liquidModel:null},
   P(null),P(-1),P(0),P(true),P('1'),P(1,'K'),P(1,null),{condition:{}},{condition:{P:3}},{condition:{P:{valor:1}}},{condition:{P:{valor:1,unidad:'Pa'},T:1}},{temperatureUnit:'F'},{temperatureUnit:null},{temperatureUnit:['K']},{points:1},{points:61},{points:5.5},{points:true},{points:'9'},
   {components:base.components.slice(0,1)},{components:[...base.components,{id:3,identidadQuimica:{cas:ETOH}}]},{components:3},{components:[]},{components:[1,2]},{components:[{id:0,identidadQuimica:{cas:BZ}},base.components[1]]},{components:[{id:1,identidadQuimica:{}},base.components[1]]},{components:[{id:1,identidadQuimica:{cas:BZ},x:1},base.components[1]]},
-  {components:[base.components[0],{id:1,identidadQuimica:{cas:CY}}]},{components:[base.components[0],{id:2,identidadQuimica:{cas:BZ}}]},{components:[base.components[0],{id:2,identidadQuimica:{cas:'71-43-3'}}]},{components:[base.components[0],{id:2,identidadQuimica:{cas:'benzene'}}]}].map(x=>({...base,...x}))];
+  {components:[base.components[0],{id:1,identidadQuimica:{cas:CY}}]},{components:[base.components[0],{id:2,identidadQuimica:{cas:BZ}}]},{components:[base.components[0],{id:2,identidadQuimica:{cas:'71-43-3'}}]},{components:[base.components[0],{id:2,identidadQuimica:{cas:'benzene'}}]},{components:[base.components[0],{id:2,identidadQuimica:{cas:CY+'\n'}}]},{components:[{id:1,identidadQuimica:{cas:'\u0667\u0661-43-2'}},base.components[1]]}].map(x=>({...base,...x}))];
 const python=spawnSync('python',['-c',`
 import dataclasses, json, sys
 from unittest import mock
@@ -38,12 +38,13 @@ from core import mezclas as mz
 from core.termodinamica import solid_data as sd
 from core.termodinamica.solid_liquid import SolidLiquidSystem
 from test_solid_liquid_reliability import Margules2
+from test_sle_diagram_route import Regular
 d=json.load(sys.stdin); CY='110-82-7'
 def system(liquid,**limit):
     return mock.patch.object(s,'build_system',lambda m,cas: SolidLiquidSystem(cas,liquid,{c:dataclasses.replace(sd.REGISTRY[c],**(limit if c==CY else {})) for c in cas}))
 def run(c):
     k=c.get('system')
-    ctx={'gap':lambda:system(Margules2(2.5)),'limit':lambda:system(mz.LiquidoIdeal(2),T_min=240.0),'budget':lambda:mock.patch.object(s,'BUDGET_SECONDS',-1.0)}
+    ctx={'gap':lambda:system(Margules2(2.5)),'submerged':lambda:system(Regular(266.0)),'limit':lambda:system(mz.LiquidoIdeal(2),T_min=240.0),'budget':lambda:mock.patch.object(s,'BUDGET_SECONDS',-1.0)}
     if not k: return s.compute(c['request'])
     with ctx[k](): return s.compute(c['request'])
 def paths(b):
@@ -100,7 +101,7 @@ diagrams.forEach((c,n)=>{
   check(r.branches.every(b=>b.points.every(p=>csv.some(l=>l.startsWith(`"liquidus",`)&&l.includes(`,${p.index},${p.T},${p.TDisplay},${p.liquid['1']},${p.liquid['2']},`)))),`${c.label}: CSV keeps the published digits`);
 });
 const by=l=>service.responses[diagrams.findIndex(d=>d.label===l)];
-check(by('ideal').status==='ok'&&by('liquid-liquid gap').branches.some(b=>b.breaks.length)&&by('record limit above the eutectic').branches.some(b=>b.rejected.length)&&by('exhausted budget').status==='no_points','the cases exercise complete, broken, gapped and empty diagrams');
+check(by('ideal').status==='ok'&&by('liquid-liquid gap').branches.some(b=>b.breaks.length)&&by('record limit above the eutectic').branches.some(b=>b.rejected.length)&&by('exhausted budget').status==='no_points'&&by('gap below the liquidus').status==='ok','the cases exercise complete, broken, gapped and empty diagrams');
 
 // 3. Tampering must fail the reader.
 const q=diagrams[1].request,good=service.responses[1];
@@ -108,11 +109,49 @@ const cases={'request id':r=>{r.requestId='x';},'liquid model':r=>{r.identity.li
   'saturation residual':r=>{r.branches[0].points[2].certificate.tmSolid['1']=1e-3;},'other solid supersaturated':r=>{r.branches[0].points[2].certificate.tmSolid['2']=-0.1;},'unstable liquid':r=>{r.branches[0].points[2].certificate.tpdMin=-0.1;},'failed certificate':r=>{r.branches[0].points[2].certificate.status='fail';},
   'composition':r=>{r.branches[1].points[3].liquid['1']+=0.01;},'lost point':r=>{r.branches[0].points.splice(3,1);},'order':r=>{r.branches[0].points.reverse();},'display temperature':r=>{r.branches[0].points[3].TDisplay+=30;},'NaN':r=>{r.branches[0].points[3].T=NaN;},'null temperature':r=>{r.branches[0].points[3].T=null;},
   'missing source':r=>{r.solids[0].sources={};},'melting point':r=>{r.solids[0].meltingPoint.T+=1;},'polymorph limit':r=>{r.solids[1].lowerLimit.T=150;},'eutectic lost':r=>{r.eutectic=null;},'eutectic moved':r=>{r.eutectic.T+=1;},'region phases':r=>{r.regions[1].phases=['liquid'];},'region side':r=>{r.regions[3].anchor.T=r.eutectic.T+1;},'region lost':r=>{r.regions.pop();},
-  'status':r=>{r.status='partial';},'break beside a gap':r=>{r.branches[0].breaks.push({after:8,cause:'c',message:'m'});},'swapped branches':r=>{r.branches.reverse();}};
+  'status':r=>{r.status='partial';},'break beside a gap':r=>{r.branches[0].breaks.push({after:8,cause:'c',message:'m'});},'swapped branches':r=>{r.branches.reverse();},
+  'eutectic liquid apart from the branch ends':r=>{r.eutectic.liquid={'1':0.9,'2':0.1};},'one branch end moved':r=>{const p=r.branches[1].points.at(-1);p.liquid={'1':p.liquid['1']+1e-3,'2':p.liquid['2']-1e-3};},
+  'swapped solid + liquid anchors':r=>{[r.regions[1].anchor,r.regions[2].anchor]=[r.regions[2].anchor,r.regions[1].anchor];},'liquid anchor in S1 + L':r=>{r.regions[1].anchor=r.regions[0].anchor;},'liquid above a melting point':r=>{r.regions[0].anchor={...r.solids[1].meltingPoint,x:0.5};},
+  'solid name':r=>{r.solids[0].name='toluene';},'unit of the data':r=>{r.units.dh_m='kJ/mol';}};
+// One unknown field in every published object is a different contract.
+for(const [name,at] of Object.entries({point:r=>r.branches[0].points[1],certificate:r=>r.branches[0].points[1].certificate,branch:r=>r.branches[0],eutectic:r=>r.eutectic,identity:r=>r.identity,'liquid model':r=>r.identity.liquidModel,component:r=>r.identity.components[0],units:r=>r.units,condition:r=>r.condition,budget:r=>r.budget,
+  solid:r=>r.solids[0],'melting data':r=>r.solids[0].data,'melting point':r=>r.solids[0].meltingPoint,'lower limit':r=>r.solids[0].lowerLimit,'upper limit':r=>r.solids[0].upperLimit,region:r=>r.regions[0],anchor:r=>r.regions[0].anchor}))cases[`extra field in ${name}`]=r=>{at(r).extra=1;};
 for(const [name,f] of Object.entries(cases)){const r=structuredClone(good);f(r);assert.throws(()=>lib.readSleResponse(r,q),/Incompatible solid-liquid diagram/,name);checks++;}
 const gap=structuredClone(by('liquid-liquid gap'));gap.branches.forEach(b=>{b.breaks=[];});assert.throws(()=>lib.readSleResponse(gap,diagrams[3].request),/status contradicts/);checks++;
+for(const [label,at] of [['liquid-liquid gap',r=>r.branches.find(b=>b.breaks.length).breaks[0]],['liquid-liquid gap',r=>r.diagnostics[0]],['record limit above the eutectic',r=>r.branches.find(b=>b.rejected.length).rejected[0]],['record limit above the eutectic',r=>r.eutecticRejection],['no melting data',r=>r],['no melting data',r=>r.identity],['no melting data',r=>r.diagnostics[0]]]){
+  const n=diagrams.findIndex(d=>d.label===label),r=structuredClone(service.responses[n]);at(r).extra=1;assert.throws(()=>lib.readSleResponse(r,diagrams[n].request),/Incompatible/,label);checks++;}
 const rejected=structuredClone(by('no melting data'));rejected.diagnostics=[];assert.throws(()=>lib.readSleResponse(rejected,diagrams[6].request),/rejection/);checks++;
 
-// 4. The client holds no thermodynamics and no unit conversion.
+// 4. The real view, run with a minimal hook host: after any input changes, no diagram or request of the old inputs stays.
+{
+  const slots=[],done=new Set();let n=0;
+  const hooks={...React,useState:i=>{const k=n++;if(!(k in slots))slots[k]=typeof i==='function'?i():i;return [slots[k],v=>{slots[k]=typeof v==='function'?v(slots[k]):v;}];},useRef:i=>{const k=n++;if(!(k in slots))slots[k]={current:i};return slots[k];},useEffect:f=>{const k=n++;if(!done.has(k)){done.add(k);f();}}};
+  const file=path.join(motor,'SleDiagramView.tsx'),m={exports:{}},js=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+  new Function('exports','module','require',js)(m.exports,m,id=>id==='react'?hooks:id.startsWith('.')?load(path.resolve(motor,id)):require(id));
+  let hold,aborted=0;const before=globalThis.fetch;
+  globalThis.fetch=async(u,o)=>{if(!u.endsWith('capabilities')){o.signal.addEventListener('abort',()=>{aborted++;});if(hold)await hold;}
+    return {ok:true,status:200,headers:{get:()=>'application/json'},json:async()=>u.endsWith('capabilities')?service.cap:{...service.responses[0],requestId:JSON.parse(o.body).requestId,condition:{P:JSON.parse(o.body).condition.P.valor*1e5}}};};
+  const all=(e,out=[])=>{if(Array.isArray(e))e.forEach(x=>all(x,out));else if(e&&typeof e==='object'){out.push(e);all(e.props?.children,out);}return out;};
+  const find=f=>{n=0;return all(m.exports.default({})).find(f);},ctl=l=>find(e=>e.props?.['aria-label']===l),set=(l,value)=>ctl(l).props.onChange({target:{value}});
+  const shown=()=>!!find(e=>e.type===m.exports.SleResult),alert=()=>find(e=>e.props?.role==='alert')?.props.children,button=()=>find(e=>e.type==='button'&&e.props.children==='Calculate'),settle=()=>new Promise(f=>setTimeout(f,30));
+  const run=async()=>{button().props.onClick();await settle();};
+  find(()=>false);await settle();set('Points per branch','9');
+  for(const [label,value,back] of [['Pressure (absolute)','500','1.01325'],['Pressure unit','kPa','bar'],['Points per branch','12','9'],['Temperature unit','degC','K'],['Liquid model','ideal-solution','unifac-dortmund'],['Second species',ETOH,CY]]){
+    set('Liquid model','ideal-solution');await run();check(shown(),`calculated before editing ${label}: ${alert()}`);
+    if(label==='Liquid model')set(label,'unifac-original');else set(label,value);check(!shown()&&!alert(),`editing ${label} clears the old diagram`);
+    if(label!=='Liquid model')set(label,back);
+  }
+  set('Liquid model','ideal-solution');await run();set('Pressure (absolute)','abc');await run();check(!shown()&&alert()==='Enter a positive absolute pressure.','an invalid pressure shows its error alone');
+  set('Pressure (absolute)','1');let free;hold=new Promise(f=>{free=f;});const count=aborted;await run();check(button().props.disabled,'loading');
+  set('Points per branch','10');check(aborted===count+1&&!button().props.disabled,'editing the points cancels the request');free();await settle();check(!shown(),'a cancelled answer is not drawn');
+  globalThis.fetch=before;
+  // Each control's accessible name is its visible label.
+  for(const l of ['First species (axis)','Second species','Liquid model','Pressure (absolute)','Pressure unit','Temperature unit','Points per branch'])check(!!ctl(l),`control ${l}`);
+  const r=lib.readSleResponse(structuredClone(service.responses[0]),diagrams[0].request),chart=renderToStaticMarkup(React.createElement(view.SleChart,{plot:lib.slePlot(r),onSelect:()=>{}}));
+  check(chart.startsWith('<svg role="img"')&&!/role="button"|tabindex/i.test(chart),'the chart is one image without focusable parts');
+  check(renderToStaticMarkup(React.createElement(view.SleResult,{r})).includes(`Absolute pressure ${load(path.join(motor,'formatearNumeroMotor')).formatearNumeroMotor(r.condition.P)} Pa`),'the result shows its pressure');
+}
+
+// 5. The client holds no thermodynamics and no unit conversion.
 for(const f of ['sleDiagrams.ts','SleDiagramView.tsx'])check(!/273\.15|8\.314|Math\.exp|459\.67/.test(fs.readFileSync(path.join(motor,f),'utf8')),`${f}: no physical constant`);
 console.log(`verify_sle_diagrams: ${checks} checks passed`);

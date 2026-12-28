@@ -20,7 +20,8 @@ export function sleScale(plot:SlePlot,W:number){
   const ticks:number[]=[];for(let k=Math.ceil(y0/step);k*step<=y1;k++)ticks.push(k*step);
   return {X:(v:number)=>M.l+v*(W-M.l-M.r),Y:(v:number)=>H-M.b-(v-y0)/(y1-y0)*(H-M.t-M.b),ticks};
 }
-/** Plain SVG at its real pixel width, so text keeps its size on a narrow screen. */
+/** Plain SVG at its real pixel width, so text keeps its size on a narrow screen. It is one image for assistive
+ * technology: the hover targets are for the pointer only, and the table of points gives the same values as text. */
 export function SleChart({plot,width=560,onSelect}:{plot:SlePlot;width?:number;onSelect?:(m:{x:number;y:number;series:string;mark:SleMark}|undefined)=>void}){
   const W=Math.max(260,width),{X,Y,ticks}=sleScale(plot,W),halo={stroke:SURFACE,strokeWidth:4,paintOrder:'stroke' as const};
   return <svg role="img" aria-label={`Solid-liquid diagram: ${plot.yLabel} against ${plot.xLabel}`} data-chart="solid-liquid" width={W} height={H} viewBox={`0 0 ${W} ${H}`} style={{display:'block'}}>
@@ -39,8 +40,8 @@ export function SleChart({plot,width=560,onSelect}:{plot:SlePlot;width?:number;o
     {plot.eutectic&&<g data-kind="eutectic"><circle cx={X(plot.eutectic.x)} cy={Y(plot.eutectic.y)} r={5} fill={EUTECTIC} stroke={SURFACE} strokeWidth={2}/>
       <text x={X(plot.eutectic.x)} y={Y(plot.eutectic.y)+18} fontSize={11} textAnchor="middle" fill={INK} {...halo}>E · {num(plot.eutectic.y,5)} {plot.unit}</text></g>}
     {plot.regions.map(r=><text key={r.id} data-kind="region" data-id={r.id} x={X(r.x)} y={Y(r.y)} dominantBaseline="central" textAnchor="middle" fontSize={13} fontWeight={600} fill={INK} {...halo}>{r.label}</text>)}
-    {onSelect&&plot.series.flatMap(s=>s.marks.map(m=><circle key={`${s.id}/${m.index}`} className={own.hit} cx={X(m.x)} cy={Y(m.y)} r={12} fill="transparent" tabIndex={0} role="button" aria-label={`${s.label}: ${num(m.y)} ${plot.unit}, fraction ${num(m.x)}`}
-      onPointerEnter={()=>onSelect({x:X(m.x),y:Y(m.y),series:s.label,mark:m})} onPointerLeave={()=>onSelect(undefined)} onFocus={()=>onSelect({x:X(m.x),y:Y(m.y),series:s.label,mark:m})} onBlur={()=>onSelect(undefined)}/>))}
+    {onSelect&&plot.series.flatMap(s=>s.marks.map(m=><circle key={`${s.id}/${m.index}`} className={own.hit} cx={X(m.x)} cy={Y(m.y)} r={12} fill="transparent"
+      onPointerEnter={()=>onSelect({x:X(m.x),y:Y(m.y),series:s.label,mark:m})} onPointerLeave={()=>onSelect(undefined)}/>))}
     <text x={(M.l+W-M.r)/2} y={H-8} fontSize={12} textAnchor="middle" fill={INK}>{plot.xLabel}</text>
     <text transform={`translate(14 ${(M.t+H-M.b)/2}) rotate(-90)`} fontSize={12} textAnchor="middle" fill={INK}>{plot.yLabel}</text>
   </svg>;
@@ -53,7 +54,7 @@ export function SleResult({r}:{r:SleDiagram}){
   const rejected=r.branches.flatMap((b,k)=>b.rejected.map(x=>({...x,name:names[k]}))),breaks=r.branches.flatMap((b,k)=>b.breaks.map(x=>({...x,name:names[k]})));
   return <>
     <div ref={host} className={own.host}><SleChart plot={plot} width={width} onSelect={setActive}/>
-      {active&&<div role="status" className={own.tooltip} style={{left:Math.max(4,Math.min(active.x+14,width-200)),top:active.y>SLE_CHART.H/2?active.y-92:active.y+14}}>
+      {active&&<div aria-hidden="true" className={own.tooltip} style={{left:Math.max(4,Math.min(active.x+14,width-200)),top:active.y>SLE_CHART.H/2?active.y-92:active.y+14}}>
         <strong>{num(active.mark.y)} {unit}</strong><span>{names[0]} {num(active.mark.x)} mol/mol</span><span>{active.series}</span><span>Certified · point {active.mark.index+1}</span></div>}
     </div>
     <div className={`${styles.legend} ${own.legend}`}>
@@ -62,7 +63,7 @@ export function SleResult({r}:{r:SleDiagram}){
       <span>L liquid</span><span>S₁ solid {names[0]}</span><span>S₂ solid {names[1]}</span>
     </div>
     <p className={own.summary}>{r.eutectic?<>Eutectic at <strong>{num(r.eutectic.TDisplay)} {unit}</strong>, {names[0]} fraction <strong>{num(r.eutectic.liquid[first])}</strong> mol/mol.</>:<>No certified eutectic: {r.eutecticRejection!.message}</>}</p>
-    <small className={styles.caption}>{r.status} · {r.branches.reduce((s,b)=>s+b.points.length,0)} certified points · {rejected.length} rejected points · {breaks.length} breaks · {r.budget.seconds} s</small>
+    <small className={styles.caption}>Absolute pressure {num(r.condition.P)} {r.units.P} · {r.status} · {r.branches.reduce((s,b)=>s+b.points.length,0)} certified points · {rejected.length} rejected points · {breaks.length} breaks · {r.budget.seconds} s</small>
     {r.diagnostics.map((d,k)=><p key={k} role="status" className={styles.notice}>{d.message}</p>)}
     {(rejected.length>0||breaks.length>0)&&<details className={styles.options}><summary>Gaps and their causes</summary>
       {breaks.map((x,k)=><p key={`b${k}`}>{x.name} liquidus, after point {x.after+1} · {x.cause} · {x.message}</p>)}
@@ -101,15 +102,16 @@ export default function SleDiagramView({muestra}:{muestra?:ContextoMuestraEquili
   const solids=cap?.solids??[],sample=(muestra?.componentes??[]).flatMap(c=>c.identidadQuimica?.cas?[{cas:c.identidadQuimica.cas,name:c.nombre}]:[]);
   const options=[...solids.map(s=>({cas:s.cas,name:s.name,label:s.name})),...sample.filter(c=>!solids.some(s=>s.cas===c.cas)).map(c=>({cas:c.cas,name:c.name,label:`${c.name} (sample; no melting data)`}))];
   const chosen:[string,string]=pair??[options[0]?.cas??'',options[1]?.cas??''];
+  /** Every input goes through here: a diagram or request of other inputs is never left on screen. */
   function change(f:()=>void){control.current.cancelar();f();setPanel({});}
   async function run(){
-    const c=control.current.iniciar();setPanel(p=>({...p,loading:true,error:undefined}));
+    const c=control.current.iniciar();setPanel({loading:true});
     try{
       if(!P.valor.trim()||!points.trim())throw new Error('Enter the pressure and the number of points.');
       const request=prepareSleRequest(model,chosen,{valor:Number(P.valor),unidad:P.unidad},unit,Number(points),crypto.randomUUID());
       const response=await traceSle(request,c.signal,(cap?.budgetSeconds??60)+20);
       if(c.vigente())setPanel({request,response});
-    }catch(e){if(c.vigente())setPanel(p=>({...p,loading:false,error:(e as Error).name==='TimeoutError'?'The diagram service timed out.':(e as Error).message}));}
+    }catch(e){if(c.vigente())setPanel({error:(e as Error).name==='TimeoutError'?'The diagram service timed out.':(e as Error).message});}
   }
   const r=panel.response;
   return <section aria-label="Binary solid-liquid diagrams" className={styles.workspace}>
@@ -119,11 +121,11 @@ export default function SleDiagramView({muestra}:{muestra?:ContextoMuestraEquili
       {!cap&&!capError&&<p role="status">Loading solid–liquid capabilities…</p>}
       {cap&&<>
         <div className={styles.settings}>
-          {([0,1] as const).map(k=><label key={k}>{k?'Second species':'First species (axis)'}<select aria-label={k?'Second solid species':'First solid species'} value={chosen[k]} onChange={e=>change(()=>setPair(k?[chosen[0],e.target.value]:[e.target.value,chosen[1]]))}>{options.map(o=><option key={o.cas} value={o.cas}>{o.label}</option>)}</select></label>)}
-          <label>Liquid model<select aria-label="Solid-liquid liquid model" value={model} onChange={e=>change(()=>setModel(e.target.value as SleModelId))}>{cap.liquidModels.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
-          <label>Pressure (absolute)<span className={styles.quantity}><input aria-label="Solid-liquid pressure" inputMode="decimal" value={P.valor} onChange={e=>setP({...P,valor:e.target.value})}/><select aria-label="Solid-liquid pressure unit" value={P.unidad} onChange={e=>setP({...P,unidad:e.target.value})}>{SLE_PRESSURE_UNITS.map(u=><option key={u}>{u}</option>)}</select></span></label>
-          <label>Temperature unit<select aria-label="Solid-liquid temperature unit" value={unit} onChange={e=>change(()=>setUnit(e.target.value as SleTemperatureUnit))}>{SLE_TEMPERATURE_UNITS.map(u=><option key={u} value={u}>{SLE_UNIT_LABEL[u]}</option>)}</select></label>
-          <label>Points per branch<input aria-label="Solid-liquid points" inputMode="numeric" value={points} onChange={e=>setPoints(e.target.value)}/></label>
+          {([0,1] as const).map(k=><label key={k}>{k?'Second species':'First species (axis)'}<select aria-label={k?'Second species':'First species (axis)'} value={chosen[k]} onChange={e=>change(()=>setPair(k?[chosen[0],e.target.value]:[e.target.value,chosen[1]]))}>{options.map(o=><option key={o.cas} value={o.cas}>{o.label}</option>)}</select></label>)}
+          <label>Liquid model<select aria-label="Liquid model" value={model} onChange={e=>change(()=>setModel(e.target.value as SleModelId))}>{cap.liquidModels.map(m=><option key={m.id} value={m.id}>{m.label}</option>)}</select></label>
+          <label>Pressure (absolute)<span className={styles.quantity}><input aria-label="Pressure (absolute)" inputMode="decimal" value={P.valor} onChange={e=>change(()=>setP({...P,valor:e.target.value}))}/><select aria-label="Pressure unit" value={P.unidad} onChange={e=>change(()=>setP({...P,unidad:e.target.value}))}>{SLE_PRESSURE_UNITS.map(u=><option key={u}>{u}</option>)}</select></span></label>
+          <label>Temperature unit<select aria-label="Temperature unit" value={unit} onChange={e=>change(()=>setUnit(e.target.value as SleTemperatureUnit))}>{SLE_TEMPERATURE_UNITS.map(u=><option key={u} value={u}>{SLE_UNIT_LABEL[u]}</option>)}</select></label>
+          <label>Points per branch<input aria-label="Points per branch" inputMode="numeric" value={points} onChange={e=>change(()=>setPoints(e.target.value))}/></label>
           <button className={styles.primary} disabled={panel.loading} onClick={()=>void run()}>Calculate</button>
         </div>
         {panel.loading&&<p role="status" className={styles.loading}>Solving and certifying each point…</p>}
