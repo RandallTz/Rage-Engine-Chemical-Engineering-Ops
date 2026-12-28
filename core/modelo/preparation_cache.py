@@ -18,7 +18,7 @@ from dataclasses import replace
 import hashlib
 import json
 from threading import RLock
-from core.mathematics.preparation import enabled, independent_graph, preparation_policy, reuse_allowed, symbolic_context
+from core.mathematics.preparation import enabled, independent_graph, preparation_policy, reuse_allowed, symbolic_context  # noqa: F401 (enabled is public here)
 
 _builds = OrderedDict()
 _lock = RLock()
@@ -370,7 +370,7 @@ def remember_verified_instance(model, result, revision):
 
 def kept_replay(model, revision):
     """The replay already verified for this exact instance document, or None; it never replays."""
-    if not enabled():
+    if not reuse_allowed():
         return None
     key = _key(model, model['motores']['equationWorkbench'], False, revision)
     with _lock:

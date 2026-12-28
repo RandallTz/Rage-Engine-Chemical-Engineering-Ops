@@ -6,7 +6,7 @@ The existing RK45/BDF integrator and common results/units services are reused.
 """
 import json
 import math
-from functools import lru_cache
+from core.mathematics.preparation import reused
 
 import numpy as np
 
@@ -41,7 +41,7 @@ def material_requirements(volume, path):
     return [{'ownerId':volume['id'], 'family':'matter', 'code':code, 'message':message} for valid,code,message in checks if not valid]
 
 
-@lru_cache(maxsize=1)
+@reused(maxsize=1)
 def scalar_functions():
     """Numerical functions from the same symbolic laws published in Model."""
     import sympy as sp

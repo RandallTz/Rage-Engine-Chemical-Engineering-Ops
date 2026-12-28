@@ -68,8 +68,8 @@ def disable():
 
 
 def enabled():
-    from core.mathematics.preparation import enabled as cached
-    return _state['configured'] and cached()
+    from core.mathematics.preparation import reuse_allowed
+    return _state['configured'] and reuse_allowed()
 
 
 def evidence():
@@ -157,16 +157,15 @@ def text(value):
 def header(content, dimensions):
     """Everything that decides whether a stored template may be reused, or None when it must not be."""
     from core.mathematics.preparation import symbolic_context
-    if not _state['configured']:
-        return None
-    assumptions, evaluate, distribute, exp_is_pow = symbolic_context()
-    version = code_version()
-    if version is None or assumptions:
+    if not enabled() or symbolic_context():
         return None   # recorded files hold results of the plain context only
+    version = code_version()
+    if version is None:
+        return None
     import mpmath
     return {'format': FORMAT, 'version': VERSION, 'codeVersion': version,
             'sympyVersion': sp.__version__, 'mpmathVersion': mpmath.__version__,
-            'sympyFlags': {'evaluate': bool(evaluate), 'distribute': bool(distribute), 'expIsPow': bool(exp_is_pow)},
+            'sympyFlags': {'evaluate': True, 'distribute': True, 'expIsPow': False},
             'contentSignature': content, 'dimensions': dimensions}
 
 

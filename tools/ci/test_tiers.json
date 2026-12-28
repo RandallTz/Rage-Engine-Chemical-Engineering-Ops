@@ -67,6 +67,7 @@
       "test_demo02_drum.py"
     ],
     "group-7": [
+      "test_compiled_templates.py",
       "test_demo02_app_prerequisites.py",
       "test_derived_package_closure.py",
       "test_equilibrium_reaction_repairs.py",
@@ -225,6 +226,7 @@
     }
   },
   "pytest_measured_seconds": {
+    "test_compiled_templates.py": 903.06,
     "test_assessment_roundtrip.py": 9.59,
     "test_run_timeline_results.py": 2.5,
     "test_boundary_conditions.py": 36.34,

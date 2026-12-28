@@ -33,10 +33,11 @@ def test_generic_plan_cache_pins_recipe_data_identity_and_proof_context(monkeypa
     from core.compilador import template_lowering as module
     calls=[]
     def compiler(model):
-        result=SimpleNamespace(model=model)
+        result=SimpleNamespace(model=model,nonlinear=True)  # an implicit plan is never stored
         calls.append(result)
         return result
     monkeypatch.setattr(module,'DerivedSystem',compiler)
+    monkeypatch.setattr(module,'TemplatePlan',compiler)
     module._plans.clear()
     model={'id':'generic','recipe':{'version':1},'data':{'flow':1}}
     first=module.compile_template(model)

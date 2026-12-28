@@ -201,7 +201,7 @@ def _instantiate(source, *, identity_namespace=None):
         raise TemplateInstanceError('template.recipe', 'Explicit mathematical documents, scaling and separate hydraulic configurations require a dedicated identity adapter; no formula is copied as a deduction.')
     definition = deepcopy(source['motores'].get('equationWorkbench', {'format':'rage.equation-workbench','version':1,'operations':[],'cursor':0}))
     full = {**definition, 'cursor': len(definition['operations'])}
-    from .preparation_cache import enabled, replay_identity
+    from .preparation_cache import replay_identity, reuse_allowed
     from .equation_workbench import SOURCE_REVISION
     from .template_replay import bind_replay
     from core.mathematics.preparation import preparation_policy
@@ -212,13 +212,13 @@ def _instantiate(source, *, identity_namespace=None):
     from . import compiled_template, preparation_cache
     symbolic_key = (recipe(), identity_namespace)
     with _cold_lock:
-        prepared = _SYMBOLIC.get(symbolic_key) if enabled() and None not in symbolic_key else None
+        prepared = _SYMBOLIC.get(symbolic_key) if reuse_allowed() and None not in symbolic_key else None
         if prepared is not None: _SYMBOLIC.move_to_end(symbolic_key)
     if prepared is not None:
         return _prepared(source,definition,prepared)
     # The store: this exact named instance, or at least the certified replay of its template.
     named = [preparation_cache._skeleton(source), full, definition['cursor'], identity_namespace]
-    if enabled() and identity_namespace is not None:
+    if reuse_allowed() and identity_namespace is not None:
         stored = compiled_template.load('instance', named, source)
         try:
             if stored is not None and all(preparation_cache._value(source,name)==text for name,text in stored[0]):
@@ -228,7 +228,7 @@ def _instantiate(source, *, identity_namespace=None):
             raise
         except (ValueError,KeyError,TypeError,AttributeError,IndexError):
             compiled_template.template_store.count('ignored')
-    if enabled() and recipe() is None:
+    if reuse_allowed() and recipe() is None:
         compiled_template.load_replay(source, full, definition, SOURCE_REVISION)
     # Validate all recorded signatures, including redo history, before rebinding.
     try:
@@ -295,7 +295,7 @@ def _instantiate(source, *, identity_namespace=None):
     target['motores']['equationWorkbench']=remapped
     try:
         rebuilt = (bind_replay(replayed,remapped,expression,equation_id,qmap,owners,_known_unit)
-                   if enabled() else build(target,remapped))
+                   if reuse_allowed() else build(target,remapped))
     except ValueError as error: raise TemplateInstanceError('motores.equationWorkbench',str(error)) from error
     expected=deepcopy(replayed.graph)
     expected.nodes={equation_id(key):replace(node,equation=expression(node.equation),
@@ -320,9 +320,9 @@ def _instantiate(source, *, identity_namespace=None):
         if receipt.calculated_input_signatures:op['sourceSignatures']=dict(receipt.calculated_input_signatures)
     remapped['cursor']=definition['cursor']
     target['motores']['equationWorkbench']=remapped
-    if enabled() and definition['cursor']==full['cursor']:
+    if reuse_allowed() and definition['cursor']==full['cursor']:
         verified=replace(rebuilt,definition=deepcopy(remapped))
-    elif enabled():
+    elif reuse_allowed():
         verified=bind_replay(active,remapped,expression,equation_id,qmap,owners,_known_unit)
     else:
         verified=build(target)
@@ -332,12 +332,12 @@ def _instantiate(source, *, identity_namespace=None):
     # validates the pinned input signatures) and the active selection. One
     # matching cold replay per exact source recipe and revision covers later
     # instances of it, which differ only in fresh identity tokens.
-    symbolic_key=(recipe() if enabled() else None,identity_namespace)
+    symbolic_key=(recipe() if reuse_allowed() else None,identity_namespace)
     cold_key=symbolic_key[0] or _cold_key(source,full,SOURCE_REVISION)
     with _cold_lock:
         known=cold_key in _COLD_VERIFIED
     certifying=False
-    if enabled() and not known:
+    if reuse_allowed() and not known:
         certifying=symbolic_key[0] is not None
         whole={**remapped,'cursor':len(remapped['operations'])}
         try:
@@ -356,17 +356,17 @@ def _instantiate(source, *, identity_namespace=None):
         if source_signature(target,cold_active)!=source_signature(target,verified):
             raise TemplateInstanceError('motores.equationWorkbench','The rebound active selection differs from the uncached replay of the instance.')
         known=True
-    elif not enabled():
+    elif not reuse_allowed():
         known=True  # this whole instance was replayed uncached
     if known:
-        if enabled() and certifying:
+        if reuse_allowed() and certifying:
             compiled_template.save_replay(source,full,definition,SOURCE_REVISION)
         with _cold_lock:
             _COLD_VERIFIED[cold_key]=True
             _COLD_VERIFIED.move_to_end(cold_key)
             while len(_COLD_VERIFIED)>_COLD_LIMIT:_COLD_VERIFIED.popitem(last=False)
     signed_source,signed_instance=source_signature(source,active),source_signature(target,verified)
-    if enabled() and None not in symbolic_key:
+    if reuse_allowed() and None not in symbolic_key:
         with _cold_lock:
             _SYMBOLIC[symbolic_key]=(maps,qmap,deepcopy(remapped),deepcopy(signatures),verified,signed_source,signed_instance)
             while len(_SYMBOLIC)>_SYMBOLIC_LIMIT:_SYMBOLIC.popitem(last=False)

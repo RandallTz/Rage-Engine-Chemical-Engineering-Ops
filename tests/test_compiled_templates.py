@@ -223,11 +223,124 @@ def test_pure_results_never_match_across_precision_or_sympy_flags():
     double(sp.Float('0.1', 15) * x), double(sp.Float('0.1', 15) * x)
     assert len(calls) == 3
     with sp.evaluate(False):
-        double(x)
-    assert len(calls) == 4
+        double(x), double(x)
+    assert len(calls) == 5
     with preparation_policy(cached=False):
         double(x)
-    assert len(calls) == 5
+    assert len(calls) == 6
+
+
+def test_nothing_is_kept_or_served_under_other_sympy_flags(store, monkeypatch):
+    """An entry made under a flag never answers a default request, and the reverse, in every cache."""
+    from sympy.core.parameters import _exp_is_pow, distribute, evaluate
+    from core.modelo import flowsheet, index_sets
+    folder, counted = store
+    source = reactor()
+    flags = [lambda: _exp_is_pow(True), lambda: distribute(False), lambda: evaluate(False)]
+    x = sp.Symbol('flagged', real=True)
+    predicate = sp.Q.positive(x)
+
+    def sizes():
+        return (len(template_lowering._plans), len(template_lowering._normalized), len(template_instance._SYMBOLIC),
+                len(template_instance._COLD_VERIFIED), preparation_cache.evidence()['entries'],
+                preparation_cache.evidence()['structures']['entries'], domains._ask_exact.cache_info().currsize,
+                flowsheet._replayed.cache_info().currsize, index_sets._replayed_stage.cache_info().currsize,
+                counted('written'), counted('hits'), counted('misses'))
+
+    # Flagged first: whatever the real preparation gives there, nothing stays.
+    before = sizes()
+    with _exp_is_pow(True):
+        try:
+            instantiate_template(source, identity_namespace='unit')
+            template_lowering.compile_template(source)
+        except ValueError:
+            pass
+        domains.ask_once(predicate)
+    assert sizes() == before and not folder.exists()
+
+    # Default first: the flagged request computes for itself.
+    instance, plan, _ = prepare(source)
+    domains.ask_once(predicate)
+    kept = sizes()
+
+    class Lowered(Exception):
+        pass
+
+    def compute(*args, **kwargs):
+        raise Lowered
+
+    class Fresh:
+        def __init__(self, model):
+            raise Lowered
+    for flag in flags:
+        with flag(), monkeypatch.context() as patch:
+            patch.setattr(template_lowering, 'DerivedSystem', Fresh)
+            patch.setattr(template_instance, 'build', compute)
+            with pytest.raises(Lowered):
+                template_lowering.compile_template(source)
+            # SymPy itself may be unable to admit the model without evaluation; a kept instance would answer.
+            with pytest.raises((Lowered, template_instance.TemplateInstanceError)):
+                instantiate_template(source, identity_namespace='unit')
+            assert preparation_cache.kept_replay(instance['model'], template_lowering.SOURCE_REVISION) is None
+            assert compiled_template.load('plan', source, source) is None
+            compiled_template.save('plan', ['flagged'], source, 1)
+    assert sizes() == kept
+    assert template_lowering.compile_template(source) is plan
+
+    calls = []
+    monkeypatch.setattr(template_instance, 'instantiate_template', lambda *args, **kwargs: calls.append(1) or len(calls))
+    for function in (flowsheet._replayed, index_sets._replayed_stage):
+        first = len(calls)
+        with evaluate(False):
+            assert function('{"flagged": 1}', 'n') == first + 1
+        assert function('{"flagged": 1}', 'n') == first + 2 == function('{"flagged": 1}', 'n')
+        with evaluate(False):
+            assert function('{"flagged": 1}', 'n') == first + 3
+        function.cache_clear()
+
+
+def test_quantity_identities_do_not_depend_on_what_the_process_saw_first():
+    from core.mathematics.dimensions import catalog
+    from core.mathematics.graph import EquationGraph
+    short = sp.Symbol('declaredTwice', real=True)
+    long = sp.Symbol('declaredTwice', **short.assumptions0)
+    assert short == long and sp.srepr(short) != sp.srepr(long)
+    rate = sp.Symbol('rate', real=True)
+
+    def identities(symbol):
+        graph = EquationGraph()
+        graph.add('row', rate, symbol, 'Row', 'definition')   # a product would come from SymPy's own cache
+        return list(catalog(graph, {}))
+    with preparation_policy(cached=False):
+        reference = identities(short), identities(long)
+    assert reference[0] != reference[1]
+    assert (identities(short), identities(long)) == reference
+    assert (identities(long), identities(short)) == reference[::-1]
+
+
+def test_presentation_text_is_in_no_key_or_certificate_and_its_code_is_in_the_version(monkeypatch):
+    import core.mathematics.graph as graph
+    source = reactor()
+    replayed = build(source)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError('Presentation requested.')
+    signature = source_signature(source, replayed)
+    definition = source['motores']['equationWorkbench']
+    monkeypatch.setattr(graph, '_render', refuse)
+    for names in ({}, {key: 'other text' for key in replayed.graph.names}):
+        replayed.graph.names = names
+        assert source_signature(source, replayed) == signature == source['motores']['derivedExecution']['sourceSignature']
+    compiled_template.canonical(compiled_template._content(source, definition))
+    compiled_template.dimensions(source)
+    assert 'core.mathematics.graph' in set(template_store._modules('core'))
+
+    def digest(text):
+        value = hashlib.sha256()
+        template_store._digest_code(compile(text, 'any', 'exec'), value)
+        return value.hexdigest()
+    assert digest("def f():\n    return 'a^2'") != digest("def f():\n    return 'a'")
+    assert digest('def f(): return 1') == digest('\n\ndef f(): return 1')
 
 
 # --- the store -------------------------------------------------------------------------------------

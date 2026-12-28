@@ -4,10 +4,10 @@ Model authoring only. Every closure and zero-storage constraint is explicit;
 none of these equations is silently admitted by an existing time integrator.
 """
 from core.modelo.operation_journal import JournalError, keys, read_operations, replay, evidence, edit
-from functools import lru_cache
+from core.mathematics.preparation import reused
 
 
-@lru_cache(maxsize=1)
+@reused(maxsize=1)
 def reduced_relations():
     """Canonical scalar relations used for publication and independent checks.
 

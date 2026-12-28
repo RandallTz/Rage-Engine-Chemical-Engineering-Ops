@@ -3,9 +3,9 @@ from copy import deepcopy
 import hashlib
 import json
 import re
-from functools import lru_cache
+from core.mathematics.preparation import reused
 
-@lru_cache(maxsize=32)
+@reused(maxsize=32)
 def _replayed_stage(source_json, namespace):
     from .template_instance import instantiate_template
     return instantiate_template(json.loads(source_json), identity_namespace=namespace)

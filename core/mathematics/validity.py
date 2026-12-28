@@ -54,24 +54,33 @@ def validate(predicates, domains=(), substitutions=None):
     Singleton and sign reasoning is exact. General multivariate implication is
     deliberately not claimed. SI projection is used only for the proof.
     """
-    from .domains import validate_domains
+    from .domains import singleton_substitutions, validate_domains
+    from .preparation import proof_reuse
     domains = tuple(domains)
-    validate_domains(domains)
+    sets = validate_domains(domains)
+    singleton = None if proof_reuse() else singleton_substitutions(None, domains)
     for predicate in predicates:
         if not isinstance(predicate, Boolean):
             raise MathematicsError('Validity conditions must be typed predicates.')
         if isinstance(predicate, HoldsOnInterval):
             continue
-        _validate(predicate.xreplace(substitutions or {}), domains)
+        changed = predicate.xreplace(substitutions or {})
+        if proof_reuse():
+            _validate(changed, domains)
+        else:
+            _check(changed, domains, sets, singleton)
 
 
 @pure(16384)
 def _validate(predicate, domains):
+    from .domains import singleton_substitutions, validate_domains
+    _check(predicate, domains, validate_domains(domains), singleton_substitutions(None, domains))
+
+
+def _check(predicate, domains, sets, singleton):
     """One condition against the recorded domains; returns nothing, or raises the contradiction."""
-    from .domains import singleton_substitutions, validate_domains, _unsatisfiable, ask_once
+    from .domains import _unsatisfiable, ask_once
     from .preparation import proof_reuse
-    sets = validate_domains(domains)
-    singleton = singleton_substitutions(None, domains)
     changed = predicate.xreplace(singleton)
     # A substitution into a guard can itself make its expression undefined.
     if changed.has(sp.zoo, sp.nan):

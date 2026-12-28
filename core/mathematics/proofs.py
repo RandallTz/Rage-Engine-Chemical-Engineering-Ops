@@ -37,28 +37,38 @@ def _floating(expression):
     return isinstance(expression, sp.Float) or any(_floating(argument) for argument in expression.args if isinstance(argument, sp.Basic))
 
 
-_texts = OrderedDict()
-_texts_lock = RLock()
-
-
-def structure(expression):
-    """`sp.srepr`, the text used by identities and signatures, printed once per expression object.
+def by_object(limit):
+    """Bounded memo of a function of one expression, matched by the expression object itself.
 
     Equal expressions may print differently (a symbol keeps the assumptions it was declared with, in
-    order), so the match is the object itself, kept alive beside its text.
+    order), so equality never answers here. The object is kept alive beside its result.
     """
-    if not proof_reuse():
-        return sp.srepr(expression)
-    key = id(expression)
-    with _texts_lock:
-        if key in _texts:
-            return _texts[key][1]
-    text = sp.srepr(expression)
-    with _texts_lock:
-        _texts[key] = (expression, text)
-        while len(_texts) > 65536:
-            _texts.popitem(last=False)
-    return text
+    def decorate(function):
+        kept, lock = OrderedDict(), RLock()
+
+        @functools.wraps(function)
+        def wrapper(expression):
+            if not proof_reuse():
+                return function(expression)
+            key = id(expression)
+            with lock:
+                if key in kept:
+                    return kept[key][1]
+            result = function(expression)
+            with lock:
+                kept[key] = (expression, result)
+                while len(kept) > limit:
+                    kept.popitem(last=False)
+            return result
+        wrapper.kept = kept
+        return wrapper
+    return decorate
+
+
+@by_object(65536)
+def structure(expression):
+    """`sp.srepr`, the text used by identities and signatures, printed once per expression object."""
+    return sp.srepr(expression)
 
 
 def printed(value):

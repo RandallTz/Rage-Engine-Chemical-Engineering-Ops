@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 import sympy as sp
 
-from core.mathematics.preparation import enabled, proof_reuse, symbolic_context
+from core.mathematics.preparation import proof_reuse, reuse_allowed, symbolic_context
 from core.mathematics.proofs import exact, exact_items, structure
 from core.modelo import compiled_template
 from core.modelo.equation_workbench import SOURCE_REVISION, _known_unit, build
@@ -141,7 +141,7 @@ def compile_template(model):
     revision and proof context. Plans stay private to preparation; each
     instance gets a fresh runtime through bind_stage.
     """
-    if not enabled():
+    if not reuse_allowed():
         return DerivedSystem(model)
     from core.modelo.equation_workbench import SOURCE_REVISION
     key = hashlib.sha256(json.dumps([SOURCE_REVISION,model,
@@ -171,7 +171,7 @@ def steady_plan(source):
     if kept is None:
         transformed, system = steady_transform(source.model, source)
         kept = (system, transformed)
-        if enabled() and isinstance(source, TemplatePlan):
+        if reuse_allowed() and isinstance(source, TemplatePlan):
             with _plan_lock:
                 source._steady = kept
     return (source, *kept)
@@ -274,9 +274,9 @@ class IdentityBinding:
 
 def bind_stage(source, instance):
     """A fresh stage system of one instance; its symbolic half is bound once per plan and instance document."""
-    if not enabled() or source.nonlinear or source.scaled is not None or source.algebraic_block is not None:
+    if not reuse_allowed() or source.nonlinear or source.scaled is not None or source.algebraic_block is not None:
         return DerivedSystem(instance['model'])
-    if not isinstance(source, TemplatePlan):
+    if not isinstance(source, TemplatePlan) or not reuse_allowed():
         return _bind(source, instance)
     key = hashlib.sha256(json.dumps([instance['model'], instance['provenance']['identityMap']],
         sort_keys=True, separators=(',',':'), ensure_ascii=False, allow_nan=False).encode()).hexdigest()
