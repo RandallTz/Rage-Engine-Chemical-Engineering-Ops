@@ -38,6 +38,7 @@
     "validar_capa_unifac.py": 2891
   },
   "pytest_fast": [
+    "test_test_slot.py",
     "test_catalog_species_domains.py",
     "test_chemical_equilibrium.py",
     "test_assessment_roundtrip.py",
