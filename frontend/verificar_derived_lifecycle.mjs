@@ -84,6 +84,13 @@ for(const [name,publication] of Object.entries(bridge)){
   check(!/datum.{0,12}[0-9a-f]{10}|x[0-9a-f]{10}/.test(html),'Executed equations and variable/data labels hide internal IDs: '+name);
   const malformed=structuredClone(report);malformed.symbolLabels[report.time.id]=123;
   assert.throws(()=>readCompilationReport(malformed),/symbol labels/);
+  if(report.derivedExecution){
+    const noticed=structuredClone(report);
+    noticed.derivedExecution.contactPowers=[{code:'rotor_contact_power',ownerId:'rotor',torque:'fluid_torque',share:.5,message:'50 % of the power leaves the model.'}];
+    check(renderToStaticMarkup(createElement(CompilationSummary,{report:readCompilationReport(noticed)})).includes('Notice: 50 % of the power leaves the model.'),'Contact-power notices are shown with the run: '+name);
+    noticed.derivedExecution.contactPowers[0].share='half';
+    assert.throws(()=>readCompilationReport(noticed),/derived execution report/);
+  }
 }
 const matter=JSON.parse(fs.readFileSync(path.join(root,'.tmp/matter-lowering-publications.json'),'utf8'));
 for(const publication of Object.values(matter)){

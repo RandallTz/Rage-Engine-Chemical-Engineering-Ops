@@ -193,6 +193,7 @@
     ],
     "group-13": [
       "test_research_replay.py",
+      "test_rotor_admission.py",
       "test_rotor_dynamics.py"
     ],
     "group-14": [

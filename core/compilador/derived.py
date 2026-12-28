@@ -1194,6 +1194,8 @@ class DerivedSystem(DerivedGraph):
                                 'through core.termodinamica.derived_bridge at every RHS evaluation, BDF Jacobian probe and event probe, seeded with its previous state.')
             report['limits'] = ('Package closures cover one vapour and one liquid candidate phase (a second liquid stops execution), the identity explicit selection '
                                 'and a prescribed pressure or rigid volume. Phase-set changes are located by the shared signature events.')
+        if getattr(self, 'contact_powers', None):
+            report['derivedExecution']['contactPowers'] = self.contact_powers
         if self.feed_initialization:
             report['derivedExecution']['feedInitialization'] = self.feed_initialization
         if self.hydraulic_guards:

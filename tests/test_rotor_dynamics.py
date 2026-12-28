@@ -8,6 +8,8 @@ with package enthalpies, the analytic spin-down and the F4 brake at the same con
     python -m pytest -q tests/test_rotor_dynamics.py
 """
 import copy
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -25,10 +27,12 @@ from core.balances.momentum_transport import extend_transport  # noqa: E402
 from core.balances.rotor_reductions import RIGID_FLAGS, rigid_nodes  # noqa: E402
 from core.compilador.derived import DerivedSystem, resolve_system, source_signature  # noqa: E402
 from core.compilador.derived_graph import LoweringError  # noqa: E402
+from core.mathematics.dimensions import catalog  # noqa: E402
 from core.modelo import leer_modelo_comun  # noqa: E402
 from core.modelo.equation_manipulation import EquationGraph  # noqa: E402
 from core.modelo.equation_workbench import build  # noqa: E402
 from core.modelo.operation_journal import JournalError, replay  # noqa: E402
+from derived_closure_inputs import _datum  # noqa: E402
 from flowsheet_work_inputs import BRAKE, brake_power, water_enthalpy  # noqa: E402
 from rotor_dynamics_inputs import FILM, MOMENTUM_STEPS, ROTOR, ROTOR_DATA, authored, rotor_journal  # noqa: E402
 
@@ -375,15 +379,195 @@ BRAKE_POWER, FILM_POWER, BEARING_HEAT = ('Traction', 'the liquid'), ('Traction',
 def test_a_reversed_interface_sign_is_rejected_even_when_signed_again(document, reason):
     with pytest.raises(LoweringError) as caught:
         DerivedSystem(repinned(document, reason, lambda right: '-(' + right + ')'))
-    assert code(caught) == 'rotor_interface_power' and 'is 2 ' in str(caught.value), caught.value
+    assert code(caught) == 'rotor_interface_power' and 'is 2 ' in str(caught.value).replace('2.0', '2'), caught.value
 
 
 def test_a_partial_heat_loss_is_admitted_and_an_excess_is_not(document):
     """Half of the bearing heat may leave to the surroundings; the liquid cannot receive more than the film gives."""
-    DerivedSystem(repinned(document, BEARING_HEAT, lambda right: '(' + right + ')/2'))
+    system = DerivedSystem(repinned(document, BEARING_HEAT, lambda right: '(' + right + ')/2'))
+    assert [(n['torque'], n['share']) for n in system.report['derivedExecution']['contactPowers']] == [('bearing_torque', .5)]
+    assert '50 % of the power of the bearing torque of rotor leaves the model' in system.contact_powers[0]['message']
     with pytest.raises(LoweringError) as caught:
         DerivedSystem(repinned(document, BEARING_HEAT, lambda right: '3*(' + right + ')/2'))
     assert code(caught) == 'rotor_interface_power', caught.value
+
+
+# Cases of the second re-check (N-1 to N-3), each run through the whole Engine.
+def renumbered(value, count):
+    return json.loads(re.sub(r'operation\.(\d+)', lambda found: f'operation.{int(found[1]) + count}', json.dumps(value)))
+
+
+def prepend(model, *operations):
+    """Record operations before the existing ones; every later reference moves with them."""
+    workbench = model['motores']['equationWorkbench']
+    workbench['operations'] = [*operations, *renumbered(workbench['operations'], len(operations))]
+    workbench['cursor'] += len(operations)
+    model['motores']['derivedExecution'] = renumbered(model['motores']['derivedExecution'], len(operations))
+
+
+def relation(left, right):
+    return {'kind': 'declare_relation', 'family': 'energy', 'left': left, 'right': right, 'reason': 'Declared power (test)', 'relationKind': 'constitutive'}
+
+
+def declared(model, reason):
+    [row] = [o for o in model['motores']['equationWorkbench']['operations'] if o['kind'] == 'declare_relation'
+             and o['reason'].startswith(reason[0]) and o['reason'].endswith(reason[1])]
+    return row
+
+
+def names(replayed):
+    return {str(q): key for key, q in {**catalog(replayed.graph, replayed.units), **replayed.introduced}.items()}
+
+
+def another_first_law(model, replayed, owner, actions):
+    """Record the energy journal of `owner` again; the workbench follows its new integrated balance. Returns the quantity ids."""
+    balance = lambda result: next(k for k in result.selected if k.startswith('energy.' + owner + '.') and result.graph.nodes[k].kind == 'balance')
+    journal = {**model['motores']['energyDerivation'], 'volumes': {k: v for k, v in model['motores']['energyDerivation']['volumes'].items() if k != owner}}
+    for action in actions:
+        journal = energy.edit_journal(journal, owner, {'kind': action})
+    model['motores']['energyDerivation'] = journal
+    next(v for v in model['volumenes'] if v['id'] == owner)['supuestos']['energia'].update(replay(journal['volumes'][owner], energy.fundamental, energy.normalize)[-1])
+    bare = copy.deepcopy(model)
+    kept = {name: bare['motores'].pop(name) for name in ('equationWorkbench', 'derivedExecution')}
+    result = build(leer_modelo_comun(bare))
+    text = json.dumps(kept).replace('"' + balance(replayed) + '"', '"' + balance(result) + '"')
+    model['motores'].update(json.loads(text))
+    return names(result)
+
+
+def hidden_power(model, replayed, sign_):
+    q = names(replayed)
+    load, omega = q[f'fluid_torque__{ROTOR}(t)'], q[f'omega__{ROTOR}(t)']
+    declared(model, BRAKE_POWER)['right'] = 'brakePower'
+    prepend(model, {'kind': 'declare_function', 'family': 'energy', 'name': 'brakePower', 'unit': 'W', 'dependencies': [q['t']]}, relation('brakePower', f'{sign_}{load}*{omega}'))
+    for operation in model['motores']['equationWorkbench']['operations']:     # the torque law now enters through the power
+        if operation['kind'] == 'substitute' and operation['family'] == 'energy' and operation['symbol'] == load:
+            operation.update(relation='operation.2', symbol='brakePower')
+
+
+def friction_also_as_source(model, replayed):
+    actions = ('start', 'pressure_stress', 'no_kinetic', 'no_body_work', 'integrate', 'reynolds', 'total', 'enthalpy', 'uniform_state', 'uniform_pressure', 'prescribed_pressure')
+    q = another_first_law(model, replayed, BRAKE, actions)
+    prepend(model, relation(q[f'energy_source_rate__{BRAKE}(t)'], q[f'fluid_torque__{ROTOR}(t)'] + '*' + q[f'omega__{ROTOR}(t)']))
+
+
+def heat_in_the_speed(model, replayed):
+    row = declared(model, BEARING_HEAT)
+    row['right'] += '-2*bearingCoefficient*' + names(replayed)[f'omega__{ROTOR}(t)'] + '^2'
+
+
+@pytest.mark.parametrize('change', [lambda m, r: hidden_power(m, r, '-'), friction_also_as_source, heat_in_the_speed], ids=['hidden-power', 'work-and-source', 'speed-only-heat'])
+def test_accepted_but_wrong_models_of_the_second_check_are_rejected(document, replayed, change):
+    """At 3e12ad6 these three ran with a clean budget: 294.568 K instead of 295.561 K, 534 J from 333 J of work, and lost heat."""
+    model = copy.deepcopy(document['model'])
+    change(model, replayed)
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(sign(model))
+    assert code(caught) == 'rotor_interface_power' and 'does not balance' in str(caught.value), caught.value
+
+
+def short(model):
+    model['datos'][model['estudio']['tiempoId']]['declaracion']['texto'] = '20.0'
+    model['estudio']['muestras'] = 201
+    return Run(sign(model))
+
+
+def outside_supply(run, liquid):
+    """Energy given by the streams up to each sample, from the package enthalpy of the inlet."""
+    inlet = liquid[0](ROTOR_DATA['Tin'], ROTOR_DATA['Pin'])
+    return ROTOR_DATA['coolantFlow'] * (inlet - run['H__' + BRAKE] / run[f'm__{BRAKE}__1'])
+
+
+def integral(run, power):
+    from scipy.interpolate import CubicSpline
+    return CubicSpline(run.t, power).antiderivative()(run.t)
+
+
+def stored(run):
+    total = run['E__' + ROTOR] + run['H__' + BRAKE] + run['U__' + FILM]
+    return total - total[0]
+
+
+def test_a_brake_power_through_an_intermediate_quantity_gives_the_same_run(document, replayed, dynamic):
+    model = copy.deepcopy(document['model'])
+    hidden_power(model, replayed, '')
+    run = short(model)
+    assert run['T__' + BRAKE][-1] == pytest.approx(np.interp(20., dynamic.t, dynamic['T__' + BRAKE]), abs=1e-7)
+    assert 'contactPowers' not in run.result['procedencia']['compilation']['derivedExecution']
+
+
+def test_motor_losses_cooled_by_the_water_are_admitted_with_a_notice(document, replayed, liquid):
+    """The drive gives 125 % of its shaft power: the rotor work and a loss of a quarter of it, which heats the water."""
+    q = names(replayed)
+    model = copy.deepcopy(document['model'])
+    declared(model, BEARING_HEAT)['right'] += '+' + q[f'motor_torque__{ROTOR}(t)'] + '*' + q[f'omega__{ROTOR}(t)'] + '/4'
+    run = short(model)
+    work = run['motor_torque__' + ROTOR] * run['omega__' + ROTOR]
+    assert np.max(np.abs(stored(run) - integral(run, 1.25 * work + outside_supply(run, liquid)))) < 1e-6 * integral(run, work)[-1]
+    compilation = run.result['procedencia']['compilation']
+    assert [(n['torque'], n['share']) for n in compilation['derivedExecution']['contactPowers']] == [('motor_torque', 1.25)]
+    assert '125 % of the shaft power' in compilation['derivedExecution']['contactPowers'][0]['message']
+
+
+def test_an_unbalanced_rotor_runs_with_its_body_power_in_the_first_law(document, replayed, liquid):
+    model = copy.deepcopy(document['model'])
+    unbalance(model)
+    q = another_first_law(model, replayed, ROTOR, ('start', 'no_volume_source', 'adiabatic', 'integrate', 'reynolds', 'total'))
+    prepend(model, relation(q[f'energy_body_rate__{ROTOR}(t)'], q[f'other_torque__{ROTOR}(t)'] + '*' + q[f'omega__{ROTOR}(t)']))
+    model['motores']['derivedExecution']['parameters'][q[f'other_torque__{ROTOR}(t)']] = _datum(model, 'rotor.bodyTorque', .2, 'N*m')
+    run = short(model)
+    w = run['omega__' + ROTOR]
+    work = integral(run, (run['motor_torque__' + ROTOR] + .2) * w)[-1]
+    kinetic = ROTOR_DATA['inertia'] * w**2 / 2
+    assert work > 300 and np.max(np.abs(run['E__' + ROTOR] - kinetic)) < 1e-6 * work        # 450 J when the first law ignored it
+    supplied = integral(run, (run['motor_torque__' + ROTOR] + .2) * w + outside_supply(run, liquid))
+    assert np.max(np.abs(stored(run) - supplied)) < 1e-6 * work
+    assert 'contactPowers' not in run.result['procedencia']['compilation']['derivedExecution']
+
+
+def test_the_shear_stress_form_of_the_brake_power_is_admitted(document, replayed):
+    """F4 writes the brake power with the wall shear stress; its law makes it the same power as omega tau_f."""
+    q = names(replayed)
+    model = copy.deepcopy(document['model'])
+    load = q[f'fluid_torque__{ROTOR}(t)']
+    declared(model, BRAKE_POWER)['right'] = 'wallShearStress*' + q[f'omega__{ROTOR}(t)'] + '*rotorRadius*wettedArea'
+    operations = model['motores']['equationWorkbench']['operations']
+    law = next('operation.' + str(i) for i, o in enumerate(operations, 1) if o['kind'] == 'substitute' and o['family'] == 'momentum'
+               and str(replayed.graph.nodes['operation.' + str(i)].equation.lhs) == 'wallShearStress(t)')
+    for operation in operations:
+        if operation['kind'] == 'substitute' and operation['family'] == 'energy' and operation['symbol'] == load:
+            operation.update(relation=law, symbol='wallShearStress')
+    assert DerivedSystem(sign(model)).contact_powers == []
+
+
+def test_two_rotors_and_a_slipping_clutch(document):
+    """omega_a - omega_b = s + (s0 - s) exp(-r t), J_a omega_a + J_b omega_b = L0 + M t, and the film stores k slip^2."""
+    import rotor_clutch_inputs as clutch
+    clutched, d = clutch.authored(), clutch.CLUTCH_DATA
+    run = Run(leer_modelo_comun(copy.deepcopy(clutched['model'])))
+    Ja, Jb, k, M = d['driverInertia'], d['drivenInertia'], d['slip'], d['torque']
+    rate = k * (1 / Ja + 1 / Jb)
+    steady, start = M / Ja / rate, d['driver0'] - d['driven0']
+    slip = steady + (start - steady) * np.exp(-rate * run.t)
+    moment = Ja * d['driver0'] + Jb * d['driven0'] + M * run.t
+    driver, driven = (moment + Jb * slip) / (Ja + Jb), (moment - Ja * slip) / (Ja + Jb)
+    e = np.exp(-rate * run.t)
+    heat = k * (steady**2 * run.t + 2 * steady * (start - steady) * (1 - e) / rate + (start - steady)**2 * (1 - e**2) / (2 * rate))
+    errors = [np.max(np.abs(run['omega__driver'] - driver)), np.max(np.abs(run['omega__driven'] - driven)), np.max(np.abs(run['U__clutch'] - heat)),
+              *(np.max(np.abs(run['U__' + owner])) for owner in ('driver', 'driven'))]
+    print('\nclutch: |d omega| %.2g and %.2g 1/s, |dU film| %.2g J of %.2f J, |U rotors| %.2g and %.2g J' % (*errors[:3], heat[-1], *errors[3:]))
+    assert max(errors[:2]) < 1e-6 and max(errors[2:]) < 1e-6 * heat[-1]
+    assert 'contactPowers' not in run.result['procedencia']['compilation']['derivedExecution']
+    row = lambda model: next(o for o in model['motores']['equationWorkbench']['operations'] if o['kind'] == 'declare_relation' and o['reason'].startswith('No slip at both'))
+    for change in (lambda right: '-(' + right + ')', lambda right: right.replace('-', '+')):
+        model = copy.deepcopy(clutched['model'])
+        row(model)['right'] = change(row(model)['right'])
+        with pytest.raises(LoweringError) as caught:
+            DerivedSystem(sign(model))
+        assert code(caught) == 'rotor_interface_power', caught.value
+    model = copy.deepcopy(clutched['model'])
+    row(model)['right'] = '0*(' + row(model)['right'] + ')'
+    assert [(n['ownerId'], n['torque'], n['share']) for n in DerivedSystem(sign(model)).contact_powers] == [('driver', 'fluid_torque', 1.), ('driven', 'motor_torque', 1.)]
 
 
 # The rigid-rotor momentum journal against the energy of the same volume (review finding F-1).
@@ -431,8 +615,6 @@ def test_energy_conflicts_are_published_and_stop_the_execution(document):
 
 def test_an_unbalanced_rotor_needs_its_body_power_in_the_first_law(document):
     """Reviewer's reproducer: a body torque of 0.2 N m that the first law ignores changed the internal energy by 450 J in 20 s."""
-    from core.mathematics.dimensions import catalog
-    from derived_closure_inputs import _datum
     model = copy.deepcopy(document['model'])
     unbalance(model)
     sign(model)
