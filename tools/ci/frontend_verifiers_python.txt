@@ -14,6 +14,7 @@ verificar_model_assessment.mjs        # 11
 verificar_new_user_flow.mjs           # 60 idle; 166 on a saturated machine
 verificar_modelo_comun.mjs            # 6
 verificar_resolver_engine.mjs         # 109
+verificar_integration_method.mjs      # 64
 verificar_resultados_graficas.mjs     # 9
 verificar_transform_execution.mjs     # 39
 verificar_unidades_motor.mjs          # 1
