@@ -139,8 +139,32 @@ class SteadyNetworkTests(NetworkCase):
         # A weak pump cannot lift the liquid: the only operating point runs backwards, outside the stated direction.
         found = self.rejected(self.changed(pump__shutoff=15000.))
         self.assertEqual(found['code'], 'nonlinear_domain')
-        found = self.rejected(self.changed(valve__opening=1.2))
-        self.assertIn(found['code'], ('steady_constraint_conflict', 'nonlinear_invalid_seed'))
+        self.assertRegex(found['message'], r'Unknown \d of 6 is at its lower bound')
+        # A closed valve (0) and an opening beyond the law name the recorded opening domain, not every row.
+        for opening in (0., 1.2):
+            found = self.rejected(self.changed(valve__opening=opening))
+            self.assertEqual(found['code'], 'steady_constraint_conflict')
+            premise = self.session.result.graph.domains[found['equationId']]
+            self.assertEqual(str(premise.quantity), 'valveOpening')
+            self.assertIn('bound to valveOpening violates its recorded domain', found['message'])
+
+    # The steady solver checks consequence rows against an absolute scale of 1 instead of a row scale,
+    # so round-off of pressures of 20 bar is refused today (finding F-3, common steady path).
+    # Remove this decorator when that check also measures a proved consequence by its own terms.
+    @unittest.skip('Waits for the row-scaled steady constraint check of the F4 branch (finding F-3).')
+    def test_operating_point_does_not_depend_on_the_pressure_level(self):
+        for level in (20e5, 150e5):
+            with self.subTest(level=level):
+                data = copy.deepcopy(self.data)
+                for place in ('supplyPressure', 'dischargePressure', 'surfacePressure'):
+                    data[place] = level
+                run = Published(self, resolver(author.select(self.session, self.rows, self.mode, data)))
+                exact = reference.steady(data)
+                base = reference.steady(self.data)
+                for name in (*PATHS, 'mass'):
+                    self.assertAlmostEqual(exact[name] / base[name], 1, delta=1e-9)
+                    self.assertAlmostEqual(float(run[name]) / exact[name], 1, delta=1e-8, msg=name)
+                self.assertAlmostEqual(float(run['junction']) / exact['junction'], 1, delta=1e-10)
 
     def test_prescribed_flow_against_the_solved_network_is_an_incompatible_constraint(self):
         session = self.session.clone()
@@ -184,6 +208,22 @@ class QuasiSteadyNetworkTests(NetworkCase):
         found = self.rejected(model)
         self.assertIn(found['code'], ('nonlinear_domain', 'nonlinear_invalid_seed', 'nonlinear_line_search'))
         self.assertEqual(found['stage'], 'initialization')
+        self.assertIn('Recorded domain of this quantity', found['message'])
+        graph = self.session.result.graph
+        self.assertTrue(all(key in graph.domains for key in found['equationIds']))
+        self.assertIn(str(graph.domains[found['equationId']].quantity), FLOW.values())
+
+    def test_flow_beyond_the_pump_curve_is_refused(self):
+        # 2.6 bar more at the supply drives 9.3 kg/s, past the zero of the curve at 6.47 kg/s, where the
+        # characteristic would give a negative pressure rise and a pump that extracts power.
+        data = copy.deepcopy(self.data)
+        data['supplyPressure'] += 2.6e5
+        flow = reference.quasi_steady_flows(data, data['mass0'])[0]
+        self.assertLess(reference.rise(data, flow), 0)
+        found = self.rejected(self.changed(pressure__supply=data['supplyPressure']))
+        self.assertEqual((found['code'], found['stage']), ('nonlinear_domain', 'initialization'))
+        premise = self.session.result.graph.domains[found['equationId']]
+        self.assertEqual((str(premise.quantity), premise.domain), ('drive__feedline(t)', 'nonnegative'))
 
 
 class InertialNetworkTests(NetworkCase):

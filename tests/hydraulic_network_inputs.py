@@ -226,11 +226,14 @@ def author(mode='steady', data=DATA, network=NETWORK):
                          upperOpen=False, endpointUnit='1', reason='Opening range of the recorded valve law')
                 loss = s.substitute(loss, law, constant('K__' + path))
             # The one place where the direction enters: |F| = F on the recorded domain.
-            row = s.substitute(f'momentum.{path}.path.pressure-form', loss, fn('loss__' + path), domains=[forward])
+            row = s.substitute(f'momentum.{path}.path.pressure-form', loss, fn('loss__' + path), domains=[forward], applySigns=True)
             out['loss'][path] = loss
             if path == pump:
                 drive = s.relation(fn('drive__' + path), f'shutoffRise-linearDroop*{s.q(F)}-quadraticDroop*{s.q(F)}^2',
                                    'Pressure rise of the pump as a function of its flow', kind='constitutive', source=PUMP)
+                # With the forward direction this is the whole stated range: 0 < F <= F(zero of the curve).
+                s.append('declare_domain', 'momentum', sources=[drive], symbol=s.q(fn('drive__' + path)), domain='nonnegative',
+                         reason='The recorded characteristic holds between shut-off and the zero of its pressure rise')
             else:
                 drive = s.relation(fn('drive__' + path), '0', 'No pressure drive on this path')
             out['drive'][path] = drive
@@ -382,7 +385,8 @@ def select(s, out, mode='steady', data=DATA, network=NETWORK):
     if 'supplyEnthalpy' in replayed.introduced:
         bind(intro('supplyEnthalpy'), 'supply.enthalpy', data['supplyEnthalpy'], 'J/kg')
     # Seeds, bounds and scales by dimension; the bounds are the declared operating window.
-    window = {'kg/s': (1.5, .05, 12., 1.), 'Pa': (130000., 50000., 400000., 1e5), 'kg': (data['mass0'], 1., 400., 50.)}
+    level_shift = data['surfacePressure'] - 101325.
+    window = {'kg/s': (1.5, .05, 12., 1.), 'Pa': (130000. + level_shift, 50000. + level_shift, 400000. + level_shift, 1e5), 'kg': (data['mass0'], 1., 400., 50.)}
     seeds = data.get('seeds', {})
     def settings(quantity, unit):
         seed, low, high, scale = window[unit]
