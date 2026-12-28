@@ -5,10 +5,14 @@ scale) from recorded roots: the two declared kinetic laws, the detailed-balance 
 chemical-equilibrium condition and thermodynamic definitions. No numerical value enters here and
 no final formula is written: `kr` and `Er` are whatever the last two isolations return.
 
-Notation, for the species of the reaction only (nu_i != 0), along the equilibrium states of one charge:
-theta is the equilibrium temperature, phi_i(theta) = mu_i - R theta ln x_i is the potential on the
-mole-fraction scale at the frozen equilibrium composition (it holds mu_i^0 and R theta ln gamma_i),
-and h_i is the partial molar enthalpy in that mixture.
+Notation, for the species of the reaction only (nu_i != 0). x*_i is the certified equilibrium composition of the
+charge at Tref and C*_tot its total concentration: both are constants. mu*_i(theta) is the package potential of that
+fixed mixture at the temperature theta, h_i(theta) its partial molar enthalpy, and
+phi_i(theta) = mu*_i(theta) - R theta ln x*_i holds mu_i^0 and R theta ln gamma_i at x*.
+C^_i(theta), x^_i(theta) and mu^_i(theta) belong to the frozen-coefficient equilibrium state: the state that satisfies
+sum nu_i mu_i = 0 with the activity coefficients and the total concentration kept at the values of that mixture.
+It is the equilibrium state of the charge at theta = Tref. At another temperature the equilibrium composition of the
+charge moves, so it is not: K_c(theta) here is not the quotient along the charge.
 """
 import sympy as sp
 
@@ -105,15 +109,18 @@ def deduce(model, owner, forward, reverse):
     Tref = next(q for q in units if str(q) == f'rate_reference_temperature_{forward}__{owner}')
     Tref_reverse = next(q for q in units if str(q) == f'rate_reference_temperature_{reverse}__{owner}')
     theta = symbol('T_equilibrium__'+owner, 'K', positive=True); graph.names[theta] = r'\theta'
+    frozen = 'Activity coefficients and total concentration frozen at the equilibrium composition x* of the charge at the reference temperature'
     species = [c for c in nu if nu[c] != 0]
     change = sum(nu[c] for c in species)
-    along = lambda name, c, unit, label: _declare(units, graph, sp.Function(f'{name}_{c}__{owner}', positive=True if name in ('equilibrium_concentration', 'equilibrium_fraction') else None, real=True)(theta), unit, label % c)
-    ceq = {c: along('equilibrium_concentration', c, 'mol/m3', r'C^{\mathrm{eq}}_{%s}') for c in species}
-    x = {c: along('equilibrium_fraction', c, '1', r'x^{\mathrm{eq}}_{%s}') for c in species}
-    mu = {c: along('equilibrium_potential', c, 'J/mol', r'\mu_{%s}') for c in species}
+    along = lambda name, c, unit, label: _declare(units, graph, sp.Function(f'{name}_{c}__{owner}', positive=True if name in ('frozen_state_concentration', 'frozen_state_fraction') else None, real=True)(theta), unit, label % c)
+    ceq = {c: along('frozen_state_concentration', c, 'mol/m3', r'\hat C_{%s}') for c in species}
+    x = {c: along('frozen_state_fraction', c, '1', r'\hat x_{%s}') for c in species}
+    mu = {c: along('frozen_state_potential', c, 'J/mol', r'\hat\mu_{%s}') for c in species}
+    held = {c: _declare(units, graph, sp.Symbol(f'reference_equilibrium_fraction_{c}__{owner}', positive=True), '1', r'x^{*}_{%s}' % c) for c in species}
+    potential = {c: along('fixed_mixture_potential', c, 'J/mol', r'\mu^{*}_{%s}') for c in species}
     phi = {c: along('scale_potential', c, 'J/mol', r'\varphi_{%s}') for c in species}
     h = {c: along('partial_enthalpy', c, 'J/mol', r'\bar h_{%s}') for c in species}
-    total = symbol('equilibrium_total_concentration__'+owner, 'mol/m3', positive=True); graph.names[total] = r'C^{\mathrm{eq}}_{\mathrm{tot}}'
+    total = symbol('equilibrium_total_concentration__'+owner, 'mol/m3', positive=True); graph.names[total] = r'C^{*}_{\mathrm{tot}}'
     Kc = _declare(units, graph, sp.Function(f'equilibrium_quotient_{forward}__{owner}', positive=True)(theta), concentration_unit(change), r'K_c(\theta)')
     dH = _declare(units, graph, sp.Function(f'reaction_enthalpy_{forward}__{owner}', real=True)(theta), 'J/mol', r'\Delta_r H(\theta)')
     k = {}
@@ -125,9 +132,10 @@ def deduce(model, owner, forward, reverse):
     # 1. Kinetics at the equilibrium state.
     laws = {name: keep(f'reaction.{owner}.kinetics.{name}') for name in (forward, reverse)}
     rate = {name: graph.nodes[laws[name]].equation.lhs for name in laws}
-    balance = root('detailed-balance', rate[forward], rate[reverse], 'Detailed balance: zero net rate at chemical equilibrium', 'declared_condition', 'constraint',
+    balance = root('detailed-balance', rate[forward], rate[reverse], 'Detailed balance: zero net rate at the frozen-coefficient equilibrium state', 'declared_condition', 'constraint',
         ('Declared kinetic premise, not a consequence of conservation: the forward and reverse laws describe the same elementary path and cancel at the equilibrium state',
-         'Imposed in value and in first temperature derivative at the reference temperature only; two constants cannot satisfy it at every temperature when the reaction enthalpy varies'),
+         'Imposed in value and in first temperature derivative at the reference temperature only; two constants cannot satisfy it at every temperature when the reaction enthalpy varies',
+         frozen+'. The value condition is the equilibrium of the charge; the slope condition is not the slope along the charge, whose equilibrium composition moves with temperature'),
         inputs=tuple(laws.values()), family='matter')
     current = substitute('equal-laws', balance, [(laws[forward], rate[forward]), (laws[reverse], rate[reverse])], 'Substitute both declared rate laws')
     state = []
@@ -135,13 +143,13 @@ def deduce(model, owner, forward, reverse):
     state.append((root('state.temperature', T, theta, 'Evaluate at the equilibrium temperature', 'declared_condition', 'constraint', family='matter'), T))
     for c in species:
         concentration = sp.Function(f'concentration_{c}__{owner}')(t)
-        state.append((root('state.concentration.'+c, concentration, ceq[c], 'Evaluate at the equilibrium composition of this charge', 'declared_condition', 'constraint', family='matter'), concentration))
+        state.append((root('state.concentration.'+c, concentration, ceq[c], 'Evaluate at the frozen-coefficient equilibrium state (the equilibrium composition of the charge at the reference temperature)', 'declared_condition', 'constraint', family='matter'), concentration))
     # An inert or catalyst with a concentration order enters both laws alike; its value cancels.
     present = [pair for pair in state if graph.nodes[current].equation.has(pair[1])]
     if Tref_reverse != Tref:
         same = root('state.reference', Tref_reverse, Tref, 'Both laws use one reference temperature', 'declared_condition', 'constraint', family='matter')
         present.append((same, Tref_reverse))
-    current = substitute('equal-laws-at-equilibrium', current, present, 'Evaluate the equal rates at the equilibrium state')
+    current = substitute('equal-laws-at-equilibrium', current, present, 'Evaluate the equal rates at the frozen-coefficient equilibrium state')
     for name in (forward, reverse):
         constant = next(q for q in units if str(q) == f'rate_constant_{name}__{owner}')
         energy = next(q for q in units if str(q) == f'activation_energy_{name}__{owner}')
@@ -154,7 +162,7 @@ def deduce(model, owner, forward, reverse):
     quotient = derived('mass-action-quotient')
 
     # 2. The equilibrium quotient in the basis of the rate law.
-    definition = root('equilibrium-quotient', Kc, sp.prod([ceq[c]**nu[c] for c in species]), 'Define the equilibrium quotient in molar concentrations (the basis of the rate law)', 'definition', 'definition')
+    definition = root('equilibrium-quotient', Kc, sp.prod([ceq[c]**nu[c] for c in species]), 'Define the equilibrium quotient in molar concentrations (the basis of the rate law)', 'definition', 'definition', (frozen,))
     graph.combine(key('detailed-balance-quotient'), (quotient, definition), 'Subtract the quotient definition: the concentration products cancel only when the order difference equals the stoichiometry', weights=(sp.S.One, sp.S.NegativeOne))
     graph.nodes[key('detailed-balance-quotient')].family = 'matter'   # it constrains the two rate constants; its descendants inherit the panel
     if graph.nodes[key('detailed-balance-quotient')].equation.rhs != 0:
@@ -166,13 +174,15 @@ def deduce(model, owner, forward, reverse):
 
     # 3. Chemical equilibrium gives the quotient from the package potentials.
     condition = root('chemical-equilibrium', sum(nu[c]*mu[c] for c in species), 0, 'Chemical equilibrium at fixed temperature and pressure: the Gibbs energy is stationary along the extent',
-                     'declared_law', 'constraint', ('Single stable liquid phase; one independent reaction on one charge',))
+                     'declared_law', 'constraint', ('Single stable liquid phase; one independent reaction on one charge', frozen))
+    for c in species:
+        root('reference-composition.'+c, held[c], x[c].xreplace({theta: Tref}), 'The fixed mixture is the equilibrium composition of the charge at the reference temperature', 'definition', 'definition')
     fractions = []
     for c in species:
-        fractions.append((root('concentration.'+c, ceq[c], total*x[c], 'Molar concentration from mole fraction and total concentration n/V', 'definition', 'definition'), ceq[c]))
+        fractions.append((root('concentration.'+c, ceq[c], total*x[c], 'Molar concentration from mole fraction and the frozen total concentration n/V', 'definition', 'definition'), ceq[c]))
     potentials = []
     for c in species:
-        potentials.append((root('potential-scale.'+c, x[c], sp.exp((mu[c]-phi[c])/(GAS_CONSTANT*theta)), 'Define the mole-fraction-scale potential (standard potential plus R T ln gamma)', 'definition', 'definition'), x[c]))
+        potentials.append((root('potential-scale.'+c, x[c], sp.exp((mu[c]-phi[c])/(GAS_CONSTANT*theta)), 'Mole fraction from the potential and the mole-fraction-scale potential of the fixed mixture', 'definition', 'definition', (frozen,)), x[c]))
     value = substitute('quotient-in-fractions', definition, fractions, 'Change the quotient from concentrations to mole fractions')
     value = substitute('quotient-in-potentials', value, potentials, 'Express the mole fractions with chemical potentials')
     value = substitute('quotient-at-equilibrium', value, [(condition, mu[species[-1]])], 'Apply the chemical-equilibrium condition')
@@ -187,18 +197,23 @@ def deduce(model, owner, forward, reverse):
     graph.isolate(key('reverse-constant'), at_reference, kr, 'Isolate the reverse rate constant'); derived('reverse-constant')
 
     # 5. Reverse activation energy: first temperature derivative at the reference temperature.
-    graph.differentiate(key('slope'), explicit, theta, 'Differentiate detailed balance along the equilibrium temperature'); derived('slope')
+    graph.differentiate(key('slope'), explicit, theta, 'Differentiate detailed balance with respect to temperature at frozen activity coefficients and total concentration'); derived('slope')
     slope = substitute('slope-value-eliminated', key('slope'), [(explicit, kf)], 'Eliminate the forward constant with the undifferentiated balance')
     slope = substitute('slope-quotient', slope, [(value, Kc)], 'Substitute the equilibrium quotient')
     graph.transform(key('slope-evaluated'), slope, lambda e: e.doit(), 'Evaluate the derivative at frozen equilibrium composition and total concentration', 'chain_rule',
-                    ('Frozen-composition derivative: the change of the activity coefficients caused by the shift of the equilibrium composition with temperature is not included',))
+                    ('Frozen-composition derivative: x* and C*_tot are constants, so the shift of the equilibrium composition of the charge with temperature is not included',))
     slope = derived('slope-evaluated')
     helmholtz = []
     for c in species:
-        d = sp.Derivative(phi[c], theta)
-        helmholtz.append((root('gibbs-helmholtz.'+c, h[c], phi[c]-theta*d, 'Partial molar enthalpy from the potential at fixed composition (H = G + T S, S = -dG/dT)', 'declared_law', 'definition'), d))
+        d, dmu = sp.Derivative(phi[c], theta), sp.Derivative(potential[c], theta)
+        scale = root('scale-potential.'+c, phi[c], potential[c]-GAS_CONSTANT*theta*sp.log(held[c]), 'Define the mole-fraction-scale potential of the fixed mixture (standard potential plus R T ln gamma at x*)', 'definition', 'definition')
+        law = root('gibbs-helmholtz.'+c, h[c], potential[c]-theta*dmu, 'Partial molar enthalpy from the potential (H = G + T S, S = -dG/dT)', 'declared_law', 'definition',
+                   ('Derivative at fixed pressure and fixed composition x*, the equilibrium composition of the charge at the reference temperature',))
+        graph.differentiate(key('scale-slope.'+c), scale, theta, 'Differentiate the mole-fraction-scale potential at fixed composition'); derived('scale-slope.'+c)
+        row = substitute('scale-slope-enthalpy.'+c, key('scale-slope.'+c), [(law, dmu)], 'Substitute the Gibbs-Helmholtz relation')
+        helmholtz.append((substitute('scale-slope-closed.'+c, row, [(scale, potential[c])], 'Return to the mole-fraction-scale potential'), d))
     slope = substitute('slope-enthalpies', slope, helmholtz, 'Replace the temperature derivatives by partial molar enthalpies')
-    enthalpy = root('reaction-enthalpy', dH, sum(nu[c]*h[c] for c in species), 'Define the reaction enthalpy in the equilibrium mixture', 'definition', 'definition')
+    enthalpy = root('reaction-enthalpy', dH, sum(nu[c]*h[c] for c in species), 'Define the reaction enthalpy in the fixed equilibrium mixture x*', 'definition', 'definition')
     slope = substitute('van-t-hoff', slope, [(enthalpy, h[species[-1]])], 'Collect the reaction enthalpy (van \'t Hoff relation)')
     slope = substitute('slope-at-reference', slope, [(reference, theta)], 'Evaluate at the reference temperature')
     factor = kr*total**change*sp.exp(-sum(nu[c]*phi[c].xreplace({theta: Tref}) for c in species)/(GAS_CONSTANT*Tref))/(GAS_CONSTANT*Tref**2)
@@ -207,11 +222,11 @@ def deduce(model, owner, forward, reverse):
     graph.isolate(key('reverse-energy'), slope, Er, 'Isolate the reverse activation energy'); derived('reverse-energy')
 
     # 6. The same quotient in the activity basis, for the record of K_a, K_x and K_c.
-    gamma = {c: along('activity_coefficient', c, '1', r'\gamma_{%s}') for c in species}
+    gamma = {c: along('activity_coefficient', c, '1', r'\gamma^{*}_{%s}') for c in species}
     activity = {c: along('activity', c, '1', r'a_{%s}') for c in species}
     Ka = _declare(units, graph, sp.Function(f'activity_quotient_{forward}__{owner}')(theta), '1', r'K_a(\theta)')
     source = root('activity-quotient', Ka, sp.prod([activity[c]**nu[c] for c in species]), 'Define the thermodynamic equilibrium constant in activities (pure liquid at T and P)', 'definition', 'definition')
-    relations = [(root('activity.'+c, activity[c], gamma[c]*ceq[c]/total, 'Activity from the activity coefficient and the mole fraction', 'definition', 'definition'), activity[c]) for c in species]
+    relations = [(root('activity.'+c, activity[c], gamma[c]*ceq[c]/total, 'Activity from the activity coefficient of the fixed mixture and the mole fraction', 'definition', 'definition'), activity[c]) for c in species]
     substitute('activity-basis', source, relations, 'Relate the activity and concentration bases')
 
     results = {'rateConstantId': key('reverse-constant'), 'energyId': key('reverse-energy'),
