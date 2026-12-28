@@ -31,9 +31,16 @@ _REMAPPED_CHANGES = {'momentumDerivation': ('inletStreamId', 'outletStreamId')}
 # Source recipes whose rebinding has matched one uncached replay of the target
 # in this process (RI-1). Keyed by revision, the whole source document and the
 # whole recorded history, so any change to the template replays cold again.
+# Declared numbers that the replay never read are left out of the key.
 _COLD_VERIFIED = OrderedDict()
 _COLD_LIMIT = 64
 _cold_lock = RLock()
+
+# The symbolic half of a certified instance: identity maps, signatures and the
+# rebound replay. It depends on no number outside its key, so an instance whose only
+# change is another number reuses it and rebuilds just its document. Named instances only.
+_SYMBOLIC = OrderedDict()
+_SYMBOLIC_LIMIT = 64
 
 
 def _cold_key(source, definition, revision):
@@ -94,6 +101,93 @@ def instantiate_template(source, *, identity_namespace=None):
         raise TemplateInstanceError(path, str(error)) from error
 
 
+def _operation_value(value,maps,qmap):
+    if isinstance(value,list): return [_operation_value(v,maps,qmap) for v in value]
+    if isinstance(value,dict): return {_operation_value(k,maps,qmap):_operation_value(v,maps,qmap) for k,v in value.items()}
+    if isinstance(value,str):
+        if value in maps['equations']: return maps['equations'][value]
+        return re.sub(r'\bx[0-9a-f]{10}\b',lambda m:qmap.get(m[0],m[0]),value)
+    return value
+
+
+def _target_document(source,definition,maps,qmap):
+    """The instance document under the identity map, before its verified journals and selection."""
+    target=deepcopy(source)
+    target['id']=maps['model'];target['nombre']=source['nombre']+' · instance'
+    target['motores'].pop('derivedExecution',None)
+    for volume in target['volumenes']: volume['id']=maps['volumes'][volume['id']]
+    for field,map_key in [('corrientes','streams'),('intercambios','exchanges')]:
+        for boundary in target[field]:
+            boundary['id']=maps[map_key][boundary['id']]
+            for end in ('desde','hasta'):
+                if boundary[end] is not None: boundary[end]=maps['volumes'][boundary[end]]
+            if 'extraccion' in boundary: boundary['extraccion']={maps['volumes'][k]:v for k,v in boundary['extraccion'].items()}
+    for datum in target['datos'].values():
+        owner=datum['origen']['propietarioId']
+        for prefix,mapping in [('volumen:',maps['volumes']),('corriente:',maps['streams']),('intercambio:',maps['exchanges'])]:
+            if owner.startswith(prefix) and owner[len(prefix):] in mapping: datum['origen']['propietarioId']=prefix+mapping[owner[len(prefix):]]
+    for name,journal in target['motores'].items():
+        if name in ('materialDerivation','energyDerivation','thermodynamicDerivation','momentumDerivation','kineticReactions'):
+            journal['volumes']={maps['volumes'][owner]:entry for owner,entry in journal['volumes'].items()}
+            if name=='momentumDerivation':
+                for entry in journal['volumes'].values():
+                    for op in entry['operations']:
+                        for key in ('inletStreamId','outletStreamId'):
+                            if op['changes'].get(key) is not None:op['changes'][key]=maps['streams'][op['changes'][key]]
+        if name=='dynamicDefinition':
+            for op in journal['operations']:
+                op['volumeId']=maps['volumes'][op['volumeId']]
+                if 'dependent' in op:
+                    binding=op['dependent'];mapping=maps['exchanges'] if binding['kind']=='heat_flow' else maps['streams']
+                    binding['id']=mapping[binding['id']]
+    for port in target['template']['ports']:
+        port['id']=maps['ports'][port['id']];port['volumeId']=maps['volumes'][port['volumeId']]
+        if port['boundary']['type'] in ('stream','exchange'):
+            port['boundary']['id']=maps['streams' if port['boundary']['type']=='stream' else 'exchanges'][port['boundary']['id']]
+    selection=source['motores'].get('derivedExecution')
+    return target,_operation_value(selection,maps,qmap) if selection else None
+
+
+def _finish(source,target,selected,maps,signatures,verified,signed_source,signed_instance):
+    if selected is not None:
+        selected['sourceSignature']=signed_instance
+        target['motores']['derivedExecution']=selected
+    provenance={'format':'rage.template-instance','version':1,'sourceModelId':source['id'],
+        'templateId':source['template']['id'],'templateVersion':source['template']['templateVersion'],
+        'equipment':source['template']['equipment'],'identityMap':deepcopy({k:v for k,v in maps.items() if k!='model'}),
+        'sourceSignature':signed_source,'instanceSignature':signed_instance,
+        'equationSignatures':deepcopy(signatures)}
+    target['procedencia']={**target['procedencia'],'templateInstance':provenance}
+    leer_modelo_comun(target)
+    from .preparation_cache import remember_verified_instance
+    from .equation_workbench import SOURCE_REVISION
+    remember_verified_instance(target,verified,SOURCE_REVISION)
+    return {'format':'rage.template-instance.response','version':1,'model':target,'provenance':provenance}
+
+
+def mark_certified(identities):
+    with _cold_lock:
+        _COLD_VERIFIED[identities]=True
+
+
+def _prepared(source,definition,prepared):
+    """Bind the symbolic half of an earlier identical deduction to this document's data and selection.
+
+    Its identity covers the history, the journals and every number the replays read, but not the
+    pinned selection or unmapped names, so those two checks run here as in a complete instance.
+    """
+    maps,qmap,remapped,signatures,verified,signed_source,signed_instance=prepared
+    selection=source['motores'].get('derivedExecution')
+    if selection and selection['sourceSignature']!=signed_source:
+        raise TemplateInstanceError('motores.derivedExecution.sourceSignature', 'The source selection is stale; no earlier selection will be copied.')
+    _reject_unmapped_identities(source,{*maps['volumes'],*maps['streams'],*maps['exchanges']})
+    target,selected=_target_document(source,definition,maps,qmap)
+    target['motores']['equationWorkbench']=deepcopy(remapped)
+    if source_signature(target,verified)!=signed_instance:
+        raise ValueError('The kept instance does not have its recorded signature.')
+    return _finish(source,target,selected,maps,signatures,verified,signed_source,signed_instance)
+
+
 def _instantiate(source, *, identity_namespace=None):
     source = deepcopy(leer_modelo_comun(source))
     if 'indexSet' in source:
@@ -107,6 +201,35 @@ def _instantiate(source, *, identity_namespace=None):
         raise TemplateInstanceError('template.recipe', 'Explicit mathematical documents, scaling and separate hydraulic configurations require a dedicated identity adapter; no formula is copied as a deduction.')
     definition = deepcopy(source['motores'].get('equationWorkbench', {'format':'rage.equation-workbench','version':1,'operations':[],'cursor':0}))
     full = {**definition, 'cursor': len(definition['operations'])}
+    from .preparation_cache import enabled, replay_identity
+    from .equation_workbench import SOURCE_REVISION
+    from .template_replay import bind_replay
+    from core.mathematics.preparation import preparation_policy
+    def recipe():
+        # The complete history and the active selection, each with the numbers its replay read.
+        found = [replay_identity(source, history, False, SOURCE_REVISION) for history in (full, definition)]
+        return None if None in found else tuple(found)
+    from . import compiled_template, preparation_cache
+    symbolic_key = (recipe(), identity_namespace)
+    with _cold_lock:
+        prepared = _SYMBOLIC.get(symbolic_key) if enabled() and None not in symbolic_key else None
+        if prepared is not None: _SYMBOLIC.move_to_end(symbolic_key)
+    if prepared is not None:
+        return _prepared(source,definition,prepared)
+    # The store: this exact named instance, or at least the certified replay of its template.
+    named = [preparation_cache._skeleton(source), full, definition['cursor'], identity_namespace]
+    if enabled() and identity_namespace is not None:
+        stored = compiled_template.load('instance', named, source)
+        try:
+            if stored is not None and all(preparation_cache._value(source,name)==text for name,text in stored[0]):
+                stored[1][4].definition = stored[1][2]
+                return _prepared(source,definition,stored[1])
+        except TemplateInstanceError:
+            raise
+        except (ValueError,KeyError,TypeError,AttributeError,IndexError):
+            compiled_template.template_store.count('ignored')
+    if enabled() and recipe() is None:
+        compiled_template.load_replay(source, full, definition, SOURCE_REVISION)
     # Validate all recorded signatures, including redo history, before rebinding.
     try:
         replayed = build(source, full)
@@ -114,7 +237,7 @@ def _instantiate(source, *, identity_namespace=None):
         raise TemplateInstanceError('motores.equationWorkbench', str(error)) from error
     if any(r.signature_status == 'legacy/unsigned' for r in replayed.receipts):
         raise TemplateInstanceError('motores.equationWorkbench', 'Unsigned history cannot certify a template instance. Review the source operations first.')
-    active = build(source, definition)
+    active = replayed if definition==full else build(source, definition)
     selection = source['motores'].get('derivedExecution')
     if selection and selection['sourceSignature'] != source_signature(source, active):
         raise TemplateInstanceError('motores.derivedExecution.sourceSignature', 'The source selection is stale; no earlier selection will be copied.')
@@ -165,54 +288,11 @@ def _instantiate(source, *, identity_namespace=None):
     maps['quantities']=qmap
     maps['equations']={key:equation_id(key) for key in replayed.graph.nodes}
 
-    def operation_value(value):
-        if isinstance(value,list): return [operation_value(v) for v in value]
-        if isinstance(value,dict): return {operation_value(k):operation_value(v) for k,v in value.items()}
-        if isinstance(value,str):
-            if value in maps['equations']: return maps['equations'][value]
-            return re.sub(r'\bx[0-9a-f]{10}\b',lambda m:qmap.get(m[0],m[0]),value)
-        return value
-
-    target=deepcopy(source)
-    target['id']=fresh('model');target['nombre']=source['nombre']+' · instance'
-    target['motores'].pop('derivedExecution',None)
-    for volume in target['volumenes']: volume['id']=maps['volumes'][volume['id']]
-    for field,map_key in [('corrientes','streams'),('intercambios','exchanges')]:
-        for boundary in target[field]:
-            boundary['id']=maps[map_key][boundary['id']]
-            for end in ('desde','hasta'):
-                if boundary[end] is not None: boundary[end]=maps['volumes'][boundary[end]]
-            if 'extraccion' in boundary: boundary['extraccion']={maps['volumes'][k]:v for k,v in boundary['extraccion'].items()}
-    for datum in target['datos'].values():
-        owner=datum['origen']['propietarioId']
-        for prefix,mapping in [('volumen:',maps['volumes']),('corriente:',maps['streams']),('intercambio:',maps['exchanges'])]:
-            if owner.startswith(prefix) and owner[len(prefix):] in mapping: datum['origen']['propietarioId']=prefix+mapping[owner[len(prefix):]]
-    for name,journal in target['motores'].items():
-        if name in ('materialDerivation','energyDerivation','thermodynamicDerivation','momentumDerivation','kineticReactions'):
-            journal['volumes']={maps['volumes'][owner]:entry for owner,entry in journal['volumes'].items()}
-            if name=='momentumDerivation':
-                for entry in journal['volumes'].values():
-                    for op in entry['operations']:
-                        for key in ('inletStreamId','outletStreamId'):
-                            if op['changes'].get(key) is not None:op['changes'][key]=maps['streams'][op['changes'][key]]
-        if name=='dynamicDefinition':
-            for op in journal['operations']:
-                op['volumeId']=maps['volumes'][op['volumeId']]
-                if 'dependent' in op:
-                    binding=op['dependent'];mapping=maps['exchanges'] if binding['kind']=='heat_flow' else maps['streams']
-                    binding['id']=mapping[binding['id']]
-    for port in target['template']['ports']:
-        port['id']=maps['ports'][port['id']];port['volumeId']=maps['volumes'][port['volumeId']]
-        if port['boundary']['type'] in ('stream','exchange'):
-            port['boundary']['id']=maps['streams' if port['boundary']['type']=='stream' else 'exchanges'][port['boundary']['id']]
-
-    remapped=operation_value(full)
+    maps['model']=fresh('model')
+    target,selected=_target_document(source,definition,maps,qmap)
+    remapped=_operation_value(full,maps,qmap)
     for op in remapped['operations']:op.pop('sourceSignatures',None)
     target['motores']['equationWorkbench']=remapped
-    from .preparation_cache import enabled, remember_verified_instance
-    from .equation_workbench import SOURCE_REVISION
-    from .template_replay import bind_replay
-    from core.mathematics.preparation import preparation_policy
     try:
         rebuilt = (bind_replay(replayed,remapped,expression,equation_id,qmap,owners,_known_unit)
                    if enabled() else build(target,remapped))
@@ -240,7 +320,9 @@ def _instantiate(source, *, identity_namespace=None):
         if receipt.calculated_input_signatures:op['sourceSignatures']=dict(receipt.calculated_input_signatures)
     remapped['cursor']=definition['cursor']
     target['motores']['equationWorkbench']=remapped
-    if enabled():
+    if enabled() and definition['cursor']==full['cursor']:
+        verified=replace(rebuilt,definition=deepcopy(remapped))
+    elif enabled():
         verified=bind_replay(active,remapped,expression,equation_id,qmap,owners,_known_unit)
     else:
         verified=build(target)
@@ -250,13 +332,17 @@ def _instantiate(source, *, identity_namespace=None):
     # validates the pinned input signatures) and the active selection. One
     # matching cold replay per exact source recipe and revision covers later
     # instances of it, which differ only in fresh identity tokens.
-    cold_key=_cold_key(source,full,SOURCE_REVISION)
+    symbolic_key=(recipe() if enabled() else None,identity_namespace)
+    cold_key=symbolic_key[0] or _cold_key(source,full,SOURCE_REVISION)
     with _cold_lock:
         known=cold_key in _COLD_VERIFIED
+    certifying=False
     if enabled() and not known:
+        certifying=symbolic_key[0] is not None
         whole={**remapped,'cursor':len(remapped['operations'])}
         try:
-            with preparation_policy(cached=False):
+            # Every operation and check runs again; only identical pure questions are answered once.
+            with preparation_policy(cached=False,proofs=True):
                 cold=build(deepcopy(target),deepcopy(whole))
                 cold_active=cold if remapped['cursor']==whole['cursor'] else build(deepcopy(target))
         except ValueError as error:
@@ -273,19 +359,18 @@ def _instantiate(source, *, identity_namespace=None):
     elif not enabled():
         known=True  # this whole instance was replayed uncached
     if known:
+        if enabled() and certifying:
+            compiled_template.save_replay(source,full,definition,SOURCE_REVISION)
         with _cold_lock:
             _COLD_VERIFIED[cold_key]=True
             _COLD_VERIFIED.move_to_end(cold_key)
             while len(_COLD_VERIFIED)>_COLD_LIMIT:_COLD_VERIFIED.popitem(last=False)
-    if selection:
-        selected=operation_value(selection);selected['sourceSignature']=source_signature(target,verified)
-        target['motores']['derivedExecution']=selected
-    provenance={'format':'rage.template-instance','version':1,'sourceModelId':source['id'],
-        'templateId':source['template']['id'],'templateVersion':source['template']['templateVersion'],
-        'equipment':source['template']['equipment'],'identityMap':maps,
-        'sourceSignature':source_signature(source,active),'instanceSignature':source_signature(target,verified),
-        'equationSignatures':signatures}
-    target['procedencia']={**target['procedencia'],'templateInstance':provenance}
-    leer_modelo_comun(target)
-    remember_verified_instance(target,verified,SOURCE_REVISION)
-    return {'format':'rage.template-instance.response','version':1,'model':target,'provenance':provenance}
+    signed_source,signed_instance=source_signature(source,active),source_signature(target,verified)
+    if enabled() and None not in symbolic_key:
+        with _cold_lock:
+            _SYMBOLIC[symbolic_key]=(maps,qmap,deepcopy(remapped),deepcopy(signatures),verified,signed_source,signed_instance)
+            while len(_SYMBOLIC)>_SYMBOLIC_LIMIT:_SYMBOLIC.popitem(last=False)
+        reads=tuple(sorted({pair for identity in symbolic_key[0] for pair in identity[1]}))
+        compiled_template.save('instance',named,source,
+            (reads,(maps,qmap,remapped,signatures,replace(verified,definition=None),signed_source,signed_instance)))
+    return _finish(source,target,selected,maps,signatures,verified,signed_source,signed_instance)

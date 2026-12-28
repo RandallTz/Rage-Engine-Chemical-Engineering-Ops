@@ -9,6 +9,7 @@ import re
 import sympy as sp
 from .errors import MathematicsError
 from .constants import si_magnitude
+from .proofs import pure
 
 
 DOMAIN_SETS={
@@ -32,8 +33,8 @@ def _ask_exact(predicate, assumptions, context):
 
 
 def ask_once(predicate, assumptions=True):
-    from .preparation import enabled
-    if not enabled():
+    from .preparation import proof_reuse
+    if not proof_reuse():
         return sp.ask(predicate, assumptions)
     return _ask_exact(predicate, assumptions, frozenset(sp.assumptions.global_assumptions))
 
@@ -83,13 +84,25 @@ class DomainPremise:
         return sp.And(sp.Q.real(self.quantity),*(predicate(self.quantity) for name,predicate in PREDICATES.items() if self.allowed.is_subset(DOMAIN_SETS[name]) is True))
 
 
+def _contradicts_typing(premise):
+    from .preparation import proof_reuse
+    from .proofs import consistent_point
+    if proof_reuse() and consistent_point(premise.quantity,premise.allowed) is not None:return False
+    return ask_once(premise.predicate) is False
+
+
 def validate_domains(premises):
     """Reject empty same-quantity intersections and contradictions with typing."""
+    return dict(_validate_domains(tuple(premises)))
+
+
+@pure(4096, expressions=True)
+def _validate_domains(premises):
     intersections={}
     for premise in premises:
         previous=intersections.get(premise.quantity,sp.S.Reals)
         intersection=sp.Intersection(previous,premise.allowed)
-        if intersection is sp.S.EmptySet or ask_once(premise.predicate) is False:
+        if intersection is sp.S.EmptySet or _contradicts_typing(premise):
             raise MathematicsError('The declared real domains are contradictory or empty.')
         intersections[premise.quantity]=intersection
     return intersections
@@ -101,6 +114,7 @@ def singleton_substitutions(unknown,premises):
             if quantity!=unknown and isinstance(allowed,sp.FiniteSet) and len(allowed)==1}
 
 
+@pure(4096)
 def _unsatisfiable(expression,parameter):
     """Bounded exact univariate inequality proof; no numeric sampling."""
     if sp.count_ops(expression)>250:return None

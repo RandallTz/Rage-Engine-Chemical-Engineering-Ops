@@ -1,4 +1,6 @@
 """Reproducible sparse assembly from equation-variable incidence, policy v2."""
+from functools import cached_property
+
 import numpy as np
 import sympy as sp
 from core.mathematics.numeric_lowering import lambdify_numeric
@@ -21,6 +23,8 @@ class ExpressionJacobian:
     A closure block is (outputs, dependent column indices, evaluate(t, state)).
     Only that closure is probed for its local columns. Symbolic chain-rule
     multiplication shares its derivative across every residual using the volume.
+    The incidence and the policy exist from the start; the derivatives are formed
+    and compiled at the first evaluation, because the dense default never asks.
     """
     def __init__(self, expressions, variables, time, scales, closures=(), requested='auto'):
         self.scales = np.asarray(scales, dtype=float)
@@ -33,24 +37,37 @@ class ExpressionJacobian:
         mapping = dict(zip([*variables, *outputs], [*x, *c]))
         expressions = [e.xreplace(mapping) for e in expressions]
         edges = set()
-        self.direct = []
-        self.indirect = []
+        direct = []
+        indirect = []
         for i, expression in enumerate(expressions):
+            present = expression.free_symbols
             for j, symbol in enumerate(x):
-                if expression.has(symbol):
+                if symbol in present:
                     edges.add((i, j))
-                    self.direct.append((i, j, sp.diff(expression, symbol)))
+                    direct.append((i, j, expression, symbol))
             offset = 0
             for block, columns, _ in closures:
                 for k in range(len(block)):
-                    if expression.has(c[offset+k]):
+                    if c[offset+k] in present:
                         edges.update((i, j) for j in columns)
-                        self.indirect.append((i, offset+k, sp.diff(expression, c[offset+k])))
+                        indirect.append((i, offset+k, expression, c[offset+k]))
                 offset += len(block)
         self.shape = (len(expressions), len(variables))
         self.edges = sorted(edges)
         self.policy = policy(len(variables), len(edges), requested)
-        self.function = lambdify_numeric([time, x, c],
+        self._pending = (time, x, c, direct, indirect)
+
+    @cached_property
+    def direct(self):
+        return [(i, j, sp.diff(expression, symbol)) for i, j, expression, symbol in self._pending[3]]
+
+    @cached_property
+    def indirect(self):
+        return [(i, j, sp.diff(expression, symbol)) for i, j, expression, symbol in self._pending[4]]
+
+    @cached_property
+    def function(self):
+        return lambdify_numeric(list(self._pending[:3]),
             [e for _, _, e in self.direct+self.indirect], modules='numpy', cse=True)
 
     def __call__(self, time, state):

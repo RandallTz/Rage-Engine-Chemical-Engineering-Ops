@@ -6,6 +6,7 @@ import sympy as sp
 from sympy.core.parameters import global_parameters
 
 _enabled = ContextVar('preparation_cache_enabled', default=True)
+_proofs = ContextVar('pure_proof_reuse', default=False)
 
 
 def symbolic_context():
@@ -27,10 +28,20 @@ def enabled():
     return _enabled.get()
 
 
+def proof_reuse():
+    """Pure functions may reuse the answer to an identical question (core/mathematics/proofs.py)."""
+    return _enabled.get() or _proofs.get()
+
+
 @contextmanager
-def preparation_policy(*, cached):
+def preparation_policy(*, cached, proofs=False):
+    """`cached=False` replays every operation. With `proofs=True` that replay still executes every
+    operation and check, but an identical pure question (same expression, premises and SymPy
+    context) is answered once. The plain uncached policy, the reference, reuses nothing."""
     token = _enabled.set(bool(cached))
+    second = _proofs.set(bool(proofs))
     try:
         yield
     finally:
+        _proofs.reset(second)
         _enabled.reset(token)

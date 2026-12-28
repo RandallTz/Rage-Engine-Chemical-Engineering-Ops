@@ -19,10 +19,16 @@ DEFAULT_BOUND_REACH = 1e12
 
 
 def prepare_steady_transform(model):
+    return steady_transform(model)[0]
+
+
+def steady_transform(model, dynamic=None):
+    """The Transform and its admitted system. `dynamic` is the lowering of this same document, if it exists."""
     selection = read_definition(model.get('motores', {}).get('derivedExecution'), model)
     if selection['version'] == 5:
         raise LoweringError('steady_transform_requires_dynamic', 'Select a dynamic formulation before applying zero accumulation.')
-    dynamic = DerivedSystem(deepcopy(model))
+    if dynamic is None:
+        dynamic = DerivedSystem(deepcopy(model))
     output = deepcopy(model)
     selected = {key: deepcopy(selection[key]) for key in
                 ('format', 'sourceSignature', 'timeId', 'states', 'parameters', 'reconstructions', 'checks')}
@@ -222,7 +228,8 @@ def prepare_steady_transform(model):
                             if r['quantityId'] not in selected['invariants']]
     output['motores']['derivedExecution'] = selected
     output['estudio'] = {'tipo': 'steady', 'version': 1, 'metodoSolicitado': 'damped_newton'}
-    report = SteadySystem(output).report
+    system = SteadySystem(output)
+    report = system.report
     return {'format': 'rage.steady-transform', 'version': 1, 'model': output,
             'dynamicSelection': deepcopy(selection), 'dynamicSignature': signature(selection), 'report': report,
-            'scaleBasis': scale_basis}
+            'scaleBasis': scale_basis}, system

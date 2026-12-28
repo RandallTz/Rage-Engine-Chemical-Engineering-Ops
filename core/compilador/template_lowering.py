@@ -12,16 +12,125 @@ from collections import OrderedDict
 from threading import RLock
 from dataclasses import fields, is_dataclass
 import re
-from types import MappingProxyType
+from types import MappingProxyType, MethodType
 from types import SimpleNamespace
 
 import numpy as np
 import sympy as sp
 
-from core.mathematics.preparation import enabled
+from core.mathematics.preparation import enabled, proof_reuse, symbolic_context
+from core.mathematics.proofs import exact, exact_items, structure
+from core.modelo import compiled_template
+from core.modelo.equation_workbench import SOURCE_REVISION, _known_unit, build
+from core.modelo.preparation_cache import _clone, kept_replay
 from .derived import DerivedSystem
 
+class TemplatePlan(DerivedSystem):
+    """A lowered template. Its own report is presentation that no instance uses, so it is made when asked."""
+
+    def _report(self):
+        self._admitted = [closure.describe() for closure in self.closures]
+        return None
+
+    def _normalize(self, expression):
+        # Symbolic in the recorded laws: the data are still parameter symbols here, so another
+        # instance of the same template asks the same question.
+        if self.nonlinear or not proof_reuse() or not exact(expression) or not all(map(exact, (*self.replacements, *self.rates))):
+            return super()._normalize(expression)
+        key = (expression, structure(expression), exact_items(self.replacements), exact_items(self.rates), symbolic_context())
+        with _plan_lock:
+            if key in _normalized:
+                _normalized.move_to_end(key)
+                return _normalized[key]
+        value = super()._normalize(expression)
+        with _plan_lock:
+            _normalized[key] = value
+            while len(_normalized) > 4096:
+                _normalized.popitem(last=False)
+        return value
+
+    @property
+    def report(self):
+        if self._published is None:
+            # The report states the closures as admitted, whatever was evaluated since.
+            for closure, row in zip(self.closures, self._admitted):
+                closure.describe = lambda row=row: copy.deepcopy(row)
+            try:
+                self._published = super()._report()
+            finally:
+                for closure in self.closures:
+                    del closure.describe
+        return self._published
+
+    @report.setter
+    def report(self, value):
+        self._published = value
+
+
+    def __getattr__(self, name):
+        # A plan read from the store takes its replay from the certified one when somebody asks.
+        if name in ('replayed', 'graph') and 'model' in self.__dict__:
+            definition = self.model['motores']['equationWorkbench']
+            if kept_replay(self.model, SOURCE_REVISION) is None:
+                compiled_template.load_replay(self.model, {**definition, 'cursor': len(definition['operations'])}, definition, SOURCE_REVISION)
+            self.replayed = build(self.model)
+            self.graph = self.replayed.graph
+            return self.__dict__[name]
+        raise AttributeError(name)
+
+
+# Compiled functions, evaluated closures and objects rebuilt from others never go to the store.
+_REBUILT = ('numeric', 'block_jacobian', 'jacobian', 'runtime_guards', 'replayed', 'graph', '_published', '_steady', '_bound')
+_CLOSURE_REBUILT = ('cache', 'seed', 'evaluations', 'system', 'inputs')
+
+
+def _state(system):
+    """The plain content of an admitted, explicit system: expressions, documents and numbers."""
+    state = {}
+    for name, value in system.__dict__.items():
+        if name in _REBUILT:
+            continue
+        if name == 'closures':
+            value = [{k:v for k,v in closure.__dict__.items() if k not in _CLOSURE_REBUILT} for closure in value]
+        elif isinstance(value, MethodType) and value.__self__ is system:
+            value = {'boundMethod': value.__func__.__name__}
+        state[name] = value
+    return state
+
+
+def _restore(cls, state):
+    from .derived_closure import PackageClosure
+    system = cls.__new__(cls)
+    closures = []
+    for fields_ in state.pop('closures'):
+        closure = PackageClosure.__new__(PackageClosure)
+        closure.__dict__.update(fields_)
+        closures.append(closure)
+    for name, value in state.items():
+        if isinstance(value, dict) and set(value) == {'boundMethod'}:
+            if value['boundMethod'] not in ('_closure_event_state', '_closure_admite'):
+                raise ValueError('Unknown entry point.')
+            value = MethodType(getattr(DerivedSystem, value['boundMethod']), system)
+        system.__dict__[name] = value
+    return system, closures
+
+
+def _load_plan(model):
+    state = compiled_template.load('plan', model, model)
+    if state is None:
+        return None
+    try:
+        plan, closures = _restore(TemplatePlan, state)
+        plan._published = None
+        _runtime(plan, closures, lambda key, value: value)
+        return plan
+    except (ValueError, KeyError, TypeError, AttributeError):
+        compiled_template.template_store.count('ignored')
+        return None
+
+
 _plans = OrderedDict()
+_normalized = OrderedDict()
 _plan_lock = RLock()
 
 
@@ -42,12 +151,30 @@ def compile_template(model):
         if key in _plans:
             _plans.move_to_end(key)
             return _plans[key]
-    plan = DerivedSystem(copy.deepcopy(model))
+    plan = _load_plan(model)
+    if plan is None:
+        plan = TemplatePlan(copy.deepcopy(model))
+        if not plan.nonlinear and plan.scaled is None and plan.algebraic_block is None:
+            compiled_template.save('plan', model, model, _state(plan))
     with _plan_lock:
         _plans[key] = plan
         while len(_plans)>4:
             _plans.popitem(last=False)
     return plan
+
+
+def steady_plan(source):
+    """The zero-rate specialization of a lowered template: (plan, admitted system, Transform), made once per plan."""
+    from core.modelo.steady_transform import steady_transform
+    with _plan_lock:
+        kept = getattr(source, '_steady', None)
+    if kept is None:
+        transformed, system = steady_transform(source.model, source)
+        kept = (system, transformed)
+        if enabled() and isinstance(source, TemplatePlan):
+            with _plan_lock:
+                source._steady = kept
+    return (source, *kept)
 
 
 class IdentityBinding:
@@ -64,6 +191,7 @@ class IdentityBinding:
         self.identities = {**mapping['equations'], **mapping['quantities'], **mapping['ports'],
                            **self.owners, source.model['id']:instance['model']['id']}
         self.memo = {}
+        self.order = {old:i for i,old in enumerate(mapping['equations'])}
         self.parameters = {}
         for quantity, symbol in source.parameter_symbols.items():
             if str(symbol).startswith('package_'):
@@ -105,9 +233,10 @@ class IdentityBinding:
                     prefix = 'steadyTransform.' + old + '.'
                     if value.startswith(prefix):
                         return 'steadyTransform.' + new + value[len(prefix)-1:]
-            for old, new in self.instance['provenance']['identityMap']['equations'].items():
-                if value.startswith(old + '.'):
-                    return new + value[len(old):]
+            prefixes = [value[:i] for i, letter in enumerate(value) if letter == '.' and value[:i] in self.order]
+            if prefixes:
+                old = min(prefixes, key=self.order.__getitem__)
+                return self.instance['provenance']['identityMap']['equations'][old] + value[len(old):]
             value = self.name(value)
             value = value.replace(self.source.model['id']+'.derived',self.instance['model']['id']+'.derived')
             return re.sub(r'(?<![a-zA-Z0-9])(?:x[0-9a-f]{10}|package_[0-9a-f]{12})(?![a-zA-Z0-9])',
@@ -144,12 +273,64 @@ class IdentityBinding:
 
 
 def bind_stage(source, instance):
+    """A fresh stage system of one instance; its symbolic half is bound once per plan and instance document."""
     if not enabled() or source.nonlinear or source.scaled is not None or source.algebraic_block is not None:
         return DerivedSystem(instance['model'])
+    if not isinstance(source, TemplatePlan):
+        return _bind(source, instance)
+    key = hashlib.sha256(json.dumps([instance['model'], instance['provenance']['identityMap']],
+        sort_keys=True, separators=(',',':'), ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+    with _plan_lock:
+        kept = source.__dict__.setdefault('_bound', OrderedDict())
+        prototype = kept.get(key)
+        if prototype is not None:
+            kept.move_to_end(key)
+    if prototype is None:
+        content = [source.model, instance['model'], instance['provenance']['identityMap']]
+        prototype = _load_stage(content, instance['model'])   # kept unevaluated: only its fresh copies ever run
+        if prototype is None:
+            prototype = _bind(source, instance)
+            compiled_template.save('stage', content, instance['model'], _state(prototype))
+        with _plan_lock:
+            kept[key] = prototype
+            while len(kept) > 16:
+                kept.popitem(last=False)
+    stage = DerivedSystem.__new__(DerivedSystem)
+    for name, value in prototype.__dict__.items():
+        if name not in ('numeric','block_jacobian','jacobian','runtime_guards','closures','report'):
+            stage.__dict__[name] = copy.copy(value) if type(value) in (dict, list, set) else value.copy() if isinstance(value, np.ndarray) else value
+    stage.model = copy.deepcopy(prototype.model)
+    stage.lowered = copy.deepcopy(prototype.lowered)
+    stage.selection = stage.model['motores']['derivedExecution']
+    stage.replayed = _clone(prototype.replayed)
+    stage.graph = stage.replayed.graph
+    _runtime(stage, prototype.closures, lambda key, value: copy.copy(value) if type(value) in (dict, list, set) else value)
+    stage.report = copy.deepcopy(prototype.report)
+    return stage
+
+
+def _load_stage(content, model):
+    replayed = kept_replay(model, SOURCE_REVISION)
+    state = None if replayed is None else compiled_template.load('stage', content, model)
+    if state is None:
+        return None
+    try:
+        stage, closures = _restore(DerivedSystem, state)
+        stage.replayed, stage.graph = replayed, replayed.graph
+        report = stage.report
+        _runtime(stage, closures, lambda key, value: value)
+        stage.report = report
+        return stage
+    except (ValueError, KeyError, TypeError, AttributeError):
+        compiled_template.template_store.count('ignored')
+        return None
+
+
+def _bind(source, instance):
     binder = IdentityBinding(source, instance)
     stage = DerivedSystem.__new__(DerivedSystem)
     binder.memo[id(source)] = stage
-    excluded = {'model','selection','numeric','block_jacobian','jacobian','report','runtime_guards','closures','replayed','graph'}
+    excluded = {'model','selection','numeric','block_jacobian','jacobian','report','runtime_guards','closures','replayed','graph','_published','_admitted','_steady','_bound'}
     for key,value in source.__dict__.items():
         if key not in excluded:
             setattr(stage,key,binder.field(key,value))
@@ -158,9 +339,9 @@ def bind_stage(source, instance):
     stage.lowered['datos'].update(copy.deepcopy(stage.model['datos']))
     stage.selection = stage.model['motores']['derivedExecution']
     from core.modelo.template_replay import bind_replay
-    from core.modelo.equation_workbench import _known_unit
     mapping = instance['provenance']['identityMap']
-    stage.replayed = bind_replay(source.replayed, stage.model['motores']['equationWorkbench'],
+    # The instance service has already bound and certified this replay.
+    stage.replayed = kept_replay(stage.model, SOURCE_REVISION) or bind_replay(source.replayed, stage.model['motores']['equationWorkbench'],
         binder.expression, lambda key: mapping['equations'].get(key,key),
         mapping['quantities'], binder.owners, _known_unit)
     stage.graph = stage.replayed.graph
@@ -168,12 +349,22 @@ def bind_stage(source, instance):
     expected['sourceSignature'] = stage.selection['sourceSignature']
     if expected != stage.selection:
         raise ValueError('Verified instance selection differs from the generic compiled plan.')
+    _runtime(stage, source.closures, binder.field)
+    stage.report = stage._report()
+    return stage
+
+
+def _runtime(stage, closures, field):
+    """Private closures, compiled functions and Jacobian of one stage; nothing evaluated travels."""
+    for name, value in list(stage.__dict__.items()):
+        if isinstance(value, MethodType) and isinstance(value.__self__, DerivedSystem):
+            stage.__dict__[name] = MethodType(value.__func__, stage)   # event and admission entry points
     stage.closures = []
-    for closure in source.closures:
-        target = type(closure).__new__(type(closure)); binder.memo[id(closure)] = target
+    for closure in closures:
+        target = type(closure).__new__(type(closure))
         for key,value in closure.__dict__.items():
             if key not in ('cache','seed','fingerprint','evaluations','system','inputs'):
-                setattr(target,key,binder.field(key,value))
+                setattr(target,key,field(key,value))
         target.system = stage; target.cache = {}; target.seed = None
         # The package fingerprint is immutable admission provenance. Runtime
         # caches and Newton seeds are independent, but the report must retain
@@ -189,8 +380,6 @@ def bind_stage(source, instance):
     stage.runtime_guards = [(stage.numeric._compilar(stage._ast(e),'derived validity'),strict,key,label)
                             for e,strict,key,label in stage.margins]
     stage.configure_jacobian()
-    stage.report = stage._report()
-    return stage
 
 
 def bind_steady_defaults(source_dynamic, source_steady, transform, instance):

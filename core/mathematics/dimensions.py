@@ -29,9 +29,9 @@ def _quantity_identity(expression):
 
 
 def catalog(graph,units):
-    from .preparation import enabled
-    atoms = _quantity_atoms if enabled() else _quantity_atoms.__wrapped__
-    identity = _quantity_identity if enabled() else _quantity_identity.__wrapped__
+    from .preparation import proof_reuse
+    atoms = _quantity_atoms if proof_reuse() else _quantity_atoms.__wrapped__
+    identity = _quantity_identity if proof_reuse() else _quantity_identity.__wrapped__
     quantities=set().union(*(atoms(node.equation) for node in graph.nodes.values()))
     quantities.update(units)
     ordered=sorted(quantities,key=lambda q:identity(q)[0])

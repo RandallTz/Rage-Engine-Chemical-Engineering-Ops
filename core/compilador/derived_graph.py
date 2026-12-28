@@ -4,6 +4,7 @@ import json
 import sympy as sp
 from core import unidades as units
 from core.mathematics.dimensions import dimension, parse_expression
+from core.mathematics.proofs import structure
 from core.modelo.equation_workbench import build, _known_unit, SOURCE_REVISION
 from .compilador import NoSoportado
 
@@ -19,10 +20,10 @@ def source_signature(model, replayed=None):
     """Pin mathematical content and unit declarations, independently of labels/data."""
     result = replayed if replayed is not None else build(model)
     payload = [SOURCE_REVISION,
-        [(key, sp.srepr(node.equation), node.rule, node.inputs, node.kind,
-          node.dependent, sorted(sp.srepr(p) for p in node.predicates))
+        [(key, structure(node.equation), node.rule, node.inputs, node.kind,
+          node.dependent, sorted(structure(p) for p in node.predicates))
          for key, node in sorted(result.graph.nodes.items())],
-        sorted((sp.srepr(q), unit) for q, unit in result.units.items()),
+        sorted((structure(q), unit) for q, unit in result.units.items()),
         result.definition]
     if model.get('motores',{}).get('equilibriumReactions') is not None:
         payload.append(model['motores']['equilibriumReactions'])
