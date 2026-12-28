@@ -78,6 +78,7 @@ console.log('Assessment signature version: 9 transport contract checks passed.')
  const withChecks=checks=>{const r=structuredClone(live.result);r.verificaciones=checks;return r;};
  const verdictRow=(path,code='CERTIFICATION_FAILED')=>({code,path,message:'Published numerical verification failed'});
  const current=withChecks([diagnostic]);assert.equal(leerResultados(current).procedencia.assessment.certification.status,'not_evaluable');
+ assert.equal(leerResultados(withChecks([{...diagnostic,valor:null}])).procedencia.assessment.certification.status,'not_evaluable');
  const legacy=withChecks([diagnostic]);Object.assign(legacy.procedencia.assessment.certification,{status:'failed',code:'CERTIFICATION_FAILED',diagnostics:[...legacy.procedencia.assessment.certification.diagnostics,verdictRow('verificaciones[0]')]});
  const upgraded=leerResultados(legacy).procedencia.assessment.certification;
  assert.equal(upgraded.status,'not_evaluable');assert.equal(upgraded.code,'CERTIFICATION_NOT_EVALUABLE');assert.ok(upgraded.diagnostics.every(d=>d.code!=='CERTIFICATION_FAILED'));

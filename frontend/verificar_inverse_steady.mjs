@@ -129,8 +129,10 @@ const {default:Results,PublishedChecks}=load(path.join(here,'app/motor/Resultado
 const checksHtml=renderToStaticMarkup(React.createElement(PublishedChecks,{checks:[
  {id:'reactions.equilibrium_limit.cell',descripcion:'Equilibrium limit',valor:0.04,tolerancia:0.001},
  {id:'mass.balance',descripcion:'Mass balance',valor:2,tolerancia:1},
+ {id:'reactions.equilibrium_limit.other',descripcion:'No limit',valor:null,tolerancia:0.001},
 ]}));
 check(checksHtml.includes('Equilibrium-limit diagnostics')&&checksHtml.includes('reactions.equilibrium_limit.cell · Equilibrium limit: 0.04 / reference tolerance 0.001 · Diagnostic'),'Above-tolerance equilibrium limit is a diagnostic');
+check(checksHtml.includes('reactions.equilibrium_limit.other · No limit · Not available'),'An unevaluated equilibrium limit is shown as not available');
 check(checksHtml.includes('mass.balance · Mass balance: 2 / tolerance 1 · Failed'),'A failed certificate remains failed');
 const html=renderToStaticMarkup(React.createElement(Results,{id:model.id}));
 const {default:AssessmentText}=load(path.join(here,'app/models/AssessmentText'));

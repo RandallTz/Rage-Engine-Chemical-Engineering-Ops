@@ -6,7 +6,6 @@ the 40-digit equations of `eos_reference.py` (the published state is only the st
 in time (dU/dt = Q), its dew point is solved directly, and the open drum is integrated by DOP853 over those equations.
 """
 
-import copy
 import os
 import sys
 import unittest
@@ -20,11 +19,18 @@ import derived_closure_inputs as inputs                                         
 from core.compilador.derived import DerivedSystem, LoweringError, resolve_system   # noqa: E402
 from core.termodinamica import derivation, derived_bridge as bridge                # noqa: E402
 from core.termodinamica.eos_closure import EOSSystem                               # noqa: E402
+from eos_reaction_reference import (FIXED, ISOBARIC, NEGLECTED, UNIFORM_PRESSURE, deduction_premises, energy_premises,
+                                    matter_premises)                               # noqa: E402
 from eos_reference import Reference                                                # noqa: E402
 
 PR, PSRK = 'peng-robinson-vdw1f', 'psrk-unifac'
 BZ, TO, ME, WA, CO2 = '71-43-2', '108-88-3', '67-56-1', '7732-18-5', '124-38-9'
 VESSEL = {'V': 0.15, 'm0': (1.0, 1.0), 'T0': 340.0, 'Q': 2.0e4}
+INVENTORY = {f'thermodynamics.drum.component-{k}-{i}' for k in ('amount', 'mass') for i in (1, 2)}
+FURTHER = {'vessel': INVENTORY, 'drum': INVENTORY | {
+    'matter.drum.total-definition', 'Eq(level(t), liquid_volume__drum(t)/drumArea)', 'Eq(vapourMolarOutflow(t), ventCoefficient*phase_amount__drum__V(t))',
+    'Eq(liquidMolarOutflow(t), sqrt(2)*dischargeCoefficient*orificeArea*sqrt(gravity*level(t))/phase_v__drum__L(t))',
+    *(f'Contains({q}, Interval.open(0, oo))' for q in ('drumArea', 'orificeArea', 'dischargeCoefficient', 'gravity', 'level(t)'))}}
 DRUM = dict(inputs.DRUM, T0=367.4, m0=(40.0, 60.0), zF=(0.5, 0.5), TF=350.0, tf=30.0)
 
 
@@ -52,8 +58,10 @@ def closure_row(system, result, key):
 class HeatedVessel:
     """Closed rigid two-phase vessel at constant duty until its liquid has evaporated."""
 
+    data = {}
+
     def test_states_and_dew_event_against_reference(self):
-        data = dict(VESSEL, tf=self.tf)
+        data = dict(VESSEL, **self.data, tf=self.tf)
         model = select('vessel', author('vessel', self.package, self.species, data), data, self.method)
         system = DerivedSystem(model)
         self.assertEqual((system.closures[0].spec, system.closures[0].describe()['mode']), ('UV', 'equilibrium'))
@@ -94,6 +102,11 @@ class PengRobinsonVessel(HeatedVessel, unittest.TestCase):
 
 class PSRKVessel(HeatedVessel, unittest.TestCase):
     package, species, method, tf = PSRK, (ME, TO), 'bdf', 90.0
+
+
+class CarbonDioxideVessel(HeatedVessel, unittest.TestCase):
+    """CO2 is a PSRK record and not a catalog species: its molar mass comes from the package."""
+    package, species, method, tf, data = PSRK, (CO2, TO), 'rk45', 60.0, {'m0': (4.0, 1.0)}
 
 
 def drum_equations(package_id, species, data):
@@ -207,27 +220,38 @@ class PureVessel(unittest.TestCase):
                 self.assertGreater(T[-1], T0 + 1)
 
 
-class SteadyDrum(unittest.TestCase):
+class SteadyDrum:
     """The same deduced drum rows at zero rate (steady Transform) with an EOS package."""
 
     def test_steady_root_has_zero_reference_rates(self):
         from core.compilador.steady import SteadySystem
         from test_steady_package_closure import steady_selection
-        dynamic = select('drum', author('drum', PR, (BZ, TO), DRUM), DRUM, 'rk45')
+        data = dict(DRUM, **self.data)
+        dynamic = select('drum', author('drum', self.package, self.species, data), data, 'rk45')
         ids = [row['quantityId'] for row in dynamic['motores']['derivedExecution']['states']]
-        seeds = {ids[0]: (5.0, 0.0, 200.0, 10.0, 'kg'), ids[1]: (15.0, 0.1, 2000.0, 10.0, 'kg'), ids[2]: (-6e6, -5e9, 5e8, 1e7, 'J')}
+        seeds = dict(zip(ids, self.seeds))
         system = SteadySystem(steady_selection(dynamic, seeds, [(0.01, 'kg/s'), (0.01, 'kg/s'), (1000.0, 'W')]))
         result = system.solve()
         self.assertEqual(result['estado'], 'resuelto')
         values = {row['id']: row['valores'] for row in result['series']}
         root = np.array([float(values['steady.' + qid]) for qid in ids])
-        rates, closure, _ = drum_equations(PR, (BZ, TO), DRUM)
+        rates, closure, _ = drum_equations(self.package, self.species, data)
         error = np.abs(rates(0.0, root))
         self.assertLess(max(error[:2]), 1e-9)                       # feed 0.5 kg/s
         self.assertLess(error[2], 1e-3)                             # duty 2e5 W
         q = system.closures.closures[0].T
         temperature = values['closure.' + next(k for k, v in system.quantities.items() if v == q)]
         self.assertAlmostEqual(float(temperature), closure(root)[0], delta=1e-7)
+
+
+class PengRobinsonSteadyDrum(SteadyDrum, unittest.TestCase):
+    package, species, data = PR, (BZ, TO), {}
+    seeds = ((5.0, 0.0, 200.0, 10.0, 'kg'), (15.0, 0.1, 2000.0, 10.0, 'kg'), (-6e6, -5e9, 5e8, 1e7, 'J'))
+
+
+class PSRKSteadyDrum(SteadyDrum, unittest.TestCase):
+    package, species, data = PSRK, (ME, TO), PSRKDrum.data
+    seeds = ((0.5, 0.02, 4.0, 1.0, 'kg'), (4.0, 0.2, 16.0, 1.0, 'kg'), (-1.2e6, -4e6, 4e5, 1e6, 'J'))
 
 
 class PolicyAndRejections(unittest.TestCase):
@@ -267,12 +291,13 @@ class PolicyAndRejections(unittest.TestCase):
         self.assertEqual(caught.exception.diagnostics[0]['code'], 'closure_unsupported_state')
         self.assertIn('liquid-liquid', str(caught.exception))
 
-    def test_light_gas_component_waits_for_the_molar_mass_hook(self):
-        """The bridge serves CO2, but `derived_closure` reads molar masses from the UNIFAC catalog (roadmap F8b)."""
-        self.assertAlmostEqual(bridge.molar_masses(PSRK, (CO2, ME))[0], 0.0440095, delta=1e-6)
-        data = dict(VESSEL, tf=1.0)
-        with self.assertRaises(LoweringError) as caught:
-            DerivedSystem(select('vessel', author('vessel', PSRK, (CO2, ME), data), data, 'rk45'))
+    def test_light_gas_takes_its_molar_mass_from_the_package(self):
+        data = dict(VESSEL, m0=(4.0, 1.0), tf=1.0)
+        system = DerivedSystem(select('vessel', author('vessel', PSRK, (CO2, TO), data), data, 'rk45'))
+        self.assertEqual(tuple(system.closures[0].molar_masses), bridge.molar_masses(PSRK, (CO2, TO)))
+        self.assertAlmostEqual(system.closures[0].molar_masses[0], 0.0440095, delta=1e-6)
+        with self.assertRaises(LoweringError) as caught:                      # Peng-Robinson has no record of it
+            DerivedSystem(select('vessel', author('vessel', PR, (CO2, TO), data), data, 'rk45'))
         self.assertEqual(caught.exception.diagnostics[0]['code'], 'unsupported_package')
 
     def test_leaving_the_temperature_window_is_a_structured_stop(self):
@@ -281,13 +306,27 @@ class PolicyAndRejections(unittest.TestCase):
         self.assertEqual(result['estado'], 'parcial')
         self.assertTrue(any(e['codigo'] == 'closure_out_of_domain' for e in result['eventos']))
 
-    def test_reacting_volume_is_rejected_before_compilation(self):
-        from core.modelo.operation_journal import JournalError
-        model = copy.deepcopy(author('vessel', PR, (BZ, TO), dict(VESSEL, tf=1.0))[0].model)
-        derivation.validate_model_journal(model)
-        model['motores']['kineticReactions'] = {'volumes': {inputs.OWNER: {}}}
-        with self.assertRaisesRegex(JournalError, 'kinetic reactions are not supported with the package ' + PR):
-            derivation.validate_model_journal(model)
+    def test_premises_are_exactly_the_declared_ones(self):
+        o = inputs.OWNER
+        flows = lambda c: {f'Eq(q__feed__{c}(t), feedRate*inlet_mass_fraction_{c}__feed(t))',
+                           f'Eq(q__liquid__{c}(t), molar_mass_{c}__drum*liquidMolarOutflow(t)*phase_present__drum__L(t)*phase_x_{c}__drum__L(t))',
+                           f'Eq(q__vapour__{c}(t), molar_mass_{c}__drum*phase_present__drum__V(t)*phase_x_{c}__drum__V(t)*vapourMolarOutflow(t))'}
+        heat = {'Eq(energy_heat_rate__drum(t), heatDuty)'}
+        enthalpies = {'Eq(energy_average_0__feed(t), inlet_specific_enthalpy__feed(t))',
+                      *(f'Eq(energy_average_0__{s}(t), phase_h__drum__{k}(t)/phase_M__drum__{k}(t))' for s, k in (('liquid', 'L'), ('vapour', 'V')))}
+        uniform = NEGLECTED | {'presionUniforme'}
+        for kind, data, matter, flow, energy, laws, flags in (
+                ('vessel', dict(VESSEL, tf=1.0), ('terms', 'fixed', 'fixed-volume'), lambda c: set(), (*FIXED, *UNIFORM_PRESSURE), heat,
+                 {'material': {'fija', 'restoImpermeable'}, 'energy': uniform, 'thermodynamic': set()}),
+                ('drum', DRUM, ('terms',), flows, ISOBARIC, heat | enthalpies | flows(1) | flows(2),
+                 {'material': {'restoImpermeable'}, 'energy': uniform | {'entalpia', 'presionPrescrita'}, 'thermodynamic': set()})):
+            with self.subTest(kind=kind):
+                rows, further, journals = deduction_premises(select(kind, author(kind, PSRK, (ME, TO), data), data, 'rk45'))
+                for c in (1, 2):
+                    self.assertEqual(rows[c - 1], matter_premises(o, c, *matter) | flow(c))
+                self.assertEqual(rows[2], energy_premises(o, *energy) | laws)
+                self.assertEqual(further, FURTHER[kind])
+                self.assertEqual(journals, flags)
 
     def test_recorded_development_names_the_equation_of_state(self):
         for package, name in ((PR, 'Peng–Robinson'), (PSRK, 'PSRK')):

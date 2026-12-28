@@ -29,11 +29,11 @@ import EquilibrioHoja from './EquilibrioHoja';
 import AvisoCertificacionRed from './AvisoCertificacionRed';
 import {validarResultadoV2} from './resultadoEnsamblajeV2';
 const num=formatearNumeroMotor;
-type PublishedCheck={id:string; descripcion:string; valor:number; tolerancia:number};
+type PublishedCheck={id:string; descripcion:string; valor:number|null; tolerancia:number};
 export function PublishedChecks({checks}:{checks:PublishedCheck[]}){
   const diagnostics=checks.filter(row=>row.id.startsWith('reactions.equilibrium_limit.'));
   const certificates=checks.filter(row=>!row.id.startsWith('reactions.equilibrium_limit.'));
-  return <><h2>Verification checks</h2>{certificates.map(row=><p key={row.id}>{row.id} · {row.descripcion}: {row.valor} / tolerance {row.tolerancia} · {row.valor<=row.tolerancia?'Passed':'Failed'}</p>)}{diagnostics.length>0&&<><h2>Equilibrium-limit diagnostics</h2><p>These values describe the distance from the equilibrium limit; exceeding the reference tolerance does not fail the solution.</p>{diagnostics.map(row=><p key={row.id}>{row.id} · {row.descripcion}: {row.valor} / reference tolerance {row.tolerancia} · Diagnostic</p>)}</>}</>;
+  return <><h2>Verification checks</h2>{certificates.map(row=><p key={row.id}>{row.id} · {row.descripcion}: {row.valor} / tolerance {row.tolerancia} · {row.valor!==null&&row.valor<=row.tolerancia?'Passed':'Failed'}</p>)}{diagnostics.length>0&&<><h2>Equilibrium-limit diagnostics</h2><p>These values describe the distance from the equilibrium limit; exceeding the reference tolerance does not fail the solution.</p>{diagnostics.map(row=><p key={row.id}>{row.id} · {row.descripcion}{row.valor===null?' · Not available':<>: {row.valor} / reference tolerance {row.tolerancia} · Diagnostic</>}</p>)}</>}</>;
 }
 export default function ResultadosHoja({id}:{id:string}){
   const hojas=useHojasMotor(),h=hojas.find(h=>h.id===id),[resultado,setResultado]=useState<ResultadoMotor|undefined>(),[error,setError]=useState(''),[vista,setVista]=useState<'graficas'|'tabla'|'tecnico'|'equilibrio'>('graficas'),[equilibrioAbierto,setEquilibrioAbierto]=useState(false);

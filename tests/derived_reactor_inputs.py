@@ -27,9 +27,21 @@ LIQUID_POLICY = {'cantidad': 'monofasico', 'cambioInterno': 'prohibido', 'evalua
 OWNER = 'cell'
 
 
+def mass_action(nu):
+    """(stoichiometry, orders) of the declared reaction and of its reverse, with orders equal to the reactant coefficients."""
+    return [({str(i): str(s * v) for i, v in enumerate(nu, 1)}, {str(i): -s * v for i, v in enumerate(nu, 1) if s * v < 0}) for s in (1, -1)]
+
+
+def rate_constant_unit(orders):
+    order = sum(orders.values())
+    return 'm3/(mol*s)' if order == 2 else f'(mol/m3)^({1 - order})/s'
+
+
 def reactor_model(data=REACTOR, journal_extra=('liquid_only', 'liquid_formation_reference'), policy=LIQUID_POLICY):
     from core.mezclas_datos import especie
     owner = OWNER
+    (forward, forward_orders), (reverse, reverse_orders) = mass_action(data.get('nu', (-1, -1, 1, 1)))
+    masses = data.get('masses') or [especie(cas).M for cas in SPECIES]
     model = thermal_source((owner,))
     model.update(id='f5-package-reactor', nombre='Package esterification reactor (test)')
     names = ('ethanol', 'acetic acid', 'ethyl acetate', 'water')
@@ -57,12 +69,12 @@ def reactor_model(data=REACTOR, journal_extra=('liquid_only', 'liquid_formation_
     datum = lambda key, value, unit, role='parametro': _datum(model, key, value, unit, role)
     volume['inicial']['cantidades'] = {'base': 'molar', 'datoIds': {str(i): datum('initial%d' % i, data['n0'][i - 1], 'mol', 'inicial') for i in (1, 2, 3, 4)}}
     config = {'volumeDataId': datum('reactingVolume', data['V'], 'm3'),
-              'molarMassDataIds': {str(i): datum('molarMass%d' % i, especie(cas).M, 'kg/mol') for i, cas in enumerate(SPECIES, 1)},
+              'molarMassDataIds': {str(i): datum('molarMass%d' % i, M, 'kg/mol') for i, M in enumerate(masses, 1)},
               'elements': {element: {str(i): count for i, count in enumerate(counts, 1)} for element, counts in ELEMENTS.items()},
-              'reactions': [{'id': 'esterification', 'stoichiometry': {'1': '-1', '2': '-1', '3': '1', '4': '1'}, 'orders': {'1': 1, '2': 1},
-                             'rateConstantDataId': datum('forwardRate', data['kf'], 'm3/(mol*s)')},
-                            {'id': 'hydrolysis', 'stoichiometry': {'1': '1', '2': '1', '3': '-1', '4': '-1'}, 'orders': {'3': 1, '4': 1},
-                             'rateConstantDataId': datum('reverseRate', data['kr'], 'm3/(mol*s)')}]}
+              'reactions': [{'id': 'esterification', 'stoichiometry': forward, 'orders': forward_orders,
+                             'rateConstantDataId': datum('forwardRate', data['kf'], rate_constant_unit(forward_orders))},
+                            {'id': 'hydrolysis', 'stoichiometry': reverse, 'orders': reverse_orders,
+                             'rateConstantDataId': datum('reverseRate', data['kr'], rate_constant_unit(reverse_orders))}]}
     if data['E']:
         reference = datum('rateTemperature', data['Tref'], 'K')
         energies = [datum('activation', data['E'], 'J/mol')]

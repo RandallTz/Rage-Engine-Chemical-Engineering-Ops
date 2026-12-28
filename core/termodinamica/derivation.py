@@ -70,12 +70,6 @@ def validate_model_journal(model):
         expected.update({key:flags[key] for key in OPTIONAL if key in flags})
         expected['closure']=expected_closure(model,volume)
         if actual!=expected:raise JournalError(f"Volume {owner}: thermodynamic operations do not produce the compiled closure and assumptions.")
-        # The equilibrium-limit check of a reacting volume builds UNIFAC potentials (derived_closure.reaction_limit):
-        # reject the combination here, located, instead of failing after the integration.
-        from .capa import EOS_PAQUETES
-        kinetic=(model['motores'].get('kineticReactions') or {}).get('volumes') or {}
-        if expected['closure'] is not None and expected['closure']['model']['id'] in EOS_PAQUETES and owner in kinetic:
-            raise JournalError(f"Volume {owner}: kinetic reactions are not supported with the package {expected['closure']['model']['id']}; select a UNIFAC package.")
         if expected['closure'] is None and actual['modelo']=='u_lineal' and volume['termodinamica'].get('supuesto')!='u_lineal':raise JournalError("The recorded caloric law differs from the declared state closure.")
         from core.modelo.relaciones import relaciones
         ids=[item['id'] for item in relaciones(model) if item['propietarioId']==f'volumen:{owner}' and item['familia'] in ('estado','equilibrio')]

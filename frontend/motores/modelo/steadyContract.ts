@@ -210,7 +210,7 @@ export function readSteadyResult(result:ConjuntoResultados):void{
   const ids=[...Object.keys(closureTolerances),'steady.scaled_residual',...s.checks.map(v=>'conservation.'+v.equationId),...Object.keys(s.invariants).map(k=>'invariant.'+k)];
   const diagnosticIds=(r.kineticDiagnostics?.volumeIds??[]).map(id=>'reactions.equilibrium_limit.'+id);ids.push(...diagnosticIds);
   if(!same(result.verificaciones.map(v=>v.id).sort(),ids.sort())||maximum>c.residualTolerance||result.verificaciones.find(v=>v.id==='steady.scaled_residual')?.valor!==maximum)fail('Steady verification mismatch.');
-  for(const v of result.verificaciones){if(diagnosticIds.includes(v.id)){if(!finite(v.valor)||v.valor<0||v.tolerancia!==1e-3)fail('Invalid kinetic equilibrium-limit diagnostic.');continue;}const tol=v.id==='steady.scaled_residual'?c.residualTolerance:(closureTolerances[v.id]??1e-6);if(!finite(v.valor)||v.valor<0||v.valor>tol||v.tolerancia!==tol)fail('Steady verification failed.');}
+  for(const v of result.verificaciones){if(diagnosticIds.includes(v.id)){if(v.valor!==null&&(!finite(v.valor)||v.valor<0)||v.tolerancia!==1e-3)fail('Invalid kinetic equilibrium-limit diagnostic.');continue;}const tol=v.id==='steady.scaled_residual'?c.residualTolerance:(closureTolerances[v.id]??1e-6);if(!finite(v.valor)||v.valor<0||v.valor>tol||v.tolerancia!==tol)fail('Steady verification failed.');}
 }
 
 export function steadyCSV(result:ConjuntoResultados):string{

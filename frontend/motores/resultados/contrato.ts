@@ -24,5 +24,6 @@ export type ConjuntoResultados = {
     equilibrium?: NonNullable<import('../../app/motor/contratoEnsamblajeV2').RespuestaResolucionV2['resultados']>;
     diagnostics?: {codigo:string; estado:string; mensaje:string; variableIds:string[]; origen:{propietarioId:string; ruta:string}}[] };
   ejes: Eje[]; series: Serie[]; eventos: Evento[];
-  verificaciones: { id: string; valor: number; tolerancia: number; descripcion: string }[];
+  /** `valor` is null only in a diagnostic row that could not be evaluated. */
+  verificaciones: { id: string; valor: number | null; tolerancia: number; descripcion: string }[];
 };

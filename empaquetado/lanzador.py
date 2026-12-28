@@ -208,8 +208,8 @@ def prueba(web, node, demostracion=False):
                 t1 = time.time()
                 st, r = post(api + "/modelo/resolver", {"modelo": model})
                 # An equilibrium-limit row measures distance to chemical equilibrium; it is not a residual (RV-5).
-                failed = [v["id"] for v in r["verificaciones"] if v["valor"] > v["tolerancia"]
-                          and not v["id"].startswith("reactions.equilibrium_limit.")]
+                failed = [v["id"] for v in r["verificaciones"] if not v["id"].startswith("reactions.equilibrium_limit.")
+                          and v["valor"] > v["tolerancia"]]
                 good = r["estado"] == "resuelto" and bool(r["verificaciones"]) and not failed
                 res.append(f"{'' if good else 'FALLO '}solve {f.name} {st}: {r['estado']}, "
                            f"{len(r['verificaciones'])} checks, failed {failed}, {time.time() - t1:.0f} s")

@@ -963,7 +963,8 @@ def read_result(result):
         raise ValueError('Steady verification disagrees with original residuals.')
     for key, row in checks.items():
         if key in diagnostic_ids:
-            if type(row['valor']) not in (int,float) or not math.isfinite(row['valor']) or row['valor']<0 or row['tolerancia']!=1e-3:
+            unavailable = row['valor'] is None
+            if row['tolerancia']!=1e-3 or not unavailable and (type(row['valor']) not in (int,float) or not math.isfinite(row['valor']) or row['valor']<0):
                 raise ValueError('Invalid kinetic equilibrium-limit diagnostic.')
             continue
         tolerance = config['residualTolerance'] if key == 'steady.scaled_residual' else closure_tolerance.get(key, 1e-6)
