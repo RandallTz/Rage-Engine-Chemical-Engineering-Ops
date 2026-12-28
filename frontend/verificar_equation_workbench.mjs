@@ -81,6 +81,12 @@ const publication=JSON.parse(fs.readFileSync(path.join(directory,'../.tmp/equati
 // same strict reader and renderer; no separate fixture UI is introduced.
 const additionalReports=process.argv.slice(2).map(file=>JSON.parse(fs.readFileSync(path.resolve(file),'utf8')));
 let formulas=0;
+// Finding N-1, interface side: a published quantity label that is raised to a power stays readable and valid TeX.
+const {latexExpresion}=load(path.join(directory,'app/adimensionalizacion/exportar'));
+const symbol=id=>({tipo:'simbolo',id}),squared=label=>latexExpresion({tipo:'potencia',base:symbol('q'),exponente:{tipo:'numero',valor:2}},{q:label});
+for(const label of ['m','\\rho','\\dot m_{s1}','p_1','\\tau_{\\mathrm{motor}}','\\overline{p/\\rho}_{s}'])assert.equal(squared(label),`${label}^{2}`);
+for(const label of ['F(t)','n^{L}(t)','x^k_{1}','V^{L}','\\Delta p_{\\mathrm{drive}}','\\frac{d\\omega}{dt}'])assert.equal(squared(label),`\\left(${label}\\right)^{2}`);
+for(const latex of [squared('x^{k}'),latexExpresion({tipo:'potencia',base:symbol('Dstar'),exponente:symbol('n')}),latexExpresion({tipo:'derivada',expresion:symbol('c'),respecto:'z',orden:2},{z:'z^{*}'})]){katex.renderToString(latex,{throwOnError:true,strict:'error'});formulas++;}
 for(const report of [publication.source,publication.combined,publication.draft,publication.recovered,...(publication.symbolic??[]),...additionalReports]){
   readEquationWorkbenchReport(report);
   for(const row of report.equations)for(const latex of [row.latex,...row.derivation.beforeLatex,...row.derivation.assumptions.filter(condition=>condition.includes('\\')),...(row.derivation.branches??[]).map(branch=>branch.latex)]){katex.renderToString(latex,{throwOnError:true,displayMode:true,strict:'error'});formulas++;}

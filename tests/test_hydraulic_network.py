@@ -120,6 +120,21 @@ class SteadyNetworkTests(NetworkCase):
             self.assertEqual([node.rule for node in signs], ['domain_case'])
             self.assertIn(sp.Contains(flow, sp.Interval.open(0, sp.oo), evaluate=False), signs[0].predicates)
 
+    def test_displayed_rows_keep_the_square_of_a_flow(self):
+        # Finding N-1: the pump curve, the friction law and the momentum rows read as linear in the flow.
+        graph, seen = self.session.result.graph, set()
+        printed = {row['id']: row['latex'] for row in graph.rows()}
+        for key, node in graph.nodes.items():
+            for power in node.equation.atoms(sp.Pow):
+                if power.base in graph.names and power.exp.is_Integer and power.exp > 1:
+                    name = graph.names[power.base]
+                    shown = [text + '^{' + str(power.exp) + '}' for text in (name, r'\left(' + name + r'\right)')]
+                    self.assertTrue(any(text in printed[key] for text in shown), (key, printed[key]))
+                    seen.add(key)
+        self.assertLessEqual(set(self.rows['path'].values()), seen)
+        curve = [key for key in seen if graph.nodes[key].equation.lhs == author.fn('drive__feedline')]
+        self.assertTrue(curve, 'The pump curve shows its quadratic term.')
+
     def test_operating_point_against_closed_form_and_separate_root(self):
         run = Published(self, resolver(self.model))
         self.compare(run, self.data)
