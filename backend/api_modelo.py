@@ -197,6 +197,21 @@ def equation_workbench(body: Any = Body(...)):
         raise HTTPException(422,{'message':str(error)}) from error
 
 
+@router.post('/reverse-rate')
+def reverse_rate(body: Any = Body(...)):
+    """Derive, undo or redo a reverse rate law from the package equilibrium (recorded; Python owns the algebra)."""
+    from core.balances.reverse_rate_equations import ReverseRateError
+    from core.modelo.reverse_rates import describe, edit
+    try:
+        if not isinstance(body, dict) or set(body) != {'modelo', 'action'} or not isinstance(body['action'], dict):
+            raise ValueError('Expected one model and one reverse-rate action.')
+        model = leer_modelo_comun(edit(leer_modelo_comun(body['modelo']), body['action']))
+        return {'format': 'rage.reverse-rate-report', 'version': 1, 'modelId': model['id'], 'model': model,
+                'derivation': describe(model, body['action']['volumeId'])}
+    except (ErrorModelo, ReverseRateError, ValueError, KeyError, TypeError) as error:
+        raise HTTPException(422, {'message': str(error), 'diagnostics': _located_diagnostics(error)}) from error
+
+
 @router.post('/derived-execution-source')
 def derived_execution_source(body: Any = Body(...)):
     """Read-only pin for selecting the exact Transform graph in Solve."""

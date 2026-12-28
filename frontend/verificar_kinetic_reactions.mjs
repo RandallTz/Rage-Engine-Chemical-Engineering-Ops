@@ -66,6 +66,48 @@ const movingHtml=renderToStaticMarkup(React.createElement(ReactionControls,{mode
 assert.ok(movingHtml.includes('Concentrations use the dynamic control volume V(t).'));
 for(const label of ['Kinetic reactions','Stoichiometric coefficient','Element counts','Save kinetic declaration','Formation energy'])assert.ok(html.includes(label));
 assert.equal(renderToStaticMarkup(React.createElement(ReactionControls,{model:nuevaHoja('Unbound')})),'');
+// Recorded reverse rate: fresh Python publication through the strict reader and the same reaction controls.
+const reversed=JSON.parse(execFileSync('python',['tests/test_reverse_rate.py','--publish'],{cwd:path.dirname(directory),encoding:'utf8',maxBuffer:16*1024*1024}));
+const derived=leerModeloComun(reversed.model),undeduced=leerModeloComun(reversed.source);
+const {readReverseRates}=load(path.join(directory,'app/models/reverseRates'));
+const owner=Object.keys(derived.motores.reverseRates.volumes)[0];
+readEquationWorkbenchReport(reversed.development);
+for(const row of reversed.development.equations)katex.renderToString(row.latex,{throwOnError:true,strict:'error'});
+assert.ok(reversed.development.equations.some(row=>row.id.includes('.reverse-rate.')),'The deduction rows are published.');
+for(const mutate of [
+  r=>r.version=2,
+  r=>r.volumes[owner].cursor=2,
+  r=>r.volumes[owner].operations[0].kind='formula',
+  r=>r.volumes[owner].operations[0].extra=true,
+  r=>r.volumes[owner].operations[0].evaluation.Kc=0,
+  r=>r.volumes[owner].operations[0].after.energy.dataId='other',
+  r=>r.volumes[owner].operations[0].evaluation.equilibriumAmounts='junk',
+  r=>r.volumes[owner].operations[0].evaluation.provenance='junk',
+  r=>r.volumes[owner].operations[0].evaluation.vapourAssessed='yes',
+  r=>r.volumes[owner].operations[0].evaluation.KcUnit=7,
+  r=>delete r.volumes[owner].operations[0].notes,
+  r=>r.volumes[owner].operations[0].notes=['Everything verified'],
+  r=>r.volumes[owner].operations[0].title='Other',
+  r=>r.volumes[owner].operations[0].before.rateConstant.texto='junk',
+  r=>r.volumes[owner].operations[0].after.energy.texto='1e400',
+  r=>r.volumes.missing=structuredClone(r.volumes[owner]),
+]){
+  const bad=structuredClone(derived.motores.reverseRates);mutate(bad);
+  assert.throws(()=>readReverseRates(bad,derived));
+  assert.throws(()=>leerModeloComun({...structuredClone(derived),motores:{...derived.motores,reverseRates:bad}}));
+}
+const controls=commonModel=>renderToStaticMarkup(React.createElement(ReactionControls,{model:{...nuevaHoja('Reverse rate'),commonModel}}));
+assert.ok(controls(undeduced).includes('Reverse rate from equilibrium'));
+assert.ok(controls(derived).includes('3.67095'),'The recorded equilibrium quotient is shown.');
+assert.ok(controls(derived).includes('Vapour stability was not assessed'),'A liquid-only record says so.');
+{
+  const other=structuredClone(derived),op=other.motores.reverseRates.volumes[owner].operations[0];
+  op.evaluation.vapourAssessed=true;op.notes=[reversed.note];
+  readReverseRates(other.motores.reverseRates,other);
+  const shown=controls(other);
+  assert.ok(!shown.includes('Vapour stability was not assessed')&&shown.includes(op.notes[0]),'Recorded notes are shown.');
+}
+assert.ok(!html.includes('Reverse rate from equilibrium'),'One reaction offers no reverse pair.');
 console.log('Kinetic Python publications, strict readers, data invalidation and shared controls passed.');
 const steadyFile=process.argv.indexOf('--steady-result');
 if(steadyFile!==-1){

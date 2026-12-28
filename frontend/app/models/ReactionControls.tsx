@@ -3,6 +3,8 @@ import {useState} from 'react';
 import type {HojaMotor} from '../motor/hojasMotor';
 import {guardarHoja,leerHojas} from '../motor/hojasMotor';
 import {readKineticReactions,type KineticVolume,type KineticReaction} from './kineticReactions';
+import {requestReverseRate,type ReverseRateAction} from './reverseRates';
+import {leerModeloComun} from '../../motores/modelo/lector';
 import {readEquationWorkbenchReport} from './equationWorkbench';
 import {requestMaterialDevelopment,emptyMaterialJournal} from '../motor/materialDerivation';
 import styles from '../motor/motor.module.css';
@@ -13,7 +15,27 @@ export default function ReactionControls({model}:{model:HojaMotor}){
   const [owner,setOwner]=useState(common?.volumenes[0]?.id??'');
   if(!common)return null;
   if(common.motores.equilibriumReactions)return <details><summary>Equilibrium reaction constraints</summary>{Object.entries(common.motores.equilibriumReactions.volumes).map(([id,entry])=><section key={id}><h4>{id}</h4><p>Recorded phase: {entry.phaseId}. Formation anchor: {entry.anchor}. Standard state: {entry.standardState}.</p><p>Provider: {entry.provider}. Chemical potentials include formation energy; no additional reaction heat is added.</p><p>{entry.extentIds.length} independent extents. Whole-domain certification is required before index-one execution.</p><ul>{entry.reactions.map(reaction=><li key={reaction.id}>{reaction.id} · {reaction.equationId}</li>)}</ul><p>Edit the recorded Gibbs variations and coordinate definitions with the shared equation operations. Physical edits invalidate the selected formulation.</p></section>)}</details>;
-  return <details><summary>Kinetic reactions</summary><p className={styles.groupHint}>Declare concentration laws, then substitute their source definitions into the component laws with the equation tools. Chemical equilibrium is pending.</p><label>Physical region<select value={owner} onChange={e=>setOwner(e.target.value)}>{common.volumenes.filter(v=>v.balances.materia).map(v=><option key={v.id} value={v.id}>{v.id}</option>)}</select></label>{common.volumenes.some(v=>v.id===owner)&&<ReactionForm key={owner+JSON.stringify(common.motores.kineticReactions??null)} model={model} owner={owner}/>}</details>;
+  return <details><summary>Kinetic reactions</summary><p className={styles.groupHint}>Declare concentration laws, then substitute their source definitions into the component laws with the equation tools. Chemical equilibrium is pending.</p><label>Physical region<select value={owner} onChange={e=>setOwner(e.target.value)}>{common.volumenes.filter(v=>v.balances.materia).map(v=><option key={v.id} value={v.id}>{v.id}</option>)}</select></label>{common.volumenes.some(v=>v.id===owner)&&<ReactionForm key={owner+JSON.stringify(common.motores.kineticReactions??null)} model={model} owner={owner}/>}{common.volumenes.some(v=>v.id===owner)&&<ReverseRateForm key={'reverse'+owner+JSON.stringify([common.motores.kineticReactions??null,common.motores.reverseRates??null])} model={model} owner={owner}/>}</details>;
+}
+
+function ReverseRateForm({model,owner}:{model:HojaMotor;owner:string}){
+  const common=model.commonModel!,reactions=common.motores.kineticReactions?.volumes[owner]?.reactions??[],history=common.motores.reverseRates?.volumes[owner];
+  const active=history&&history.cursor?history.operations[history.cursor-1]:undefined;
+  const [forward,setForward]=useState(active?.forward??reactions[0]?.id??''),[reverse,setReverse]=useState(active?.reverse??reactions[1]?.id??''),[pressure,setPressure]=useState(active?.pressureDataId??'');
+  const [error,setError]=useState(''),[pending,setPending]=useState(false);
+  if(reactions.length<2&&!history)return null;
+  async function apply(action:ReverseRateAction){
+    setPending(true);setError('');const source=JSON.stringify(common);
+    try{
+      const report=await requestReverseRate(common,action),next=leerModeloComun(report.model);
+      const latest=leerHojas().find(m=>m.id===model.id);
+      if(!latest||JSON.stringify(latest.commonModel)!==source)throw new Error('The model changed. Review its reactions and retry.');
+      guardarHoja({...latest,commonModel:next,resultado:undefined,resultadoRef:undefined});
+    }catch(failure){setError((failure as Error).message);}finally{setPending(false);}
+  }
+  const value=(n:number)=>n.toPrecision(6),evaluation=active?.evaluation;
+  const choose=(label:string,selected:string,change:(v:string)=>void)=><label>{label}<select value={selected} onChange={e=>change(e.target.value)}><option value="">Select a reaction</option>{reactions.map(r=><option key={r.id} value={r.id}>{r.id}</option>)}</select></label>;
+  return <fieldset className={styles.operationGroup} disabled={pending}><legend>Reverse rate from equilibrium</legend><p className={styles.groupHint}>Premise: the forward and reverse laws cancel at chemical equilibrium (detailed balance). The selected package supplies the equilibrium quotient and the reaction enthalpy at the reference temperature, and the operation writes the two reverse data.</p>{choose('Forward reaction',forward,setForward)}{choose('Reverse reaction',reverse,setReverse)}<label>Equilibrium pressure<select value={pressure} onChange={e=>setPressure(e.target.value)}><option value="">Select a datum</option>{Object.entries(common.datos).map(([key,d])=><option key={key} value={key}>{key} · {d.declaracion.unidad}</option>)}</select></label><button type="button" disabled={!forward||!reverse||!pressure} onClick={()=>void apply({kind:'derive',volumeId:owner,forward,reverse,pressureDataId:pressure})}>Derive reverse rate</button><button type="button" disabled={!history?.cursor} onClick={()=>void apply({kind:'undo',volumeId:owner})}>Undo derivation</button><button type="button" disabled={!history||history.cursor>=history.operations.length} onClick={()=>void apply({kind:'redo',volumeId:owner})}>Redo derivation</button>{active&&evaluation&&<><p>Recorded: {active.after.rateConstant.dataId} = {active.after.rateConstant.texto} {active.after.rateConstant.unidad}; {active.after.energy.dataId} = {active.after.energy.texto} {active.after.energy.unidad}.</p><p>Package values at the reference temperature: K_c = {value(evaluation.Kc)}{evaluation.KcUnit==='1'?'':' '+evaluation.KcUnit}, K_x = {value(evaluation.Kx)}, K_a = {value(evaluation.Ka)}; reaction enthalpy {value(evaluation.reactionEnthalpy)} J/mol{evaluation.chargeLineEnthalpy===null?'':`, slope along the charge ${value(evaluation.chargeLineEnthalpy)} J/mol`}.</p>{active.notes.map(note=><p key={note} role="note">{note}</p>)}{!evaluation.vapourAssessed&&<p role="note">Vapour stability was not assessed: the package system is liquid-only. Check that the mixture does not boil at this pressure.</p>}<p className={styles.groupHint}>These constants hold for this charge and reacting volume. The rate constant matches the equilibrium at the reference temperature. The activation energy is a value at frozen equilibrium composition: compare the reaction enthalpy with the slope along the charge, which includes the composition shift. If you edit the forward law, charge, pressure or package, derive again before solving.</p></>}{error&&<p role="alert">{error}</p>}</fieldset>;
 }
 
 function ReactionForm({model,owner}:{model:HojaMotor;owner:string}){
