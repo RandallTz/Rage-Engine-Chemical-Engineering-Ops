@@ -244,7 +244,7 @@ def _build_source_graph(model,*,unbound=False):
             graph.nodes[prefix+'mass-compatibility'].kind='constraint';graph.nodes[prefix+'mass-compatibility'].dependent=True
             for key in ('mass-definition','mass-rate','mass-compatibility'):locations[prefix+key]=owner
             final.append(prefix+'mass-compatibility')
-    if model['motores'].get('reverseRates'):
+    if model.get('motores',{}).get('reverseRates'):
         from .reverse_rates import extend_graph
         extend_graph(model,graph,locations,units)
     return graph,final,locations,units
