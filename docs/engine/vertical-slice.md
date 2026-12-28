@@ -45,6 +45,17 @@ The optional `event_state(t, y) -> (signature, margins)` hook supplies fixed pos
 - **If an RK/BDF trial stage raises `Detencion`** (depletion, an extracted phase that is absent…): shorten the step and retry with `first_step` so the initial-step probe cannot jump past the same stop. When no further step above `h_min` is possible, stop with its code at the last accepted point.
 - **If the system does not accept the new regime** (`admite(firma)` returns a reason, for example a single-phase policy when another phase appears): it stops at the instant of the change with code `politica_incumplida`.
 
+### Cooperative stop
+
+A run whose client disconnects (Cancel, a closed tab, a client timeout) stops computing. `backend/cancellable.py` runs the handler in a worker thread, waits for the disconnect message of the connection and sets a stop flag. `core/cancellation.py` holds that flag for one request, and `check()` raises `Cancelled` when it is set. The integrators call it at every right-hand-side, Jacobian and event evaluation; the Newton solver at every residual; the lowering at every graph operation, domain proof and generated function; the packages at every stability trial and bridge call.
+
+- `Cancelled` is not an ordinary exception: the integrators would otherwise retry it as a failed stage, and the lowering would report it as a rejection of the model.
+- The check reads and changes no numerical value. Without a stop scope (Python callers, run sessions) it does nothing. A run session keeps its own `stop`, which publishes the accepted prefix; a cancelled request has no result.
+- Preparation caches store finished work only, so a cancelled request leaves nothing partial in them.
+- The stop is cooperative: a single long symbolic step finishes first.
+
+`python -m pytest tests/test_request_cancellation.py` closes real connections during a model run, both assembly executors and a flowsheet preparation.
+
 ## 3. Evidence
 
 `python tests/validar_corte_vertical.py` (71 checks). The **same code** solves:
