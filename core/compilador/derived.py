@@ -1124,6 +1124,8 @@ class DerivedSystem(DerivedGraph):
                 key = 'momentum.' + owner + '.rigid.rotor'
                 if key not in used:
                     raise LoweringError('unsupported_momentum_regime', 'Select the differential row deduced from the rotor equation of ' + owner + '; the speed of a rigid rotor is integrated, not prescribed.', key)
+                from .rotor_admission import check as check_rotor_energy
+                check_rotor_energy(self, owner, state)
             elif not (state['form'] == 'local' and state['verticalGravity'] and state['pressureReference']):
                 raise LoweringError('unsupported_momentum_regime', 'Active momentum of ' + owner + ' needs the reduced hydraulic path or the hydrostatic storage reduction; general momentum/DAE execution is not supported.')
 

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 
-from core.balances import momentum_derivation as momentum  # noqa: E402
+from core.balances import energy_derivation as energy, momentum_derivation as momentum  # noqa: E402
 from core.balances.material_equations import BoundaryFlux as BF, VolumeIntegral as VI  # noqa: E402
 from core.balances.momentum_transport import extend_transport  # noqa: E402
 from core.balances.rotor_reductions import RIGID_FLAGS, rigid_nodes  # noqa: E402
@@ -177,7 +177,7 @@ def variant(document, tf=None, samples=None, **data):
         inertia, speed = data.get('inertia', ROTOR_DATA['inertia']), data.get('omega0', ROTOR_DATA['omega0'])
         data['energy0'] = data.pop('energy0', inertia * speed**2 / 2)
     keys = {'inertia': 'rotor.inertia', 'omega0': 'rotor.initialSpeed', 'energy0': 'rotor.initialTotalEnergy', 'stall': 'motor.stallTorque',
-            'noLoad': 'motor.noLoadSpeed', 'bearing': 'bearing.coefficient', 'b': 'brake.b', 'c': 'brake.c', 'mu0': 'brake.mu0', 'delta': 'brake.delta'}
+            'noLoad': 'motor.noLoadSpeed', 'bearing': 'bearing.coefficient', 'b': 'brake.b', 'c': 'brake.c', 'mu0': 'brake.mu0', 'delta': 'brake.delta', 'area': 'brake.area'}
     for name, value in data.items():
         model['datos'][keys[name]]['declaracion']['texto'] = repr(float(value))
     if tf is not None:
@@ -265,11 +265,12 @@ def test_total_energy_is_conserved_and_the_rotor_gains_no_internal_energy(dynami
     stored = (E + H + film) - (E + H + film)[0]
     work = CubicSpline(dynamic.t, dynamic['motor_torque__' + ROTOR] * w).antiderivative()(dynamic.t)[-1]
     [budget] = [v for v in dynamic.result['verificaciones'] if v['id'].startswith('conservation.')]
-    assert budget['valor'] < budget['tolerancia']                                # the Engine's own budget, scale 100 J
+    assert budget['valor'] < budget['tolerancia']                                # integration accuracy only, never conservation
     assert work > 500
     drift = np.max(np.abs(stored - supplied))
     print('\nenergy: work %.3f J, |stored - supplied| %.2g J, |U_rotor| %.2g J, Engine budget %.2g' % (work, drift, np.max(np.abs(dynamic['U__' + ROTOR])), budget['valor']))
     assert drift < 1e-6 * work
+    # `supplied` holds the motor and stream powers only, so a friction power lost or counted twice would show here.
     # E comes from the first law and omega from the moment of momentum: U = E - J omega^2/2 must stay put.
     assert np.max(np.abs(dynamic['U__' + ROTOR])) < 1e-6 * work
 
@@ -318,7 +319,7 @@ def code(caught):
 
 
 def test_zero_inertia_negative_friction_and_wrong_units_are_rejected(document):
-    for change in ({'inertia': 0.}, {'inertia': -.02}, {'bearing': -2e-4}, {'delta': 0.}):
+    for change in ({'inertia': 0.}, {'inertia': -.02}, {'bearing': -2e-4}, {'delta': 0.}, {'mu0': -1e-3}, {'area': -.06}):
         with pytest.raises(LoweringError) as caught:
             Run(variant(document, **change))
         assert code(caught) == 'invalid_initial_domain', (change, caught.value)
@@ -345,12 +346,103 @@ def test_a_torque_law_with_wrong_units_and_a_changed_sign_are_rejected(document)
     with pytest.raises((JournalError, LoweringError)) as caught:
         DerivedSystem(leer_modelo_comun(model))
     assert 'changed' in str(caught.value), caught.value
-    # Re-pinned to the wrong sign, the recorded total exposes it: friction no longer cancels.
-    for operation in model['motores']['equationWorkbench']['operations']:
+
+
+def repinned(document, reason, change):
+    """The model with one declared relation changed and every later operation signed again."""
+    model = copy.deepcopy(document['model'])
+    operations = model['motores']['equationWorkbench']['operations']
+    [row] = [o for o in operations if o['kind'] == 'declare_relation' and o['reason'].startswith(reason[0]) and o['reason'].endswith(reason[1])]
+    row['right'] = change(row['right'])
+    return sign(model)
+
+
+def sign(model):
+    operations = model['motores']['equationWorkbench']['operations']
+    for operation in operations:
         operation.pop('sourceSignatures', None)
-    total = build(model).graph.nodes[document['rows']['everything']].equation.rhs
-    omega, load = fn('omega', ROTOR), fn('fluid_torque', ROTOR)
-    assert sp.expand(total).coeff(omega * load) == -2
+    for operation, receipt in zip(operations, build(leer_modelo_comun(copy.deepcopy(model))).receipts):
+        if receipt.calculated_input_signatures:
+            operation['sourceSignatures'] = dict(receipt.calculated_input_signatures)
+    model['motores']['derivedExecution']['sourceSignature'] = source_signature(model, build(model))
+    return leer_modelo_comun(model)
+
+
+BRAKE_POWER, FILM_POWER, BEARING_HEAT = ('Traction', 'the liquid'), ('Traction', 'the film'), ('Immersed bearing', 'insulated')
+
+
+@pytest.mark.parametrize('reason', [BRAKE_POWER, FILM_POWER, BEARING_HEAT])
+def test_a_reversed_interface_sign_is_rejected_even_when_signed_again(document, reason):
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(repinned(document, reason, lambda right: '-(' + right + ')'))
+    assert code(caught) == 'rotor_interface_power' and 'is 2 ' in str(caught.value), caught.value
+
+
+def test_a_partial_heat_loss_is_admitted_and_an_excess_is_not(document):
+    """Half of the bearing heat may leave to the surroundings; the liquid cannot receive more than the film gives."""
+    DerivedSystem(repinned(document, BEARING_HEAT, lambda right: '(' + right + ')/2'))
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(repinned(document, BEARING_HEAT, lambda right: '3*(' + right + ')/2'))
+    assert code(caught) == 'rotor_interface_power', caught.value
+
+
+# The rigid-rotor momentum journal against the energy of the same volume (review finding F-1).
+def neglect_kinetic(model):
+    journal = {'format': energy.FORMAT, 'version': 1, 'volumes': {k: v for k, v in model['motores']['energyDerivation']['volumes'].items() if k != ROTOR}}
+    for action in ('start', 'no_kinetic', 'no_body_work', 'no_volume_source', 'adiabatic', 'integrate', 'reynolds', 'total'):
+        journal = energy.edit_journal(journal, ROTOR, {'kind': action})
+    model['motores']['energyDerivation'] = journal
+    rotor_volume(model)['supuestos']['energia'] = replay(journal['volumes'][ROTOR], energy.fundamental, energy.normalize)[-1]
+
+
+def rotor_volume(model):
+    return next(v for v in model['volumenes'] if v['id'] == ROTOR)
+
+
+def unbalance(model):
+    model['motores']['momentumDerivation'] = rotor_journal(steps=[s for s in MOMENTUM_STEPS if s != 'balancedAxis'])
+
+
+CONFLICTS = {'kinetic_energy_review': neglect_kinetic, 'rotor_body_work': unbalance,
+             'energy_inactive': lambda model: rotor_volume(model)['balances'].update(energia=False),
+             'rotor_open_boundary': lambda model: model['corrientes'][0].update(hasta=ROTOR)}
+
+
+def test_energy_conflicts_are_published_and_stop_the_execution(document):
+    codes = lambda model: {r['code'] for r in momentum.describe_volume(model['motores']['momentumDerivation'], ROTOR, model)['requirements']}
+    assert not codes(document['model']) & set(CONFLICTS)
+    system = DerivedSystem(leer_modelo_comun(copy.deepcopy(document['model'])))
+    for expected, conflict in CONFLICTS.items():
+        model = copy.deepcopy(document['model'])
+        conflict(model)
+        assert codes(model) & set(CONFLICTS) == {expected}
+        system.model = model
+        with pytest.raises(LoweringError) as caught:
+            system._reduced_momentum_admission()
+        assert code(caught) == expected, caught.value
+    # Another traction power than the deduced one, here without the bearing, does not fit the rotor equation.
+    system.model = leer_modelo_comun(copy.deepcopy(document['model']))
+    system._reduced_momentum_admission()
+    system.replacements[fn('energy_stress_rate', ROTOR)] += fn('omega', ROTOR) * fn('bearing_torque', ROTOR)
+    with pytest.raises(LoweringError) as caught:
+        system._reduced_momentum_admission()
+    assert code(caught) == 'rotor_energy_inconsistent', caught.value
+
+
+def test_an_unbalanced_rotor_needs_its_body_power_in_the_first_law(document):
+    """Reviewer's reproducer: a body torque of 0.2 N m that the first law ignores changed the internal energy by 450 J in 20 s."""
+    from core.mathematics.dimensions import catalog
+    from derived_closure_inputs import _datum
+    model = copy.deepcopy(document['model'])
+    unbalance(model)
+    sign(model)
+    replayed = build(model)
+    [torque] = [k for k, q in catalog(replayed.graph, replayed.units).items() if str(q) == f'other_torque__{ROTOR}(t)']
+    model['motores']['derivedExecution']['parameters'][torque] = _datum(model, 'rotor.bodyTorque', .2, 'N*m')
+    model = sign(model)
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(model)
+    assert code(caught) == 'rotor_body_work', caught.value
 
 
 def test_the_speed_of_a_rigid_rotor_cannot_be_prescribed(document):

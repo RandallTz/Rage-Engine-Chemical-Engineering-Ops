@@ -54,7 +54,7 @@ BASE_FLAGS = ("pressureStress", "newtonian", "massContinuity", "constantViscosit
 FIELD_FLAGS = ("expandCartesian", "invariantX", "invariantY", "invariantZ", "velocityInvariantX", "velocityInvariantY", "velocityInvariantZ", "zeroVelocityX", "zeroVelocityY", "zeroVelocityZ",
                "zeroLocalAccumulation", "negligibleConvection", "negligibleViscousStress", "negligibleBodyForce")
 from .momentum_reductions import WALL_FLAGS,STORAGE_FLAGS
-from .rotor_reductions import RIGID_FLAGS,RIGID_LABELS,check as check_rigid_rotation,journal_rows as rigid_rows,rigid_nodes
+from .rotor_reductions import RIGID_FLAGS,RIGID_LABELS,energy_findings,check as check_rigid_rotation,journal_rows as rigid_rows,rigid_nodes
 FLAGS = BASE_FLAGS + FIELD_FLAGS + ("zeroTotalAccumulation", "laminarCircular") + WALL_FLAGS + STORAGE_FLAGS + RIGID_FLAGS
 
 
@@ -583,6 +583,8 @@ def describe_volume(journal, owner, model=None):
             requirement("energy_inactive", "Enable energy to account for shaft work; momentum alone cannot supply a thermally coupled machine.")
         if state["shaftDynamics"] and (volume["supuestos"]["energia"] or {}).get("sinCinetica"):
             requirement("kinetic_energy_review", "Energy currently neglects kinetic storage. Review its assumptions before coupling fluid/rotor mechanical energy; no energy assumption is rewritten automatically.")
+        for finding in energy_findings(model, owner, state):
+            requirement(*finding)
         if state["impermeableWall"] and not volume["supuestos"]["materia"]["restoImpermeable"]:
             requirement("material_boundary_review", "Matter retains exchange outside declared ports. Reconcile that boundary with the recorded impermeable-wall reduction.")
         if state["adiabaticPassage"] and any(owner in (item["desde"], item["hasta"]) for item in model["intercambios"]):

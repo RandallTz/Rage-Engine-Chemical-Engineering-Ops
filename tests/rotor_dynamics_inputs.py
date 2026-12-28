@@ -140,6 +140,7 @@ def author(data=ROTOR_DATA):
     viscosity = add('declare_relation', 'momentum', left='liquidViscosity', relationKind='constitutive', source=VISCOSITY_SOURCE,
                     right=f'referenceViscosity/(1+fluiditySlope*{rise}+fluidityCurvature*{rise}^2)',
                     reason='Viscosity of the liquid, with fluidity quadratic in temperature, at the uniform temperature of the volume')
+    add('declare_domain', 'momentum', sources=[viscosity], symbol=q(sp.Function('liquidViscosity')(T)), domain='positive', reason='A viscosity is positive; the fitted fluidity must stay positive too')
     stress = author.relation('wallShearStress', f'liquidViscosity*{q(omega)}*rotorRadius/gapWidth',
                              'Newtonian laminar Couette flow in a gap much thinner than the rotor radius, quasi-steady at the rotor speed', 'momentum', 'constitutive')
     stress = author.substitute(stress, viscosity, sp.Function('liquidViscosity')(T), 'momentum')
@@ -152,6 +153,7 @@ def author(data=ROTOR_DATA):
     out['rotor'] = row
     add('declare_domain', 'momentum', sources=[row], symbol=q(of('J', ROTOR)), domain='positive', reason='A body with mass off the axis has a positive axial inertia')
     add('declare_domain', 'momentum', sources=[row], symbol='gapWidth', domain='positive', reason='Positive gap')
+    add('declare_domain', 'momentum', sources=[row], symbol='wettedArea', domain='positive', reason='Positive wetted area')
     add('declare_domain', 'momentum', sources=[row], symbol='bearingCoefficient', domain='nonnegative', reason='Friction opposes the rotation: it never delivers power to the rotor')
 
     # --- touching surfaces: each fluid receives the power that the rotor delivers ---------------

@@ -56,6 +56,31 @@ def check(state, require):
                 'A centre of mass on the axis removes the moment of a uniform body force only; record uniform gravity and the inertia first.')
 
 
+def energy_findings(model, owner, state):
+    """Conflicts between the rigid-rotor assumptions and the rest of the model, as (code, message).
+
+    Published as requirements of the momentum development and enforced before execution.
+    """
+    if not state['contactTorques']:
+        return []
+    from core.modelo.operation_journal import replay
+    from . import energy_derivation as energy
+    volume = next(v for v in model['volumenes'] if v['id'] == owner)
+    findings = []
+    if any(owner in (stream['desde'], stream['hasta']) for stream in model.get('corrientes', [])):
+        findings.append(('rotor_open_boundary', 'A material stream touches ' + owner + ', but the boundary of the rigid body moves with its material. Remove the stream or the rigid-body assumptions.'))
+    if not volume['balances']['energia']:
+        findings.append(('energy_inactive', 'Enable energy in ' + owner + ' to account for the shaft power; momentum alone cannot supply a coupled rotor.'))
+        return findings
+    entry = model['motores'].get('energyDerivation', {}).get('volumes', {}).get(owner)
+    assumed = replay(entry, energy.fundamental, energy.normalize)[-1] if entry else volume['supuestos'].get('energia') or {}
+    if assumed.get('sinCinetica'):
+        findings.append(('kinetic_energy_review', 'Energy neglects the kinetic energy of ' + owner + ', but its rotor equation stores it. Retain kinetic energy in the first law.'))
+    if assumed.get('sinFuerzasVolumen') and not state['balancedAxis']:
+        findings.append(('rotor_body_work', 'Energy neglects the body-force power of ' + owner + ', but its rotor equation keeps the moment of the body force. Record the centre of mass on the axis or retain the body-force power.'))
+    return findings
+
+
 def _uniform_factors(expression):
     """Take factors that do not vary over the body outside its integrals (linearity)."""
     def varies(factor):
