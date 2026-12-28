@@ -572,6 +572,43 @@ class RejectedSteps(unittest.TestCase):
         self.in_both_orders(d, out, bath('positive', 'P', 'T'), 'one_sided_direction')
         self.in_both_orders(d, out, lambda e: self.slope_of(e, 'V__region', 'm3'), 'field_not_supported')
 
+    def test_fluxes_at_two_fixed_state_quantities_take_both_signs(self):
+        d, out = region('isobaric heated')
+
+        def heat(right, functions, constants=()):
+            """Q = right at constant T and P, with every named part positive."""
+            def record(e):
+                for name, unit in (('P', 'Pa'), ('T', 'K')):
+                    e.add('declare_symbol', family='thermodynamics', name=name + 'b', unit=unit)
+                    e.author.relation(e.q(f(name + '__region')), name + 'b', 'Constant', kind='constitutive', family='thermodynamics')
+                for name, unit in functions:
+                    e.add('declare_function', family='energy', name=name, unit=unit, dependencies=[e.q(time)])
+                for name, unit in constants:
+                    e.add('declare_symbol', family='energy', name=name, unit=unit)
+                law = e.author.relation(e.q(f('energy_heat_rate__region')), right, 'Heat received', family='energy')
+                for name in [n for n, _ in functions if n != 'I'] + [n for n, _ in constants]:
+                    e.add('declare_domain', family='energy', sources=[law], symbol=name if name == 'Rel' else e.q(f(name)), domain='positive', reason='Positive')
+            return record
+        gains = [(name, 'W') for name in ('Qa', 'Qb')]
+        self.in_both_orders(d, out, heat('Rel*I^2', [('I', 'A')], [('Rel', 'ohm')]), 'one_sided_direction')
+        self.in_both_orders(d, out, heat('Qa+Qb', gains), 'one_sided_direction')
+        self.in_both_orders(d, out, heat('Qa-Qb', gains))
+        self.in_both_orders(d, out, heat('Qa+Qb-Qc', [*gains, ('Qc', 'W')]))
+
+    def test_a_potential_of_temperature_and_pressure_is_an_equation_of_state(self):
+        c, reference, energy, M = (sp.Symbol(name, real=True) for name in ('caloric_capacity__hot', 'T_reference__hot', 'u_reference__hot', 'molarMass_hot'))
+        for pressure in ('{P}/P0', '{n}*Rg*{T}/({V}*P0)'):
+            with self.subTest(pressure=pressure):
+                e = again(wall()[0])
+                q = {name: e.q(f(symbol + '__hot')) for name, symbol in (('T', 'T'), ('P', 'P'), ('V', 'V'), ('n', 'n_1'), ('mu', 'mu_1'))}
+                q.update({name: e.q(symbol) for name, symbol in (('c', c), ('Tr', reference), ('ur', energy), ('M', M))})
+                for name, unit in (('Rg', 'J/(mol*K)'), ('s0', 'J/(mol*K)'), ('P0', 'Pa')):
+                    e.add('declare_symbol', family='thermodynamics', name=name, unit=unit)
+                e.author.relation('{P}*{V}'.format(**q), '{n}*Rg*{T}'.format(**q), 'Ideal gas', kind='constitutive', family='thermodynamics')
+                right = '{M}*({c}*({T}-{Tr})+{ur})+Rg*{T}-{T}*(({M}*{c}+Rg)*log({T}/{Tr})-Rg*log(' + pressure + ')+s0)'
+                e.author.relation(q['mu'], right.format(**q), 'Ideal-gas potential', kind='constitutive', family='thermodynamics')
+                self.assertTrue(any(n.rule == 'two_sided_inequality' for n in e.author.result.graph.nodes.values()))
+
     def test_a_fixed_pressure_in_a_heated_wall_region(self):
         e = again(wall()[0])
         e.add('declare_symbol', family='thermodynamics', name='Pb', unit='Pa')

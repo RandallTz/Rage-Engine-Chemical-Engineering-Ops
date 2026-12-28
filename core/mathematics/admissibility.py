@@ -27,12 +27,13 @@ the recorded relations, premises and divisors, and the condition is refused if o
 State freedom. At given amounts a uniform region has two independent state quantities, recorded or not.
 If the recorded facts fix more than two of T, P, V, U, S and mu_i, such as U, V and T of an isolated
 region, the state cannot change in general and the condition is refused. If they fix exactly two, a flux
-that only changes the state, such as the heat at constant T and P, is determined by the rates, and a
-premise on its sign is refused.
+that changes the state, such as the heat at constant T and P, is determined by the rates, and the recorded
+signs must let it take both signs.
 
 Limits. The elimination holds for a generic state, interior to the recorded sign domains. A
 relation of the state is recognized as an equation of state when it contains an amount and two state
-quantities, or one state quantity and amounts that the rates change. A declared function of time that no relation differentiates is a free quantity: if it is
+quantities, one state quantity and amounts that the rates change, or one potential and two of T, P, V, U
+and S. A declared function of time that no relation differentiates is a free quantity: if it is
 meant as a property of the state (a catalyst area), record the relation that says so. The check of the
 equilibrium state finds a contradiction only where a sign decides it. A reversible rate law of the state and
 a difference of two such laws are refused, although they are compatible with equilibrium. Only
@@ -703,10 +704,8 @@ class RateLevel:
         denominator = sp.fraction(sp.together(value))[1].xreplace({rate: sp.S.Zero for rate in self.rates})
         return self.sign(denominator, chosen) is not None
 
-    def require_signs(self, production, linked):
-        """A sign premise may restrict the state, never a quantity that a named rate changes.
-
-        Quantities that stay free after the elimination, such as a backward rate, are given one sign that satisfies their own premises."""
+    def choices(self):
+        """One sign for each quantity that stays free, within its own premises."""
         chosen = {}
         for f in {f for v in self.values.values() for f in self.unknowns(v)} | {f for _, row, _ in self.remaining for f in self.unknowns(row)}:
             if isinstance(f, AppliedUndef) and not any(row.has(f) for _, row, _ in self.remaining):
@@ -714,6 +713,13 @@ class RateLevel:
                 sign = next((s for s, half in ((1, sp.Interval.open(0, sp.oo)), (-1, sp.Interval.open(-sp.oo, 0))) if half.is_subset(allowed)), None)
                 if sign:
                     chosen[f] = sign
+        return chosen
+
+    def require_signs(self, production, linked):
+        """A sign premise may restrict the state, never a quantity that a named rate changes.
+
+        Quantities that stay free after the elimination, such as a backward rate, are given one sign that satisfies their own premises."""
+        chosen = self.choices()
         used, postponed, self.directions = set(), [], []
         for id_, premise in self.graph.domains.items():
             quantity = premise.quantity
@@ -796,18 +802,67 @@ class RateLevel:
         leftover = [row for _, row, _ in level.remaining if level.unknowns(row)]
         for owner, amounts, state in checked:
             changes = [level.written(sp.Derivative(f, self.time)) for f in state]
-            signs = [(value, text) for value, text in ((level.written(q), text) for q, allowed, text in self.directions if self.one_sided(allowed)) if level.unknowns(value)]
-            free = sorted({a for e in (*changes, *leftover, *(v for v, _ in signs)) for a in level.unknowns(e)}, key=str)
+            free = sorted({a for e in (*changes, *leftover) for a in level.unknowns(e)}, key=str)
             count, least = level.freedom(changes, leftover, free), len(amounts) + 1
             if count < least:
                 reject(self.key, 'rate_restricted', 'The recorded facts fix more than two of the state quantities T, P, V, U, S and mu_i of region ' + owner
                        + ' while its state changes. A uniform region has two independent state quantities at given amounts, so both signs of '
                        + ', '.join(map(str, self.rates)) + ' are not established. This case is not supported; an example is a temperature held constant in an isolated region.')
-            for value, text in signs if count == least else ():
-                # The state follows from the rates alone: a flux that only changes this state has the sign of a rate.
-                if level.freedom([*changes, value], leftover, free) == count:
-                    reject(self.key, 'one_sided_direction', text + '. The recorded facts fix two state quantities of region ' + owner
-                           + ', so this quantity is determined by ' + ', '.join(map(str, self.rates)) + ' and both signs are not established.')
+            if count == least:
+                self.require_flux_signs(level, owner, changes + [row for row in leftover if row.has(*self.rates, *(sp.Derivative(q, self.time) for q in state))], {*state, *amounts.values()})
+
+    def require_flux_signs(self, level, owner, rows, state):
+        """With two state quantities fixed, the state changes follow from the rates, and a flux that produces them takes both signs too.
+
+        At zero rates the state does not change. The recorded signs must hold there for the fluxes that remain free, as for the rates
+        themselves: Q = Qa - Qb with both positive is possible, Q = Qa + Qb and Q = R I^2 are not."""
+        still = {rate: sp.S.Zero for rate in self.rates}
+        still.update({sp.Derivative(q, self.time): sp.S.Zero for q in state})
+
+        def at_rest(expression, solved):
+            return cancelled(cancelled(expression.xreplace(still)).xreplace(solved))
+
+        def solve(row, unknown, solved):
+            """The solutions with one more unknown taken from the row, or None."""
+            pivot = level.linear_pivot(row, unknown)
+            if pivot is None:
+                return None
+            self.nonzero(pivot[0])
+            value = pivot[1]()
+            return {**{k: cancelled(v.xreplace({unknown: value})) for k, v in solved.items()}, unknown: value}
+
+        def failed(solved, chosen, depth):
+            """Text of a sign that does not hold, or None. A flux solved for may change places with another one: Q = Qa + Qb - Qc gives Qc."""
+            for quantity, allowed, text in self.directions:
+                value = level.written(quantity)
+                if not self.one_sided(allowed) or not value.has(*still, *solved):
+                    continue
+                value = at_rest(value, solved)
+                if self.admits(value, allowed, chosen) is not None:
+                    continue
+                if depth and isinstance(quantity, AppliedUndef) and level.unknown(quantity) and quantity in level.values:
+                    sign = 1 if sp.Interval.open(0, sp.oo).is_subset(allowed) else -1
+                    for other in sorted(level.unknowns(value), key=str):
+                        exchanged = solve(numerator(quantity - value), other, solved)
+                        if exchanged is not None and failed(exchanged, {**chosen, quantity: sign}, depth - 1) is None:
+                            return None
+                return text
+            return None
+
+        def refuse(text):
+            reject(self.key, 'one_sided_direction', text + '. The recorded facts fix two state quantities of region ' + owner
+                   + ', so its fluxes are determined by ' + ', '.join(map(str, self.rates)) + ' and both signs are not established.')
+        solved = {}
+        for original in rows:
+            row = numerator(at_rest(original, solved))
+            if row == 0 or not level.unknowns(row):
+                continue
+            solved = next((found for found in (solve(row, unknown, solved) for unknown in sorted(level.unknowns(row), key=str)) if found is not None), None)
+            if solved is None:
+                refuse('The flux in ' + str(row) + ' = 0 at zero rates cannot be shown to take both signs')
+        text = failed(solved, level.choices(), 2)
+        if text:
+            refuse(text)
 
     @staticmethod
     def one_sided(allowed):
@@ -816,7 +871,8 @@ class RateLevel:
     def state_laws(self, regions):
         """Rows that are equations of state: they relate state quantities and amounts of one region.
 
-        A relation with one state quantity whose amount part does not change, such as T = Tb (2 n_1 + n_2)/N0 for A = 2 B, fixes that quantity."""
+        A relation with one state quantity whose amount part does not change, such as T = Tb (2 n_1 + n_2)/N0 for A = 2 B, fixes that quantity.
+        One potential as a function of two or more of T, P, V, U and S, such as mu(T, P), is an equation of state without amounts."""
         kept = {q for _, amounts, state in regions for q in (*amounts.values(), *state)}
         # Only the auxiliary quantities are solved here, so that T = Tb does not hide T in the other relations.
         plain = RateLevel.__new__(RateLevel)
@@ -827,6 +883,9 @@ class RateLevel:
         def is_law(factor, amounts, state):
             functions = factor.atoms(AppliedUndef)
             present = functions & set(amounts.values())
+            potentials = {f for f in functions & set(state) if name(f).startswith('mu_')}
+            if len(potentials) == 1 and len(functions & set(state)) > 2:
+                return True
             if not present or not functions & set(state):
                 return False
             change = sp.Add(*(sp.diff(factor, n) * self.written(sp.Derivative(n, self.time)) for n in sorted(present, key=str)))
@@ -979,8 +1038,9 @@ def _establish(graph, key, production, rates, operations, coefficients):
         level.require_consistency()
         level.require_signs(production, level.require_fields())
         if level.needs == stated:
+            level.require_state_freedom()
+        if level.needs == stated:
             break
-    level.require_state_freedom()
     if not any(c.has(*rates) for c in coefficients):
         level.require_equilibrium(coefficients)
     return level
