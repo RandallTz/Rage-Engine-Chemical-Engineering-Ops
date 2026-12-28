@@ -112,6 +112,32 @@ def critical_constants(d1=D1, d2=D2):
     return float(x[0]), float(x[1]), float(x[2])
 
 
+def polished_roots(coef, lower):
+    """Real roots Z > lower of the monic cubic `coef`, ascending, Newton-polished and without repeats. The
+    companion matrix, the Horner sums and their order are those of np.roots, np.polyval and np.polyder, so every
+    root equals theirs bit for bit; only the generic checks of those functions are avoided."""
+    c0, c1, c2, c3 = coef.tolist()
+    if c0 == 0 or c3 == 0:
+        r = np.roots(coef)                    # np.roots strips zero ends
+    else:
+        r = np.linalg.eigvals(np.array([[-c1 / c0, -c2 / c0, -c3 / c0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]))
+    d0, d1 = c0 * 3, c1 * 2
+    out = []
+    for z in sorted(w.real for w in r.tolist() if abs(w.imag) <= 1e-9 * max(1.0, abs(w.real)) and w.real > lower):
+        for _ in range(8):
+            fz = ((c0 * z + c1) * z + c2) * z + c3
+            dz = (d0 * z + d1) * z + c2
+            if dz == 0:
+                break
+            step = fz / dz
+            z -= step
+            if abs(step) < 1e-15 * z:
+                break
+        if z > lower and not any(abs(z - o) < 1e-10 * z for o in out):
+            out.append(np.float64(z))
+    return out
+
+
 def acentric_from_psat(esp):
     """omega by its definition (Pitzer) on the catalog's own vapour-pressure record."""
     return -math.log10(esp.Psat(0.7 * esp.Tc) / esp.psat[5]) - 1.0
@@ -164,10 +190,19 @@ class PengRobinsonMixture:
         return a, da
 
     def a_matrix(self, T):
+        """(A, dA/dT), read-only. They depend on T only: the pair of the last real T is kept.
+        A complex T, even with a zero imaginary part, is always evaluated."""
+        c = self.__dict__.get("_a_T")
+        if c is not None and isinstance(T, float) and c[0] == T:
+            return c[1], c[2]
         a, da = self.a_pure(T)
         sq = np.sqrt(np.outer(a, a))
         A = (1 - self.kij) * sq
         dA = (1 - self.kij) * (np.outer(da, a) + np.outer(a, da)) / (2 * sq)
+        A.setflags(write=False)
+        dA.setflags(write=False)
+        if isinstance(T, float):
+            self._a_T = (T, A, dA)
         return A, dA
 
     # --- the residual Helmholtz function and its analytic gradient --------------
@@ -239,31 +274,19 @@ class PengRobinsonMixture:
         q = np.polymul([1, D1 * Bm], [1, D2 * Bm])
         lhs = np.polymul([1, -Bm], q)
         rhs = np.polyadd(q, np.polymul([-Am], [1, -Bm]))
-        coef = np.polysub(lhs, rhs)
-        r = np.roots(coef)
-        zs = sorted(float(z.real) for z in r if abs(z.imag) <= 1e-9 * max(1.0, abs(z.real)) and z.real > Bm)
-        out = []
-        for z in zs:
-            for _ in range(8):
-                fz = np.polyval(coef, z)
-                dz = np.polyval(np.polyder(coef), z)
-                if dz == 0:
-                    break
-                step = fz / dz
-                z -= step
-                if abs(step) < 1e-15 * z:
-                    break
-            if z > Bm and not any(abs(z - o) < 1e-10 * z for o in out):
-                out.append(z)
+        out = polished_roots(np.polysub(lhs, rhs), Bm)
         if not out:
             raise CubicOutOfScope(f"No volume root above the co-volume at T = {T:.6g} K, P = {P:.6g} Pa.")
         return out
 
+    def composition_gradient(self, T, V, n):
+        """F_n_i of `gradient`. A package whose F_T needs a separate evaluation overrides it to leave F_T out."""
+        return self.gradient(T, V, n)[0]
+
     def ln_phi_Z(self, T, P, x, Z):
         x = np.asarray(x, dtype=float)
         V = Z * R * T / P            # per mole of phase (n = x, sum 1)
-        Fni, _, _ = self.gradient(T, V, x)
-        return Fni - math.log(Z)
+        return self.composition_gradient(T, V, x) - math.log(Z)
 
     def phase(self, T, P, x, root="stable"):
         """Fugacity coefficients and the root used. root: 'stable' (minimum G^r), 'liquid' or 'vapor'."""

@@ -255,7 +255,7 @@ Package and folder names will move to English during the repository cleanup ([do
 6. **Where the calculation lives:** in Python (approved with step 5). The engine's TS solver is replaced by the common compiler and solvers once parity is shown.
 7. **The final goal is to simulate multiphysics, not to have UNIFAC at 100 %.** The experimental contrast of UNIFAC (and of any package) is done **at the end**. What matters now is that the Engine works end to end: start from the fundamental equations, simplify them with assumptions, and solve. The model is general: nothing is biased so that it solves one type of model.
 8. **Visible name:** the page the navigation bar called "Ecuaciones" (`/motor`) is called **Engine**. Routes and code keep `motor`; the "Ecuaciones" step inside each sheet is still the equations step.
-9. **Multiphysics battery:** `frontend/verificar_bateria_multifisica.mjs` runs every test sheet through the common path and writes [docs/engine/multiphysics-battery.md](docs/engine/multiphysics-battery.md), with what it solves and what is missing, by reason. It is the common Engine's worklist.
+9. **Multiphysics battery:** `frontend/verificar_bateria_multifisica.mjs` checks every test sheet against the common path; with `--write` it solves all of them and regenerates [docs/engine/multiphysics-battery.md](docs/engine/multiphysics-battery.md), with what it solves and what is missing, by reason. It is the common Engine's worklist.
 
 ### 9.2 Open
 

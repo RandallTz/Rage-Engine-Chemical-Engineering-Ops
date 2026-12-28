@@ -34,3 +34,6 @@ verify_custom_relations.mjs           # approximately 15 seconds; Python ASGI, n
 verify_eos_diagrams.mjs                # ~40 s; spawns Python for the package operation, starts no server
 verificar_second_law.mjs              # 64; authors one history in Python, starts no server
 verificar_flowsheet_work.mjs :: ../tests/test_flowsheet_work.py   # ~130 s with authoring; a missing publication fails
+# Left the quarantine on 27 December 2026:
+verificar_compilador_explicito.mjs    # 17; RK45 and BDF, and implicit Euler rejected as an unsupported method
+verificar_bateria_multifisica.mjs     # 810 (one worker, loaded machine); network sheets identical to a parity archive are checked for identity and equal compilation

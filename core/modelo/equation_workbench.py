@@ -106,6 +106,11 @@ def _unbound_report(value,action=None):
 
 
 def _source_graph(model,*,unbound=False):
+    from .preparation_cache import source_graph
+    return source_graph(model,unbound,lambda source:_build_source_graph(source,unbound=unbound))
+
+
+def _build_source_graph(model,*,unbound=False):
     from core.balances.material_equations import equation_graph
     from core.balances import momentum_derivation as momentum
     from core.balances.momentum_reductions import reduction_graphs,canonical_path_graph,connected_storage_reduction

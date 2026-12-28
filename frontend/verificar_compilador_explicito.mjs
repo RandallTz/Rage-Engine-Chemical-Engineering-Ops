@@ -4,6 +4,9 @@
 // Para cada hoja de prueba sin campo espacial: el mismo resultado que el solver TS
 // del motor y que la solución analítica de HOJAS_PRUEBA_MATERIA, con los dos
 // métodos. Las hojas 1D se rechazan con su motivo (motor de discretización, 5.2).
+// Method contract (docs/contracts/common-model.md §7a): the common compiler offers
+// RK45 and variable-order BDF. A sheet that requests implicit Euler, which only the
+// TS solver implements, must be rejected with `unsupported_method`, never run as BDF.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -53,18 +56,31 @@ let n = 0;
 const ok = (v, m) => { n++; assert.ok(v, m); };
 const interp = (xs, ys, x) => { if (x <= xs[0]) return ys[0]; for (let i = 1; i < xs.length; i++) if (x <= xs[i]) { const a = (x - xs[i - 1]) / (xs[i] - xs[i - 1]); return ys[i - 1] * (1 - a) + ys[i] * a; } return ys.at(-1); };
 
-const hojas = crearHojasPruebaMateria(), casos = [];
-for (const [i, hoja] of hojas.entries()) for (const metodo of ["rk45", "euler_implicito"]) {
-  const h = structuredClone(hoja); h.config.metodo = metodo;
+// Common-compiler method and the TS solver method used as its reference.
+const REFERENCIA_TS = { rk45: "rk45", bdf: "euler_implicito" };
+const hojas = crearHojasPruebaMateria(), casos = [], implicitas = [];
+for (const [i, hoja] of hojas.entries()) for (const metodo of ["rk45", "bdf"]) {
+  const h = structuredClone(hoja); h.config.metodo = REFERENCIA_TS[metodo];
   const unoD = h.historial.pasos[h.historial.activo].formulacion.vista === "campo" && !h.historial.pasos[h.historial.activo].formulacion.invariantes.every(Boolean);
   if (unoD && metodo !== "rk45") continue;
-  casos.push({ i, hoja: h, metodo, unoD, modelo: modeloDesdeHojaMotor(h) });
+  const modelo = modeloDesdeHojaMotor(h);
+  if (metodo === "bdf") {
+    ok(modelo.estudio.metodoSolicitado === "euler_implicito", `${h.nombre}: the adapter keeps the requested method`);
+    implicitas.push({ nombre: h.nombre, modelo: structuredClone(modelo) });
+    modelo.estudio.metodoSolicitado = "bdf";
+  }
+  casos.push({ i, hoja: h, metodo, unoD, modelo });
 }
-const respuestas = python(casos.map(c => c.modelo));
+const todas = python([...casos, ...implicitas].map(c => c.modelo));
+const respuestas = todas.slice(0, casos.length);
+for (const [k, c] of implicitas.entries()) {
+  const r = todas[casos.length + k];
+  ok(!r.ok && r.error?.codigo === "no_soportado" && r.error.diagnostics?.[0]?.code === "unsupported_method", `${c.nombre}: implicit Euler is rejected as an unsupported method (${JSON.stringify(r.error)})`);
+}
 const informe = [];
 for (const [k, c] of casos.entries()) {
   const r = respuestas[k], nombre = `${c.hoja.nombre} · ${c.metodo}`;
-  if (c.unoD) { ok(r.error?.codigo === "no_soportado" && /discretización/.test(r.error.mensaje), `${nombre}: 1D rechazada con motivo (${r.error?.mensaje})`); continue; }
+  if (c.unoD) { ok(r.error?.codigo === "no_soportado" && r.error.diagnostics?.[0]?.code === "requires_discretization" && /spatial coordinate/.test(r.error.mensaje), `${nombre}: 1D rechazada con motivo (${r.error?.mensaje})`); continue; }
   ok(!!r.ok, `${nombre}: resuelta por /modelo/resolver (${JSON.stringify(r.error)})`);
   const res = leerResultados(r.ok); n++;
   const rm = await resolverMotor(c.hoja.historial.pasos[c.hoja.historial.activo].formulacion, c.hoja.config);

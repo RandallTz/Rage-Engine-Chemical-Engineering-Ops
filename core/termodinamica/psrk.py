@@ -91,7 +91,8 @@ from scipy.optimize import brentq
 
 from core import mezclas_datos as datos
 from core.termodinamica import psrk_data
-from core.termodinamica.cubic_eos import CS_H, R, CubicOutOfScope, PengRobinsonMixture, critical_constants
+from core.termodinamica.cubic_eos import (CS_H, R, CubicOutOfScope, PengRobinsonMixture, critical_constants,
+                                          polished_roots)
 from core.unifac import FaltaDatoUNIFAC, LiquidoUNIFAC
 
 U_REF = 1.1                      # PSRK zero-pressure reference v/b (Holderbaum and Gmehling 1991)
@@ -286,12 +287,20 @@ class PSRKMixture(PengRobinsonMixture):
 
     # --- temperature functions -------------------------------------------------
     def alpha_pure(self, T):
-        """alpha_i = a_i / (b_i R T), complex-safe in T."""
+        """alpha_i = a_i / (b_i R T), complex-safe in T. The read-only values of the last real T are kept;
+        a complex T, even with a zero imaginary part, is always evaluated."""
+        c = self.__dict__.get("_alpha_T")
+        if c is not None and isinstance(T, float) and c[0] == T:
+            return c[1]
         t = 1.0 - np.sqrt(T / self.Tc)
         c1, c2, c3 = self.mc[:, 0], self.mc[:, 1], self.mc[:, 2]
         sub = np.real(T) < self.Tc
         s = 1.0 + c1 * t + np.where(sub, c2 * t ** 2 + c3 * t ** 3, 0.0)
-        return self.ac * s ** 2 / (self.b * R * T)
+        alpha = self.ac * s ** 2 / (self.b * R * T)
+        alpha.setflags(write=False)
+        if isinstance(T, float):
+            self._alpha_T = (T, alpha)
+        return alpha
 
     def alpha_mix(self, T, n):
         n = np.asarray(n)
@@ -319,9 +328,13 @@ class PSRKMixture(PengRobinsonMixture):
         B = np.dot(n, self.b)
         return -ntot * np.log(1 - B / V) - ntot * self.alpha_mix(T, n) * np.log(1 + B / V)
 
-    def gradient(self, T, V, n):
+    def composition_gradient(self, T, V, n):
+        """F_n_i without the separate complex-step evaluation of F_T: a fugacity coefficient does not use it."""
+        return self.gradient(T, V, n, temperature=False)[0]
+
+    def gradient(self, T, V, n, temperature=True):
         """(F_n_i, F_V, F_T); complex-safe in V and n. F_T (complex step of F in T) is returned for real states
-        only, NaN otherwise (it is not needed by the composition/volume Hessian)."""
+        only, NaN otherwise (it is not needed by the composition/volume Hessian) or without `temperature`."""
         n = np.asarray(n)
         ntot = np.sum(n)
         x = n / ntot
@@ -333,7 +346,7 @@ class PSRKMixture(PengRobinsonMixture):
         abar = ai + (lng + np.log(b / self.b) + self.b / b - 1.0) / A1
         Fni = -np.log(1 - B / V) + ntot * self.b / (V - B) - abar * np.log(1 + B / V) - ntot * am * self.b / (V + B)
         FV = -ntot * B / (V * (V - B)) + ntot * am * B / (V * (V + B))
-        if np.iscomplexobj(n) or np.iscomplexobj(V) or isinstance(V, complex):
+        if not temperature or np.iscomplexobj(n) or np.iscomplexobj(V) or isinstance(V, complex):
             FT = np.nan
         else:
             FT = float(np.imag(self.F(T + 1j * CS_H * T, V, n)) / (CS_H * T))
@@ -344,20 +357,7 @@ class PSRKMixture(PengRobinsonMixture):
         x = x / x.sum()
         Bm = float(np.dot(x, self.b)) * P / (R * T)
         Am = float(np.real(self.alpha_mix(T, x))) * Bm
-        coef = np.array([1.0, -1.0, Am - Bm - Bm * Bm, -Am * Bm])
-        out = []
-        for z in sorted(float(r.real) for r in np.roots(coef)
-                        if abs(r.imag) <= 1e-9 * max(1.0, abs(r.real)) and r.real > Bm):
-            for _ in range(8):
-                fz, dz = np.polyval(coef, z), np.polyval(np.polyder(coef), z)
-                if dz == 0:
-                    break
-                step = fz / dz
-                z -= step
-                if abs(step) < 1e-15 * z:
-                    break
-            if z > Bm and not any(abs(z - o) < 1e-10 * z for o in out):
-                out.append(z)
+        out = polished_roots(np.array([1.0, -1.0, Am - Bm - Bm * Bm, -Am * Bm]), Bm)
         if not out:
             raise CubicOutOfScope(f"No volume root above the co-volume at T = {T:.6g} K, P = {P:.6g} Pa.")
         return out

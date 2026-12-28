@@ -79,7 +79,7 @@ The legacy revision-1 assembly was retired on 24 October and its nine cases now 
 `core/compilador/explicito.py`. A model whose volumes declare their state as assumed and that carries `matematico` is run as written: one equation du/dt = f(t, u, parameters) per field variable and one initial condition per variable. `resolver()` chooses the input; the structural one does not change.
 
 - Values in SI from `datos["matematico.<id>"]`, checking that the unit matches the symbol's dimension.
-- Methods: RK45 (`rk45`) or implicit BDF (`euler_implicito`, `bdf`).
+- Methods: RK45 (`rk45`) or variable-order implicit BDF (`bdf`). `euler_implicito` is rejected with `unsupported_method`.
 - Domain: non-negative `restricciones` → event `agotamiento` at the exact instant, by bisection on the dense output (`core/solvers/integrador.py`, `dominio(t, y)`); a zero at t = 0 with a negative derivative stops at t = 0.
 - Rejected with a reason: spatial coordinates and differential operators (discretization engine, 5.2), algebraic equations (DAE), order higher than one, declared functions without a definition, an initial condition that depends on variables, an incompatible unit, a pending datum.
 
