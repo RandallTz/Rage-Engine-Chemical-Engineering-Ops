@@ -25,9 +25,10 @@ Contract (roadmap F4 "FD" and F5-C2 paragraphs):
   molar_masses(package, species)                       kg/mol, from the package's own species records
   phase_draw(state, phase, total_outflow)              component flows and enthalpy flow drawn from one phase
 
-Every function is pure: it builds its `Sistema` from (package, species, liquid_only), keeps no module-level
-state and caches nothing between calls; a seed is passed in by the caller and only changes the cost. Units
-are SI: K, Pa, mol, J, m3, kg, s. Errors are `DerivedThermoError(code, message, detail)`.
+Every function is pure: its result depends only on its arguments; a seed is passed in by the caller and only
+changes the cost. The package object of (package, species, liquid_only) is built once per thread and reused
+(`_system`), with the values that it keeps of its own pure functions. Units are SI: K, Pa, mol, J, m3, kg, s.
+Errors are `DerivedThermoError(code, message, detail)`.
 
 Energy reference. anchor=None keeps the package reference (each pure ideal gas has h = s = 0 at 298.15 K,
 1 bar). anchor='gas' or 'liquid' adds the constant formation shift of `PackagePhase` (Hf_i of the ideal gas,
@@ -36,7 +37,10 @@ an energy balance needs no separate heat-of-reaction source. All energies of one
 A liquid-only species (acetic acid) admits only anchor='liquid'; 'gas' raises LIQUID_ANCHOR_REQUIRED.
 """
 
+import copy
 import math
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -120,8 +124,44 @@ def _package_id(package):
     return pid
 
 
+SYSTEMS_KEPT = 16                     # package objects kept per thread, least recently used first out
+_KEPT = threading.local()
+
+
+def _data_sources():
+    """What a package object reads when it is built. A kept object is reused only while each one is the same object."""
+    from core import catalogo, mezclas_datos, unifac
+    from . import cubic_flash
+    return (mz.TOL_TM, mz.TOL_MU, cubic_flash.TOL_TM, cubic_flash.TOL_MU,
+            mz.Sistema, EOSSystem, mz.PAQUETES, catalogo.REGISTRO, catalogo.REGISTRO_SOLO_LIQUIDO, catalogo.faltantes,
+            mezclas_datos._ESPECIES, mezclas_datos.especie, unifac.LiquidoUNIFAC, unifac.tablas, unifac.asignacion)
+
+
 def _system(package, species, liquid_only=False):
-    pid = _package_id(package)
+    """The package object of (package, species in this order, liquid_only), built once per thread.
+
+    Building it queries the group assignments in a database, and a new object starts without the values that it keeps
+    of its own pure functions. What could depend on earlier calls is dropped here, so a call finds what a new object
+    would give it: the records of the last stability search, and the pure-species potentials, whose key does not tell
+    a Python float T from a numpy one although the two can differ in the last bit of T**k. Rejections are not kept."""
+    key = (_package_id(package), tuple(species), bool(liquid_only))
+    kept = _KEPT.__dict__.setdefault("systems", OrderedDict())
+    sources = _data_sources()
+    held = kept.get(key)
+    if held is not None and all(a is b for a, b in zip(held[0], sources)):
+        kept.move_to_end(key)
+        for record in ("_minimos_sin_refinar", "_ultima_estabilidad_general", "_gpuros"):
+            held[1].__dict__.pop(record, None)
+        return held[1]
+    system = _build_system(*key)
+    kept[key] = (sources, system)
+    kept.move_to_end(key)
+    while len(kept) > SYSTEMS_KEPT:
+        kept.popitem(last=False)
+    return system
+
+
+def _build_system(pid, species, liquid_only):
     if pid in EOS_PAQUETES:
         if liquid_only:
             raise DerivedThermoError("UNSUPPORTED_PACKAGE", f"{pid} has no liquid-only phase set: select a UNIFAC "
@@ -168,21 +208,35 @@ def _native(call):
 
 
 def _shift(sistema, anchor, formation_source=None):
-    """Constant per-species enthalpy shift Hf_i of the anchor (zeros for the package reference)."""
+    """Constant per-species enthalpy shift Hf_i of the anchor (zeros for the package reference). It does not depend on
+    the state: the value of each (anchor, source name) is kept with the package object, and a copy is returned."""
     if anchor not in ANCHORS:
         raise DerivedThermoError("INVALID_INPUT", f"anchor must be one of {ANCHORS}, not {anchor!r}.")
     if anchor is None:
         return np.zeros(len(sistema.cas)), None
     from core.reactions import chemical_equilibrium as ce
+    named = formation_source is None or isinstance(formation_source, str)       # a mapping can change between calls
+    key = (anchor, formation_source, ce.PackagePhase, ce.formation_reference) if named else None
+    kept = sistema.__dict__.setdefault("_formation_shifts", {})
+    if named and key in kept:
+        shift, formation = kept[key]
+        return shift.copy(), copy.deepcopy(formation)
     try:
         phase = _native(lambda: ce.PackagePhase(sistema, "liquido", source=formation_source, anchor=anchor))
     except ce.ChemicalEquilibriumError as error:
         raise DerivedThermoError(error.code, error.message, **error.detail) from error
-    return np.asarray(phase.Hf, dtype=float), phase.provenance["formation"]
+    shift, formation = np.asarray(phase.Hf, dtype=float), phase.provenance["formation"]
+    if named:
+        kept[key] = (shift.copy(), copy.deepcopy(formation))
+    return shift, formation
 
 
 def _fingerprint(sistema, anchor, formation_source=None):
-    return f"{sistema.huella()}|anchor={anchor}|formation={formation_source!r}"
+    """The package hash covers its data and tolerances, not the state: it is computed once per package object."""
+    package = sistema.__dict__.get("_package_fingerprint")
+    if package is None:
+        package = sistema.__dict__["_package_fingerprint"] = sistema.huella()
+    return f"{package}|anchor={anchor}|formation={formation_source!r}"
 
 
 def _d_dT(f, T, lo, hi, h=DT_DERIVATIVE):
@@ -735,4 +789,4 @@ def molar_masses(package, species, liquid_only=False):
 
 
 def _molar_masses(state):
-    return np.asarray(_system(state.package, state.species, state.liquid_only).M, dtype=float)
+    return np.array(_system(state.package, state.species, state.liquid_only).M, dtype=float)

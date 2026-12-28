@@ -32,11 +32,13 @@ ausentes (n_i = 0) no entran: no se evalua log(0).
 
 import math
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from scipy.optimize import brentq, minimize
 
 from core import mezclas_datos as datos
+from core.unifac import MallaFija
 
 R = datos.R
 P0 = datos.P0
@@ -51,6 +53,29 @@ TOL_MU = 1e-10          # |mu_i^a - mu_i^b| / (R T)
 P_MAX = 5e5             # vapor ideal: alcance declarado
 P_MIN = 100.0
 MAX_FASES = 3
+
+
+@lru_cache(maxsize=None)
+def _malla_binaria():
+    """(u, grid) of the binary stability search: w1 = 1 / (1 + exp(-u)), u in [-34, 34] with step 0.05."""
+    u = np.linspace(-34, 34, 1361)
+    u.setflags(write=False)
+    w1 = 1 / (1 + np.exp(-u))
+    return u, MallaFija("binaria", np.column_stack([w1, 1 - w1]))
+
+
+@lru_cache(maxsize=None)
+def _malla_ternaria():
+    """(points, grid) of the ternary stability search: the simplex lattice with 60 divisions, off the faces."""
+    N = 60
+    puntos = []
+    for i in range(N + 1):
+        for j in range(N + 1 - i):
+            w = np.array([i, j, N - i - j], dtype=float) + 1e-6
+            w = w / w.sum()
+            w.setflags(write=False)
+            puntos.append(w)
+    return puntos, MallaFija("ternaria", np.array(puntos))
 
 
 def _trial_phase_amounts(log_amounts, totals):
@@ -431,6 +456,28 @@ class Sistema:
                                            self.liq.a[np.ix_(idx, idx)])
         return cache[clave]
 
+    def _tm_malla(self, T, P, malla, mu_ref, idx):
+        """`_tm_liquido_lote` on a fixed grid: the parts that do not depend on T or mu_ref are kept."""
+        modelo = self._modelo_sub(idx)
+        lg = modelo.lngamma_malla(T, malla) if hasattr(modelo, "lngamma_malla") else modelo.lngamma_lote(T, malla.W)
+        gL = self._g_puros(T, P)[1][idx]
+        return np.sum(malla.W * ((gL - mu_ref) / (R * T) + malla.lnW + lg), axis=1)
+
+    def _puros(self, tipo, T, P, idx):
+        """[(h, s)] of the pure species idx at (T, P), kept per exact argument: the types of T and P are in the
+        key because T**k of a Python and of a numpy float can differ in the last bit. For a vapour s is the
+        ideal-gas value at P0."""
+        cache = self.__dict__.setdefault("_hs_puros", {})
+        clave = (tipo, T, P, type(T), type(P), tuple(idx))
+        if clave not in cache:
+            if len(cache) > 20000:
+                cache.clear()
+            if tipo == "vapor":
+                cache[clave] = [(self.esp[i].h_ig(T), self.esp[i].s_ig0(T)) for i in idx]
+            else:
+                cache[clave] = [(self.esp[i].h_L(T, P), self.esp[i].s_L(T, P)) for i in idx]
+        return cache[clave]
+
     def _tm_liquido_lote(self, T, P, W, mu_ref, idx):
         """tm para un lote de composiciones de prueba liquidas W (K x n)."""
         RT = R * T
@@ -448,16 +495,17 @@ class Sistema:
         x_full[idx] = xs
         mu_full = np.full(len(self.cas), np.nan)
         mu_full[idx] = mu
+        puros = self._puros("vapor" if tipo == "vapor" else "liquido", T, P, idx)
         if tipo == "vapor":
-            h = sum(xs[k] * self.esp[i].h_ig(T) for k, i in enumerate(idx))
-            s = sum(xs[k] * (self.esp[i].s_ig0(T) - R * math.log(xs[k] * P / P0)) for k, i in enumerate(idx))
+            h = sum(xs[k] * hs[0] for k, hs in enumerate(puros))
+            s = sum(xs[k] * (hs[1] - R * math.log(xs[k] * P / P0)) for k, hs in enumerate(puros))
             v = R * T / P
         else:
             m = self._modelo_sub(idx)
             gE = R * T * float(np.real(m.gE_RT(T, xs)))
             dgE = dgE_dT(m, T, xs)
-            h = sum(xs[k] * self.esp[i].h_L(T, P) for k, i in enumerate(idx)) + gE - T * dgE
-            s = sum(xs[k] * (self.esp[i].s_L(T, P) - R * math.log(xs[k])) for k, i in enumerate(idx)) - dgE
+            h = sum(xs[k] * hs[0] for k, hs in enumerate(puros)) + gE - T * dgE
+            s = sum(xs[k] * (hs[1] - R * math.log(xs[k])) for k, hs in enumerate(puros)) - dgE
             v = float(sum(xs[k] * self.vL[i] for k, i in enumerate(idx)))
         g = float(np.sum(xs * mu))
         f = FaseMezcla(id=fid, tipo=tipo, n=float(ntot), x=x_full, h=float(h), s=float(s), v=float(v), g=g,
@@ -470,8 +518,11 @@ class Sistema:
         w = np.asarray(w, dtype=float)
         return float(np.sum(w * (self.mu("liquido", T, P, w, idx) - mu_ref)) / (R * T))
 
-    def prueba_estabilidad(self, T, P, mu_ref, idx, incluir_vapor=True):
-        """[(tipo, w, tm)] minimos locales de la distancia al plano tangente."""
+    def prueba_estabilidad(self, T, P, mu_ref, idx, incluir_vapor=True, liquidas=None):
+        """[(tipo, w, tm)] minimos locales de la distancia al plano tangente.
+        liquidas: (trials, unrefined minima) of the liquid search already done by the caller with exactly the same
+        T, P, mu_ref and idx; only the vapour trial is then evaluated. The liquid search is deterministic and does
+        not depend on `incluir_vapor`, so repeating it returns the same numbers."""
         RT = R * T
         sal = []
         # Binary grid minima left unrefined (tm >= 1e-4): not trials, but the appearance margin (_tm_nueva) reads
@@ -485,27 +536,30 @@ class Sistema:
             w = e / e.sum()
             sal.append(("vapor", w, float(-(np.log(e.sum()) - c.min()))))
         n = len(idx)
+        if liquidas is not None:
+            sin_refinar.extend(liquidas[1])
+            return sal + liquidas[0]
         if n == 1:
             sal.append(("liquido", np.array([1.0]), self._tm_liquido(T, P, [1.0], mu_ref, idx)))
             return sal
         if n == 2:
             # malla en logit de w1 y refinamiento acotado de cada minimo local
-            u = np.linspace(-34, 34, 1361)
-            w1 = 1 / (1 + np.exp(-u))
-            tm = self._tm_liquido_lote(T, P, np.column_stack([w1, 1 - w1]), mu_ref, idx)
+            u, malla = _malla_binaria()
+            w1 = malla.W[:, 0]
+            tm = self._tm_malla(T, P, malla, mu_ref, idx)
             kmin = int(np.argmin(tm))
             from scipy.optimize import minimize_scalar
-            for k in range(1, len(u) - 1):
+            for k in (np.flatnonzero((tm[1:-1] <= tm[:-2]) & (tm[1:-1] <= tm[2:])) + 1).tolist():
                 # Un minimo local de la malla (paso 0.05 en logit) con tm > 1e-4 no baja de -TOL_TM
                 # dentro de su celda para estas funciones suaves; se refinan los cercanos a 0 y el global.
-                if tm[k] <= tm[k - 1] and tm[k] <= tm[k + 1] and (tm[k] < 1e-4 or k == kmin):
+                if tm[k] < 1e-4 or k == kmin:
                     f = lambda uu: self._tm_liquido(T, P, [1 / (1 + math.exp(-uu)), 1 - 1 / (1 + math.exp(-uu))],
                                                     mu_ref, idx)
                     r = minimize_scalar(f, bounds=(u[k - 1], u[k + 1]), method="bounded",
                                         options={"xatol": 1e-12})
                     a = 1 / (1 + math.exp(-r.x))
                     sal.append(("liquido", np.array([a, 1 - a]), float(min(r.fun, tm[k]))))
-                elif tm[k] <= tm[k - 1] and tm[k] <= tm[k + 1]:
+                else:
                     sin_refinar.append(("liquido", np.array([w1[k], 1 - w1[k]]), float(tm[k])))
             # A minimum at the grid edge (|u| = 34, fraction < 2e-15: a near-pure phase with a trace) is
             # refined beyond the edge. Both fractions are evaluated without cancellation, so neither rounds to
@@ -519,15 +573,8 @@ class Sistema:
                     sal.append(("liquido", np.array(pair(r.x)), float(min(r.fun, tm[k]))))
             return sal
         if n == 3:
-            N = 60
-            puntos = []
-            for i in range(N + 1):
-                for j in range(N + 1 - i):
-                    k = N - i - j
-                    w = np.array([i, j, k], dtype=float) + 1e-6
-                    puntos.append(w / w.sum())
-            W = np.array(puntos)
-            tml = self._tm_liquido_lote(T, P, W, mu_ref, idx)
+            puntos, malla = _malla_ternaria()
+            tml = self._tm_malla(T, P, malla, mu_ref, idx)
             tms = sorted(zip(tml.tolist(), puntos), key=lambda z: z[0])
             semillas = tms[:12]
             def f(zz):
@@ -575,10 +622,12 @@ class Sistema:
         def secuencia(fases):
             exploradas = []
             for _ in range(MAX_FASES):
+                liquidas = None
                 mu_ref = self._mu_comun(T, P, fases, idx)
                 tipos_presentes = {t for t, _ in fases}
                 pruebas = self.prueba_estabilidad(T, P, mu_ref, idx, incluir_vapor="vapor" not in tipos_presentes)
                 exploradas.extend(pruebas)
+                liquidas = ([p for p in pruebas if p[0] == "liquido"], self.__dict__.get("_minimos_sin_refinar", []))
                 nuevas_pr = _candidatas_nuevas(pruebas, [(t, nf / nf.sum()) for t, nf in fases])
                 peor = min(nuevas_pr, key=lambda p: p[2]) if nuevas_pr else (None, None, 0.0)
                 if peor[2] >= -TM_INTENTO or len(fases) >= MAX_FASES:
@@ -586,10 +635,10 @@ class Sistema:
                 nuevas = self._minimizar_G(T, P, fases, (peor[0], peor[1]), nz, idx)
                 if nuevas is None:
                     break
-                fases = nuevas
-            # certificacion final
+                fases, liquidas = nuevas, None
+            # certificacion final: with an unchanged phase set its liquid search is the one just done
             mu_ref = self._mu_comun(T, P, fases, idx)
-            cert = self.prueba_estabilidad(T, P, mu_ref, idx, incluir_vapor=True)
+            cert = self.prueba_estabilidad(T, P, mu_ref, idx, incluir_vapor=True, liquidas=liquidas)
             tm_min = min(p[2] for p in cert)
             estado = self._empaquetar(especificacion, T, P, n, idx, fases)
             estado.estabilidad = {"tm_nueva": _tm_nueva(cert + self.__dict__.get("_minimos_sin_refinar", []), fases)}

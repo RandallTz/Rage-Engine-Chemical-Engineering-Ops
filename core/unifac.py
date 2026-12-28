@@ -45,6 +45,7 @@ _ARCHIVOS = {"original": "UNIFAC original interaction parameters.tsv",
 _MODELO_ASIGNACION = {"original": "UNIFAC", "dortmund": "MODIFIED_UNIFAC", "lle": "UNIFAC"}
 # Intervalo de T de los datos de ajuste de la tabla (solo cuando la fuente lo acota): dominio del paquete.
 RANGO_T = {"lle": (283.15, 313.15)}
+MEMO_COMPOSICIONES = 64          # exact (T, x) results kept per model
 _TABLAS = {}
 
 
@@ -148,6 +149,15 @@ def _asignacion_traducida(cas):
     return sal
 
 
+class MallaFija:
+    """A constant composition grid W (K x n) with ln W, shared by every stability search. Read-only."""
+
+    def __init__(self, id, W):
+        self.id, self.W, self.lnW = id, W, np.log(W)
+        self.W.setflags(write=False)
+        self.lnW.setflags(write=False)
+
+
 class LiquidoUNIFAC:
     """g^E de UNIFAC para un conjunto ordenado de especies. Inmutable: los arrays no se pueden escribir."""
 
@@ -223,15 +233,18 @@ class LiquidoUNIFAC:
         return self._Q * (1.0 - np.log(S) - (th / S) @ psi.T)
 
     def _por_T(self, T):
-        """Psi(T) y ln Gamma_k de cada especie pura: solo dependen de T. Se guarda el ultimo T real (una tupla
-        que se sustituye entera: segura entre hilos); con T compleja (paso complejo) no se guarda nada."""
-        c = self._cache_T
+        """Psi(T) y ln Gamma_k de cada especie pura: solo dependen de T. Se guarda el ultimo T real y el ultimo T
+        complejo (paso complejo), cada uno en una tupla que se sustituye entera: segura entre hilos."""
+        compleja = isinstance(T, complex) or np.iscomplexobj(T)
+        c = self.__dict__.get("_cache_Tc") if compleja else self._cache_T
         if c is not None and c[0] == T:
             return c[1], c[2]
         psi = self._psi(T)
         lnG_puro = self._lnGamma(T, self._nu.astype(float), psi)       # fila i = especie i pura
-        if not isinstance(T, complex) and not np.iscomplexobj(T):
+        if not compleja:
             self._cache_T = (T, psi, lnG_puro)
+        elif T.imag != 0:                  # T + 0j == T + (-0)j, but the two may differ in the sign of a zero
+            self._cache_Tc = (T, psi, lnG_puro)
         return psi, lnG_puro
 
     def lngamma_lote(self, T, X):
@@ -255,11 +268,96 @@ class LiquidoUNIFAC:
         lnR = np.sum(self._nu[None, :, :] * lnR, axis=2)
         return lnC + lnR
 
+    def _constantes(self):
+        """Combinations of r, q and nu that no evaluation changes (computed once per model)."""
+        c = self.__dict__.get("_const")
+        if c is None:
+            r, q = self._r, self._q
+            c = self._const = (r ** 0.75, 5.0 * q, 5.0 * (r - q) - (r - 1.0))
+        return c
+
     def lngamma(self, T, x):
-        return self.lngamma_lote(T, np.asarray(x)[None, :])[0]
+        """ln gamma_i of one composition: the operations of `lngamma_lote` in the same order on one row, so the
+        result is equal bit for bit. The last (T, x) pairs are kept: a Newton residual asks for the same
+        composition for mu, g^E and h. The match is on the exact bytes of x and the exact T."""
+        x = np.asarray(x)
+        clave = None
+        if x.dtype == np.float64 and (isinstance(T, float) or isinstance(T, complex) and T.imag != 0):
+            clave = (T, x.tobytes())
+            memo = self.__dict__.get("_memo_x")
+            if memo is None:
+                memo = self._memo_x = {}
+            previo = memo.get(clave)
+            if previo is not None:
+                return previo.copy()
+        lg = self._lngamma_una(T, x)
+        if clave is not None and np.isfinite(lg).all():      # a non-finite result keeps its warning or error
+            if len(memo) >= MEMO_COMPOSICIONES:
+                memo.clear()
+            memo[clave] = lg.copy()
+        return lg
+
+    def _lngamma_una(self, T, x):
+        psi, lnG_puro = self._por_T(T)
+        r, q, Q = self._r, self._q, self._Q
+        r34, q5, l = self._constantes()
+        if self.variante != "dortmund":
+            phx = r / (x @ r)
+            thph = (q / (x @ q)) / phx
+            lnC = np.log(phx) + q5 * np.log(thph) + l - phx * (x @ l)
+        else:
+            VF = (r / (x @ r)) / (q / (x @ q))
+            Vp = r34 / (x @ r34)
+            lnC = 1.0 - Vp + np.log(Vp) - q5 * (1.0 - VF + np.log(VF))
+        Xg = x @ self._nu
+        th = Q * (Xg / np.add.reduce(Xg))
+        th = th / np.add.reduce(th)
+        S = th @ psi
+        lnG = Q * (1.0 - np.log(S) - (th / S) @ psi.T)
+        return lnC + np.add.reduce(self._nu * (lnG - lnG_puro), axis=1)
+
+    def lngamma_malla(self, T, malla):
+        """`lngamma_lote(T, malla.W)` for a fixed composition grid (`MallaFija`). The combinatorial part and the
+        group fractions do not depend on T and are kept per grid; the residual part is kept for the last T. The
+        array returned is read-only."""
+        fijas = self.__dict__.setdefault("_mallas", {})
+        parte = fijas.get(malla.id)
+        if parte is None or parte[0] is not malla:
+            X = malla.W
+            r34, q5, l = self._constantes()
+            r, q = self._r, self._q
+            if self.variante != "dortmund":
+                sr, sq = X @ r, X @ q
+                phx = r[None, :] / sr[:, None]
+                thph = (q[None, :] / sq[:, None]) / phx
+                lnC = np.log(phx) + q5[None, :] * np.log(thph) + l[None, :] - phx * (X @ l)[:, None]
+            else:
+                V = r[None, :] / (X @ r)[:, None]
+                Vp = r34[None, :] / (X @ r34)[:, None]
+                F = q[None, :] / (X @ q)[:, None]
+                lnC = 1.0 - Vp + np.log(Vp) - q5[None, :] * (1.0 - V / F + np.log(V / F))
+            Xg = X @ self._nu
+            Xg = Xg / Xg.sum(axis=1, keepdims=True)
+            th = self._Q * Xg
+            parte = fijas[malla.id] = (malla, lnC, th / th.sum(axis=1, keepdims=True), {})
+        _, lnC, th, ultimo = parte
+        previo = ultimo.get("lg")
+        if previo is not None and previo[0] == T:
+            return previo[1]
+        psi, lnG_puro = self._por_T(T)
+        S = th @ psi
+        lnG = self._Q * (1.0 - np.log(S) - (th / S) @ psi.T)
+        lnR = np.sum(self._nu[None, :, :] * (lnG[:, None, :] - lnG_puro[None, :, :]), axis=2)
+        lg = lnC + lnR
+        lg.setflags(write=False)
+        if isinstance(T, float):
+            ultimo["lg"] = (T, lg)
+        return lg
 
     def gE_RT(self, T, x):
         x = np.asarray(x)
         lg = self.lngamma(T, x)
         m = x != 0
+        if m.all():
+            return np.add.reduce(x * lg)
         return np.sum(x[m] * lg[m])

@@ -170,6 +170,7 @@
       "test_trace_phase_search.py",
       "test_transformed_execution.py",
       "test_unifac_performance_paths.py",
+      "test_thermodynamic_evaluation_reuse.py",
       "test_replay_prefix.py"
     ],
     "group-12": [
@@ -356,6 +357,7 @@
     "test_transformed_execution.py": 5.49,
     "test_transient_phase_window.py": 299.31,
     "test_unifac_performance_paths.py": 21.44,
+    "test_thermodynamic_evaluation_reuse.py": 12.0,
     "test_v2_compatibility.py": 5754.92,
     "test_v2_initialization.py": 13.97,
     "test_v2_route_switch.py": 5513.63,

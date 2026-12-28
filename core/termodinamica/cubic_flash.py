@@ -45,6 +45,8 @@ TOL_TM = 1e-9
 TOL_MU = 1e-10
 TOL_SAME = 1e-5
 N_ABSENT = 1e-12
+_BINARY_GRID = np.linspace(1e-4, 1 - 1e-4, 201)
+_BINARY_GRID.setflags(write=False)
 
 
 def wilson_lnK(eos, T, P):
@@ -61,6 +63,24 @@ def tm_value(eos, T, P, w, d):
     return float(np.sum(w * (np.log(w) + _lnphi(eos, T, P, w) - d)))
 
 
+def _binary_scan(eos, T, P):
+    """(w, ln w + ln phi(w)) rows of the 201-point binary composition scan. They depend on T and P only, so the
+    rows of the last (T, P) are kept with the EOS: a split tests the feed and then its own phase there."""
+    last = eos.__dict__.get("_scan")
+    key = (T, P, type(T), type(P))            # numpy and Python powers of T can differ in the last bit
+    if last is not None and last[0] == key:
+        return last[1], last[2]
+    W, rows = [], []
+    for a in _BINARY_GRID:
+        w = np.array([a, 1 - a])
+        w = w / w.sum()
+        W.append(w)
+        rows.append(np.log(w) + _lnphi(eos, T, P, w))
+    W, rows = np.array(W), np.array(rows)
+    eos._scan = (key, W, rows)
+    return W, rows
+
+
 def stability(eos, T, P, z):
     """Local minima of tm for feed z: [(w, tm)], plus d = ln z + ln phi(z)."""
     z = np.asarray(z, dtype=float)
@@ -74,13 +94,9 @@ def stability(eos, T, P, z):
         e[i] = 1.0
         seeds.append(e)
     if nc == 2:
-        grid = np.linspace(1e-4, 1 - 1e-4, 201)
-        best = None
-        vals = []
-        for a in grid:
-            w = np.array([a, 1 - a])
-            vals.append(tm_value(eos, T, P, w, d))
-        vals = np.array(vals)
+        grid = _BINARY_GRID
+        W, rows = _binary_scan(eos, T, P)
+        vals = np.sum(W * (rows - d), axis=1)            # tm_value of every row
         for k in range(1, len(grid) - 1):
             if vals[k] <= vals[k - 1] and vals[k] <= vals[k + 1]:
                 seeds.append(np.array([grid[k], 1 - grid[k]]))
