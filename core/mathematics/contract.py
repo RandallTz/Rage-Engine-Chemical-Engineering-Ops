@@ -81,8 +81,27 @@ def read_boundary_operation(op):
         if len(op.get('domains',[]))!=1:raise JournalError('Select exactly one declared spatial domain for this condition.')
 
 
+EDIT_LIMIT=100
+
+
+def read_edits(edits):
+    """Shape of the additive edit record (28 December 2026): each replaced operation and the ones it re-pinned, before and after."""
+    keys(edits,['entries','cursor'])
+    entries=edits['entries']
+    if not isinstance(entries,list) or not 1<=len(entries)<=EDIT_LIMIT or type(edits['cursor']) is not int or not 0<=edits['cursor']<=len(entries):raise JournalError('Invalid record of edited operations.')
+    for entry in entries:
+        keys(entry,['operation','reason','changes'])
+        if not isinstance(entry['reason'],str) or not entry['reason'].strip() or len(entry['reason'])>500:raise JournalError('An edited operation states its reason.')
+        if not isinstance(entry['changes'],list) or not 1<=len(entry['changes'])<=400:raise JournalError('An edit records the operations it changed.')
+        for change in entry['changes']:keys(change,['operation','before','after'])
+        positions=[change['operation'] for change in entry['changes']]
+        if any(type(n) is not int or not 1<=n<=400 for n in positions) or positions!=sorted(set(positions)) or type(entry['operation']) is not int or positions[0]!=entry['operation']:raise JournalError('An edit starts at its replaced operation and lists later ones in order.')
+        for side in ('before','after'):read_definition({'format':FORMAT,'version':1,'operations':[change[side] for change in entry['changes']],'cursor':0})
+
+
 def read_definition(value):
-    keys(value,['format','version','operations','cursor'])
+    keys(value,['format','version','operations','cursor'],['edits'])
+    if 'edits' in value:read_edits(value['edits'])
     if value['format']!=FORMAT or type(value['version']) is not int or value['version']!=1:raise JournalError('Unsupported equation workbench version.')
     if not isinstance(value['operations'],list) or len(value['operations'])>400 or type(value['cursor']) is not int or not 0<=value['cursor']<=len(value['operations']):raise JournalError('Invalid equation operation history cursor.')
     for op in value['operations']:

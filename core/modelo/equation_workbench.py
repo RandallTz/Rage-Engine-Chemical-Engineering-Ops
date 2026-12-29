@@ -9,6 +9,7 @@ from core.mathematics.session import replay_operations,edit_history,_located
 from core.mathematics.contract import FORMAT,read_definition as read_operation_definition
 from core.mathematics.provenance import input_ids
 from core.mathematics.expression_bounds import admit_expressions
+from core.mathematics.source_edit import replace_operation,step_edit,without_edits,located
 from core.expresiones_motor import FUNCIONES
 from .operation_journal import JournalError,keys,replay
 
@@ -34,7 +35,8 @@ def _components(state,module):
 
 def read_definition(value):
     read_operation_definition(value)
-    if any(op['family'] not in FAMILIES for op in value['operations']):
+    edited=[change[side] for entry in value.get('edits',{}).get('entries',[]) for change in entry['changes'] for side in ('before','after')]
+    if any(op['family'] not in FAMILIES for op in [*value['operations'],*edited]):
         raise JournalError('Unknown physical equation family in the workspace adapter.')
     return value
 
@@ -353,9 +355,12 @@ def _state_quantities(graph,quantities):
 
 
 def describe(model,definition=None,*,unbound=False):
+    definition_given=definition
     graph,final,locations,units,definition,blocking,introduced=build(model,definition,unbound=unbound)
     quantities={**catalog(graph,units),**introduced}
     unsigned=_unsigned_findings(definition)
+    stored=definition_given if definition_given is not None else model.get('motores',{}).get('equationWorkbench') or {}
+    if 'edits' in stored:definition={**definition,'edits':copy.deepcopy(stored['edits'])}
     report=_describe_report(model,definition,unbound,graph,final,locations,units,quantities,blocking,unsigned)
     from core.mathematics.publication import spatial_publication
     spatial=spatial_publication(graph,final,units,model_id=model['id']+'.spatial',unit_resolver=_known_unit)
@@ -407,9 +412,13 @@ def _reject_reserved_name(operation):
             raise JournalError('The name '+name+' is reserved for listed quantity identifiers. Choose another name.')
 
 
-def _reject_repeated_operation(definition):
-    """New operations only: an equation recorded twice adds nothing, and its substitution into itself gives 0 = 0."""
-    earlier,operation=definition['operations'][:definition['cursor']-1],definition['operations'][definition['cursor']-1]
+def _reject_repeated_operation(definition,position=None):
+    """New operations only: an equation recorded twice adds nothing, and its substitution into itself gives 0 = 0.
+    An edited operation (`position`) is compared with every other one."""
+    last=definition['cursor'] if position is None else len(definition['operations'])
+    position=position or last
+    others=[(index,op) for index,op in enumerate(definition['operations'][:last],1) if index!=position]
+    operation=definition['operations'][position-1]
     if operation['kind']=='substitute' and operation['relation'] in operation['sources']:
         raise JournalError('The relation '+operation['relation']+' cannot be substituted into itself: the result is an identity. Select another equation to substitute into.')
     if operation['kind']!='declare_relation':return
@@ -418,26 +427,58 @@ def _reject_repeated_operation(definition):
         return parse_expression(text,{name:sp.Symbol(name,real=True) for name in names})
     def sides(op):return {side(op['left']),side(op['right'])}
     recorded=sides(operation)
-    for index,op in enumerate(earlier):
+    for index,op in others:
         if op['kind']=='declare_relation' and op['family']==operation['family'] and sides(op)==recorded:
-            raise JournalError('This relation is already recorded as operation.'+str(index+1)+'. Use that equation; to limit its range, record a domain condition on it.')
+            raise JournalError('This relation is already recorded as operation.'+str(index)+'. Use that equation; to limit its range, record a domain condition on it.')
+
+
+def _admit_operation(model,definition,operation,position,unbound):
+    """Checks of newly typed text, and its listed quantity identifiers replaced by stable ones."""
+    read_operation_definition({'format':FORMAT,'version':1,'operations':[operation],'cursor':1})
+    _reject_reserved_name(operation)
+    try:admit_expressions([operation[side] for side in ('left','right','coefficient') if isinstance(operation.get(side),str)])
+    except JournalError as error:raise _located('operation.'+str(position),'expression_out_of_bounds',str(error)) from error
+    if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition'):
+        aliases={q['input']:q['id'] for q in describe(model,definition,unbound=unbound)['quantities']}
+        for side in ('left','right','coefficient'):
+            if isinstance(operation.get(side),str):operation[side]=re.sub(r'\b[A-Za-z][A-Za-z0-9_]*\b',lambda match:aliases.get(match[0],match[0]),operation[side])
+    return operation
+
+
+def _edit_source(model,definition,action,unbound):
+    """Preview, record, undo or redo the replacement of one recorded operation."""
+    kind=action['kind'];replacing=kind in ('preview_replace','replace')
+    keys(action,['kind','position','operation','reason'] if replacing else ['kind'])
+    read_definition(definition)
+    source=_source_graph(model,unbound=unbound)
+    def replay_history(history,revision=None):
+        return replay_operations(*source,history,require_same_family=True,unit_resolver=_known_unit,revision=revision)
+    if not replacing:
+        return describe(model,step_edit(replay_history,definition,kind),unbound=unbound)
+    position,operation=action['position'],copy.deepcopy(action['operation'])
+    if type(position) is not int or not 1<=position<=definition['cursor']:raise JournalError('Select an applied operation of this history to edit.')
+    plain=lambda op:{key:value for key,value in op.items() if key!='sourceSignatures'}
+    read_operation_definition({'format':FORMAT,'version':1,'operations':[operation],'cursor':1})
+    if plain(operation)!=plain(definition['operations'][position-1]):
+        operation=_admit_operation(model,definition,operation,position,unbound)
+        if plain(operation)!=plain(definition['operations'][position-1]):
+            _reject_repeated_operation({**without_edits(definition),'operations':[*definition['operations'][:position-1],operation,*definition['operations'][position:]]},position)
+    edited,rows=replace_operation(replay_history,definition,position,operation,action['reason'],unit_resolver=_known_unit)
+    if kind=='replace' and edited is None:
+        failed=next(row for row in rows if row['status']=='failing')
+        raise located(failed['operation'],'edit_rejected','This operation fails after the edit of operation '+str(position)+', so nothing was changed. '+failed['message'])
+    # A preview describes the stored history: nothing is saved until the edit is recorded.
+    report=describe(model,definition if kind=='preview_replace' else edited,unbound=unbound)
+    return {**report,'sourceEdit':{'operation':position,'recordable':edited is not None,'recorded':kind=='replace','rows':rows}}
 
 
 def edit(model,action,*,unbound=False):
     definition=copy.deepcopy(model.get('motores',{}).get('equationWorkbench') or {'format':FORMAT,'version':1,'operations':[],'cursor':0})
+    if isinstance(action,dict) and action.get('kind') in ('preview_replace','replace','undo_replace','redo_replace'):return _edit_source(model,definition,action,unbound)
     keys(action,['kind'],['operation'])
     if action['kind']=='append':
         if 'operation' not in action:raise JournalError('An equation operation is required.')
-        operation=copy.deepcopy(action['operation'])
-        read_operation_definition({'format':FORMAT,'version':1,'operations':[operation],'cursor':1})
-        _reject_reserved_name(operation)
-        try:admit_expressions([operation[side] for side in ('left','right','coefficient') if isinstance(operation.get(side),str)])
-        except JournalError as error:raise _located('operation.'+str(definition['cursor']+1),'expression_out_of_bounds',str(error)) from error
-        if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition'):
-            aliases={q['input']:q['id'] for q in describe(model,definition,unbound=unbound)['quantities']}
-            for side in ('left','right','coefficient'):
-                if isinstance(operation.get(side),str):operation[side]=re.sub(r'\b[A-Za-z][A-Za-z0-9_]*\b',lambda match:aliases.get(match[0],match[0]),operation[side])
-        action={**action,'operation':operation}
+        action={**action,'operation':_admit_operation(model,definition,copy.deepcopy(action['operation']),definition['cursor']+1,unbound)}
     graph,final,locations,units=_source_graph(model,unbound=unbound)
     definition=edit_history(graph,final,locations,units,definition,action,require_same_family=True,unit_resolver=_known_unit)
     if action['kind']=='append':_reject_repeated_operation(definition)

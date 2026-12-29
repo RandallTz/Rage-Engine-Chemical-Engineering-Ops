@@ -18,6 +18,7 @@ from dataclasses import replace
 import hashlib
 import json
 from threading import RLock
+from core.mathematics.source_edit import without_edits
 from core.mathematics.preparation import enabled, independent_graph, preparation_policy, reuse_allowed, symbolic_context  # noqa: F401 (enabled is public here)
 
 _builds = OrderedDict()
@@ -302,6 +303,7 @@ def _structural(model, definition, unbound, revision, build):
 
 
 def _key(model, definition, unbound, revision):
+    definition = without_edits(definition)  # The record of edits takes no part in a replay.
     identity = {'model':model.get('id'),'volumes':[v['id'] for v in model.get('volumenes',[])],
                 'streams':[s['id'] for s in model.get('corrientes',[])]}
     recipe = hashlib.sha256(json.dumps([revision,model,definition,unbound],

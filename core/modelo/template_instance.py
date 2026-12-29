@@ -195,6 +195,8 @@ def _instantiate(source, *, identity_namespace=None):
         raise TemplateInstanceError('indexSet', 'Use indexed expansion for a stage network; a network is not one template instance.')
     if 'template' not in source:
         raise TemplateInstanceError('template', 'This model has no recorded template recipe.')
+    if isinstance(source['motores'].get('equationWorkbench'), dict):
+        source['motores']['equationWorkbench'].pop('edits', None)  # Edits belong to the template's own authoring.
     for journal in source['template']['recipe']['journals']:
         if not isinstance(source['motores'].get(journal), dict):
             raise TemplateInstanceError('template.recipe.journals', 'Every recipe reference must name a recorded journal object.')

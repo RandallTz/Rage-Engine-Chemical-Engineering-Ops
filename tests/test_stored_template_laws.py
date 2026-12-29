@@ -45,6 +45,32 @@ def test_an_instance_is_the_same_without_and_with_the_store(case, store, monkeyp
     assert (count.replays, count.lowerings) == (0, 0)
 
 
+def test_an_edited_template_is_prepared_anew(store):  # noqa: F811
+    """A source edit (F4): stored and kept results of the earlier law never answer for the edited one."""
+    from core.compilador.derived import source_signature
+    from core.modelo.equation_workbench import edit
+    folder, _ = store
+    source = brake()
+    earlier = published(prepare(source))
+    history = source['motores']['equationWorkbench']['operations']
+    position, law = next((n, op) for n, op in enumerate(history, 1) if op['kind'] == 'declare_relation' and 'exp(' in op['right'])
+    edited = copy.deepcopy(source)
+    def record(action):
+        edited['motores']['equationWorkbench'] = edit(edited, action)['definition']
+        edited['motores']['derivedExecution']['sourceSignature'] = source_signature(edited)
+    record({'kind': 'replace', 'position': position, 'reason': 'Twice the viscosity',
+            'operation': {**{k: v for k, v in law.items() if k != 'sourceSignatures'}, 'right': '2*(' + law['right'] + ')'}})
+    warm = published(prepare(edited))
+    assert warm != earlier and 'edits' not in json.loads(warm[0])['motores']['equationWorkbench']
+    assert published(prepare(edited)) == warm
+    template_store.disable()
+    forget()
+    assert published(prepare(edited)) == warm
+    template_store.configure(cache=folder, shipped=[])
+    record({'kind': 'undo_replace'})
+    assert published(prepare(edited)) == earlier
+
+
 def test_a_stale_reverse_rate_is_refused_with_a_filled_store(store):  # noqa: F811
     from core.compilador.flowsheet_network import prepare as network
     from test_reverse_rate import two_reactors

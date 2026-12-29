@@ -15,14 +15,19 @@ export type SpatialInterval={lower:string;upper:string;lowerOpen:boolean;upperOp
 export type SpatialPart={name:string;coordinate:string;end:'lower'|'upper'};
 export type EquationOperation={kind:string;family:EquationFamily;sources?:string[];symbol?:string;relation?:string;name?:string;unit?:string;left?:string;right?:string;reason?:string;dependencies?:string[];relationKind?:'definition'|'constitutive'|'constraint';source?:RelationSource;sourceSignatures?:Record<string,string>;domain?:string;domains?:string[];lower?:string;upper?:string;lowerOpen?:boolean;upperOpen?:boolean;endpointUnit?:string;applySigns?:true;
   chart?:'cartesian'|'cylindrical'|'spherical';coordinates?:string[];intervals?:SpatialInterval[];parts?:SpatialPart[];boundary?:string;form?:'value'|'flux'|'gradient';conditionKind?:'initial'|'dirichlet'|'neumann'|'robin'|'continuity';coefficient?:string;potential?:string;time?:string;instant?:string;instantUnit?:string;neighborBoundary?:string;neighborSymbol?:string;extensive?:string[];surfaces?:{rate:string;temperature:string}[];held?:string[]};
-export type EquationWorkbench={format:'rage.equation-workbench';version:1;operations:EquationOperation[];cursor:number};
+export type EquationWorkbench={format:'rage.equation-workbench';version:1;operations:EquationOperation[];cursor:number;/** Replaced operations, each with the ones it re-pinned, before and after. */edits?:OperationEdits};
+export type OperationEdits={entries:{operation:number;reason:string;changes:{operation:number;before:EquationOperation;after:EquationOperation}[]}[];cursor:number};
+/** What Python says an operation states, and what replacing an earlier one does to it. */
+export type EditedState={latex:string;conditions:string[];units:string[]};
+export type SourceEditRow={operation:number;title:string;status:'edited'|'unchanged'|'changed'|'failing';before:EditedState;after:EditedState|null;message?:string};
+export type SourceEdit={operation:number;recordable:boolean;recorded:boolean;rows:SourceEditRow[]};
 export type EquationRow={id:string;title:string;family:EquationFamily;ownerId:string;kind:string;dependent:boolean;current:boolean;latex:string;/** State quantities of this equation, named by Python. */stateQuantityIds?:string[];derivation:{rule:string;inputIds:string[];beforeLatex:string[];assumptions:string[];branches?:{latex:string;admitted:boolean}[]}};
 export type SpatialRow={equationId:string;coordinates:string[];fields:string[];operators:string[]};
 /** PDE-4 publication block: Python's spatial model handed to Transform; Solve rejects it until discretization exists (F7). */
 export type SpatialPublication={format:'rage.spatial-publication';version:1;requiresDiscretization:true;handoff:'transform';solve:{accepted:false;code:'requires_discretization'};
   domains:{id:string;chart:'cartesian'|'cylindrical'|'spherical';coordinates:{name:string;lower:string;upper:string;unit:string;lowerOpen:boolean;upperOpen:boolean}[];parts:{name:string;coordinate:string;end:'lower'|'upper';point:string;outwardNormal:1|-1}[]}[];
   fieldEquations:SpatialRow[];conditions:SpatialRow[];findings:(SpatialRow&{message:string})[];matematico:Record<string,unknown>|null;adapterFindings:{code:string;message:string;equationId:string|null}[];values:Record<string,{value:string;unit:string|null}>};
-export type EquationWorkbenchReport={format:'rage.equation-workbench-report';version:1;modelId:string;draft?:boolean;replay?:{completed:number;failedOperation:number;message:string};definition:EquationWorkbench;findings?:{ownerId:string;family:EquationFamily;message:string}[];equations:EquationRow[];quantities:{id:string;input:string;latex:string;unit:string|null;coordinate:boolean;name:string}[];execution:{supported:boolean;reason:string};spatial?:SpatialPublication};
+export type EquationWorkbenchReport={format:'rage.equation-workbench-report';version:1;modelId:string;draft?:boolean;replay?:{completed:number;failedOperation:number;message:string};definition:EquationWorkbench;findings?:{ownerId:string;family:EquationFamily;message:string}[];equations:EquationRow[];quantities:{id:string;input:string;latex:string;unit:string|null;coordinate:boolean;name:string}[];execution:{supported:boolean;reason:string};spatial?:SpatialPublication;sourceEdit?:SourceEdit};
 const spatialKinds=['declare_spatial_domain','restrict_to_boundary','expand_normal_derivative','declare_condition','declare_fourier_law','expand_spatial_operators','localize_by_homogeneity'];
 /** Second-law rules (F5) and their required inputs, mirroring core/mathematics/second_law.py. Python decides every step. */
 export const secondLawRequired:Record<string,string[]>={declare_entropy_balance:['sources','relation','symbol','reason'],close_boundary:['sources','symbol','reason'],factor_uniform:['sources'],substitute_integral:['sources','relation'],partition_boundary:['sources','symbol','surfaces','reason'],process_rate:['sources','symbol','reason'],integrate_inequality:['sources','domains'],apply_inequality:['sources','domains'],equilibrium_condition:['sources','symbol','domains','reason']};
@@ -90,8 +95,21 @@ function readSpatialPublication(value:unknown,equations:Set<string>):SpatialPubl
 const families=['matter','momentum','energy','thermodynamics','signal'];
 function object(value:unknown,required:string[],optional:string[]=[]):Record<string,unknown>{if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Expected an equation operation object.');const o=value as Record<string,unknown>;if(required.some(k=>!Object.hasOwn(o,k))||Object.keys(o).some(k=>!required.includes(k)&&!optional.includes(k)))throw new Error('Unknown or missing equation operation fields.');return o;}
 const string=(v:unknown):v is string=>typeof v==='string'&&!!v.trim();
+/** Shape of the additive edit record, mirroring core/mathematics/contract.py. */
+function readEdits(value:unknown){
+  const record=object(value,['entries','cursor']);
+  if(!Array.isArray(record.entries)||!record.entries.length||record.entries.length>100||!Number.isInteger(record.cursor)||(record.cursor as number)<0||(record.cursor as number)>record.entries.length)throw new Error('Invalid record of edited operations.');
+  for(const item of record.entries){
+    const entry=object(item,['operation','reason','changes']);
+    if(!string(entry.reason)||entry.reason.length>500||!Array.isArray(entry.changes)||!entry.changes.length||entry.changes.length>400)throw new Error('An edit states its reason and the operations it changed.');
+    const changes=entry.changes.map(change=>object(change,['operation','before','after'])),positions=changes.map(change=>change.operation as number);
+    if(positions.some((n,index)=>!Number.isInteger(n)||n<1||n>400||index>0&&n<=positions[index-1])||positions[0]!==entry.operation)throw new Error('An edit starts at its replaced operation and lists later ones in order.');
+    for(const side of ['before','after'])readEquationWorkbench({format:'rage.equation-workbench',version:1,operations:changes.map(change=>change[side]),cursor:0});
+  }
+}
 export function readEquationWorkbench(value:unknown):EquationWorkbench{
-  const o=object(value,['format','version','operations','cursor']);
+  const o=object(value,['format','version','operations','cursor'],['edits']);
+  if(Object.hasOwn(o,'edits'))readEdits(o.edits);
   if(o.format!=='rage.equation-workbench'||o.version!==1||!Array.isArray(o.operations)||o.operations.length>400||!Number.isInteger(o.cursor)||(o.cursor as number)<0||(o.cursor as number)>o.operations.length)throw new Error('Invalid equation workbench history.');
   for(const value of o.operations){const op=object(value,['kind','family'],['sources','symbol','relation','name','unit','left','right','reason','dependencies','relationKind','sourceSignatures','domain','domains','lower','upper','lowerOpen','upperOpen','endpointUnit','source','extensive','surfaces','held','applySigns',...spatialFields,...boundaryFields,...conditionFields]);if(!kinds.includes(op.kind as string)||!families.includes(op.family as string))throw new Error('Unknown equation operation.');for(const k of ['symbol','relation','name','unit','left','right','reason','endpointUnit'])if(k in op&&(!string(op[k])||(op[k] as string).length>500))throw new Error('Invalid equation operation argument.');if(op.sources!==undefined&&(!Array.isArray(op.sources)||!op.sources.length||op.sources.length>160||op.sources.some(s=>!string(s))||new Set(op.sources).size!==op.sources.length))throw new Error('Invalid equation operation inputs.');if(op.dependencies!==undefined&&(!['declare_function','change_dependencies'].includes(op.kind as string)||!Array.isArray(op.dependencies)||op.dependencies.length>12||op.dependencies.some(d=>!string(d))||new Set(op.dependencies).size!==op.dependencies.length))throw new Error('Invalid quantity dependencies.');if(op.held!==undefined&&(op.kind!=='state_derivative'||!Array.isArray(op.held)||op.held.length>40||op.held.some(h=>!string(h)||h.length>160)||new Set(op.held).size!==op.held.length))throw new Error('Select the distinct quantities held in a partial derivative.');if(op.relationKind!==undefined&&(op.kind==='declare_relation'?!['definition','constitutive','constraint'].includes(op.relationKind as string):op.kind!=='declare_rate'||!['definition','constitutive'].includes(op.relationKind as string)))throw new Error('Invalid relation classification.');}
   const required:Record<string,string[]>={...secondLawRequired,state_variation:['sources','symbol','right','reason'],state_derivative:['sources','symbol','held','reason'],declare_domain:['sources','symbol','domain','reason'],combine:['sources'],substitute:['sources','relation','symbol'],isolate:['sources','symbol'],expand:['sources'],factor:['sources'],differentiate:['sources','symbol'],integrate:['sources','symbol','name'],volume_integrate:['sources'],gauss:['sources'],reynolds:['sources'],zero:['sources','symbol','reason'],apply_zero:['sources','symbol','reason'],declare_symbol:['name','unit'],declare_function:['name','unit','dependencies'],change_dependencies:['sources','symbol','dependencies','reason'],declare_relation:['left','right','reason'],declare_rate:['symbol','right','reason'],multiply:['sources','right'],divide:['sources','right'],declare_spatial_domain:['sources','chart','coordinates','intervals','parts','reason'],restrict_to_boundary:['sources','domains','boundary','form'],expand_normal_derivative:['sources','domains'],declare_condition:['sources','domains','conditionKind','symbol','reason'],declare_fourier_law:['sources','symbol','potential','coefficient'],expand_spatial_operators:['sources','domains'],localize_by_homogeneity:['sources','domains','symbol','extensive','reason']};
@@ -114,8 +132,21 @@ export function readEquationWorkbench(value:unknown):EquationWorkbench{
   }
   return value as EquationWorkbench;
 }
+function readSourceEdit(value:unknown,definition:EquationWorkbench){
+  const edit=object(value,['operation','recordable','recorded','rows']),count=definition.operations.length;
+  const state=(value:unknown)=>{const s=object(value,['latex','conditions','units']);if(!string(s.latex)||[s.conditions,s.units].some(list=>!Array.isArray(list)||list.some(text=>!string(text))))throw new Error('Invalid operation of an edit report.');};
+  if(!Number.isInteger(edit.operation)||typeof edit.recordable!=='boolean'||typeof edit.recorded!=='boolean'||!Array.isArray(edit.rows)||edit.rows.length!==count-(edit.operation as number)+1)throw new Error('An edit report lists every operation from the edited one on.');
+  let failing=false;
+  edit.rows.forEach((value,index)=>{
+    const row=object(value,['operation','title','status','before','after'],['message']);
+    if(row.operation!==(edit.operation as number)+index||!string(row.title)||!['edited','unchanged','changed','failing'].includes(row.status as string)||row.status==='edited'&&index>0)throw new Error('Invalid operation of an edit report.');
+    if((row.status==='failing')!==(row.after===null)||(row.status==='failing')!==string(row.message))throw new Error('A failing operation states why, and has no result.');
+    state(row.before);if(row.after!==null)state(row.after);failing||=row.status==='failing';
+  });
+  if(failing===edit.recordable||failing&&edit.recorded)throw new Error('An edit with a failing operation cannot be recorded.');
+}
 export function readEquationWorkbenchReport(value:unknown):EquationWorkbenchReport{
-  const o=object(value,['format','version','modelId','definition','equations','quantities','execution'],['findings','draft','replay','spatial']);
+  const o=object(value,['format','version','modelId','definition','equations','quantities','execution'],['findings','draft','replay','spatial','sourceEdit']);
   if(o.draft!==undefined&&typeof o.draft!=='boolean')throw new Error('Invalid fundamental-law preview.');
   if(o.findings!==undefined&&(!Array.isArray(o.findings)||o.findings.some(value=>{const f=object(value,['ownerId','family','message']);return !string(f.ownerId)||!families.includes(f.family as string)||!string(f.message);})))throw new Error('Invalid equation capability finding.');
   if(o.format!=='rage.equation-workbench-report'||o.version!==1||!string(o.modelId)||!Array.isArray(o.equations)||!Array.isArray(o.quantities))throw new Error('Invalid equation workbench report.');readEquationWorkbench(o.definition);
@@ -124,8 +155,20 @@ export function readEquationWorkbenchReport(value:unknown):EquationWorkbenchRepo
   for(const value of o.quantities){const q=object(value,['id','input','latex','unit','coordinate','name']);if(!string(q.id)||!string(q.input)||!string(q.latex)||!string(q.name)||q.unit!==null&&!string(q.unit)||typeof q.coordinate!=='boolean')throw new Error('Invalid mathematical quantity.');}
   const execution=object(o.execution,['supported','reason']);if(typeof execution.supported!=='boolean'||!string(execution.reason))throw new Error('Invalid equation execution scope.');
   if(o.spatial!==undefined)readSpatialPublication(o.spatial,ids);
+  if(o.sourceEdit!==undefined)readSourceEdit(o.sourceEdit,o.definition as EquationWorkbench);
   if(o.replay!==undefined){const replay=object(o.replay,['completed','failedOperation','message']);if(!Number.isInteger(replay.completed)||(replay.completed as number)<0||replay.failedOperation!==(replay.completed as number)+1||(replay.failedOperation as number)>(o.definition as EquationWorkbench).cursor||!string(replay.message)||execution.supported)throw new Error('Invalid equation recovery report.');}
   return value as EquationWorkbenchReport;
+}
+
+/** A stored expression as the editor shows it: stable quantity identities become the identifiers of the current list. */
+export function shownExpression(text:string,quantities:{id:string;input:string}[]):string{
+  const names=new Map(quantities.filter(q=>/^x[0-9a-f]{10}$/.test(q.id)).map(q=>[q.id,q.input]));
+  return text.replace(/\b[A-Za-z][A-Za-z0-9_]*\b/g,name=>names.get(name)??name);
+}
+/** Applied operations of one family that the form can show completely; anything else keeps its own route. */
+export function editableOperations(definition:EquationWorkbench,family:EquationFamily,formKinds:string[]):{position:number;operation:EquationOperation}[]{
+  return definition.operations.slice(0,definition.cursor).map((operation,index)=>({position:index+1,operation}))
+    .filter(({operation:op})=>op.family===family&&formKinds.includes(op.kind)&&!(op.kind==='volume_integrate'&&op.domains)&&!(op.kind==='reynolds'&&op.symbol));
 }
 
 /** Presentation order only. Expressions and provenance come unchanged from Python. */
