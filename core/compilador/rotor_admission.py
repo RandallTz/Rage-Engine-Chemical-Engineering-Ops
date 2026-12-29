@@ -405,7 +405,7 @@ class Proof:
             solution = self._with_windings(target, motors) or self._with_windings(target, columns) or solution
         if not solution:
             refuse('The ' + kind + ' of the first laws keep ' + self.text(rest) + ', which is not proved to be a constant multiple of speed times contact torque '
-                   'on its whole domain' + ('' if solution is None else ' (two torques have proportional laws, so the split is not unique)') + '.' + ASK
+                   'on its whole domain' + ('' if solution is None else ' (two torques have proportional laws, so the split is not unique)') + '.' + (self._current_advice(rest) or ASK)
                    + (' The electric supply of the motor would explain it if ' + self.unsigned + ' cannot be negative: declare the domain of the resistance.' if self.unsigned else ''), key)
         return solution
 
@@ -521,6 +521,20 @@ class Proof:
                        'Give the winding the supply V I once and take the shaft power from it.'
                        + (' The electric supply would explain it if ' + self.unsigned + ' cannot be negative: declare the domain of the resistance.' if self.unsigned else ''), key)
         self.leftover = rest
+
+    def _current_advice(self, rest):
+        """What helps when a torque is a datum and the current is recorded from the torque, I = tau/k."""
+        ampere, data = interpretar('A')['dimension'], set(self.system.parameter_values)
+        currents = [q for q in self._quantities() if self._units_of(q) == ampere]
+        for (rotor, name), torque in self.torques.items():
+            reached = self.reach(torque)
+            if name != 'motor_torque' or self.dummy(torque) not in self._symbols(rest) or not reached & data or reached & set(currents):
+                continue
+            current = next((q for q in currents if torque in self.reach(q)), None)
+            if current is not None:
+                return (f' The torque of the motor of {rotor} is given by data, and its current {current} is recorded from that torque. '
+                        'Write the current from the torque datum itself, I = T0/k, so that the heat R I^2 can be compared with the electric supply.')
+        return ''
 
     def _joule(self, rest, quantities):
         """[(R, I)]: recorded resistances, each once and not negative, whose heats R I^2 at a current of the motor explain the rest.

@@ -125,6 +125,21 @@ def test_the_heat_of_a_motor_without_a_recorded_voltage(laws, data):
         assert caught.value.diagnostics[0]['code'] == 'rotor_interface_power'
 
 
+def test_a_current_recorded_from_a_torque_datum_names_the_form_that_works():
+    """S-3 of the second re-check: the refusal advised the shaft power, which cannot help."""
+    laws, data = {motor: TORQUE, U: ohm * I + back, load: c * w**2, bearing: sp.S.Zero}, {TORQUE: .33}
+    units = {**UNITS, TORQUE: 'N*m'}
+    def case(current, source=U * I):
+        return shares({V('m'): source, W('m'): -w * motor, **OUT}, ROWS, laws={**MOTOR_LAWS, **laws, I: current}, values={**{q: v for q, v in DATA.items() if q != supply}, **data},
+                      units=units, domains={ohm: 'positive'})
+    with pytest.raises(LoweringError, match='from the torque datum itself, I = T0/k') as caught:
+        case(motor / km)
+    assert 'its own speed' not in str(caught.value)
+    assert case(TORQUE / km)[MOTOR] == 1.
+    with pytest.raises(LoweringError):
+        case(TORQUE / km, 2 * U * I)
+
+
 def test_the_heat_of_the_driver_is_admitted_without_a_certificate(monkeypatch):
     """R-4 of the review: it was admitted before the first repair and refused after it."""
     import test_rotor_admission as shared
