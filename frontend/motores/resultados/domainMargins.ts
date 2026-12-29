@@ -28,7 +28,7 @@ export function readDomainMargins(result:ConjuntoResultados,fail:(path:string,re
     text(row,['equationId','condition','quantity','unit']);
     if(!['lower','upper','excluded'].includes(row.side as string)||typeof row.strict!=='boolean'||!['run','data'].includes(row.dependsOn as string))reject('A domain margin names its side, and whether it depends on the run.');
     if(['margin','boundSI','time'].some(k=>Object.hasOwn(row,k)&&!finite(row[k]))||(row.margin as number)<0)reject('A domain margin is a finite nonnegative distance.');
-    if(Object.hasOwn(row,'time')!==!!axis||axis&&!axis.includes(row.time as number))reject('A dynamic margin is read at a published time; a steady one has no time.');
+    if(Object.hasOwn(row,'time')!==!!axis||axis&&!((row.time as number)>=(axis[0] as number)&&(row.time as number)<=(axis[axis.length-1] as number)))reject('A dynamic margin is read within the published times; a steady one has no time.');
     owner(row);
   }
   for(const row of value.notEnforced){

@@ -442,6 +442,11 @@ class IndexedDerivedSystem:
     def dominio(self,t,y):
         return np.asarray(self.guard_function(t,y,self.closure_values(t,y)),dtype=float)
 
+    @property
+    def interior_margins(self):
+        """The margins of recorded premises, which the integrator also reads inside each accepted step."""
+        return [index for index,(j,local) in enumerate(self.guard_origins) if local in self.stages[j].premises]
+
     def describir_dominio(self,index):
         return self.guards[index][3]
 

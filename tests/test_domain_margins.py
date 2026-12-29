@@ -8,11 +8,12 @@ tests/test_f3_steady_state.py, and a scalar root of the brake enthalpy balance.
 import copy
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
 import pytest
-from scipy.optimize import brentq
+from scipy.optimize import brentq, minimize_scalar
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -79,6 +80,73 @@ def test_a_stopped_run_ends_with_no_margin(dilution, method):
     publish('stopped', result)
 
 
+# --- a limit passed and left again within one accepted step -----------------------------------------------------------
+def excursion(dilution, upper):
+    """V = 2 - 0.4 t + 0.1 t2, so rho = (6 + 0.3 t)/V rises to 4.1588 kg/m3 at 2.36 s and falls again."""
+    from core.compilador.derived import source_signature
+    from core.mathematics.dimensions import catalog
+    from core.modelo.equation_workbench import build, edit
+    model = copy.deepcopy(dilution)
+    history = model['motores']['equationWorkbench']
+    position = next(n for n, op in enumerate(history['operations'], 1) if op.get('reason') == 'Prescribed expanding control volume')
+    report = edit(model, {'kind': 'append', 'operation': {'family': 'matter', 'kind': 'declare_symbol', 'name': 'curve', 'unit': 'm3/s^2'}})
+    # The new coefficient must precede the volume law: the later operations are typed again after it.
+    kept, later = history['operations'][:position-1], history['operations'][position-1:]
+    declared = {k: v for k, v in report['definition']['operations'][-1].items() if k != 'sourceSignatures'}
+    model['motores']['equationWorkbench'] = {**history, 'operations': kept, 'cursor': len(kept)}
+    def append(operation):
+        model['motores']['equationWorkbench'] = edit(model, {'kind': 'append', 'operation': operation})['definition']
+    append(declared)
+    graph = build(model)
+    t = next(key for key, q in {**catalog(graph.graph, graph.units), **graph.introduced}.items() if str(q) == 't')
+    def shifted(value):
+        return json.loads(re.sub(r'operation\.(\d+)', lambda m: 'operation.' + str(int(m[1]) + (int(m[1]) >= position)), json.dumps(value)))
+    for index, operation in enumerate(later):
+        operation = shifted({k: v for k, v in operation.items() if k != 'sourceSignatures'})
+        append({**operation, 'right': operation['right'] + f'+curve*{t}^2'} if index == 0 else operation)
+    model['motores']['derivedExecution'] = shifted(model['motores']['derivedExecution'])
+    model['datos']['curve'] = {'magnitud': 'curve', 'funcion': 'parametro', 'declaracion': {'texto': '0.1', 'unidad': 'm3/s^2'},
+                               'origen': {'propietarioId': 'estudio', 'ruta': 'curve'}}
+    model['datos']['expansionRate']['declaracion']['texto'] = '-0.4'
+    model['motores']['derivedExecution']['parameters']['curve'] = 'curve'
+    model['motores']['derivedExecution']['sourceSignature'] = source_signature(model)
+    model, premise = bounded(model, **interval('0', repr(upper)))
+    model['estudio'].update(rtol=1e-9, atol={'cantidad': 1e-11})
+    return model, premise
+
+
+def density(t):
+    return (6 + .3*t)/(2 - .4*t + .1*t*t)
+
+
+PEAK = minimize_scalar(lambda t: -density(t), bounds=(1.5, 3.5), method='bounded', options={'xatol': 1e-10}).x
+
+
+@pytest.mark.parametrize('method', ['rk45', 'bdf'])
+def test_a_limit_passed_between_two_accepted_points_stops_the_run(dilution, method):
+    """Outside the limit from 2.348 to 2.373 s: RK45 stepped over it and published `resuelto` with a positive margin."""
+    upper = density(PEAK)*(1 - 1e-5)
+    model, premise = excursion(dilution, upper)
+    result = run(model, method)
+    stop = result['procedencia']['stop']
+    assert result['estado'] == 'parcial' and (stop['equationId'], stop['side']) == (premise, 'upper')
+    assert stop['time'] == pytest.approx(brentq(lambda t: density(t) - upper, 1., PEAK), abs=1e-3)
+    assert limits(result, premise, side='upper')[0]['margin'] < 1e-7
+
+
+@pytest.mark.parametrize('method', ['rk45', 'bdf'])
+def test_the_margin_is_read_inside_the_steps(dilution, method):
+    """The published samples pass the peak at up to 1.5e-4 kg/m3; the limit lies 4e-5 kg/m3 above it."""
+    upper = density(PEAK)*(1 + 1e-5)
+    model, premise = excursion(dilution, upper)
+    result = run(model, method)
+    [row] = limits(result, premise, side='upper')
+    assert result['estado'] == 'resuelto'
+    assert row['margin'] == pytest.approx(upper - density(PEAK), abs=2e-7) and row['time'] == pytest.approx(PEAK, abs=.01)
+    assert 'cannot be excluded' in result['procedencia']['domainMargins']['scope']
+    publish('inside', result)
+
+
 @pytest.fixture(scope='module')
 def thermal():
     return thermal_case()
@@ -105,6 +173,8 @@ def test_a_steady_root_lists_its_margins(thermal):
     assert sorted(set(round(m, 6) for m in margins)) == pytest.approx(references, abs=1e-5)
     assert all('time' not in row and row['boundSI'] == 370 for row in rows)
     assert {row['dependsOn'] for row in result['procedencia']['domainMargins']['rows']} == {'run', 'data'}
+    # A unit is not a limited quantity (review finding F-4).
+    assert not any(row['quantity'].replace(' ', '') in (r'\mathrm{K}', '1') for row in result['procedencia']['domainMargins']['rows'])
     publish('steady', result)
 
 
@@ -190,7 +260,7 @@ def test_the_reader_rejects_altered_margins(dilution):
         change(value['procedencia']['domainMargins'])
         return value
     for change in (lambda d: d.update(version=2), lambda d: d.pop('scope'), lambda d: d['rows'][0].update(margin=-1.),
-                   lambda d: d['rows'][0].update(extra=1), lambda d: d['rows'][0].update(time=.123), lambda d: d['rows'][0].pop('time'),
+                   lambda d: d['rows'][0].update(extra=1), lambda d: d['rows'][0].update(time=1e9), lambda d: d['rows'][0].pop('time'),
                    lambda d: d['rows'][0].update(stage=1), lambda d: d['rows'][0].update(side='left'),
                    lambda d: d['notEnforced'].append({'equationId': 'a', 'condition': 'b', 'reason': 'other'})):
         with pytest.raises(ErrorResultados):

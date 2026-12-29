@@ -18,6 +18,7 @@ from core.mathematics.graph import math_latex, solve_unique
 from core.mathematics.linear_system import ConstantAffineBlock, AffineBlockError
 from core.mathematics.validity import HoldsForState, HoldsOnInterval
 from core.solvers.nonlinear import NonlinearError
+from .data_agreement import data_agree
 from .nonlinear_block import NonlinearBlock, NonlinearRuntime
 from core.modelo import leer_modelo_comun
 from core.modelo.derived_execution import read_definition
@@ -884,22 +885,26 @@ class DerivedSystem(DerivedGraph):
             return
         raise LoweringError('unsupported_condition', 'The selected predicate cannot be compiled by this explicit runtime.', key)
 
-    def _data_agree(self, residual, tolerance=1e-12, *, expected=sp.S.Zero):
-        """Whether the bound data give `residual` the value `expected`; None while a quantity of the run remains.
+    def _data_agree(self, left, tolerance=1e-12, *, expected=sp.S.Zero):
+        """Whether the bound data make `left` equal `expected`; None while a quantity of the run remains.
 
-        The difference is measured by its own terms, so the size of the data does not decide the verdict (F4 finding
-        R-7): 1e-12 and 9e-12 m2/s are two values, and terms of 1e7 Pa may leave their round-off. A single term, or
-        terms that all vanish, admits only an exact zero.
+        The two sides are measured as recorded, before any expansion (F4 findings R-7 and F-1; `data_agreement`).
         """
-        from .steady import SteadySystem
-        numerator, denominator = sp.fraction(sp.together(si_magnitude(residual)))
-        terms = [term.subs(self.parameter_values) for term in SteadySystem._without_common_terms([*sp.Add.make_args(sp.expand(numerator)),
-                 *(sp.Add.make_args(sp.expand(-expected*denominator)) if expected != 0 else ())])]
-        if any(term.is_number is not True for term in terms):
-            return None
-        values = [sp.N(term, 50) for term in terms]
-        difference, size = abs(sum(values)), sum(abs(value) for value in values)
-        return bool(size.is_finite and difference <= tolerance*size) if values else True
+        return data_agree(si_magnitude(left), si_magnitude(sp.sympify(expected)), self.parameter_values, tolerance)
+
+    def _recorded_agree(self, equation, residual):
+        """The same for a recorded equation, whose normalized residual decides when its sides keep a quantity of the run."""
+        sides = []
+        for side in equation.args:
+            side = self._expand(side).doit()
+            for _ in range(len(self.rates) + 2):
+                following = self._expand(side.xreplace(self.rates)).doit()
+                if following == side:
+                    break
+                side = following
+            sides.append(side)
+        verdict = self._data_agree(sides[0], expected=sides[1])
+        return self._data_agree(residual) if verdict is None else verdict
 
     def _check_operations(self):
         active = {v['id']: v['balances'] for v in self.model['volumenes']}
@@ -927,7 +932,7 @@ class DerivedSystem(DerivedGraph):
             equation = self.graph.nodes[key].equation
             if not isinstance(equation, sp.Equality) or equation.has(sp.Derivative):
                 continue
-            if self._data_agree(self._expand(equation.lhs-equation.rhs), 1e-9) is False:
+            if self._data_agree(self._expand(equation.lhs), 1e-9, expected=self._expand(equation.rhs)) is False:
                 raise LoweringError('inconsistent_parameter_premise', 'Numerical data contradict a replayed algebraic or geometric premise.', key)
 
         self._check_declared_port_relations(used)
@@ -949,7 +954,7 @@ class DerivedSystem(DerivedGraph):
                 if not any(row['equationId'] == key for row in getattr(self, 'inactive', [])):
                     self.__dict__.setdefault('inactive', []).append({'equationId': key, 'kind': 'inactive_row', 'latex': math_latex(node.equation, self.graph.names)})
                 continue
-            if self._data_agree(residual):
+            if self._recorded_agree(node.equation, residual):
                 continue
             raise LoweringError('unsupported_operation', 'The recorded operation is not an identity, explicit closure or consequence of the selected rates. General constraints and integral/spatial operators are not lowered.', key)
 
@@ -989,7 +994,7 @@ class DerivedSystem(DerivedGraph):
             if actual.is_number is not True:
                 raise LoweringError('unsupported_physical_binding',
                     'The substituted port relation must resolve to a constant before its declared datum can be certified: '+data_id, key)
-            if not self._data_agree(self._normalize(node.equation.rhs), expected=expected):
+            if not self._data_agree(self._expand(node.equation.rhs), expected=expected):
                 raise LoweringError('inconsistent_physical_binding',
                     'The declared stream datum contradicts the replayed port relation: '+data_id, key)
 
@@ -1126,6 +1131,7 @@ class DerivedSystem(DerivedGraph):
             'execution': {'version': 1, 'objectives': [], 'freeScales': free}}
         self.scaled = TransformedSystem(self.lowered)
         self.scaled.domain_stop = lambda index, tau: self.domain_stop(index, tau*self.scaled.time_scale)
+        self.scaled.interior_margins = self.interior_margins
 
     def _validate_initial(self):
         try:
@@ -1746,6 +1752,11 @@ class DerivedSystem(DerivedGraph):
     def describir_dominio(self, index):
         return self.numeric.describir_dominio(index)
 
+    @property
+    def interior_margins(self):
+        """The margins of recorded premises, which the integrator also reads inside each accepted step."""
+        return sorted(self.premises)
+
     def prescribed_boundary(self):
         """First excluded zero of a prescribed polynomial validity margin.
 
@@ -1957,7 +1968,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
         events.extend(timeline_events(document, 't'))
         partial = partial or document['termination']['reason'] != 'completed'
     from .premise_margins import dynamic_margins
-    margins = dynamic_margins(system, physical_times, values)  # last: it evaluates the guards again
+    margins = dynamic_margins(system, physical_times, values, runtime, trajectory, time_scale)  # last: it evaluates the guards again
     return conjunto(system.model['id'], system.model['nombre'], 'fallido' if not values else 'parcial' if partial else 'resuelto',
         {'motor': 'rage.compilador.derived', 'metodo': system.method, 'firma': signature,
          'compilation': system.report, 'pasos': trajectory.pasos, 'rechazos': trajectory.rechazos,

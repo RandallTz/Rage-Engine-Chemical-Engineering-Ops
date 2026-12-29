@@ -2,7 +2,8 @@
 
 A margin is the distance, in SI units of the limited quantity, from its value to the recorded bound; for an excluded
 value it is the distance to that value. It is read from the same guards that stop a run, after the run: publishing it
-changes no trajectory and no root. The smallest value is the smallest one at the published samples.
+changes no trajectory and no root. The smallest value is the smallest one that was read: at the published samples and,
+in a dynamic run, inside every accepted step (`interior_minima` of core/solvers/integrador.py).
 """
 import math
 from types import SimpleNamespace
@@ -11,10 +12,14 @@ import sympy as sp
 
 from core.mathematics.graph import math_latex
 from core.mathematics.constants import si_magnitude
+from core.solvers.integrador import interior_minima
 
-SCOPE = ('Smallest distance to each recorded limit at the published samples, in SI units; between two samples it can be '
-         'smaller, but a run always stops when a limit is reached. Premises listed as not enforced concern quantities '
-         'outside this calculation.')
+NOT_ENFORCED = ' Premises listed as not enforced concern quantities outside this calculation.'
+SCOPE = ('Distance from the solution to each recorded limit, in SI units.'+NOT_ENFORCED)
+DYNAMIC_SCOPE = ('Smallest distance found to each recorded limit, in SI units. The run reads every limit at the published times, '
+                 'at both ends and the quarter points of each accepted step, and at the minimum estimated from them; it '
+                 'stops where a reading passes a limit by more than the integration tolerance. A shorter excursion between '
+                 'readings cannot be excluded.'+NOT_ENFORCED)
 
 
 def describe(system, bounds, key, condition, strict):
@@ -44,8 +49,8 @@ def _not_enforced(system):
     return [row for index, row in enumerate(rows) if row not in rows[:index]]
 
 
-def _document(rows, not_enforced):
-    return {'domainMargins': {'version': 1, 'rows': rows, 'notEnforced': not_enforced, 'scope': SCOPE}} if rows or not_enforced else {}
+def _document(rows, not_enforced, scope=SCOPE):
+    return {'domainMargins': {'version': 1, 'rows': rows, 'notEnforced': not_enforced, 'scope': scope}} if rows or not_enforced else {}
 
 
 def _runs(system, expression):
@@ -53,33 +58,59 @@ def _runs(system, expression):
     return bool((expression.free_symbols | expression.atoms(sp.core.function.AppliedUndef)) - set(system.parameter_values) - {system.time})
 
 
-def dynamic_margins(system, times, samples):
-    """`procedencia.domainMargins` of one dynamic system, at its published samples."""
+def _inside_steps(runtime, trajectory, end):
+    """{index: (smallest margin, time)} inside the accepted steps up to `end`, the last published time of the runtime."""
+    lowest = {}
+    for segment in trajectory.tramos:
+        if segment[1] > end:
+            break
+        found = trajectory.interior.get(segment[:2])
+        for index, row in (interior_minima(runtime, segment, {k: v for k, (v, _) in lowest.items()}) if found is None else found).items():
+            if index not in lowest or row[0] < lowest[index][0]:
+                lowest[index] = row
+    return lowest
+
+
+def _with_interior(values, times, inside, index, scale, time_scale=1):
+    """The published margins of one limit, followed by the smallest one inside a step."""
+    if index not in inside:
+        return values, times
+    value, t = inside[index]
+    return [*values, max(0., value/scale)], [*times, float(t*time_scale)]
+
+
+def dynamic_margins(system, times, samples, runtime, trajectory, time_scale=1):
+    """`procedencia.domainMargins` of one dynamic system, at its published samples and inside its steps."""
     premises = getattr(system, 'premises', {})
     if not samples:
         return {}
     table = [system.numeric.dominio(t, y) for t, y in zip(times, samples)] if premises else []
+    inside = _inside_steps(runtime, trajectory, times[-1]/time_scale*(1+1e-15)) if premises else {}
     rows = []
     for index in sorted(premises):
         expression, strict, key, condition = system.margins[index]
         values = [max(0., float(row[index])/float(premises[index][5])) for row in table]
-        rows.append(_row(describe(system, premises[index], key, condition, strict), values, times, _runs(system, expression)))
-    return _document(rows, _not_enforced(system))
+        values, read = _with_interior(values, times, inside, index, float(premises[index][5]), time_scale)
+        rows.append(_row(describe(system, premises[index], key, condition, strict), values, read, _runs(system, expression)))
+    return _document(rows, _not_enforced(system), DYNAMIC_SCOPE)
 
 
-def network_margins(network, times, samples, *, dynamic=True):
+def network_margins(network, times, samples, *, trajectory=None):
     """The same for every stage of a connected network; each row names its stage, and its instance in a flowsheet."""
     owners = [_owner(network, j) for j in range(len(network.stages))]
     table = [network.dominio(t, y) for t, y in zip(times, samples)]
+    inside = _inside_steps(network, trajectory, times[-1]*(1+1e-15)) if trajectory is not None else {}
     rows = []
     for index, (j, local) in enumerate(network.guard_origins):
         stage = network.stages[j]
         if table and local in stage.premises:
             expression, strict, key, condition = stage.margins[local]
             values = [max(0., float(row[index])/float(stage.premises[local][5])) for row in table]
+            values, read = _with_interior(values, times, inside, index, float(stage.premises[local][5]))
             rows.append({**_row(describe(stage, stage.premises[local], key, condition, strict), values,
-                                times if dynamic else None, _runs(stage, expression)), **owners[j]})
-    return _document(rows, [{**row, **owners[j]} for j, stage in enumerate(network.stages) for row in _not_enforced(stage)])
+                                read if trajectory is not None else None, _runs(stage, expression)), **owners[j]})
+    return _document(rows, [{**row, **owners[j]} for j, stage in enumerate(network.stages) for row in _not_enforced(stage)],
+                     SCOPE if trajectory is None else DYNAMIC_SCOPE)
 
 
 def _owner(network, j):

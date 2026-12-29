@@ -44,7 +44,7 @@ const Text=load(path.join(here,'app/models/AssessmentText')).default;
 const rejection=renderToStaticMarkup(React.createElement(Text,{error:new ModelDiagnosticError(detail.message,422,detail)}));
 check(rejection.includes('Instance B: Recorded domain limit violated')&&rejection.includes(detail.diagnostics[0].equationId),'Solve names the instance, the limit and the equation of a steady rejection');
 const alterations={
-  version:d=>{d.version=2;},scope:d=>{delete d.scope;},negative:d=>{d.rows[0].margin=-1;},extra:d=>{d.rows[0].extra=1;},time:d=>{d.rows[0].time=.123;},
+  version:d=>{d.version=2;},scope:d=>{delete d.scope;},negative:d=>{d.rows[0].margin=-1;},extra:d=>{d.rows[0].extra=1;},time:d=>{d.rows[0].time=1e9;},
   noTime:d=>{delete d.rows[0].time;},stage:d=>{d.rows[0].stage=1;},side:d=>{d.rows[0].side='left';},text:d=>{d.rows[0].quantity='';},depends:d=>{d.rows[0].dependsOn='maybe';},
   reason:d=>{d.notEnforced.push({equationId:'a',condition:'b',reason:'other'});}};
 for(const [name,change] of Object.entries(alterations)){const value=structuredClone(read('dynamic'));change(value.procedencia.domainMargins);assert.throws(()=>leerResultados(value),undefined,name);checks++;}

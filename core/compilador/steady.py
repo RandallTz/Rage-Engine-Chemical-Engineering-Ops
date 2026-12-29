@@ -671,7 +671,8 @@ class SteadySystem(DerivedGraph):
             else:
                 if value is not sp.S.true:
                     self.add_condition(value, key)
-                self.limits.extend(recorded_limits(self, predicate, key))  # also the limits that the data already satisfy
+                if predicate.free_symbols or predicate.atoms(sp.core.function.AppliedUndef):  # a unit alone limits nothing
+                    self.limits.extend(recorded_limits(self, predicate, key))  # also the limits that the data already satisfy
         for volume in self.model['volumenes']:
             closure = volume['termodinamica']
             if closure.get('supuesto') != 'u_lineal' or not volume['balances']['energia']: continue

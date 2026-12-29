@@ -34,8 +34,8 @@ def read_domain_margins(result):
         numbers = [row[field] for field in ('margin', 'boundSI', 'time') if field in row]
         if any(type(number) not in (int, float) or not math.isfinite(number) for number in numbers) or row['margin'] < 0:
             raise ValueError('A domain margin is a finite nonnegative distance.')
-        if ('time' in row) != (axis is not None) or axis is not None and row['time'] not in axis:
-            raise ValueError('A dynamic margin is read at a published time; a steady one has no time.')
+        if ('time' in row) != (axis is not None) or axis is not None and not (axis and axis[0] <= row['time'] <= axis[-1]):
+            raise ValueError('A dynamic margin is read within the published times; a steady one has no time.')
         owner(row)
     for row in value['notEnforced']:
         if not isinstance(row, dict) or set(row)-OWNER != {'equationId', 'condition', 'reason'} or row['reason'] not in ('inactive', 'eliminated_coordinate'):

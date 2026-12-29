@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import sympy as sp
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -32,6 +33,7 @@ def related(model, relation, unit, **values):
         model['motores']['equationWorkbench'] = report['definition']
         return report
     for name, value in values.items():
+        value, unit = value if isinstance(value, tuple) else (value, unit)
         append(kind='declare_symbol', name=name, unit=unit)
         model['datos'][name] = {'magnitud': name, 'funcion': 'parametro', 'declaracion': {'texto': value, 'unidad': unit},
                                 'origen': {'propietarioId': 'estudio', 'ruta': name}}
@@ -68,6 +70,41 @@ def accepted(model):
 ])
 def test_a_constraint_between_data_is_decided_at_its_own_size(dilution, relation, unit, values, holds):
     assert accepted(related(dilution, relation, unit, **values)) is holds
+
+
+@pytest.mark.parametrize('relation, units, values, holds', [
+    # Finding F-1: expanding a side leaves terms far larger than the two sides that the relation compares.
+    ('(first-second)^2=third^2', ('Pa',)*3, ('10000001', '10000000', '3'), False),
+    ('(first-second)^2=third^2', ('Pa',)*3, ('10000001', '10000000', '1'), True),
+    ('first^2-2*first*second+second^2=third^2', ('Pa',)*3, ('10000001', '10000000', '3'), False),
+    ('(first-second)^3=third^3', ('K',)*3, ('300.01', '300', '0.02'), False),
+    ('(first-second)^3=third^3', ('K',)*3, ('300.01', '300', '0.01'), True),
+    ('first=(second-third)^2', ('m^2', 'm', 'm'), ('9e-6', '5000.001', '5000'), False),
+    ('first=(second-third)^2', ('m^2', 'm', 'm'), ('1e-6', '5000.001', '5000'), True),
+    ('first=second-third', ('Pa',)*3, ('1e-5', '15000000.00003', '15000000'), False),
+    ('first=second-third', ('Pa',)*3, ('3e-5', '15000000.00003', '15000000'), True),
+    ('first-second+third=0', ('Pa',)*3, ('1e-5', '15000000.00003', '15000000'), False),
+    ('first-second=0', ('m2/s',)*2, ('1e-12', '9e-12'), False),
+    ('first^4-second^4=third^4', ('K',)*3, ('1000.001', '1000', '0.9'), False),
+])
+def test_a_difference_of_large_data_is_not_measured_by_their_size(dilution, relation, units, values, holds):
+    data = dict(zip(('first', 'second', 'third'), zip(values, units)))
+    assert accepted(related(dilution, relation, None, **data)) is holds
+
+
+@pytest.mark.parametrize('left, right, values, holds', [
+    ('a-b', 'c', (15000000.04, 15000000., .01), False),
+    ('a-b', 'c', (15000000.04, 15000000., .04), True),    # binary64 data: known to their round-off only
+    ('(a-b)**2', 'c**2', (300.001, 300., .0005), False),
+    ('c', 'pi*a**2', (2e-3, 0., math.pi*4e-6*(1+5e-10)), True),
+    ('c', 'pi*a**2', (2e-3, 0., math.pi*4e-6*(1+5e-9)), False),
+])
+def test_a_geometric_premise_agrees_to_its_own_digits(dilution, left, right, values, holds):
+    system = DerivedSystem(copy.deepcopy(dilution))
+    symbols = sp.symbols('a b c', real=True)
+    system.parameter_values = dict(zip(symbols, map(sp.Float, values)))
+    sides = [sp.sympify(side, {str(q): q for q in symbols}) for side in (left, right)]
+    assert system._data_agree(sides[0], 1e-9, expected=sides[1]) is holds
 
 
 def test_a_quantity_of_the_run_is_never_decided_by_its_data(dilution):
