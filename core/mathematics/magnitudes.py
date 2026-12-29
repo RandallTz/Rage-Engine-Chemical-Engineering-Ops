@@ -58,15 +58,61 @@ def derivative(expression, variable):
 def along(expression, variable):
     """(d/dt of an expression in functions of t, the arguments of the signs that remain).
 
-    A sign that remains is the slope of a magnitude alone, which does not exist where its argument is zero; that of
-    F |F| does, and holds no sign.
+    Each magnitude |u| is one function of its argument, d|u| = sign(u) du, and u sign(u) = |u| is applied before the
+    argument is expanded, so (q1 + q2) |q1 + q2| has the slope 2 |q1 + q2| (q1 + q2)'. A sign that remains is the slope of
+    a magnitude alone, which does not exist where its argument is zero; with a positive power of the same magnitude the
+    slope exists there, and it is zero, as the product is.
     """
-    real = {f: sp.Function(f.func.__name__ + '_real', real=True)(*f.args) for f in expression.atoms(sp.core.function.AppliedUndef)}
-    back = {g: f for f, g in real.items()}
-    value = sp.expand(sp.diff(expression.xreplace(real), variable))
-    value = value.replace(lambda e: e.is_Mul and any(isinstance(a, sp.sign) for a in e.args), _signed)
-    value = value.xreplace(back).doit()
-    return value, sorted({s.args[0] for s in value.atoms(sp.sign)}, key=sp.srepr)
+    signs, back = {}, {}
+    def real(q, name):
+        dummy = sp.Dummy(name, real=True)
+        back[dummy] = q
+        return dummy
+    hidden = {q: real(q, 's') for q in expression.atoms(sp.sign)}                # constant between its zeros
+    moving = [q for q in expression.atoms(sp.Derivative, sp.core.function.AppliedUndef) if q.has(variable)]
+    names = {q: real(q, 'q') for q in moving}
+    names.update({q: real(q, 'c') for q in expression.free_symbols if q.is_real is not True})
+    value = expression.xreplace(hidden).xreplace({q: d for q, d in names.items() if isinstance(q, sp.Derivative)}).xreplace(names)
+    clock = names.get(variable, variable)
+    magnitudes = {}
+    for magnitude in sorted(value.atoms(sp.Abs), key=lambda m: (sp.count_ops(m), sp.srepr(m))):
+        inner = magnitude.xreplace(magnitudes)
+        magnitudes[magnitude] = sp.Dummy('m', nonnegative=True)
+        signs[magnitudes[magnitude]] = inner.args[0], sp.Dummy('sign', real=True)
+    value = value.xreplace(magnitudes)
+    def slope(e):
+        """The total rate of an expression in the dummies."""
+        total = sp.diff(e, clock)
+        for q, dummy in names.items():
+            if q in moving and e.has(dummy):
+                total += sp.diff(e, dummy) * sp.diff(q, variable)
+        for size, (argument, sign) in signs.items():
+            if e.has(size):
+                total += _combined(sp.diff(e, size) * slope(argument), argument, size, sign)
+        return total
+    value, kinks = slope(value), [q.args[0] for q in hidden]
+    for size, (argument, sign) in reversed(list(signs.items())):
+        lone = sp.expand(sp.diff(sp.expand(value), sign))
+        if any(term != 0 and not (term.as_powers_dict().get(size, 0) > 0) for term in sp.Add.make_args(lone)):
+            kinks.append(argument)
+    restore = {sign: sp.sign(argument, evaluate=False) for argument, sign in signs.values()}
+    sizes = {size: sp.Abs(argument, evaluate=False) for size, (argument, _) in signs.items()}
+    def original(e):
+        for step in (restore, *([sizes] * (len(sizes) + 1)), back, back):
+            e = e.xreplace(step)
+        return e
+    return original(value), sorted({original(sp.sympify(k)) for k in kinks}, key=sp.srepr)
+
+
+def _combined(factor, argument, size, sign):
+    """factor sign(u), with u sign(u) = |u| where u divides the factor exactly."""
+    if factor == 0:
+        return factor
+    above, below = sp.fraction(sp.together(factor))
+    quotient = sp.cancel(above / argument)
+    if sp.fraction(quotient)[1].is_number:
+        return quotient / below * size
+    return factor * sign
 
 
 def _signed(product):

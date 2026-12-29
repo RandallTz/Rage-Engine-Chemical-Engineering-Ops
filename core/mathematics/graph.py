@@ -309,7 +309,7 @@ class EquationGraph:
         premises=[calculus_premise(equation,variable)]
         sides=[]
         for side in (equation.lhs,equation.rhs):
-            if side.has(sp.Abs):
+            if side.has(sp.Abs,sp.sign):
                 from .magnitudes import along
                 side,kinks=along(side,variable)
                 premises.extend(sp.Ne(q,0,evaluate=False) for q in kinks)

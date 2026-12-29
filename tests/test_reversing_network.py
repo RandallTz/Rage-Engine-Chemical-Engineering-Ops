@@ -177,3 +177,61 @@ def test_the_derivative_of_a_magnitude_has_its_units_and_records_where_it_exists
     node = graph.nodes['size.rate']
     assert node.equation.rhs == sp.sign(flow) * flow.diff(time) and dimension(node.equation.rhs, units) == {'M': 1, 'T': -2}
     assert sp.Ne(flow, 0, evaluate=False) in node.predicates                         # a corner, recorded as a condition
+
+
+@pytest.mark.parametrize('build', [
+    lambda a, b, k: (a + b) * sp.Abs(a + b), lambda a, b, k: k * a * sp.Abs(a + b) + k * b * sp.Abs(a + b),
+    lambda a, b, k: sp.Abs(a)**sp.Rational(7, 4), lambda a, b, k: sp.Abs(k * a) * a], ids=['sum', 'expanded-sum', 'power', 'factor'])
+def test_the_slope_of_a_product_with_its_magnitude_exists_at_zero(build):
+    """R-5 of the review: a condition F != 0 that the slope does not need could stop a run at the reversal."""
+    time, k = sp.Symbol('t', real=True), sp.Symbol('k')
+    a, b = sp.Function('a')(time), sp.Function('b')(time)
+    expression = build(a, b, k)
+    slope, kinks = magnitudes.along(expression, time)
+    assert kinks == []
+    path = {a: time - sp.Rational(1, 2), b: (time - sp.Rational(1, 2))**3, k: 2}
+    exact, found = (sp.lambdify(time, e.subs(path).doit()) for e in (expression, slope))
+    for at in (.1, .5, .9):                                     # the arguments vanish at 0.5
+        assert found(at) == pytest.approx((exact(at + 1e-7) - exact(at - 1e-7)) / 2e-7, abs=2e-5)
+
+
+def test_the_rate_of_the_recorded_closure_holds_no_condition_on_the_flow():
+    session, _ = author('inertial')
+    time = sp.Symbol('t', real=True)
+    row = session.append('differentiate', 'momentum', sources=['momentum.middleline.path.darcy-weisbach'], symbol=session.q(time))
+    node = session.result.graph.nodes[row]
+    assert node.equation.has(sp.Function('q__b1__1')(time).diff(time)) and not node.equation.has(sp.sign)
+    assert not any(isinstance(p, sp.Ne) and p.has(sp.Function('q__b1__1')(time)) for p in node.predicates)
+
+
+def test_the_rate_of_a_two_component_closure_runs_through_the_reversal():
+    """d/dt of r (q1 + q2)|q1 + q2|, with q1 = 2 - t/200 and q2 = 0.5 - t/400, runs past the reversal at t = 1000/3 s."""
+    import test_control_kernel as control
+    session, rows = control.author_pid()
+    time = sp.Symbol('t', real=True)
+    first, second, loss = (sp.Function(name)(time) for name in ('firstFlow', 'secondFlow', 'pairLoss'))
+    for name, unit in (('resistance', '1/(kg*m)'), ('firstSlope', 'kg/s2'), ('secondSlope', 'kg/s2')):
+        session.append('declare_symbol', name=name, unit=unit)
+    for name, unit in (('firstFlow', 'kg/s'), ('secondFlow', 'kg/s'), ('pairLoss', 'Pa')):
+        session.append('declare_function', name=name, unit=unit, dependencies=[session.quantity(time)])
+    rates = [session.append('declare_rate', symbol=name + 'Flow', right=name + 'Slope', reason='Test') for name in ('first', 'second')]
+    closure = session.append('declare_relation', left='pairLoss', right='resistance*(firstFlow+secondFlow)*abs(firstFlow+secondFlow)', relationKind='constitutive', reason='Test')
+    row = session.append('differentiate', sources=[closure], symbol=session.quantity(time))
+    for flow, rate in zip((first, second), rates):
+        row = session.append('substitute', sources=[row], relation=rate, symbol=session.quantity(flow.diff(time)))
+    data = {'resistance': (100, '1/(kg*m)'), 'firstSlope': (-1 / 200, 'kg/s2'), 'secondSlope': (-1 / 400, 'kg/s2')}
+    model = control.lowered_model(session, rows, data)
+    selection = model['motores']['derivedExecution']
+    for name, rate, start in (('firstFlow', rates[0], 2), ('secondFlow', rates[1], .5)):
+        selection['states'].append({'quantityId': name, 'equationId': rate})
+        model['datos'][name + '0'] = {'magnitud': name, 'funcion': 'parametro', 'declaracion': {'texto': str(start), 'unidad': 'kg/s'}, 'origen': {'propietarioId': 'estudio', 'ruta': name}}
+        selection['initialValues'][name] = name + '0'
+    selection['reconstructions'] += [{'quantityId': session.quantity(loss), 'equationId': closure}, {'quantityId': session.quantity(loss.diff(time)), 'equationId': row}]
+    result = resolver(model)
+    assert result['estado'] == 'resuelto', result['procedencia'].get('mensaje')
+    found = {s['nombre']: np.array(s['valores'], dtype=float) for s in result['series']}
+    flow = 2.5 - np.linspace(0, control.HORIZON, 121) * 3 / 400
+    assert flow[0] > 0 > flow[-1]
+    rate = next(v for k, v in found.items() if 'pairLoss' in k and 'Derivative' in k)
+    np.testing.assert_allclose(found['pairLoss(t)'], 100 * flow * np.abs(flow), atol=1e-6)
+    np.testing.assert_allclose(rate, 200 * np.abs(flow) * -3 / 400, atol=1e-8)
