@@ -1,9 +1,10 @@
-"""Bound data of a run agree by their own size, not by an absolute 1e-12 (F4 finding R-7).
+"""Bound data of a run agree by their own digits, however the relation is written (F4 findings R-7, F-1 and G-1 to G-5).
 
     python -m pytest -q tests/test_small_data_constraints.py
 """
 import copy
 import math
+import random
 import sys
 from pathlib import Path
 
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 from core.compilador import NoSoportado  # noqa: E402
+from core.compilador.data_agreement import data_agree  # noqa: E402
 from core.compilador.derived import DerivedSystem, source_signature  # noqa: E402
 from core.modelo.equation_workbench import edit  # noqa: E402
 from matter_lowering_inputs import matter_case  # noqa: E402
@@ -90,6 +92,64 @@ def test_a_constraint_between_data_is_decided_at_its_own_size(dilution, relation
 def test_a_difference_of_large_data_is_not_measured_by_their_size(dilution, relation, units, values, holds):
     data = dict(zip(('first', 'second', 'third'), zip(values, units)))
     assert accepted(related(dilution, relation, None, **data)) is holds
+
+
+S = '1.4142135623731'      # sqrt(2), 14 digits
+
+
+@pytest.mark.parametrize('relation, values, holds', [
+    # G-1: one true statement, with a zero side or without it.
+    ('first=sqrt(2)*second', (S, '1'), True),
+    ('0=first-sqrt(2)*second', (S, '1'), True),
+    ('first-sqrt(2)*second-third=0', ('2.4142135623731', '1', '1'), True),
+    ('third*(first-sqrt(2)*second)=0', (S, '1', '1'), True),
+    ('(first-sqrt(2)*second)^2=0', (S, '1'), True),
+    ('log(first/(sqrt(2)*second))=0', (S, '1'), True),
+    ('first/(sqrt(2)*second)-1=0', (S, '1'), True),
+    ('0=first+second+third', ('0.33333333333333', '0.33333333333333', '-0.66666666666667'), True),
+    ('0=first-sqrt(2)*second', ('1.41421356238', '1'), False),
+    ('(first-sqrt(2)*second)^2=0', ('1.41421356238', '1'), False),
+    # G-2: the data barely distinguish the divisor from zero.
+    ('1/(first-second)=third', ('15000000.00000003', '15000000', '5'), False),
+    ('1/(first-second)=third', ('15000000.0000001', '15000000', '5e6'), False),
+    ('1/(first-second)=third', ('300.0000000000003', '300', '1e10'), False),
+    ('1/(first-second)=third', ('15000000.0000001', '15000000', '1e7'), True),    # exactly
+    # G-5: the same false statement, written three ways.
+    ('third=first-second', ('15000000.00003', '15000000', '1e-5'), False),
+    ('third+second=first', ('15000000.00003', '15000000', '1e-5'), False),
+    ('0=first-second-third', ('15000000.00003', '15000000', '1e-5'), False),
+    # A part that both sides share says nothing, also inside a function.
+    ('sqrt(first^2+second)=sqrt(first^2+third)', ('1e7', '1', '2'), False),
+    ('first+second-first=third', ('1e7', '1e-9', '2e-9'), False),
+    # Zero data have no digits to change.
+    ('first*second=0', ('0', '5'), True),
+    ('first*second=third', ('0', '5', '1e-30'), False),
+])
+def test_the_written_form_does_not_decide(dilution, relation, values, holds):
+    data = {name: (value, '1') for name, value in zip(('first', 'second', 'third'), values)}
+    assert accepted(related(dilution, relation, None, **data)) is holds
+
+
+@pytest.mark.parametrize('values, holds', [
+    ((('1', 'lb'), ('453.59237', 'g')), True),
+    ((('1', 'psi'), ('6894.757293168', 'Pa')), True),
+    ((('0.3', 'mm'), ('3e-4', 'm')), True),
+    ((('0.3', 'mm'), ('3.00000001e-4', 'm')), False),
+])
+def test_a_unit_conversion_keeps_the_agreement(dilution, values, holds):
+    assert accepted(related(dilution, 'first=second', None, **dict(zip(('first', 'second'), values)))) is holds
+
+
+def test_thirteen_digits_of_a_true_relation_are_enough_in_every_form():
+    a, b, c = sp.symbols('a b c', real=True)
+    draw, total = random.Random(5), sp.sqrt(2)*a + sp.pi*b
+    for _ in range(60):
+        x, y = draw.uniform(.1, 9), draw.uniform(.1, 9)
+        values = {a: sp.Float(x, 17), b: sp.Float(y, 17), c: sp.Rational(f'{x*math.sqrt(2)+y*math.pi:.13g}')}
+        forms = [(total, c), (total-c, sp.S.Zero), (sp.S.Zero, c-total), (c-sp.pi*b, sp.sqrt(2)*a), (total/c, sp.S.One)]
+        assert all(data_agree(left, right, values, 1e-12) for left, right in forms)
+        values[c] *= 1 + sp.Rational(1, 10**11)
+        assert not any(data_agree(left, right, values, 1e-12) for left, right in forms)
 
 
 @pytest.mark.parametrize('left, right, values, holds', [
