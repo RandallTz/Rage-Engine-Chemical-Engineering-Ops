@@ -32,9 +32,10 @@ declara): nunca se recorta ni se sigue con valores fuera de dominio. Un valor nu
 
 `interior_margins` (optional) lists the margins that are also read inside each accepted step, on its dense output: at
 the quarter points and at the minimum of the parabola through the nearest ones when it would be the smallest value so
-far. A value outside the domain that the declared tolerance does not cover rejects the step, which is repeated with a
-quarter of its length until the crossing is located. `Trayectoria.interior` keeps the smallest value of each step. A
-finite number of readings cannot prove that no shorter excursion exists.
+far. `margins_inside(t, y)`, where offered, replaces `dominio` for these readings, so that they leave the trajectory
+unchanged. A value outside the domain that neither the declared tolerance nor its own round-off covers rejects the
+step, which is repeated with a quarter of its length until the crossing is located. `Trayectoria.interior` keeps the
+smallest value of each step. A finite number of readings cannot prove that no shorter excursion exists.
 
 Métodos: Dormand-Prince 5(4) (scipy RK45, por omisión) o BDF implícito de
 orden variable (scipy BDF, para sistemas rígidos), con tolerancias por componente.
@@ -320,11 +321,16 @@ def _admit_bound_states(sistema, t, y, horizon_time):
             admission.entry = (frozenset(keep), horizon)
 
 
-def _fuera(sistema, t, y, seen=None):
+def _inside_reader(sistema):
+    """`margins_inside(t, y)`, where offered, is `dominio` without an effect on later evaluations (such as a starting state)."""
+    return getattr(sistema, 'margins_inside', sistema.dominio)
+
+
+def _fuera(sistema, t, y, seen=None, read=None):
     """Índices de dominio con valor negativo, o [] (sin dominio declarado: nunca). `seen` keeps the margins read, by time."""
     if not hasattr(sistema, "dominio"):
         return []
-    d = sistema.dominio(t, y)
+    d = (read or sistema.dominio)(t, y)
     if seen is not None:
         seen[t] = d
     bad = [k for k, v in enumerate(d) if not v >= 0]
@@ -338,27 +344,36 @@ def _fuera(sistema, t, y, seen=None):
     return bad
 
 
-def _within_tolerance(sistema, t, y, rtol, atol):
+def _within_tolerance(sistema, t, y, rtol, atol, read=None):
     """`y` moved into its domain by the least change that the declared tolerance of one state per margin covers, or None."""
     y = np.array(y, dtype=float)
-    for k in _fuera(sistema, t, y):
+    read = read or sistema.dominio
+    for k in _fuera(sistema, t, y, read=read):
         tolerance = np.broadcast_to(atol, y.shape) + rtol * np.abs(y)
         for j, sign in ((j, sign) for j in range(len(y)) for sign in (1., -1.)):
             trial, base = y.copy(), y[j]
             trial[j] = base + sign * tolerance[j]
-            if not sistema.dominio(t, trial)[k] >= 0:
+            if not read(t, trial)[k] >= 0:
                 continue
             lo, hi = 0., 1.
             for _ in range(60):
                 m = 0.5 * (lo + hi)
                 trial[j] = base + sign * m * tolerance[j]
-                lo, hi = (lo, m) if sistema.dominio(t, trial)[k] >= 0 else (m, hi)
+                lo, hi = (lo, m) if read(t, trial)[k] >= 0 else (m, hi)
             trial[j] = base + sign * hi * tolerance[j]
             y = trial
             break
         else:
             return None
-    return None if _fuera(sistema, t, y) else y
+    return None if _fuera(sistema, t, y, read=read) else y
+
+
+def _round_off(read, t, y, index, value):
+    """Whether a negative margin is within the rounding of its own terms, seen in its spread at neighbouring times.
+
+    A limit touched exactly at a time that the data prescribe can read -1.8e-15 there, and no state tolerance covers it."""
+    near = [float(read(t*(1 + k*np.finfo(float).eps), y)[index]) for k in range(-8, 9)]
+    return value >= -4*(max(near) - min(near))
 
 
 def interior_minima(sistema, segment, lowest=None, seen=None):
@@ -370,9 +385,10 @@ def interior_minima(sistema, segment, lowest=None, seen=None):
         return {}
     start, end, dense = segment
     raw, seen, lowest = getattr(dense, 'raw', dense), seen or {}, lowest or {}
+    margins = _inside_reader(sistema)
 
     def read(t):
-        return seen[t] if t in seen else sistema.dominio(t, raw(t))
+        return seen[t] if t in seen else margins(t, raw(t))
 
     readings = {t: read(t) for t in [start+(end-start)*k/4 for k in range(4)] + [end]}
     found = {}
@@ -402,7 +418,10 @@ def _interior(sistema, segment, lowest, rtol, atol, seen=None):
     """`interior_minima` of a step, or a DomainViolation where a value leaves its domain by more than the tolerance."""
     found = interior_minima(sistema, segment, lowest, seen)
     for index, (value, t) in found.items():
-        if not value >= 0 and _within_tolerance(sistema, t, getattr(segment[2], 'raw', segment[2])(t), rtol, atol) is None:
+        if value >= 0:
+            continue
+        read, y = _inside_reader(sistema), getattr(segment[2], 'raw', segment[2])(t)
+        if not _round_off(read, t, y, index, value) and _within_tolerance(sistema, t, y, rtol, atol, read) is None:
             raise DomainViolation(sistema, index, t, segment[1]-segment[0])
     return found
 

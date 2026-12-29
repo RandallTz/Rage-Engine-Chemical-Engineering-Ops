@@ -147,6 +147,23 @@ def test_the_margin_is_read_inside_the_steps(dilution, method):
     publish('inside', result)
 
 
+@pytest.mark.parametrize('method', ['rk45', 'bdf'])
+def test_reading_inside_the_steps_leaves_a_package_run_unchanged(method, monkeypatch):
+    """F4 finding G-4: those readings moved the starting state of the package, and the series in their last digits."""
+    from core.compilador.derived import DerivedSystem, resolve_system
+    from demo01_flash import frozen_model
+    def solved():
+        model = frozen_model()
+        model['estudio']['metodoSolicitado'] = method
+        system = DerivedSystem(model)
+        assert method != 'bdf' or system.closures[0].seed is not None
+        result = resolve_system(system)
+        return json.dumps([result['ejes'], result['series'], result['eventos']])
+    read = solved()
+    monkeypatch.setattr(DerivedSystem, 'interior_margins', [])
+    assert read == solved()
+
+
 @pytest.fixture(scope='module')
 def thermal():
     return thermal_case()

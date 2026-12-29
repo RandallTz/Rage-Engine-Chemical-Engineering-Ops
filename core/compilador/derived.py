@@ -19,6 +19,7 @@ from core.mathematics.linear_system import ConstantAffineBlock, AffineBlockError
 from core.mathematics.validity import HoldsForState, HoldsOnInterval
 from core.solvers.nonlinear import NonlinearError
 from .data_agreement import data_agree
+from .derived_closure import undisturbed
 from .nonlinear_block import NonlinearBlock, NonlinearRuntime
 from core.modelo import leer_modelo_comun
 from core.modelo.derived_execution import read_definition
@@ -1132,6 +1133,10 @@ class DerivedSystem(DerivedGraph):
         self.scaled = TransformedSystem(self.lowered)
         self.scaled.domain_stop = lambda index, tau: self.domain_stop(index, tau*self.scaled.time_scale)
         self.scaled.interior_margins = self.interior_margins
+        def margins_inside(tau, state):
+            with undisturbed(self.closures):
+                return self.scaled.dominio(tau, state)
+        self.scaled.margins_inside = margins_inside
 
     def _validate_initial(self):
         try:
@@ -1756,6 +1761,11 @@ class DerivedSystem(DerivedGraph):
     def interior_margins(self):
         """The margins of recorded premises, which the integrator also reads inside each accepted step."""
         return sorted(self.premises)
+
+    def margins_inside(self, t, state):
+        """`dominio` for a reading that the run itself does not need: later evaluations are not affected."""
+        with undisturbed(self.closures):
+            return self.dominio(t, state)
 
     def prescribed_boundary(self):
         """First excluded zero of a prescribed polynomial validity margin.

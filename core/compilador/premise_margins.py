@@ -17,9 +17,10 @@ from core.solvers.integrador import interior_minima
 NOT_ENFORCED = ' Premises listed as not enforced concern quantities outside this calculation.'
 SCOPE = ('Distance from the solution to each recorded limit, in SI units.'+NOT_ENFORCED)
 DYNAMIC_SCOPE = ('Smallest distance found to each recorded limit, in SI units. The run reads every limit at the published times, '
-                 'at both ends and the quarter points of each accepted step, and at the minimum estimated from them; it '
-                 'stops where a reading passes a limit by more than the integration tolerance. A shorter excursion between '
-                 'readings cannot be excluded.'+NOT_ENFORCED)
+                 'at both ends and the quarter points of each accepted step, and at the minimum estimated from them when '
+                 'that estimate is below the smallest value so far. It stops at the end of a step that has passed a limit '
+                 '(with phase or regime events, also at its quarter points), and inside a step where a reading passes a limit by more than the integration tolerance and round-off. '
+                 'A shorter excursion between readings cannot be excluded.'+NOT_ENFORCED)
 
 
 def describe(system, bounds, key, condition, strict):

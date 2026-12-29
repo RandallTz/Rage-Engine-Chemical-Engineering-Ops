@@ -11,6 +11,8 @@ property. Closure outputs are appended to the evaluated vector exactly like
 the retained algebraic block; they are never integrated as states.
 """
 import math
+from collections import ChainMap
+from contextlib import contextmanager
 
 import numpy as np
 import sympy as sp
@@ -582,6 +584,22 @@ class RigidVapourClosure(PackageClosure):
         pressure = float(sum(n)) * bridge.R * temperature / volume
         return self._call(bridge.phase_caloric, self.package, self.species, temperature, pressure, list(n), phase='vapor',
                           anchor=self.anchor, stage='initialization')['U']
+
+
+@contextmanager
+def undisturbed(closures):
+    """Evaluate closures without an effect on later evaluations: the starting state and the stored rows are put back.
+
+    A package closure starts from its last state. That changes only its cost and its last digits, but a reading that
+    the run does not need (a margin inside an accepted step) must not change even those."""
+    kept = [(closure, closure.seed, closure.indicators, closure.cache) for closure in closures]
+    try:
+        for closure, _, _, cache in kept:
+            closure.cache = ChainMap({}, cache)
+        yield
+    finally:
+        for closure, seed, indicators, cache in kept:
+            closure.seed, closure.indicators, closure.cache = seed, indicators, cache
 
 
 class ClosureRuntime:

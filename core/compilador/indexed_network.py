@@ -19,6 +19,7 @@ from core.modelo.index_sets import expand_index_set, read_index_set
 from core.solvers import Detencion
 from core.solvers.sparse_blocks import ExpressionJacobian
 from .derived import DerivedSystem
+from .derived_closure import undisturbed
 from .derived_graph import LoweringError
 
 
@@ -446,6 +447,11 @@ class IndexedDerivedSystem:
     def interior_margins(self):
         """The margins of recorded premises, which the integrator also reads inside each accepted step."""
         return [index for index,(j,local) in enumerate(self.guard_origins) if local in self.stages[j].premises]
+
+    def margins_inside(self,t,y):
+        """`dominio` for a reading that the run itself does not need: later evaluations are not affected."""
+        with undisturbed([closure for stage in self.stages for closure in stage.closures]):
+            return self.dominio(t,y)
 
     def describir_dominio(self,index):
         return self.guards[index][3]

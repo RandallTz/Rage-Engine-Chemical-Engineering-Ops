@@ -36,7 +36,42 @@ class Stiff(Reaction):
         return np.array([-1000 * (y[0] - .001), 0.])
 
 
+class Decay:
+    """dy/dt = -y with one margin that only depends on time, read inside the steps too."""
+    interior_margins = [0]
+
+    def __init__(self, margin):
+        self.margin = margin
+
+    def rhs(self, t, y):
+        return -y
+
+    def firma(self, t, y):
+        return None
+
+    def dominio(self, t, y):
+        return [self.margin(t)]
+
+    def describir_dominio(self, index):
+        return 'limit'
+
+
 class DomainTests(unittest.TestCase):
+    def test_a_limit_touched_exactly_is_not_passed_by_round_off(self):
+        """F4 finding G-3: the touch read -1.8e-15 and stopped the run; a real excursion of 1e-9 still stops it."""
+        for a, touch, bound in ((.13, 3.3, 1.7), (2.817, .47, 233.51), (.1, 2., 1.6), (1.9, 4.61, 88.2)):
+            constant, slope = bound + a*touch*touch, -2*a*touch
+            for method in ('RK45', 'BDF'):
+                for excess in (0., 1e-9):
+                    with self.subTest(a=a, method=method, excess=excess):
+                        system = Decay(lambda t: constant + slope*t + a*t*t - bound - excess)
+                        result = integrar(system, np.array([1.]), 5., metodo=method, rtol=1e-6, atol=1e-8)
+                        if excess:
+                            self.assertIsNotNone(result.detenida)
+                            self.assertAlmostEqual(result.t_fin, touch - np.sqrt(excess/a), delta=2e-6)
+                        else:
+                            self.assertIsNone(result.detenida)
+
     def test_first_order_reaction(self):
         for method in ('RK45', 'BDF'):
             with self.subTest(method=method):
