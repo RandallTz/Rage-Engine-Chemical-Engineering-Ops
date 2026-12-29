@@ -35,7 +35,7 @@ export function SourceEditRows({edit}:{edit:SourceEdit}){
   return <div className={ui.affected} aria-label="Operations affected by this edit">
     <p role="status">{edit.recordable?`${shown.filter(row=>row.status==='changed').length} later operations change.`:'This edit cannot be recorded: a later operation fails. Nothing was changed.'}</p>
     <ol>{shown.map(row=>{const after=row.after,old=row.before,removed=after?old.conditions.filter(c=>!after.conditions.includes(c)):[],added=after?after.conditions.filter(c=>!old.conditions.includes(c)):[],units=after?after.units.filter(u=>!old.units.includes(u)):[];
-      return <li key={row.operation} value={row.operation} data-status={row.status}><strong>Operation {row.operation} · {row.title} · {row.status}</strong>
+      return <li key={row.operation} value={row.operation} data-status={row.status}><strong>Operation {row.operation} · {row.title} · {row.status}{row.undone?' · undone':''}</strong>
         {row.message&&<p role="alert">{row.message}</p>}
         {after&&after.latex===old.latex?<FormulaMateria bloque latex={after.latex} lectura={`Operation ${row.operation}, same equation`}/>:<><p>Before</p><FormulaMateria bloque latex={old.latex} lectura={`Operation ${row.operation} before the edit`}/>{after&&<><p>After</p><FormulaMateria bloque latex={after.latex} lectura={`Operation ${row.operation} after the edit`}/></>}</>}
         {removed.length+added.length+units.length>0&&<details><summary>Conditions and units that change</summary>{removed.length>0&&<><p>No longer</p><ul>{list(removed,'Earlier condition')}</ul></>}{added.length>0&&<><p>Now</p><ul>{list(added,'New condition')}</ul></>}{units.length>0&&<><p>Units</p><ul>{list(units,'New unit')}</ul></>}</details>}</li>;})}</ol>

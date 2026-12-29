@@ -201,8 +201,9 @@ def test_edits_and_the_ordinary_history_do_not_overwrite_each_other(draft):
     with pytest.raises(ValueError, match='recorded after this edit first, or edit operation 10 again'):
         draft.act('undo_replace')
     draft.act('undo')
-    with pytest.raises(ValueError, match='recorded after this edit first'):
-        draft.act('undo_replace')   # The newer branch of operation 14 is still kept for redo.
+    # The newer branch of operation 14 is still kept for redo: the message names it, and following its advice works.
+    with pytest.raises(ValueError, match=r'Operation 14 is not applied: it was undone and is only kept for Redo.*it becomes operation 14'):
+        draft.act('undo_replace')
     draft.act('append', operation={'kind': 'declare_relation', 'family': 'thermodynamics', 'left': 'A', 'right': '6', 'reason': 'Independent'})
     draft.act('undo_replace')
     assert 'Bridgeman' in draft.definition['operations'][9]['source']['citation'] and draft.definition['operations'][13]['right'] == '6'
@@ -210,6 +211,35 @@ def test_edits_and_the_ordinary_history_do_not_overwrite_each_other(draft):
     assert 'edits' not in draft.definition   # A new branch leaves nothing to redo.
     with pytest.raises(ValueError, match='no edit to redo'):
         draft.act('redo_replace')
+
+
+def test_an_undone_operation_is_marked_and_named_when_it_blocks_an_edit(draft):
+    draft.act('undo')
+    draft.act('undo')   # 13 reads 12, which substitutes the temperature; both 13 and 14 are now undone
+    without_temperature = relation(CORRECTED, 'pref*exp(log(10)*A)')
+    del without_temperature['domains']
+    report = draft.act('preview_replace', position=10, operation=without_temperature, reason='No temperature')
+    rows = {row['operation']: row for row in report['sourceEdit']['rows']}
+    assert {n for n, row in rows.items() if row.get('undone')} == {13, 14}
+    assert 'Operation 13 is not applied: it was undone' in rows[13]['message'] and 'undone' not in rows[12]['message']
+    publish('undone-rows', report)
+    draft.act('undo')
+    with pytest.raises(ValueError, match=r'operation\.12: .*Operation 12 is not applied.*it becomes operation 12'):
+        draft.act('replace', position=10, operation=without_temperature, reason='No temperature')
+    draft.act('append', operation={'kind': 'declare_relation', 'family': 'thermodynamics', 'left': 'A', 'right': '5', 'reason': 'Independent'})
+    draft.act('replace', position=10, operation=without_temperature, reason='No temperature')
+    assert len(draft.definition['operations']) == 12
+
+
+@pytest.mark.parametrize('position, operation', [
+    (2, {'kind': 'declare_symbol', 'family': 'thermodynamics', 'name': 'pref', 'unit': 'bar'}),
+    (11, {'kind': 'multiply', 'family': 'thermodynamics', 'sources': ['operation.10'], 'right': '2*A'}),
+    (14, {'kind': 'declare_relation', 'family': 'thermodynamics', 'left': 'A', 'right': '6', 'reason': 'Independent'})])
+def test_every_kind_of_edit_equals_its_cold_preparation(draft, position, operation):
+    report = draft.act('replace', position=position, operation=operation, reason='Another value')
+    with preparation_policy(cached=False):
+        cold = Draft(copy.deepcopy(draft.definition)).act('redo')
+    assert report['equations'] == cold['equations'] and report['quantities'] == cold['quantities']
 
 
 def test_an_unsigned_consequence_is_replayed_but_not_certified(draft):

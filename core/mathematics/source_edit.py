@@ -53,6 +53,13 @@ def located(position, code, message):
     return error
 
 
+def undone_cause(position, cursor):
+    """What keeps an operation that is no longer applied, and how to leave it out."""
+    return (f' Operation {position} is not applied: it was undone and is only kept for Redo, but an edit keeps the whole history valid.'
+            ' To discard the undone operations, record a new operation in their place'
+            f' (it becomes operation {cursor+1}).' if position > cursor else '')
+
+
 def _failed_position(error, revision):
     named = re.fullmatch(r'operation\.(\d+)', str(getattr(error, 'location', '')))
     return int(named[1]) if named else revision.index + 1
@@ -95,7 +102,13 @@ def replace_operation(replay, definition, position, operation, reason, *, unit_r
         raise MathematicsError('Select an applied operation of this history to edit.')
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
         raise MathematicsError('State the reason for this edit.')
-    before = replay({**stored, 'cursor': count})
+    try:
+        before = replay({**stored, 'cursor': count})
+    except REJECTIONS as error:
+        failed = _failed_position(error, Revision(count-1))
+        if failed <= definition['cursor']:
+            raise
+        raise located(failed, 'edit_rejected', str(error)+undone_cause(failed, definition['cursor'])) from error
     earlier = stored['operations'][position-1]
     replacement = copy.deepcopy(operation)
     pinned = replacement.pop('sourceSignatures', None)
@@ -104,7 +117,7 @@ def replace_operation(replay, definition, position, operation, reason, *, unit_r
     if replacement['family'] != earlier['family']:
         raise MathematicsError('An edited operation stays in its equation family.')
     if replacement == {key: value for key, value in earlier.items() if key != 'sourceSignatures'}:
-        return copy.deepcopy(definition), _rows(before, before, position, count, {}, unit_resolver)
+        return copy.deepcopy(definition), _rows(before, before, position, count, definition['cursor'], {}, unit_resolver)
     operations = [*stored['operations'][:position-1], replacement, *stored['operations'][position:]]
     revision, failures = Revision(position-1), {}
     while True:
@@ -116,9 +129,9 @@ def replace_operation(replay, definition, position, operation, reason, *, unit_r
             if failed <= position or failed in failures:
                 raise
             # The rest is still reported: an operation that needs a failed one fails for lack of its input.
-            failures[failed] = str(error)
+            failures[failed] = str(error)+undone_cause(failed, definition['cursor'])
             revision.skipped.add(failed-1)
-    rows = _rows(before, after, position, count, failures, unit_resolver)
+    rows = _rows(before, after, position, count, definition['cursor'], failures, unit_resolver)
     if failures:
         return None, rows
     edited = {**copy.deepcopy(stored), 'operations': after.definition['operations']}
@@ -133,7 +146,7 @@ def replace_operation(replay, definition, position, operation, reason, *, unit_r
     return {**edited, 'edits': {'entries': entries, 'cursor': len(entries)}}, rows
 
 
-def _rows(before, after, position, count, failures, unit_resolver):
+def _rows(before, after, position, count, cursor, failures, unit_resolver):
     rows = []
     for n in range(position, count+1):
         old, new = _state(before, n, unit_resolver), _state(after, n, unit_resolver)
@@ -145,7 +158,7 @@ def _rows(before, after, position, count, failures, unit_resolver):
             status = 'unchanged' if same else 'edited' if n == position else 'changed'
         node = before.graph.nodes.get(f'operation.{n}')
         rows.append({'operation': n, 'title': node.title if node else 'Declared quantity', 'status': status,
-                     'before': old, 'after': new, **({'message': failures[n]} if n in failures else {})})
+                     'before': old, 'after': new, **({'undone': True} if n > cursor else {}), **({'message': failures[n]} if n in failures else {})})
     return rows
 
 
@@ -167,11 +180,13 @@ def step_edit(replay, definition, kind):
         if n > len(operations):
             continue
         if operations[n-1] != change[current]:
-            raise located(n, 'edit_not_reversible', 'This operation was recorded after the edit.'+later)
+            raise located(n, 'edit_not_reversible', 'This operation was recorded after the edit.'+(undone_cause(n, updated['cursor']) or later))
         operations[n-1] = copy.deepcopy(change[target])
     updated['edits']['cursor'] += -1 if undo else 1
     try:
         replay({**without_edits(updated), 'cursor': len(operations)})
     except REJECTIONS as error:
-        raise located(entry['operation'], 'edit_not_reversible', 'A later operation or the model no longer matches: '+str(error)+later) from error
+        failed = _failed_position(error, Revision(len(operations)-1))
+        raise located(entry['operation'], 'edit_not_reversible', 'A later operation or the model no longer matches: '+str(error)
+                      + (undone_cause(failed, updated['cursor']) or later)) from error
     return updated

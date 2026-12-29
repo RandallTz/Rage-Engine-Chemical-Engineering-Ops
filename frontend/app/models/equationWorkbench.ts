@@ -21,7 +21,7 @@ export type EquationWorkbench={format:'rage.equation-workbench';version:1;operat
 export type OperationEdits={entries:{operation:number;reason:string;changes:{operation:number;before:EquationOperation;after:EquationOperation}[]}[];cursor:number};
 /** What Python says an operation states, and what replacing an earlier one does to it. */
 export type EditedState={latex:string;conditions:string[];units:string[]};
-export type SourceEditRow={operation:number;title:string;status:'edited'|'unchanged'|'changed'|'failing';before:EditedState;after:EditedState|null;message?:string};
+export type SourceEditRow={operation:number;title:string;status:'edited'|'unchanged'|'changed'|'failing';before:EditedState;after:EditedState|null;undone?:true;message?:string};
 export type SourceEdit={operation:number;recordable:boolean;recorded:boolean;rows:SourceEditRow[]};
 export type EquationRow={id:string;title:string;family:EquationFamily;ownerId:string;kind:string;dependent:boolean;current:boolean;latex:string;/** State quantities of this equation, named by Python. */stateQuantityIds?:string[];derivation:{rule:string;inputIds:string[];beforeLatex:string[];assumptions:string[];branches?:{latex:string;admitted:boolean}[]}};
 export type SpatialRow={equationId:string;coordinates:string[];fields:string[];operators:string[]};
@@ -147,7 +147,8 @@ function readSourceEdit(value:unknown,definition:EquationWorkbench){
   if(!Number.isInteger(edit.operation)||typeof edit.recordable!=='boolean'||typeof edit.recorded!=='boolean'||!Array.isArray(edit.rows)||edit.rows.length!==count-(edit.operation as number)+1)throw new Error('An edit report lists every operation from the edited one on.');
   let failing=false;
   edit.rows.forEach((value,index)=>{
-    const row=object(value,['operation','title','status','before','after'],['message']);
+    const row=object(value,['operation','title','status','before','after'],['message','undone']);
+    if((row.operation as number)>definition.cursor!==(row.undone===true)||Object.hasOwn(row,'undone')&&row.undone!==true)throw new Error('An edit report marks exactly the operations that are undone.');
     if(row.operation!==(edit.operation as number)+index||!string(row.title)||!['edited','unchanged','changed','failing'].includes(row.status as string)||row.status==='edited'&&index>0)throw new Error('Invalid operation of an edit report.');
     if((row.status==='failing')!==(row.after===null)||(row.status==='failing')!==string(row.message))throw new Error('A failing operation states why, and has no result.');
     state(row.before);if(row.after!==null)state(row.after);failing||=row.status==='failing';
