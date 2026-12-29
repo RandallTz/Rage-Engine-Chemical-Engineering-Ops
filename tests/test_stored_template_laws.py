@@ -61,7 +61,7 @@ def test_an_edited_template_is_prepared_anew(store):  # noqa: F811
     record({'kind': 'replace', 'position': position, 'reason': 'Twice the viscosity',
             'operation': {**{k: v for k, v in law.items() if k != 'sourceSignatures'}, 'right': '2*(' + law['right'] + ')'}})
     warm = published(prepare(edited))
-    assert warm != earlier and 'edits' not in json.loads(warm[0])['motores']['equationWorkbench']
+    assert warm != earlier and 'edits' not in json.loads(warm[0])['model']['motores']['equationWorkbench']
     assert published(prepare(edited)) == warm
     template_store.disable()
     forget()
