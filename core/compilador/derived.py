@@ -1316,6 +1316,9 @@ class DerivedSystem(DerivedGraph):
                                 'and a prescribed pressure or rigid volume. Phase-set changes are located by the shared signature events.')
         if getattr(self, 'contact_powers', None):
             report['derivedExecution']['contactPowers'] = self.contact_powers
+        if getattr(self, 'flow_laws', None):
+            from .provider_admission import notices
+            report['derivedExecution']['flowLaws'] = notices(self)
         if self.feed_initialization:
             report['derivedExecution']['feedInitialization'] = self.feed_initialization
         if self.hydraulic_guards:

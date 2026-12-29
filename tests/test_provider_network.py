@@ -267,6 +267,123 @@ def test_a_coefficient_is_followed_through_another_unknown_with_an_implicit_law(
     assert code == 'friction_range_missing' and 'K__drainline' in message
 
 
+TIME = sp.Symbol('t', real=True)
+FLOW, LOSS, DRIVE = (inputs.fn(name) for name in ('q__in__1', 'loss__' + inputs.PATH, 'drive__' + inputs.PATH))
+BLASIUS_LOSS = '0.316/reynolds^0.25*{L}/{D}*{F}*abs({F})/(2*{rho}*{A}^2)'
+
+
+def _no_factor(kind, fields):
+    if fields.get('left') == 'frictionFactor': fields.update(right='0', source=OWN)
+    return fields
+
+
+def own_relation(monkeypatch, quantity, text, mode, data=DATA, without=('friction range',)):
+    """The document with the user's own relation in the place of the loss closure or of the zero drive."""
+    record, substitute, made = inputs.base.Recorder.relation, inputs.base.Recorder.substitute, {}
+    names = lambda self: {'F': self.q(FLOW), **{n: self.q(inputs.constant(n + '__' + inputs.PATH)) for n in ('L', 'D', 'rho', 'A')}}
+    def relation(self, left, right, reason, *args, **kwargs):
+        if left == quantity: right, kwargs = text.format(**names(self)), {'kind': 'constitutive', 'source': OWN}
+        return record(self, left, right, reason, *args, **kwargs)
+    def exchange(self, row, law, target, *args, **kwargs):
+        if target == quantity == LOSS: law = made['row'] = relation(self, LOSS, '', 'Test')
+        return substitute(self, row, law, target, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(inputs.base.Recorder, 'relation', relation); patch.setattr(inputs.base.Recorder, 'substitute', exchange)
+        session, out = author(mode, data, without, _no_factor)
+    if quantity == LOSS:
+        out['reconstruct'] = [(q, made['row'] if q == LOSS else row) for q, row in out['reconstruct']]
+    return select(session, out, mode, data)
+
+
+@pytest.mark.parametrize('mode', ['inertial', 'steady'])
+def test_a_friction_law_written_for_the_loss_itself_needs_the_range(monkeypatch, mode):
+    """R-1 of the review: only the journal closure was inspected."""
+    code, equation, message = refusal(own_relation(monkeypatch, LOSS, BLASIUS_LOSS, mode), mode)
+    assert code == 'friction_range_missing' and equation.startswith('operation.') and 'loss__drainline' in message
+    system = (SteadySystem if mode == 'steady' else DerivedSystem)(own_relation(monkeypatch, LOSS, BLASIUS_LOSS, mode, without=()))
+    assert system.flow_laws == []                               # covered by the recorded range
+    # A loss that is linear in the flow is a laminar law: it has a range too.
+    assert refusal(own_relation(monkeypatch, LOSS, '8*pi*viscosity*{L}*{F}/({rho}*{A}^2)', mode), mode)[0] == 'friction_range_missing'
+
+
+@pytest.mark.parametrize('mode', ['inertial', 'steady'])
+def test_a_drive_that_follows_the_flow_is_published(monkeypatch, mode):
+    """R-1 of the review: a law of another kind is admitted, never in silence."""
+    system = (SteadySystem if mode == 'steady' else DerivedSystem)(own_relation(monkeypatch, DRIVE, '-' + BLASIUS_LOSS, mode))
+    text = system.report['scope'] if mode == 'steady' else ' '.join(row['message'] for row in system.report['derivedExecution']['flowLaws'])
+    assert 'drive__drainline follows the flow by its own law (equation operation.' in text and 'No validity range is recorded' in text
+
+
+def coefficient(mode, right, without=('friction range',), extra=lambda session, out: None, finish=lambda document, ids: None, data=DATA):
+    """K = `right`, with f = 0. `extra` records more relations first."""
+    session, out = author(mode, data, without, _no_factor)
+    names = {n: session.q(inputs.constant(n + '__' + inputs.PATH)) for n in 'LD'}
+    names.update({n: session.q(inputs.fn(n + '__' + inputs.PATH)) for n in ('p1', 'p2')}, F=session.q(FLOW))
+    extra(session, out)
+    K = inputs.constant('K__' + inputs.PATH)
+    out['reconstruct'].append((K, session.append('declare_relation', 'momentum', left=session.q(K), right=right.format(**names), relationKind='constitutive', source=OWN, reason='Test')))
+    document = select(session, out, mode, data)
+    replayed = build(document)
+    ids = {str(q): key for key, q in {**catalog(replayed.graph, replayed.units), **replayed.introduced}.items()}
+    document['motores']['derivedExecution']['parameters'].pop(ids[str(K)])
+    finish(document, ids)
+    return document
+
+
+def test_a_coefficient_that_follows_the_pressure_drop_needs_the_range():
+    right = '0.316/(({D}/viscosity)*(2*density*abs({p1}-{p2})/40)^0.5)^0.25*{L}/{D}'
+    code, _, message = refusal(coefficient('steady', right), 'steady')
+    assert code == 'friction_range_missing' and 'pressure drop' in message
+    one_end = SteadySystem(coefficient('steady', '3*{p1}/(1000*density*{L}*acceleration)', extra=lambda s, out: s.append('declare_symbol', 'momentum', name='acceleration', unit='m/s2'),
+                                     finish=lambda document, ids: document['motores']['derivedExecution']['parameters'].__setitem__(ids['acceleration'], inputs.datum(document, 'acceleration', 9.8, 'm/s2'))))                         # a law of one end: published
+    assert [row['kind'] for row in one_end.flow_laws] == ['pressure'] and 'the pressure at one end' in one_end.report['scope']
+
+
+def test_a_viscosity_that_follows_the_flow_does_not_give_a_range():
+    """R-2 of the review: mu = 4|F|/(pi D 10000) kept the Reynolds number at 10000."""
+    session = inputs.base.Recorder(inputs.source('steady', DATA))
+    F, D = session.q(FLOW), session.q(inputs.constant('D__' + inputs.PATH))
+    def edit(kind, fields):
+        if fields.get('left') == 'viscosity': fields.update(right=f'4*abs({F})/(pi*{D}*10000)', source=OWN)
+        return fields
+    session, out = author('steady', DATA, ('temperature range',), edit)
+    out['constants'].pop('viscosityUnitConstant', None)
+    code, _, message = refusal(select(session, out, 'steady', DATA), 'steady')
+    assert code == 'friction_reynolds_mismatch' and 'viscosity' in message
+
+
+@pytest.mark.parametrize('without,expected', [(('friction range',), 'friction_range_missing'), ((), None)])
+def test_a_lagged_copy_of_the_flow_is_followed_through_its_declared_rate(without, expected):
+    def lag(session, out):
+        session.append('declare_function', 'momentum', name='lagged', unit='kg/s', dependencies=[session.q(TIME)])
+        session.append('declare_symbol', 'momentum', name='lagTime', unit='s')
+        session.append('declare_function', 'momentum', name='laggedReynolds', unit='1', dependencies=[session.q(TIME)])
+        number = session.append('declare_relation', 'momentum', left='laggedReynolds', right=f"4*abs(lagged)/(pi*{session.q(inputs.constant('D__' + inputs.PATH))}*viscosity)", relationKind='definition', reason='Test')
+        out['reconstruct'].append((sp.Function('laggedReynolds')(TIME), number))
+        out['lag'] = session.append('declare_rate', 'momentum', symbol='lagged', right=f'({session.q(FLOW)}-lagged)/lagTime', reason='Test')
+        lag.row = out['lag']
+    def finish(document, ids):
+        selection, datum = document['motores']['derivedExecution'], lambda key, value, unit: inputs.datum(document, 'lag.' + key, value, unit)
+        selection['parameters'][ids['lagTime']] = datum('time', .05, 's')
+        selection['states'].append({'quantityId': ids['lagged(t)'], 'equationId': lag.row})
+        selection['initialValues'][ids['lagged(t)']] = datum('initial', .2, 'kg/s')
+    document = coefficient('inertial', '0.316/laggedReynolds^0.25*{L}/{D}', without, lag, finish)
+    if expected:
+        assert refusal(document)[0] == expected
+    else:                                                       # the present Reynolds number is bounded; the copy is published
+        assert [row['kind'] for row in DerivedSystem(document).flow_laws] == ['lag']
+
+
+def test_every_other_dependence_of_the_loss_is_published():
+    constant = SteadySystem(coefficient('steady', '3*{L}/{D}*0.01'))
+    assert [row['kind'] for row in constant.flow_laws] == ['constant'] and 'No range of Reynolds numbers is recorded' in constant.report['scope']
+    level = DerivedSystem(coefficient('inertial', '3*{L}/{D}*0.01*tankMass/8', extra=lambda s, out: (
+        s.append('declare_function', 'momentum', name='tankMass', unit='1', dependencies=[s.q(TIME)]), s.append('declare_symbol', 'momentum', name='massUnit', unit='kg'),
+        out['reconstruct'].append((sp.Function('tankMass')(TIME), s.append('declare_relation', 'momentum', left='tankMass', right=f"{s.q(inputs.fn('m__tank__1'))}/massUnit", relationKind='definition', reason='Test')))),
+        finish=lambda document, ids: document['motores']['derivedExecution']['parameters'].__setitem__(ids['massUnit'], inputs.datum(document, 'mass.unit', 1., 'kg'))))
+    assert [row['kind'] for row in level.flow_laws] == ['balance'] and 'which a balance solves' in level.report['derivedExecution']['flowLaws'][0]['message']
+
+
 def test_a_liquid_that_would_boil_is_refused():
     """F-4 of the review: the vapour pressure of water at 450 K is 9.3 bar."""
     code, _, message = refusal(model('inertial', {**DATA, 'temperature': 450.}))

@@ -237,8 +237,9 @@ class SteadySystem(DerivedGraph):
         DerivedSystem._kinetic_declarations(self)
         if not self.closures:
             self._record_signs()
-        from .provider_admission import check as check_providers
-        check_providers(self)
+        from . import provider_admission
+        provider_admission.check(self)
+        self.flow_notices = ''.join(' Notice: '+row['message'] for row in provider_admission.notices(self))
         self.zero_rates = {sp.diff(q, self.time): sp.S.Zero for q in self.states if isinstance(q, sp.core.function.AppliedUndef)}
         self.invariant_records = []
         for row in self.selection['states']:
@@ -455,8 +456,6 @@ class SteadySystem(DerivedGraph):
         """
         self.exponentials, self.magnitudes = {}, {}
         self.polynomials = [sp.fraction(sp.cancel(self._generic_exponentials(value)))[0] for value in expressions]
-        # Of the rows alone: a later check may add generators, and the decision of another check must not depend on that.
-        self.row_magnitudes, self.row_generators = bool(self.magnitudes), bool(self.magnitudes or self.exponentials)
         return sp.groebner(self.polynomials, *self.symbols, *self.exponentials.values(), *self.magnitudes.values(), domain='QQ')
 
     def _exponent_conditions(self):
@@ -532,10 +531,10 @@ class SteadySystem(DerivedGraph):
             return
         try:
             generic = self._generic_exponentials(expression)
-            numerator = magnitudes.numerator(generic) if self.row_magnitudes else sp.fraction(sp.cancel(generic))[0]
+            numerator = magnitudes.numerator(generic) if self.magnitudes else sp.fraction(sp.cancel(generic))[0]
             foreign = not numerator.free_symbols <= set(self.basis.gens)   # an exponential or a magnitude absent from every row
             remainder = None if foreign else self.basis.reduce(numerator)[1]
-            if (self.row_generators or foreign) and (foreign or remainder != 0 and not remainder.is_number):
+            if (self.exponentials or self.magnitudes) and (foreign or remainder != 0 and not remainder.is_number):
                 # Undecided with generic exponentials: verified at the root, never assumed. A nonzero
                 # constant remainder is decided: the constraint differs from zero wherever the rows hold.
                 self.extra_checks.append((key, value, sides))
@@ -741,7 +740,7 @@ class SteadySystem(DerivedGraph):
                 'rows': rows, 'residualRows': [{'id': key, 'unit': unit, 'scaleSI': scale} for (key, _, unit), scale in zip(self.rows, self.residual_scales)],
                 'invariants': self.invariant_records, 'parameters': self.parameter_records,
                 'proofConditions': self.proof_conditions, 'runtimeConditions': [{'equationId': key, 'kind': kind, 'latex': label} for _, kind, _, key, label in self.conditions],
-                'scope': 'Autonomous '+('exponential-rational' if any(row[1].has(sp.exp) for row in self.rows) and not self._kinetic() else 'rational')+' steady specialization; structural matching is not a rank or uniqueness proof; finite root probes do not prove global uniqueness. Linear algebra policy: '+json.dumps(self.linear_policy, sort_keys=True),
+                'scope': 'Autonomous '+('exponential-rational' if any(row[1].has(sp.exp) for row in self.rows) and not self._kinetic() else 'rational')+' steady specialization; structural matching is not a rank or uniqueness proof; finite root probes do not prove global uniqueness. Linear algebra policy: '+json.dumps(self.linear_policy, sort_keys=True)+self.flow_notices,
                 **({'thermodynamicClosures': self.closures.report(self._unit, {value: key for key, value in self.quantities.items()})} if self.closures else {}),
                 **({'kineticDiagnostics':{'version':1,'volumeIds':[c.owner for c in self.closures.closures
                     if c.owner in self.model['motores']['kineticReactions']['volumes']]}}

@@ -88,6 +88,8 @@ for(const [name,publication] of Object.entries(bridge)){
     const noticed=structuredClone(report);
     noticed.derivedExecution.contactPowers=[{code:'rotor_contact_power',ownerId:'rotor',torque:'fluid_torque',share:.5,message:'50 % of the power leaves the model.'}];
     check(renderToStaticMarkup(createElement(CompilationSummary,{report:readCompilationReport(noticed)})).includes('Notice: 50 % of the power leaves the model.'),'Contact-power notices are shown with the run: '+name);
+    noticed.derivedExecution.flowLaws=[{code:'flow_law_range',ownerId:'pipe',equationId:'operation.1',message:'No validity range is recorded for that law.'}];
+    check(renderToStaticMarkup(createElement(CompilationSummary,{report:readCompilationReport(noticed)})).includes('Notice: No validity range is recorded for that law.'),'Flow-law notices are shown with the run: '+name);
     noticed.derivedExecution.contactPowers[0].share='half';
     assert.throws(()=>readCompilationReport(noticed),/derived execution report/);
   }
