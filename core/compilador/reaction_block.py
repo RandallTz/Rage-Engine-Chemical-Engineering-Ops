@@ -169,6 +169,7 @@ class ReactionBlock(NonlinearBlock):
                         reject('reaction_constraint_not_deduced','Only the recorded chemical-potential relations may be substituted into the equilibrium affinity.',key)
                     self.virtual_rows.add(key)
         self._pressure_rows(system,mu,expected_amounts,located)
+        self._matter_relations(system,expected_amounts)
         # Reuse the common settings, damped Newton, guards and diagnostics.
         super().__init__(system,[sp.S.Zero]*len(residuals))
         self.forcing=residuals
@@ -249,6 +250,82 @@ class ReactionBlock(NonlinearBlock):
         if not (value.is_number and value>0):
             return None
         return next((k for k in sorted(law) if self._uniform_temperature(graph.nodes[k]) and graph.nodes[k].equation.lhs==field),None)
+
+    def _matter_relations(self, system, amounts):
+        """Compare the recorded mass, source and stream relations of the region with its stoichiometry and package.
+
+        Wrong relations here would either leave a reaction rate in a conserved coordinate, a structure that says
+        nothing about its cause, or change the solution without violating any balance. The rows of this check name
+        the relation; `_conserved_coordinates` later proves the result on the rates that are executed."""
+        from .stream_relations import Probe,check_streams,close
+        self.probe=probe=Probe(system,[c for c in system.closures if c.owner==self.owner])
+        source=getattr(self.provider,'sistema',None)
+        published=source.M if source is not None else [s.M for s in self.provider.especies]
+        self.molar_masses=[sp.Float(m,40) for m in published]
+        if self.closure is None:
+            # With prescribed T and P no package states the molar masses: the Model declares them as data, possibly rounded.
+            # There are no stream laws to compare either, so the data keep their values.
+            for q,symbol in system.parameter_symbols.items():
+                probe.set(q,sp.Float(system.parameter_values[symbol],40))
+        self.annihilator=[list(row) for row in self.N.T.nullspace()]      # l with l N = 0: a conserved combination of amounts
+        components=[int(q.func.__name__.split('__')[0][2:]) for q in amounts]
+        for i,(q,M) in enumerate(zip(amounts,self.molar_masses)):
+            mass=sp.Function('m__'+self.owner+'__'+str(components[i]))(system.time)
+            laws=[(key,value) for key,value in probe.laws(mass) if key is not None]
+            if self.closure is None and laws:
+                declared=probe(laws[0][1])/probe(q)
+                if math.isfinite(published[i]) and abs(declared-published[i])>.01*published[i]:
+                    raise LoweringError('reaction_mass_relation_mismatch','The recorded relation between '+str(mass)+' and '+str(q)+' gives a molar mass of '
+                                        +str(sp.N(declared,6))+' kg/mol; the species has '+str(sp.N(published[i],6))+' kg/mol.',laws[0][0])
+                M=self.molar_masses[i]=declared
+            for key,value in laws:
+                if not close(probe(value),M*probe(q)):
+                    raise LoweringError('reaction_mass_relation_mismatch','The recorded relation between '+str(mass)+' and '+str(q)
+                                        +' is not m = M n with one molar mass.',key)
+        sources=[];rows=[]
+        for i,c in enumerate(components):
+            parts=[(sign,probe.laws(sp.Function(stem+'__'+self.owner+'__'+str(c))(system.time))) for stem,sign in (('g',1),('c',-1))]
+            rows.append([key for _,laws in parts for key,_ in laws if key is not None])
+            sources.append(sum((sign*probe(laws[0][1]) for sign,laws in parts if laws),sp.Float(0,40))/self.molar_masses[i])
+        scale=max(map(abs,sources))
+        if all(rows) and any(abs(sum(l*s for l,s in zip(row,sources)))>sp.Float('1e-9')*scale for row in self.annihilator):
+            fixes=[i for i in range(len(sources)) if self._stoichiometric(sources,i)]
+            names=', '.join(str(components[i]) for i in fixes) or 'one or more species'
+            key=rows[fixes[0]][0] if fixes else rows[0][0]
+            raise LoweringError('reaction_source_mismatch','The recorded generation and consumption of the region are not a combination of the declared '
+                                'reactions: check the source density relation of component '+names+'. A reaction conserves its elements, so it cannot create mass.',key)
+        self.stream_flows=check_streams(system,self.owner,probe)
+
+    def _stoichiometric(self, sources, skipped):
+        """Whether the sources of all other species are a combination of the declared reactions."""
+        kept=[i for i in range(len(sources)) if i!=skipped]
+        reduced=self.N.extract(kept,list(range(self.N.cols)))
+        scale=max(map(abs,sources))
+        return all(abs(sum(l*sources[i] for l,i in zip(row,kept)))<=sp.Float('1e-9')*scale for row in reduced.T.nullspace())
+
+    def _conserved_coordinates(self):
+        """Every conserved combination l n (l N = 0) changes only through the streams, on the rates that are executed."""
+        system,probe=self.system,self.probe
+        flows=[sp.Float(0,40)]*len(self.molar_masses)
+        for stream in system.model['corrientes']:
+            if self.owner not in (stream['desde'],stream['hasta']):continue
+            values=self.stream_flows.get(stream['id'])
+            if values is None:      # a region with prescribed T and P: no declared package state to compare with
+                values=[probe(sp.Function('q__'+stream['id']+'__'+str(c))(system.time)) for c in self._components()]
+            sign=1 if stream['hasta']==self.owner else -1
+            flows=[f+sign*q/M for f,q,M in zip(flows,values,self.molar_masses)]
+        for row in self.annihilator:
+            combination=sum(l*r for l,r in zip(row,self.references))
+            terms=[probe(sp.diff(combination,q)*system.rates[sp.Derivative(q,system.time)]) for q in system.states if combination.has(q)]
+            expected=[l*f for l,f in zip(row,flows)]
+            scale=max([sp.Float(0,40),*map(abs,terms),*map(abs,expected)])
+            if abs(sum(terms)-sum(expected))>sp.Float('1e-9')*scale:
+                states=[r['equationId'] for r,q in zip(system.selection['states'],system.states) if combination.has(q)]
+                raise LoweringError('reaction_coordinate_not_conserved','A conserved combination of the species amounts, '+str(combination)+', changes at a rate '
+                                    'that the streams of the region do not give. A reaction cannot create or remove it.',states[0] if states else None)
+
+    def _components(self):
+        return next(v for v in self.system.model['volumenes'] if v['id']==self.owner)['componenteIds']
 
     def _pressure_rows(self, system, mu, amounts, located):
         """Admit the recorded deduction of the pressure that a rigid vapour closure executes.
@@ -800,6 +877,7 @@ class ReactionBlock(NonlinearBlock):
             raise ValueError('Package closure of '+self.owner+': '+str(error)) from error
 
     def set_conditions(self,margins):
+        self._conserved_coordinates()
         if self.closure is None:
             return super().set_conditions(margins)
         # Margins may use closure outputs (T, V, ...), evaluated at n(xi).

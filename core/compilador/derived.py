@@ -595,6 +595,8 @@ class DerivedSystem(DerivedGraph):
                     if sp.simplify(self.replacements[target]-node.equation.rhs) != 0:
                         raise LoweringError('kinetic_competing_closure', 'A second relation competes with the declared kinetic definition.', key)
                 else:self.replacements[target] = node.equation.rhs
+        from .stream_relations import check_kinetic_streams
+        check_kinetic_streams(self)
 
     def _initial_conditions(self):
         feeds = self._feed_temperatures()
