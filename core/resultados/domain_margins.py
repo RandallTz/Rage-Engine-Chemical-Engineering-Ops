@@ -43,6 +43,6 @@ def read_domain_margins(result):
         text(row, ['equationId', 'condition'])
         owner(row)
     stop = result['procedencia'].get('stop') or {}
-    if 'side' in stop and not any(all(row.get(k) == stop.get(k) for k in ('equationId', 'condition', 'side', 'stage')) for row in value['rows']):
+    if 'side' in stop and not any(all(row.get(k) == stop.get(k) for k in ('equationId', 'side', 'stage')) for row in value['rows']):
         raise ValueError('The limit that stopped the run is missing from its margins.')
     return value

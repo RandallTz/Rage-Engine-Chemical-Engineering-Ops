@@ -62,6 +62,7 @@ def test_the_margin_is_the_distance_in_si_and_changes_no_trajectory(dilution, me
     assert high['margin'] == pytest.approx(1, rel=1e-12)
     assert low['margin'] == pytest.approx(7.5 / 3, rel=1e-6) and low['time'] == 5.
     assert not limits(plain, premise)
+    assert not any('datum_' in row['condition'] + row['quantity'] for row in result['procedencia']['domainMargins']['rows'])
     for field in ('ejes', 'series', 'eventos', 'verificaciones', 'estado'):
         assert json.dumps(result[field]) == json.dumps(plain[field])
     assert [result['procedencia'][k] for k in ('pasos', 'rechazos')] == [plain['procedencia'][k] for k in ('pasos', 'rechazos')]

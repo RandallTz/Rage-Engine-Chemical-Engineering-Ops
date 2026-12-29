@@ -20,6 +20,10 @@ SCOPE = ('Smallest distance to each recorded limit at the published samples, in 
 def describe(system, bounds, key, condition, strict):
     """The published identity of one limit; `bounds` is a row of DerivedSystem._premise_bounds."""
     quantity, measured, bound, upper, *_ = bounds
+    declared = {symbol: q for q, symbol in getattr(system, 'parameter_symbols', {}).items()}
+    if quantity.free_symbols & declared.keys():  # a condition written with bound data: show the quantities of the model
+        quantity = quantity.xreplace(declared)
+        condition = math_latex(sp.Ne(quantity, bound, evaluate=False), system.graph.names) if upper is None else condition
     return {'equationId': key, 'condition': condition, 'quantity': math_latex(quantity, system.graph.names),
             'side': 'excluded' if upper is None else 'upper' if upper else 'lower', 'strict': bool(strict),
             'unit': system._unit(measured), **({'boundSI': float(bound)} if bound.is_number else {})}

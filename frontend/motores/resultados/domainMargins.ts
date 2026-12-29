@@ -36,6 +36,6 @@ export function readDomainMargins(result:ConjuntoResultados,fail:(path:string,re
     text(row,['equationId','condition']);owner(row);
   }
   const stop=result.procedencia.stop;
-  if(stop?.side&&!(value.rows as DomainMargin[]).some(row=>row.equationId===stop.equationId&&row.condition===stop.condition&&row.side===stop.side&&row.stage===stop.stage))reject('The limit that stopped the run is missing from its margins.');
+  if(stop?.side&&!(value.rows as DomainMargin[]).some(row=>row.equationId===stop.equationId&&row.side===stop.side&&row.stage===stop.stage))reject('The limit that stopped the run is missing from its margins.');
   return value as unknown as DomainMargins;
 }
