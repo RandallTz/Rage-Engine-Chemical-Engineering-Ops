@@ -209,6 +209,44 @@ def test_a_rate_of_zero_is_admitted_for_the_only_feed(opened):
     compiled({**second_feed(opened, (.34, .01, .33)), 'feed': {**opened['feed'], 'rate': 0.}})
 
 
+def one_way(rate, shift, function):
+    """A second feed that only enters; `shift` = 1 gives every component the fraction of the next one."""
+    flow = {'max': f'max({rate},0*rA)', 'abs': f'(({rate}+abs({rate}))/2)'}[function]
+    return lambda q, i: flow + '*' + q(C.f(f'inlet_mass_fraction_{(i - 1 + shift) % 4 + 1}__feed2'))
+
+
+def with_law(case, law, rA, rB):
+    feed = {k: case['feed'][k] for k in 'TPz'}
+    return {**case, 'moreStreams': [{'id': 'feed2', 'feed': feed, 'data': {'rA': (rA, 'kg/s'), 'rB': (rB, 'kg/s')}, 'law': law,
+                                     'enthalpy': lambda q: q(C.f('inlet_specific_enthalpy__feed2'))}]}
+
+
+# The same flow of 0.03 kg/s written as rA - rB and as rB - rA: one of them is negative at any generic state.
+@pytest.mark.parametrize('rate, rA, rB', [('(rA-rB)', .05, .02), ('(rB-rA)', .02, .05)])
+@pytest.mark.parametrize('function', ['max', 'abs'])
+def test_a_one_way_feed_is_compared_where_it_flows(opened, rate, rA, rB, function):
+    assert refusal(with_law(opened, one_way(rate, 1, function), rA, rB))['code'] == 'stream_composition_mismatch'
+
+
+def test_a_correct_one_way_feed_is_admitted_however_its_rate_is_written(opened):
+    plain = rates(with_law(opened, lambda q, i: '(rA-rB)*' + q(C.f(f'inlet_mass_fraction_{i}__feed2')), .05, .02))
+    for rate, rA, rB in (('(rA-rB)', .05, .02), ('(rB-rA)', .02, .05)):
+        assert rates(with_law(opened, one_way(rate, 0, 'abs'), rA, rB)) == pytest.approx(plain, rel=1e-12)
+
+
+@pytest.mark.parametrize('rate, rA, rB', [('(rA-rB)', .05, .02), ('(rB-rA)', .02, .05)])
+def test_a_feed_that_would_return_with_the_state_of_the_region_is_admitted(opened, rate, rA, rB):
+    def law(q, i):
+        back = f"{q(C.f(f'phase_x_{i}__region__V'))}*{M(q, i)}/{q(C.f('phase_M__region__V'))}"
+        return f"(({rate}+abs({rate}))/2)*{q(C.f(f'inlet_mass_fraction_{i}__feed2'))}+(({rate}-abs({rate}))/2)*{back}"
+    compiled(with_law(opened, law, rA, rB))
+
+
+def test_a_feed_that_never_flows_is_not_admitted_unchecked(opened):
+    law = lambda q, i: '((rA+rB)-abs(rA+rB))*' + q(C.f(f'inlet_mass_fraction_{i}__feed2'))
+    assert refusal(with_law(opened, law, .05, .02))['code'] == 'stream_law_unverified'
+
+
 def test_a_small_reversal_is_still_refused(opened):
     found = refusal(second_feed(opened, (.34, .01, .3300001)))
     assert (found['code'], found['streamId']) == ('stream_direction_reversed', 'feed2')

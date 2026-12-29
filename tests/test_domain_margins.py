@@ -12,6 +12,7 @@ import re
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from scipy.optimize import brentq, minimize_scalar
 
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from core.compilador import NoSoportado  # noqa: E402
 from core.compilador.derived import DerivedSystem, resolve_system  # noqa: E402
 from core.compilador.steady import resolve as resolve_steady  # noqa: E402
+from core.solvers.integrador import interior_minima  # noqa: E402
 from core.modelo import leer_modelo_comun  # noqa: E402
 from core.resultados import ErrorResultados, leer_resultados  # noqa: E402
 from matter_lowering_inputs import matter_case  # noqa: E402
@@ -283,3 +285,37 @@ def test_the_reader_rejects_altered_margins(dilution):
                    lambda d: d['notEnforced'].append({'equationId': 'a', 'condition': 'b', 'reason': 'other'})):
         with pytest.raises(ErrorResultados):
             leer_resultados(altered(change))
+
+
+@pytest.mark.parametrize('narrow', [.1, .01, 1e-3, 1e-5])
+def test_a_magnitude_that_passes_zero_between_readings_is_seen(narrow):
+    """|q| >= bound with q through zero inside one step: the margin is a narrow V, not a parabola."""
+    from types import SimpleNamespace
+    rng = np.random.default_rng(5)
+    for zero, bend in zip(rng.uniform(.02, .98, 200), rng.uniform(-.4, .4, 200)):
+        q = lambda t: (t - zero)*(1 + bend*(t - .5))
+        system = SimpleNamespace(interior_margins=(0,), dominio=lambda t, y: [abs(q(t)) - narrow])
+        value, t = interior_minima(system, (0., 1., lambda t: [0.]))[0]
+        assert value < 0, (zero, bend, value, t)
+
+
+def test_a_smooth_margin_needs_few_more_readings():
+    from types import SimpleNamespace
+    reads = []
+    system = SimpleNamespace(interior_margins=(0,), dominio=lambda t, y: reads.append(t) or [(t - .4)**2 + (t - .4)**4 + .1])
+    value, _ = interior_minima(system, (0., 1., lambda t: [0.]))[0]
+    assert value == pytest.approx(.1, abs=1e-4) and len(reads) <= 14
+
+
+def test_a_laminar_path_does_not_run_through_rest():
+    """The recorded range 1 <= Re <= 2100 excludes the reversal of the flow; the run used to end as solved."""
+    from provider_network_inputs import LAMINAR, author, select
+    from core.compilador import resolver
+    session, out = author('inertial', LAMINAR)
+    for rtol in (1e-9, 1e-4, 1e-3):
+        model = select(session, out, 'inertial', {**LAMINAR, 'dischargePressure': 110325., 'tf': 20.})
+        model['estudio']['rtol'] = rtol
+        model['estudio']['atol']['cantidad'] = 1e-3*rtol
+        result = resolver(model)
+        flow = next(s['valores'] for s in result['series'] if s['nombre'] == 'q__in__1(t)')
+        assert result['estado'] == 'parcial' and flow[-1] > 0 and 'operation.' in result['procedencia']['mensaje']

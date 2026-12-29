@@ -13,6 +13,7 @@ from .domains import exact_endpoint, validate_domains
 from .errors import MathematicsError
 
 LIMIT = 8
+PROVIDERS = {'friction_factor_provider', 'liquid_property_provider'}     # they record and enforce their own interval
 
 
 def read_ranges(value):
@@ -66,7 +67,7 @@ def range_findings(graph, definition, quantities, latex):
             continue
         def notice(message):
             findings.append({'ownerId': key, 'family': op['family'], 'message': f'Source of {key}: ' + message})
-        if 'ranges' not in source:
+        if 'ranges' not in source and source.get('kind') not in PROVIDERS:
             notice('its validity range is recorded only as text (' + source['validRange'] + '). Edit the operation and add the numeric range to compare it with the recorded limits.')
         for row in source.get('ranges', []):
             quantity = quantities.get(row['symbol'])

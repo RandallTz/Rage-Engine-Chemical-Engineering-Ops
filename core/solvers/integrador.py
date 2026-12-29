@@ -31,8 +31,8 @@ localiza por bisección sobre la salida densa y la trayectoria se DETIENE ahí
 declara): nunca se recorta ni se sigue con valores fuera de dominio. Un valor nulo en t = 0 con derivada negativa detiene en t = 0.
 
 `interior_margins` (optional) lists the margins that are also read inside each accepted step, on its dense output: at
-the quarter points and at the minimum of the parabola through the nearest ones when it would be the smallest value so
-far. `margins_inside(t, y)` and `rhs_inside(t, y)`, where offered, replace `dominio` and `rhs` for these readings, so
+the quarter points and at the minimum of the parabola through the nearest ones, or at the crossing of the lines on both
+sides of a kink, when it would be the smallest value so far. `margins_inside(t, y)` and `rhs_inside(t, y)`, where offered, replace `dominio` and `rhs` for these readings, so
 that they leave the trajectory unchanged. A value outside the domain that neither the declared tolerance nor its own round-off covers rejects the
 step, which is repeated with a quarter of its length until the crossing is located. `Trayectoria.interior` keeps the
 smallest value of each step. A finite number of readings cannot prove that no shorter excursion exists.
@@ -351,8 +351,8 @@ def _fuera(sistema, t, y, seen=None, read=None):
 def _within_tolerance(sistema, t, y, rtol, atol, read=None):
     """`y` moved into its domain by the least change that the declared tolerance of one state per margin covers, or None."""
     y = np.array(y, dtype=float)
-    margins = read or sistema.dominio
     for k in _fuera(sistema, t, y, read=read):
+        margins = read or sistema.dominio       # a system without limits has none to read
         tolerance = np.broadcast_to(atol, y.shape) + rtol * np.abs(y)
         for j, sign in ((j, sign) for j in range(len(y)) for sign in (1., -1.)):
             trial, base = y.copy(), y[j]
@@ -378,6 +378,70 @@ def _round_off(read, t, y, index, value):
     A limit touched exactly at a time that the data prescribe can read -1.8e-15 there, and no state tolerance covers it."""
     near = [float(read(t*(1 + k*np.finfo(float).eps), y)[index]) for k in range(-8, 9)]
     return value >= -4*(max(near) - min(near))
+
+
+def _magnitude_zero(rows, i):
+    """(time, value) of the bottom of |q| - L between rows i and i+1, for a quadratic q through four readings; or None."""
+    near = np.array(rows[max(0, min(i-1, len(rows)-4)):][:4])
+    (tb, _), (tc, _) = rows[i:i+2]
+    if len(near) < 4 or not np.all(np.isfinite(near)):
+        return None
+    tau = (near[:, 0]-tb)/(tc-tb)
+    side = np.where(near[:, 0] <= tb, 1., -1.)       # q changes its sign between the two rows
+    try:
+        c0, c1, c2, bound = np.linalg.solve(np.column_stack([np.ones(4), tau, tau**2, -side]), side*near[:, 1])
+    except np.linalg.LinAlgError:
+        return None
+    if not np.all(np.isfinite([c0, c1, c2, bound])):
+        return None
+    zeros = [z.real for z in np.roots([c2, c1, c0]) if z.imag == 0 and 0 < z.real < 1]
+    return (tb+zeros[0]*(tc-tb), -bound) if len(zeros) == 1 else None
+
+
+def _line_crossing(rows, i):
+    """(time, value) where the lines on both sides of rows i and i+1 cross between them, or None."""
+    if not 1 <= i <= len(rows)-3:
+        return None
+    (ta, a), (tb, b), (tc, c), (td, d) = rows[i-1:i+3]
+    left, right = (b-a)/(tb-ta), (d-c)/(td-tc)
+    if not (np.isfinite(left+right) and left < 0 < right):
+        return None
+    t = (c - b + left*tb - right*tc)/(left-right)
+    return (t, b + left*(t-tb)) if tb < t < tc else None
+
+
+def _read_kink(rows, lowest, read, budget=10):
+    """The readings of one margin, with those that locate a kink such as the zero of q in |q| - bound.
+
+    No parabola sees it. Its position follows from a smooth q that changes sign between two readings, or, for a kink
+    of max or min, from the lines on its two sides. It is read while it promises a smaller value, the first time less
+    than half of the smallest one; the new reading then gives a better position."""
+    misses, promise = 0, .5
+    end = min((0, -1), key=lambda j: rows[j][1])
+    near, following = rows[end], rows[1 if end == 0 else -2]
+    if (near[1] == min(v for _, v in rows) and 0 < near[1] < .05*(max(v for _, v in rows)-near[1]) and near[1] < following[1]):
+        # An end of the step close to the limit: at this distance |q| - bound would touch zero, a margin that leaves would not fall.
+        t = near[0] + (following[0]-near[0])*near[1]/(following[1]-near[1])
+        if min(near[0], following[0]) < t < max(near[0], following[0]):
+            rows, promise = sorted([*rows, (t, read(t))]), 1.
+    while budget and misses < 2:
+        smallest = min(range(len(rows)), key=lambda j: rows[j][1])
+        value, best = rows[smallest][1], None
+        goal = min(promise*value if value > 0 else value, lowest)    # down to the bottom: a tolerance may cover its edge
+        for locate in (_magnitude_zero, _line_crossing):
+            for i in (smallest-1, smallest):
+                found = locate(rows, i) if 0 <= i <= len(rows)-2 else None
+                if (found and found[1] < goal and (best is None or found[1] < best[1])
+                        and all(found[0] != t for t, _ in rows)):
+                    best = found
+            if best is not None:
+                break
+        if best is None:
+            break
+        rows = sorted([*rows, (best[0], read(best[0]))])
+        misses = 0 if min(v for _, v in rows) < value else misses+1
+        budget, promise = budget-1, 1.
+    return rows
 
 
 def interior_minima(sistema, segment, lowest=None, seen=None):
@@ -413,6 +477,7 @@ def interior_minima(sistema, segment, lowest=None, seen=None):
                     or not estimate < min(rows[smallest][1], lowest.get(index, np.inf))):
                 break
             rows = sorted([*rows, (vertex, float(read(vertex)[index]))])
+        rows = _read_kink(rows, lowest.get(index, np.inf), lambda t: float(read(t)[index]))
         t, value = min(rows, key=lambda row: row[1])
         found[index] = value, t
     return found
