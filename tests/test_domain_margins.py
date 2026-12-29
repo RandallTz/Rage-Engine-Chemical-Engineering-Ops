@@ -143,6 +143,7 @@ def test_the_margin_is_read_inside_the_steps(dilution, method):
     [row] = limits(result, premise, side='upper')
     assert result['estado'] == 'resuelto'
     assert row['margin'] == pytest.approx(upper - density(PEAK), abs=2e-7) and row['time'] == pytest.approx(PEAK, abs=.01)
+    assert 'may be stopped there; a smaller tolerance decides' in result['procedencia']['domainMargins']['scope']
     assert 'cannot be excluded' in result['procedencia']['domainMargins']['scope']
     publish('inside', result)
 

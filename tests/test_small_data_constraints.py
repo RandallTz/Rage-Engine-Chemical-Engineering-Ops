@@ -121,6 +121,10 @@ S = '1.4142135623731'      # sqrt(2), 14 digits
     # A part that both sides share says nothing, also inside a function.
     ('sqrt(first^2+second)=sqrt(first^2+third)', ('1e7', '1', '2'), False),
     ('first+second-first=third', ('1e7', '1e-9', '2e-9'), False),
+    # Recorded limits: a difference is known to the digits of its data only, and a zero gradient refuses.
+    ('first-second=third', ('15000000.00003', '15000000', '1.6e-5'), True),
+    ('(first-second)^2=third', ('1', '1', '1e-30'), False),
+    ('first-second=third', ('1', '1', '1e-15'), True),
     # Zero data have no digits to change.
     ('first*second=0', ('0', '5'), True),
     ('first*second=third', ('0', '5', '1e-30'), False),

@@ -20,7 +20,8 @@ DYNAMIC_SCOPE = ('Smallest distance found to each recorded limit, in SI units. T
                  'at both ends and the quarter points of each accepted step, and at the minimum estimated from them when '
                  'that estimate is below the smallest value so far. It stops at the end of a step that has passed a limit '
                  '(with phase or regime events, also at its quarter points), and inside a step where a reading passes a limit by more than the integration tolerance and round-off. '
-                 'A shorter excursion between readings cannot be excluded.'+NOT_ENFORCED)
+                 'A solution that comes closer to a limit than the integration error may be stopped there; a smaller '
+                 'tolerance decides. A shorter excursion between readings cannot be excluded.'+NOT_ENFORCED)
 
 
 def describe(system, bounds, key, condition, strict):

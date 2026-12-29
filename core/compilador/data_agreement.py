@@ -1,4 +1,4 @@
-"""Whether bound data satisfy a recorded equality, in a way that does not depend on how it is written (F4 review, G-1 to G-5).
+"""Whether bound data satisfy a recorded equality, measured by their digits and not by its written terms (F4 review).
 
     The data agree when a relative change of at most `tolerance`/2 in each of them makes the equality exact.
 
@@ -12,6 +12,11 @@ linear estimate is never trusted by itself. A quotient or logarithm of a differe
 could bring to zero decides nothing: only an exact equality is accepted there.
 
 Declared data are exact decimals and are evaluated so, with 80 digits. A zero has no relative change.
+
+Limits. A small difference of large data is known to their 13th digit only: at 150 bar, 1.6e-5 Pa is accepted for a
+true difference of 3e-5 Pa. Each equation is tested alone. The written form still matters, on the refusing side, next to
+a zero divisor and where the residual has no gradient: (a - b)^2 = c with a = b and a tiny c is refused, although
+a - b = sqrt(c) is accepted.
 """
 import mpmath
 import sympy as sp

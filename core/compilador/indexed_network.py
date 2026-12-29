@@ -453,6 +453,10 @@ class IndexedDerivedSystem:
         with undisturbed([closure for stage in self.stages for closure in stage.closures]):
             return self.dominio(t,y)
 
+    def rhs_inside(self,t,y):
+        with undisturbed([closure for stage in self.stages for closure in stage.closures]):
+            return self.rhs(t,y)
+
     def describir_dominio(self,index):
         return self.guards[index][3]
 

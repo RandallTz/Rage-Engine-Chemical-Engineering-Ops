@@ -32,8 +32,8 @@ declara): nunca se recorta ni se sigue con valores fuera de dominio. Un valor nu
 
 `interior_margins` (optional) lists the margins that are also read inside each accepted step, on its dense output: at
 the quarter points and at the minimum of the parabola through the nearest ones when it would be the smallest value so
-far. `margins_inside(t, y)`, where offered, replaces `dominio` for these readings, so that they leave the trajectory
-unchanged. A value outside the domain that neither the declared tolerance nor its own round-off covers rejects the
+far. `margins_inside(t, y)` and `rhs_inside(t, y)`, where offered, replace `dominio` and `rhs` for these readings, so
+that they leave the trajectory unchanged. A value outside the domain that neither the declared tolerance nor its own round-off covers rejects the
 step, which is repeated with a quarter of its length until the crossing is located. `Trayectoria.interior` keeps the
 smallest value of each step. A finite number of readings cannot prove that no shorter excursion exists.
 
@@ -294,12 +294,16 @@ def _scoped(admission, generator):
             admission.entry = None
 
 
-def _rate_not_outward(sistema, t, y, indices, horizon):
-    """Indices whose margin does not decrease along the right-hand side at (t, y); [] if it cannot be evaluated."""
+def _rate_not_outward(sistema, t, y, indices, horizon, read=None):
+    """Indices whose margin does not decrease along the right-hand side at (t, y); [] if it cannot be evaluated.
+
+    `read` is the reader of a reading inside a step, whose rate must not affect later evaluations either."""
+    rhs = sistema.rhs if read is None else getattr(sistema, 'rhs_inside', sistema.rhs)
+    read = read or sistema.dominio
     try:
-        margins = np.asarray(sistema.dominio(t, y), dtype=float)
-        rate = np.asarray(sistema.rhs(t, y), dtype=float)
-        predicted = np.asarray(sistema.dominio(t + horizon, y + horizon * rate), dtype=float)
+        margins = np.asarray(read(t, y), dtype=float)
+        rate = np.asarray(rhs(t, y), dtype=float)
+        predicted = np.asarray(read(t + horizon, y + horizon * rate), dtype=float)
     except Exception:  # noqa: BLE001 - an unevaluable point is not an admissible one
         return []
     return [k for k in indices if np.isfinite(predicted[k]) and predicted[k] >= margins[k]]
@@ -339,7 +343,7 @@ def _fuera(sistema, t, y, seen=None, read=None):
     if bad and admitted:
         keep = [k for k in bad if k in admitted[0]]
         if keep:
-            inward = _rate_not_outward(sistema, t, y, keep, admitted[1])
+            inward = _rate_not_outward(sistema, t, y, keep, admitted[1], read)
             bad = [k for k in bad if k not in keep or k not in inward]
     return bad
 
@@ -347,19 +351,19 @@ def _fuera(sistema, t, y, seen=None, read=None):
 def _within_tolerance(sistema, t, y, rtol, atol, read=None):
     """`y` moved into its domain by the least change that the declared tolerance of one state per margin covers, or None."""
     y = np.array(y, dtype=float)
-    read = read or sistema.dominio
+    margins = read or sistema.dominio
     for k in _fuera(sistema, t, y, read=read):
         tolerance = np.broadcast_to(atol, y.shape) + rtol * np.abs(y)
         for j, sign in ((j, sign) for j in range(len(y)) for sign in (1., -1.)):
             trial, base = y.copy(), y[j]
             trial[j] = base + sign * tolerance[j]
-            if not read(t, trial)[k] >= 0:
+            if not margins(t, trial)[k] >= 0:
                 continue
             lo, hi = 0., 1.
             for _ in range(60):
                 m = 0.5 * (lo + hi)
                 trial[j] = base + sign * m * tolerance[j]
-                lo, hi = (lo, m) if read(t, trial)[k] >= 0 else (m, hi)
+                lo, hi = (lo, m) if margins(t, trial)[k] >= 0 else (m, hi)
             trial[j] = base + sign * hi * tolerance[j]
             y = trial
             break

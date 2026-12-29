@@ -889,7 +889,8 @@ class DerivedSystem(DerivedGraph):
     def _data_agree(self, left, tolerance=1e-12, *, expected=sp.S.Zero):
         """Whether the bound data make `left` equal `expected`; None while a quantity of the run remains.
 
-        The two sides are measured as recorded, before any expansion (F4 findings R-7 and F-1; `data_agreement`).
+        A small enough relative change of each datum must make the two equal (`data_agreement`): the size of the two
+        sides is not used, so writing the relation differently rarely changes the verdict (limits in that module).
         """
         return data_agree(si_magnitude(left), si_magnitude(sp.sympify(expected)), self.parameter_values, tolerance)
 
@@ -1136,7 +1137,10 @@ class DerivedSystem(DerivedGraph):
         def margins_inside(tau, state):
             with undisturbed(self.closures):
                 return self.scaled.dominio(tau, state)
-        self.scaled.margins_inside = margins_inside
+        def rhs_inside(tau, state):
+            with undisturbed(self.closures):
+                return self.scaled.rhs(tau, state)
+        self.scaled.margins_inside, self.scaled.rhs_inside = margins_inside, rhs_inside
 
     def _validate_initial(self):
         try:
@@ -1766,6 +1770,10 @@ class DerivedSystem(DerivedGraph):
         """`dominio` for a reading that the run itself does not need: later evaluations are not affected."""
         with undisturbed(self.closures):
             return self.dominio(t, state)
+
+    def rhs_inside(self, t, state):
+        with undisturbed(self.closures):
+            return self.rhs(t, state)
 
     def prescribed_boundary(self):
         """First excluded zero of a prescribed polynomial validity margin.
