@@ -318,7 +318,7 @@ def coefficient(mode, right, without=('friction range',), extra=lambda session, 
     """K = `right`, with f = 0. `extra` records more relations first."""
     session, out = author(mode, data, without, _no_factor)
     names = {n: session.q(inputs.constant(n + '__' + inputs.PATH)) for n in 'LD'}
-    names.update({n: session.q(inputs.fn(n + '__' + inputs.PATH)) for n in ('p1', 'p2')}, F=session.q(FLOW))
+    names.update({n: session.q(inputs.fn(n + '__' + inputs.PATH)) for n in ('p1', 'p2')}, F=session.q(FLOW), t=session.q(TIME))
     extra(session, out)
     K = inputs.constant('K__' + inputs.PATH)
     out['reconstruct'].append((K, session.append('declare_relation', 'momentum', left=session.q(K), right=right.format(**names), relationKind='constitutive', source=OWN, reason='Test')))
@@ -337,6 +337,33 @@ def test_a_coefficient_that_follows_the_pressure_drop_needs_the_range():
     one_end = SteadySystem(coefficient('steady', '3*{p1}/(1000*density*{L}*acceleration)', extra=lambda s, out: s.append('declare_symbol', 'momentum', name='acceleration', unit='m/s2'),
                                      finish=lambda document, ids: document['motores']['derivedExecution']['parameters'].__setitem__(ids['acceleration'], inputs.datum(document, 'acceleration', 9.8, 'm/s2'))))                         # a law of one end: published
     assert [row['kind'] for row in one_end.flow_laws] == ['pressure'] and 'the pressure at one end' in one_end.report['scope']
+
+
+@pytest.mark.parametrize('mode', ['inertial', 'steady'])
+def test_a_quantity_with_the_unit_of_a_density_does_not_hide_the_pressure_drop(mode):
+    """S-2 of the second re-check: it ran at Re = 330 with the notice of a constant coefficient."""
+    def hidden(right):
+        def extra(session, out):
+            names = {n: session.q(inputs.constant(n + '__' + inputs.PATH)) for n in 'gL'}
+            names.update({n: session.q(inputs.fn(n + '__' + inputs.PATH)) for n in ('p1', 'p2')})
+            session.append('declare_function', 'momentum', name='fakeDensity', unit='kg/m3', dependencies=[session.q(TIME)])
+            row = session.append('declare_relation', 'momentum', left='fakeDensity', right=right.format(**names), relationKind='constitutive', source=OWN, reason='Test')
+            out['reconstruct'].append((sp.Function('fakeDensity')(TIME), row))
+        return coefficient(mode, '0.03*{L}/{D}*(fakeDensity/density)^0.125', extra=extra)
+    code, _, message = refusal(hidden('abs({p1}-{p2})/({g}*{L})'), mode)
+    assert code == 'friction_range_missing' and 'pressure drop' in message
+    system = (SteadySystem if mode == 'steady' else DerivedSystem)(hidden('{p1}/({g}*{L})'))
+    assert 'constant' not in {row['kind'] for row in system.flow_laws} and 'pressure' in {row['kind'] for row in system.flow_laws}
+
+
+def test_a_coefficient_that_changes_with_time_is_not_called_constant():
+    def extra(session, out):
+        session.append('declare_symbol', 'momentum', name='ageing', unit='s')
+    system = DerivedSystem(coefficient('inertial', '0.03*{L}/{D}*(1+{t}/ageing)', extra=extra,
+                                       finish=lambda document, ids: document['motores']['derivedExecution']['parameters'].__setitem__(ids['ageing'], inputs.datum(document, 'ageing', 100., 's'))))
+    assert [row['kind'] for row in system.flow_laws] == ['other']
+    text = system.report['derivedExecution']['flowLaws'][0]['message']
+    assert 'does not follow the flow and is not constant' in text
 
 
 def test_a_viscosity_that_follows_the_flow_does_not_give_a_range():

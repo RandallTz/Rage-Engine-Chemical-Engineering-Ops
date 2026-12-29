@@ -223,9 +223,26 @@ class Path:
         if not laws:
             self._notice('solved', self.balance, [loss])
         elif not notes and not self.numbers and all(expression != 0 for _, expression in laws) and not self._vanishes(laws):
-            self._notice('constant', laws[0][0], [loss])
+            self._notice('constant' if all(self._reduces(expression, (loss,)) for _, expression in laws[:1]) else 'other', laws[0][0], [loss])
         for kind, (row, quantities) in notes.items():
             self._notice(kind, row, quantities)
+
+    def _data(self, q, above=()):
+        """Whether the quantity, apart from the flow in it, reduces to data: no explicit time, no state and no quantity without a law."""
+        laws = self.laws
+        if q in laws.known or q in self.flows:
+            return True
+        if q in above or q in laws.lags or q in laws.states - laws.unknowns:
+            return False
+        value = self.system.replacements.get(q)                 # what the run evaluates
+        if value is None:
+            value = next((law for _, law in laws.expressions(q)), None)
+        return value is not None and self._reduces(sp.sympify(value), (*above, q))
+
+    def _reduces(self, expression, above):
+        time = self.system.time
+        return time not in expression.xreplace({p: sp.S.One for p in expression.atoms(Applied)}).free_symbols and all(
+            self._data(p, above) for p in expression.atoms(Applied, sp.Symbol) - {time})
 
     def _vanishes(self, laws):
         """No loss at all: every factor is recorded as zero."""
@@ -267,7 +284,6 @@ class Path:
     def _walk(self, start, origin, notes):
         """Every way from a coefficient to a flow must pass a Reynolds number of this path with a recorded interval."""
         system, laws, seen, mismatched = self.system, self.laws, set(), None
-        properties = [interpretar(unit)['dimension'] for unit in ('kg/m3', 'Pa*s')]
         sides, pending = [set(), set()], [(start, False)]
         while pending:
             q, lagged = pending.pop()
@@ -287,10 +303,6 @@ class Path:
                     continue
                 except LoweringError as error:
                     mismatched = mismatched or error
-            if system._dim(q) in properties:
-                if laws.follows(q):
-                    pending.extend((p, lagged) for p in sorted(laws.inputs(q), key=str))
-                continue                                        # a property follows the state of the liquid, not the friction regime
             for side, pressures, others in zip(sides, self.ends, reversed(self.ends)):
                 if q in pressures - others:
                     side.add(q)
@@ -341,6 +353,7 @@ class Path:
 
 NOTICES = {
     'constant': '{q} of path {path} follows the square of the flow with a constant coefficient (equation {row}). No range of Reynolds numbers is recorded for it.',
+    'other': '{q} of path {path} follows the square of the flow with a coefficient that does not follow the flow and is not constant (equation {row}). No range of Reynolds numbers is recorded for it.',
     'balance': 'The loss coefficient of path {path} (equation {row}) depends on {q}, which a balance solves. No range of Reynolds numbers is recorded for that dependence.',
     'pressure': 'The loss coefficient of path {path} (equation {row}) depends on the pressure at one end, {q}. No range of Reynolds numbers is recorded for that dependence.',
     'lag': 'The loss coefficient {q} of path {path} (equation {row}) follows a flow through a declared rate. The recorded range is that of the present Reynolds number of the path.',
