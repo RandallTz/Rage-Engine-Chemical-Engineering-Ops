@@ -283,8 +283,8 @@ class IdentityBinding:
 
 def bind_stage(source, instance):
     """A fresh stage system of one instance; its symbolic half is bound once per plan and instance document."""
-    if not reuse_allowed() or source.nonlinear or source.scaled is not None or source.algebraic_block is not None:
-        return DerivedSystem(instance['model'])
+    if not reuse_allowed() or source.nonlinear or source.scaled is not None or source.algebraic_block is not None or getattr(source, 'provider_laws', False):
+        return DerivedSystem(instance['model'])   # laws of a provider are compared with the data of each instance
     if not isinstance(source, TemplatePlan) or not reuse_allowed():
         return _bind(source, instance)
     key = hashlib.sha256(json.dumps([instance['model'], instance['provenance']['identityMap']],

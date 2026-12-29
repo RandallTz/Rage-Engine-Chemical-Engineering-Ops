@@ -182,7 +182,11 @@ def parse_expression(text,quantities,conditions=None,units=None,unit_resolver=kn
                 known=[d for d in dimensions if d is not None]
                 if any(d!=known[0] for d in known):raise JournalError('Arguments of '+name+' have incompatible dimensions.')
             return (sp.Min if name=='min' else sp.Max)(*args)
-        raise JournalError('This expression editor currently accepts arithmetic, sqrt, exp, log, min, max and declared quantities only.')
+        if name=='abs':
+            # Magnitude of a signed quantity (F6 reversing flow): same dimension as its argument, defined for every real value.
+            if len(args)!=1:raise JournalError('abs takes one argument.')
+            return sp.Abs(args[0])
+        raise JournalError('This expression editor currently accepts arithmetic, sqrt, exp, log, abs, min, max and declared quantities only.')
     result=convert(tree)
     from .validity import finite
     finite(result)

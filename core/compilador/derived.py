@@ -1148,6 +1148,8 @@ class DerivedSystem(DerivedGraph):
                 check_binding(sp.Symbol(symbol+'__'+owner, real=True), parameters[key])
         if self.model['motores'].get('hydraulicNetwork') is None:
             self._reduced_momentum_admission()
+            from .provider_admission import check as check_providers
+            check_providers(self)
             return
         from .hydraulics import validate_admission
         config = validate_admission(self.model)
