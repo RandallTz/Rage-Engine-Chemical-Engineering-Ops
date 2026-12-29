@@ -884,6 +884,23 @@ class DerivedSystem(DerivedGraph):
             return
         raise LoweringError('unsupported_condition', 'The selected predicate cannot be compiled by this explicit runtime.', key)
 
+    def _data_agree(self, residual, tolerance=1e-12, *, expected=sp.S.Zero):
+        """Whether the bound data give `residual` the value `expected`; None while a quantity of the run remains.
+
+        The difference is measured by its own terms, so the size of the data does not decide the verdict (F4 finding
+        R-7): 1e-12 and 9e-12 m2/s are two values, and terms of 1e7 Pa may leave their round-off. A single term, or
+        terms that all vanish, admits only an exact zero.
+        """
+        from .steady import SteadySystem
+        numerator, denominator = sp.fraction(sp.together(si_magnitude(residual)))
+        terms = [term.subs(self.parameter_values) for term in SteadySystem._without_common_terms([*sp.Add.make_args(sp.expand(numerator)),
+                 *(sp.Add.make_args(sp.expand(-expected*denominator)) if expected != 0 else ())])]
+        if any(term.is_number is not True for term in terms):
+            return None
+        values = [sp.N(term, 50) for term in terms]
+        difference, size = abs(sum(values)), sum(abs(value) for value in values)
+        return bool(size.is_finite and difference <= tolerance*size) if values else True
+
     def _check_operations(self):
         active = {v['id']: v['balances'] for v in self.model['volumenes']}
         for key in self.replayed.selected:
@@ -910,8 +927,7 @@ class DerivedSystem(DerivedGraph):
             equation = self.graph.nodes[key].equation
             if not isinstance(equation, sp.Equality) or equation.has(sp.Derivative):
                 continue
-            value = si_magnitude(self._expand(equation.lhs-equation.rhs)).subs(self.parameter_values)
-            if value.is_number is True and abs(float(value)) > 1e-9:
+            if self._data_agree(self._expand(equation.lhs-equation.rhs), 1e-9) is False:
                 raise LoweringError('inconsistent_parameter_premise', 'Numerical data contradict a replayed algebraic or geometric premise.', key)
 
         self._check_declared_port_relations(used)
@@ -933,8 +949,7 @@ class DerivedSystem(DerivedGraph):
                 if not any(row['equationId'] == key for row in getattr(self, 'inactive', [])):
                     self.__dict__.setdefault('inactive', []).append({'equationId': key, 'kind': 'inactive_row', 'latex': math_latex(node.equation, self.graph.names)})
                 continue
-            numerical = si_magnitude(residual).subs(self.parameter_values)
-            if numerical.is_number is True and abs(float(numerical)) <= 1e-12:
+            if self._data_agree(residual):
                 continue
             raise LoweringError('unsupported_operation', 'The recorded operation is not an identity, explicit closure or consequence of the selected rates. General constraints and integral/spatial operators are not lowered.', key)
 
@@ -974,7 +989,7 @@ class DerivedSystem(DerivedGraph):
             if actual.is_number is not True:
                 raise LoweringError('unsupported_physical_binding',
                     'The substituted port relation must resolve to a constant before its declared datum can be certified: '+data_id, key)
-            if not math.isclose(float(actual), float(expected), rel_tol=1e-12, abs_tol=1e-12):
+            if not self._data_agree(self._normalize(node.equation.rhs), expected=expected):
                 raise LoweringError('inconsistent_physical_binding',
                     'The declared stream datum contradicts the replayed port relation: '+data_id, key)
 
@@ -1136,8 +1151,7 @@ class DerivedSystem(DerivedGraph):
         def check_binding(expression, data_id):
             expression = physical_quantity(str(expression))
             expected = self._datum(data_id, self._dim(expression))
-            actual = self._expand(expression).subs(self.parameter_values)
-            if actual.is_number is not True or not math.isclose(float(actual), float(expected), rel_tol=1e-12, abs_tol=1e-12):
+            if not self._data_agree(self._expand(expression), expected=expected):
                 raise LoweringError('inconsistent_physical_binding', 'The graph parameter must use the same declared physical datum: ' + str(expression))
         for volume in self.model['volumenes']:
             closure = volume['termodinamica']
