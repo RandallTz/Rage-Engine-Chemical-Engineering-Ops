@@ -9,6 +9,7 @@ from core.mathematics.session import replay_operations,edit_history,_located
 from core.mathematics.contract import FORMAT,read_definition as read_operation_definition
 from core.mathematics.provenance import input_ids
 from core.mathematics.expression_bounds import admit_expressions
+from core.mathematics.source_range import range_findings
 from core.mathematics.source_edit import replace_operation,step_edit,without_edits,located
 from core.expresiones_motor import FUNCIONES
 from .operation_journal import JournalError,keys,replay
@@ -370,7 +371,7 @@ def describe(model,definition=None,*,unbound=False):
 
 def _describe_report(model,definition,unbound,graph,final,locations,units,quantities,blocking,unsigned):
     held=_state_quantities(graph,quantities)
-    return {'format':'rage.equation-workbench-report','version':1,'modelId':model['id'],'definition':definition,'findings':_source_findings(model)+unsigned,**({'draft':True} if unbound else {}),
+    return {'format':'rage.equation-workbench-report','version':1,'modelId':model['id'],'definition':definition,'findings':_source_findings(model)+unsigned+range_findings(graph,definition,quantities,lambda q:math_latex(q,graph.names)),**({'draft':True} if unbound else {}),
             'equations':[{**row,'ownerId':locations.get(row['id'],'system'),'current':row['id'] in final,'stateQuantityIds':held[row['id']]} for row in graph.rows()],
             'quantities':[{'id':id_,'input':'q_'+str(index+1),'latex':math_latex(s,graph.names),'unit':_known_unit(s,units),'coordinate':isinstance(s,sp.Symbol),'name':str(s)} for index,(id_,s) in enumerate(quantities.items())],
             'execution':{'supported':not (blocking or unbound),'reason':unsigned[0]['message'] if unsigned else 'Symbolic authoring with the unbound component index i. Operations can be recorded; physical components and supported numerical lowering are required before Solve.' if unbound else 'Derived consequences retain their physical premises.' if not blocking else 'A new physical condition or relation is recorded. General constraint/closure compilation is a Model capability finding; Solve cannot silently run the earlier system.'}}

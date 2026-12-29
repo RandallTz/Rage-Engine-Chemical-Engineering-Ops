@@ -2,6 +2,7 @@
 import re
 from .errors import MathematicsError as JournalError
 from . import second_law
+from .source_range import read_ranges
 
 
 def keys(value,required,optional=()):
@@ -121,9 +122,10 @@ def read_definition(value):
         if 'source' in op:
             if op['kind'] not in ('declare_relation','declare_rate') or op.get('relationKind')!='constitutive':raise JournalError('A source belongs to a constitutive relation.')
             source=op['source']
-            try:keys(source,['kind','citation','validRange'],['url','table'])
+            try:keys(source,['kind','citation','validRange'],['url','table','ranges'])
             except JournalError as error:raise JournalError('Relation source: '+str(error)) from error
-            for field in source:
+            if 'ranges' in source:read_ranges(source['ranges'])
+            for field in (name for name in source if name!='ranges'):
                 if not isinstance(source[field],str) or not source[field].strip() or len(source[field])>1000 or field=='url' and not re.fullmatch(r'https?://[^\s/\\?#]+(?:[/?#][^\s\\]*)?',source[field],flags=re.IGNORECASE):raise JournalError('Invalid relation source field: '+field+'.')
         if 'domain' in op and (op['kind']!='declare_domain' or op['domain'] not in ('real','positive','nonnegative','negative','nonpositive','nonzero','zero','interval')):raise JournalError('Select a supported real domain.')
         bounds=('lower','upper','lowerOpen','upperOpen')

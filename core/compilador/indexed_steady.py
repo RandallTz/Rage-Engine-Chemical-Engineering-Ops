@@ -113,6 +113,12 @@ class IndexedSteadySystem:
         return np.asarray(columns).T
 
     def admissible(self, values):
+        admitted = self._admitted(values)
+        if not admitted:
+            self.rejected = np.array(values, dtype=float)
+        return admitted
+
+    def _admitted(self, values):
         try:
             state = self.state(values)
             margins = self.dynamic.dominio(0., state)
@@ -123,7 +129,30 @@ class IndexedSteadySystem:
         except (Detencion, ArithmeticError, ValueError):
             return False
 
+    def _violation(self, error):
+        """The recorded limit behind a rejected steady solution, with its instance; None when no limit rejected it."""
+        from .premise_margins import name_solver_bound, network_violation
+        blocked = getattr(error, 'blocked', None)
+        if blocked is not None:
+            name_solver_bound(error, self.dynamic, self.indices[blocked[0]])
+            return None
+        if error.code not in ('nonlinear_invalid_seed', 'nonlinear_domain') or self.rejected is None:
+            return None
+        try:
+            return network_violation(self.dynamic, self.state(self.rejected))
+        except (Detencion, ArithmeticError, ValueError):
+            return None
+
     def solve(self, *, continuation=True, progress=None):
+        from .premise_margins import name_rejection
+        self.rejected = None
+        try:
+            return self._solve(continuation=continuation, progress=progress)
+        except NonlinearError as error:
+            name_rejection(error, self._violation(error))
+            raise
+
+    def _solve(self, *, continuation, progress):
         settings = self.stages[0].config
         keys = ('residualTolerance', 'stepTolerance', 'maxIterations', 'maxBacktracks')
         if any(any(stage.config[key] != settings[key] for key in keys) for stage in self.stages):

@@ -10,7 +10,9 @@ export function currentExpression(draft:ExpressionDraft,quantities?:{id:string;i
   return draft.text.replace(/\b[A-Za-z][A-Za-z0-9_]*\b/g,name=>{const id=before.get(name);return id===undefined?name:after.get(id)??id;});
 }
 export type EquationFamily='matter'|'momentum'|'energy'|'thermodynamics'|'signal';
-export type RelationSource={kind:string;citation:string;validRange:string;url?:string;table?:string};
+/** `ranges` states the published validity in numbers; Python compares it with the recorded domains. */
+export type SourceRange={symbol:string;lower:string;upper:string;unit:string};
+export type RelationSource={kind:string;citation:string;validRange:string;url?:string;table?:string;ranges?:SourceRange[]};
 export type SpatialInterval={lower:string;upper:string;lowerOpen:boolean;upperOpen:boolean;endpointUnit?:string};
 export type SpatialPart={name:string;coordinate:string;end:'lower'|'upper'};
 export type EquationOperation={kind:string;family:EquationFamily;sources?:string[];symbol?:string;relation?:string;name?:string;unit?:string;left?:string;right?:string;reason?:string;dependencies?:string[];relationKind?:'definition'|'constitutive'|'constraint';source?:RelationSource;sourceSignatures?:Record<string,string>;domain?:string;domains?:string[];lower?:string;upper?:string;lowerOpen?:boolean;upperOpen?:boolean;endpointUnit?:string;applySigns?:true;
@@ -107,6 +109,13 @@ function readEdits(value:unknown){
     for(const side of ['before','after'])readEquationWorkbench({format:'rage.equation-workbench',version:1,operations:changes.map(change=>change[side]),cursor:0});
   }
 }
+function readRanges(value:unknown){
+  const fail=():never=>{throw new Error('Invalid relation source field: ranges.');};
+  if(!Array.isArray(value)||!value.length||value.length>8)return fail();
+  const fields=['symbol','lower','upper','unit'];
+  for(const row of value as Record<string,unknown>[])if(!row||typeof row!=='object'||Object.keys(row).length!==4||fields.some(key=>!string(row[key])||(row[key] as string).length>(key==='symbol'?160:80)))fail();
+  if(new Set((value as SourceRange[]).map(row=>row.symbol)).size!==value.length)fail();
+}
 export function readEquationWorkbench(value:unknown):EquationWorkbench{
   const o=object(value,['format','version','operations','cursor'],['edits']);
   if(Object.hasOwn(o,'edits'))readEdits(o.edits);
@@ -115,7 +124,7 @@ export function readEquationWorkbench(value:unknown):EquationWorkbench{
   const required:Record<string,string[]>={...secondLawRequired,state_variation:['sources','symbol','right','reason'],state_derivative:['sources','symbol','held','reason'],declare_domain:['sources','symbol','domain','reason'],combine:['sources'],substitute:['sources','relation','symbol'],isolate:['sources','symbol'],expand:['sources'],factor:['sources'],differentiate:['sources','symbol'],integrate:['sources','symbol','name'],volume_integrate:['sources'],gauss:['sources'],reynolds:['sources'],zero:['sources','symbol','reason'],apply_zero:['sources','symbol','reason'],declare_symbol:['name','unit'],declare_function:['name','unit','dependencies'],change_dependencies:['sources','symbol','dependencies','reason'],declare_relation:['left','right','reason'],declare_rate:['symbol','right','reason'],multiply:['sources','right'],divide:['sources','right'],declare_spatial_domain:['sources','chart','coordinates','intervals','parts','reason'],restrict_to_boundary:['sources','domains','boundary','form'],expand_normal_derivative:['sources','domains'],declare_condition:['sources','domains','conditionKind','symbol','reason'],declare_fourier_law:['sources','symbol','potential','coefficient'],expand_spatial_operators:['sources','domains'],localize_by_homogeneity:['sources','domains','symbol','extensive','reason']};
   for(const op of o.operations as EquationOperation[]){if(required[op.kind].some(key=>!Object.hasOwn(op,key))||op.kind!=='combine'&&op.sources&&op.sources.length!==1)throw new Error('The equation operation is missing its required arguments.');}
   for(const op of o.operations as EquationOperation[]){
-    if(op.source!==undefined){if(!['declare_relation','declare_rate'].includes(op.kind)||op.relationKind!=='constitutive')throw new Error('A source belongs to a constitutive relation.');if(!op.source||typeof op.source!=='object'||Array.isArray(op.source))throw new Error('Invalid relation source.');const source=op.source as unknown as Record<string,unknown>;for(const field of new Set([...Object.keys(source),'kind','citation','validRange'])){const value=source[field];if(!['kind','citation','validRange','url','table'].includes(field)||!string(value)||value.length>1000||field==='url'&&!/^https?:\/\/[^\s/\\?#]+(?:[/?#][^\s\\]*)?$/i.test(value))throw new Error(`Invalid relation source field: ${field}.`);}}
+    if(op.source!==undefined){if(!['declare_relation','declare_rate'].includes(op.kind)||op.relationKind!=='constitutive')throw new Error('A source belongs to a constitutive relation.');if(!op.source||typeof op.source!=='object'||Array.isArray(op.source))throw new Error('Invalid relation source.');const source=op.source as unknown as Record<string,unknown>;if(source.ranges!==undefined)readRanges(source.ranges);for(const field of new Set([...Object.keys(source).filter(key=>key!=='ranges'),'kind','citation','validRange'])){const value=source[field];if(!['kind','citation','validRange','url','table'].includes(field)||!string(value)||value.length>1000||field==='url'&&!/^https?:\/\/[^\s/\\?#]+(?:[/?#][^\s\\]*)?$/i.test(value))throw new Error(`Invalid relation source field: ${field}.`);}}
     if(op.domain!==undefined&&(op.kind!=='declare_domain'||!['real','positive','nonnegative','negative','nonpositive','nonzero','zero','interval'].includes(op.domain)))throw new Error('Invalid real domain.');
     const endpoints=['lower','upper','lowerOpen','upperOpen'];
     if(op.domain==='interval'){

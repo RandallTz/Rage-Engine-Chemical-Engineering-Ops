@@ -15,6 +15,7 @@ from .contract import read_definition,FORMAT,keys
 from .provenance import input_ids,source_signatures
 from .replay_prefix import Prefix
 from .source_edit import without_edits
+from .source_range import admit_ranges
 from .validity import finite
 from . import second_law
 
@@ -253,6 +254,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                     raise JournalError('Relation domain '+domain_id+': its quantity needs a declared absolute unit.')
             source=op.get('source')
             if source is not None:
+                admit_ranges(source,(left,right),quantities,lambda q:_known_unit(q,units))
                 conditions.append('Source: '+json.dumps(source,sort_keys=True,ensure_ascii=False,separators=(',',':')))
             graph.add(key,left,right,title,'declared_relation',inputs=tuple(domain_ids),assumptions=tuple(dict.fromkeys(conditions)),family=op['family'],kind=relation_kind,
                       predicates=tuple(graph.domains[domain_id].expression for domain_id in domain_ids))
@@ -283,6 +285,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             relation_kind=op.get('relationKind','definition')
             source=op.get('source')
             if source is not None:
+                admit_ranges(source,(left,right),quantities,lambda q:_known_unit(q,units))
                 conditions.append('Source: '+json.dumps(source,sort_keys=True,ensure_ascii=False,separators=(',',':')))
             graph.add(key,left,right,'Declared rate ('+relation_kind+')','declared_rate',assumptions=tuple(dict.fromkeys(conditions)),
                       family=op['family'],kind=relation_kind)

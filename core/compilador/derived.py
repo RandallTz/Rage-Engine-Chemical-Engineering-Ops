@@ -763,7 +763,7 @@ class DerivedSystem(DerivedGraph):
             if lower >= upper:
                 raise LoweringError('invalid_caloric_interval', 'The declared caloric validity interval is empty or reversed.')
             q = self._quantity(row['quantityId'])
-            self.premises.update({len(self.margins): (q, q, lower, False, False), len(self.margins)+1: (q, q, upper, True, False)})
+            self.premises.update({len(self.margins): (q, q, lower, False, False, 1), len(self.margins)+1: (q, q, upper, True, False, 1)})
             self.margins.extend([(expression-lower, False, row['equationId'], 'Declared caloric lower temperature'),
                                  (upper-expression, False, row['equationId'], 'Declared caloric upper temperature')])
         hydraulic = self.model['motores'].get('hydraulicNetwork')
@@ -774,7 +774,7 @@ class DerivedSystem(DerivedGraph):
                         self.margins.append((q, False, row['equationId'], 'Nonnegative material inventory'))
 
     def _premise_bounds(self, predicate):
-        """(quantity, expression with its dimension, bound, is upper bound, depletion) of each margin of a recorded premise, in margin order.
+        """(quantity, expression with its dimension, bound, is upper bound, depletion, margin per SI unit of the quantity) of each margin of a recorded premise, in margin order.
 
         Depletion is an amount, a mass or their concentration reaching a zero lower bound or an excluded zero: the
         material runs out. Every other bound is a limit of the recorded premise. The fourth entry is None for an excluded value."""
@@ -787,14 +787,14 @@ class DerivedSystem(DerivedGraph):
             if factor.is_positive and quantity != 1:
                 bound = si_magnitude(bound)/factor
             else:
-                quantity, bound = factor*quantity, si_magnitude(bound)
+                quantity, bound, factor = factor*quantity, si_magnitude(bound), 1
             measured = quantity if quantity.is_Symbol or quantity.is_Function else original
             # A difference of two amounts can vanish without running out of either.
             total = all(term.as_coeff_Mul()[0].is_positive for term in sp.Add.make_args(quantity))
             dimension = self._dim(measured) if bound == 0 and upper is not True and total else {}
             material = ({k: v for k, v in dimension.items() if (k, v) != ('L', -3)} in ({'M': 1}, {'N': 1})
                         or bool(dimension) and quantity in matter_states)
-            return (quantity, measured, bound, upper, material)
+            return (quantity, measured, bound, upper, material, factor)
         if isinstance(predicate, sp.Contains) and isinstance(predicate.args[1], sp.Interval):
             q, allowed = predicate.args
             return [row(q, bound, upper) for bound, upper in ((allowed.start, False), (allowed.end, True)) if bound.is_finite]
@@ -822,7 +822,7 @@ class DerivedSystem(DerivedGraph):
 
     def domain_stop(self, index, t, owner=''):
         """Name the recorded premise of margin `index`; None when it is depletion or not a recorded premise."""
-        quantity, measured, bound, upper, depletion = self.premises.get(index, (*[None]*4, True))
+        quantity, measured, bound, upper, depletion, _ = self.premises.get(index, (*[None]*4, True, 1))
         if depletion:
             return None
         _, strict, key, condition = self.margins[index]
@@ -1956,6 +1956,8 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
         signature = hashlib.sha256(json.dumps([system.report['signature'], document], sort_keys=True).encode()).hexdigest()
         events.extend(timeline_events(document, 't'))
         partial = partial or document['termination']['reason'] != 'completed'
+    from .premise_margins import dynamic_margins
+    margins = dynamic_margins(system, physical_times, values)  # last: it evaluates the guards again
     return conjunto(system.model['id'], system.model['nombre'], 'fallido' if not values else 'parcial' if partial else 'resuelto',
         {'motor': 'rage.compilador.derived', 'metodo': system.method, 'firma': signature,
          'compilation': system.report, 'pasos': trajectory.pasos, 'rechazos': trajectory.rechazos,
@@ -1970,6 +1972,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
              'reactionEquilibrium': getattr(system, 'reaction_limits', [])} if getattr(system, 'closures', None) else {}),
          **({'regimes': system.regime_publication()} if getattr(system, 'regimes', None) else {}),
          **({'stop': stop} if stop is not None else {}),
+         **margins,
          **({'mensaje': str(trajectory.detenida)} if trajectory.detenida else
             {'mensaje': 'The operator stopped the run.'} if partial else {})},
         [eje('t', 'Physical time', 'tiempo', 's', physical_times)], series, events, verifications, modeloId=system.model['id'])
