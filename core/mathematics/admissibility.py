@@ -30,6 +30,10 @@ region, the state cannot change in general and the condition is refused. If they
 that changes the state, such as the heat at constant T and P, is determined by the rates, and the recorded
 signs must let it take both signs.
 
+Property packages. Relations over the phase index are read at the candidate phases, exactly. The
+equation of state G = G_package(T, P, n) is not eliminated: its content is the state freedom above. A
+product that a quantity used nowhere else satisfies at zero restricts nothing.
+
 Limits. The elimination holds for a generic state, interior to the recorded sign domains. A
 relation of the state is recognized as an equation of state when it contains an amount and two state
 quantities, one state quantity and amounts that the rates change, or one potential and two of T, P, V, U
@@ -204,6 +208,64 @@ def not_premises(graph, operations):
     return found
 
 
+def package_potential(node):
+    """G(t) = G_package(T, P, n): the equation of state of a selected package, as a function without a recorded form.
+
+    Its partial derivatives are S, V and mu_i, so its rate is the recorded Gibbs differential and adds no other equation.
+    What it does state, that the region has two independent state quantities at given amounts, is required by `require_state_freedom`."""
+    if node.rule != 'constitutive_choice' or not isinstance(node.equation, sp.Equality):
+        return False
+    potential, value = sides(node)
+    if not isinstance(potential, AppliedUndef) or not isinstance(value, AppliedUndef) or not name(potential).startswith('G__'):
+        return False
+    names = [name(q).split('__')[0] for q in value.args]
+    return name(value) == name(potential).replace('G__', 'G_package__', 1) and names[:2] == ['T', 'P'] \
+        and all(isinstance(q, AppliedUndef) and q.args == potential.args for q in value.args) and all(re.fullmatch(r'n_\d+', n) for n in names[2:])
+
+
+def phase_reader(graph):
+    """Read the relations over a generic phase index k at the candidate phases of their region.
+
+    n_i = sum_k n_k x_ik and its companions describe each candidate phase, whose quantities are named in the graph
+    (phase_amount__region__V, phase_x_1__region__V). With one candidate phase the amount of a component in it is the
+    amount of the component in the region. The reading is exact: no relation is left out."""
+    named = {name(f): f for node in graph.nodes.values() for f in node.equation.atoms(AppliedUndef)}
+    phases = {}
+    for text in sorted(named):
+        found = re.fullmatch(r'phase_amount__(.+)__([VL])', text)
+        if found:
+            phases.setdefault(found[1], []).append(found[2])
+    properties = {'phase_energy': 'phase_u', 'phase_enthalpy': 'phase_h', 'phase_volume': 'phase_v', 'phase_total': 'phase_amount'}
+
+    def at(function, label):
+        """The quantity of one candidate phase, or None."""
+        stem, owner = name(function).split('__', 1)
+        found = re.fullmatch(r'phase_(amount|composition)_(\d+)', stem)
+        if found and found[1] == 'amount' and phases[owner] == [label]:
+            return named.get('n_' + found[2] + '__' + owner)
+        if found:
+            fraction = named.get('phase_x_' + found[2] + '__' + owner + '__' + label)
+            total = named.get('phase_amount__' + owner + '__' + label)
+            return fraction if fraction is None or found[1] == 'composition' else fraction * total
+        return named.get(properties.get(stem, '') + '__' + owner + '__' + label)
+
+    def read(expression):
+        """The expression at each candidate phase, or itself when it has no phase index."""
+        indexed = sorted((f for f in expression.atoms(AppliedUndef) if len(f.args) == 2 and isinstance(f.args[0], sp.Symbol) and f.args[0].is_integer
+                          and '__' in name(f) and name(f).split('__', 1)[1] in phases), key=str)
+        owners = {name(f).split('__', 1)[1] for f in indexed}
+        if len(owners) != 1:
+            return (expression,)
+        labels = phases[owners.pop()]
+        maps = {label: {f: at(f, label) for f in indexed} for label in labels}
+        if any(value is None for found in maps.values() for value in found.values()):
+            return (expression,)
+        summed = expression.replace(lambda n: isinstance(n, sp.Sum) and n.has(*indexed) and len(n.args) == 2,
+                                    lambda n: sp.Add(*(n.function.xreplace(maps[label]) for label in labels)))
+        return tuple(summed.xreplace(maps[label]) for label in labels) if summed.has(*indexed) else (summed,)
+    return read if phases else lambda expression: (expression,)
+
+
 class RateLevel:
     """The recorded equations at one instant, with every unknown except the named rates eliminated."""
 
@@ -211,7 +273,9 @@ class RateLevel:
         self.graph, self.key, self.rates, self.time, self.operations = graph, key, tuple(rates), time, operations
         functions = {k: n.equation.atoms(AppliedUndef) for k, n in graph.nodes.items()}
         self.physical = {f for k, found in functions.items() if not k.startswith('operation.') for f in found}
-        self.states = states(graph, operations) | {f for f in self.physical if f.args == (time,) and not PROCESS.match(name(f))}
+        # Quantities of the state relations and inventories; an auxiliary name equal to one of them is solved for first.
+        self.described = states(graph, operations)
+        self.states = self.described | {f for f in self.physical if f.args == (time,) and not PROCESS.match(name(f))}
         # A symbol is a position only where a field, a derivative or an integral uses it: a constant may be named s or r.
         self.axes = {a for found in functions.values() for f in found for a in f.args if is_coordinate(a)} \
             | {a for n in graph.nodes.values() for i in n.equation.atoms(VolumeIntegral) if len(i.args) == 2 for a in i.args[1]}
@@ -223,11 +287,15 @@ class RateLevel:
         self.skipped = not_premises(graph, operations)
         self.values, self.needs, self.cache, self.final = {}, {}, {}, None
         self.rows, self.local, self.unread = [], [], []
+        phases = phase_reader(graph)
         for id_, node in graph.nodes.items():
             if id_ in self.skipped or id_ in omit:
                 continue
             if isinstance(node.equation, sp.Equality):
-                self.read(id_, node.equation.lhs - node.equation.rhs, str(node.equation))
+                if package_potential(node) or self.free_of_restriction(id_, node.equation):
+                    continue
+                for difference in phases(node.equation.lhs - node.equation.rhs):
+                    self.read(id_, difference, str(node.equation))
             elif not (id_ in graph.domains or node.rule in PREMISES):
                 self.unread.append(id_)
         for id_, premise in graph.domains.items():
@@ -236,6 +304,14 @@ class RateLevel:
                 self.read(id_, premise.quantity - value, str(premise.quantity) + ' = ' + str(value))
         self.solve_state()
         self.eliminate()
+
+    def free_of_restriction(self, id_, equation):
+        """A relation that a private quantity satisfies at zero, whatever the others are: beta TPD = 0 for a phase fraction used nowhere else."""
+        difference = equation.lhs - equation.rhs
+        if not difference.is_Mul:
+            return False
+        private = [q for q in difference.args if isinstance(q, AppliedUndef) and q.args == (self.time,) and q not in self.rates and q not in self.recorded]
+        return any(not any(k != id_ and node.equation.has(q) or any(p.has(q) for p in node.predicates) for k, node in self.graph.nodes.items()) for q in private)
 
     def read(self, id_, difference, text):
         """Write one recorded equation at the level of rates, or keep it as not read."""
@@ -355,6 +431,29 @@ class RateLevel:
         self.values = {k: cancelled(v.xreplace({quantity: value}) if not isinstance(quantity, (AppliedUndef, sp.Symbol)) else self.replaced(v, quantity, value))
                        if v.has(quantity) else v for k, v in self.values.items()}
         self.values[quantity] = value
+        if self.is_positive(quantity):
+            # A sum may now be recognized as the value of this quantity.
+            self.cache = {k: v for k, v in self.cache.items() if v is not None}
+
+    def is_positive(self, quantity):
+        """Masses, amounts, temperature, pressure, volume and mean densities of the journals at an interior state."""
+        return isinstance(quantity, AppliedUndef) and quantity in self.physical and name(quantity).startswith(POSITIVE)
+
+    def solved_positive(self, expression):
+        """Sign of a sum that is the value of a positive quantity already solved for, up to a number.
+
+        m = sum_i M_i n_i stays positive after the relation sum_i M_i nu_i = 0 removes one molar mass and mixes the signs of the terms."""
+        atoms = expression.free_symbols | expression.atoms(AppliedUndef)
+        for quantity in sorted((q for q in self.values if self.is_positive(q)), key=str):
+            value = sp.fraction(sp.together(self.values[quantity]))
+            for part, other in (value, value[::-1]):
+                if part.is_Add and part.free_symbols | part.atoms(AppliedUndef) == atoms:
+                    ratio = sp.cancel(expression / part)
+                    # The other part of the fraction must have a sign of its own.
+                    held = self.sign(other, strict=True) if ratio.is_number and ratio != 0 else None
+                    if held and held[0] and not held[1]:
+                        return held[0] * (1 if ratio > 0 else -1)
+        return None
 
     def replaced(self, expression, quantity, value):
         held = {a: sp.Dummy() for a in self.opaque(expression)}
@@ -382,7 +481,7 @@ class RateLevel:
                 return None
             total *= 1 if number > 0 else -1
             for base, power in found_factors:
-                found = self.sum_sign(base, needs, chosen) if base.is_Add else self.atom_sign(base, needs, chosen, strict)
+                found = (self.sum_sign(base, needs, chosen) or self.solved_positive(base)) if base.is_Add else self.atom_sign(base, needs, chosen, strict)
                 if found is None:
                     return None
                 total *= found ** power if found else (1 if power % 2 == 0 else 0)
@@ -495,7 +594,7 @@ class RateLevel:
                 candidates = [f for f in outside if f.args == (self.time,) and f not in keep] + [a for a in self.opaque(row) if isinstance(a, INTEGRALS)]
                 if not candidates and not outside:
                     candidates = [s for s in row.free_symbols if s not in self.nonzero_symbols]
-                for quantity in sorted(candidates, key=lambda q: (self.rank(q), str(q))):
+                for quantity in sorted(candidates, key=lambda q: (self.rank(q), q in self.described, str(q))):
                     pivot = self.linear_pivot(row, quantity)
                     if pivot is None:
                         continue

@@ -319,6 +319,11 @@ class DerivedSystem(DerivedGraph):
                 # pseudo-state carries its zero rate there too.
                 self.runtime_rates.append(sp.S.Zero)
         self.reconstructed =[(row, self._expand(self._quantity(row['quantityId']))) for row in self.selection['reconstructions']]
+        if self.model['motores'].get('equilibriumReactions'):
+            # A reaction rate solved from the balance of its extent species holds the time derivative of an algebraic
+            # extent. It enters the operation checks; it has no runtime value, so it is reported and not published.
+            self.implied_rates = [row for row, e in self.reconstructed if any(d.args[0].has(*self.algebraic_quantities) for d in e.atoms(sp.Derivative))]
+            self.reconstructed = [(row, e) for row, e in self.reconstructed if row not in self.implied_rates]
         for closure in self.closures:
             closure.bind_inputs(self.algebraic_quantities if self.thermal_reaction else ())
         self._initial_conditions()
@@ -927,7 +932,9 @@ class DerivedSystem(DerivedGraph):
             residual = self._normalize(node.equation.lhs-node.equation.rhs)
             if residual == 0 or self._closure_identity(residual):
                 continue
-            if self._inactive(residual):
+            # A row that keeps the derivative of an equilibrium extent restricts a reaction rate: it is never inactive.
+            implied = bool(getattr(self, 'implied_rates', None)) and any(d.args[0].has(*self.algebraic_quantities) for d in residual.atoms(sp.Derivative))
+            if not implied and self._inactive(residual):
                 # Demo 0.3 C1: a row of an inactive declared rate (or a row
                 # reduced to it) is listed, never lowered nor enforced.
                 if not any(row['equationId'] == key for row in getattr(self, 'inactive', [])):

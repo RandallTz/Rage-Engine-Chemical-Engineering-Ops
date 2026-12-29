@@ -65,6 +65,7 @@ class ReactionBlock(NonlinearBlock):
         self.provider,self.activity=self._provider(system,entry)
         self.nu=sp.Matrix([[sp.Rational(v) for v in r['stoichiometry']] for r in entry['reactions']])
         self.independent=list(self.nu.T.rref()[1]);self.N=self.nu[self.independent,:].T
+        self.nu_values=np.asarray(self.nu,dtype=float);self.evaluated_states={}
         if [r['quantityId'] for r in system.algebraic_rows]!=entry['extentIds'] or [r['equationId'] for r in system.algebraic_rows]!=[entry['reactions'][i]['equationId'] for i in self.independent]:
             reject('reaction_partition_invalid','Select only independent extents in the declared reaction order.', 'motores.derivedExecution.algebraic')
         self.temperature,self.pressure=[si_magnitude(system._expand(system._quantity(entry[f]))).subs(system.parameter_values) for f in ('temperatureId','pressureId')]
@@ -115,7 +116,7 @@ class ReactionBlock(NonlinearBlock):
         # the Gibbs differential, not a user-supplied function or final formula.
         mu=[sp.Function('mu_'+str(c)+'__'+self.owner)(system.time) for c in volume['componenteIds']]
         RT=sp.Rational(str(chemistry.R))*self.temperature
-        self.virtual_rows=set();self.potential_rows={};self.standard_functions={};self.deduced_standard={}
+        self.virtual_rows=set();self.second_law={};self.potential_rows={};self.standard_functions={};self.deduced_standard={}
         located='motores.equilibriumReactions.volumes.'+self.owner
         for j,row in enumerate(entry['reactions']):
             node=system._equation(row['equationId'])
@@ -125,6 +126,7 @@ class ReactionBlock(NonlinearBlock):
                 visited.add(key)
                 for parent in system.graph.nodes[key].inputs:visit(parent)
             visit(row['equationId'])
+            law=self._second_law(system,visited,located+'.reactions.'+str(j))
             fundamental='thermodynamics.'+self.owner+'.fundamental'
             if fundamental not in visited:
                 reject('reaction_constraint_not_deduced','Select the normalized affinity derived from the fundamental Gibbs differential.', located+'.reactions.'+str(j))
@@ -145,10 +147,10 @@ class ReactionBlock(NonlinearBlock):
                            'Normalize affinity with the provider gas constant 8.314462618 J/(mol K).',
                            located+'.reactions.'+str(j))
                 reject('reaction_constraint_not_deduced','Select the normalized affinity derived from the fundamental Gibbs differential.', located+'.reactions.'+str(j))
-            # A species with a zero column in every reaction contributes
-            # mu_i * 0 and cannot be substituted; only reacting species need
-            # their recorded potential.
-            reacting={i for i in range(len(mu)) if any(self.nu[r,i]!=0 for r in range(self.nu.rows))}
+            # A species that does not take part in this reaction contributes
+            # mu_i * 0 and cannot be substituted in its affinity; each species
+            # needs its recorded potential in every reaction where it reacts.
+            reacting={i for i in range(len(mu)) if self.nu[j,i]!=0}
             if not reacting<=set(closures):
                 # Persisted F5-C1 documents stop at the generic affinity; the
                 # provider potential must now be a recorded Model relation.
@@ -157,10 +159,10 @@ class ReactionBlock(NonlinearBlock):
                        '(declare_relation, relationKind constitutive) and substitute it into the selected affinity. '
                        'Documents saved before 5 November 2026 repairs need these two operations appended.',
                        located+'.reactions.'+str(j))
-            for key in visited:
+            for key in sorted(visited-law):
                 if key.startswith('operation.'):
                     operation=system.replayed.definition['operations'][int(key.split('.')[1])-1]
-                    allowed=('state_variation','divide','multiply','expand','factor','substitute','declare_relation')
+                    allowed=(*(() if law else ('state_variation',)),'divide','multiply','expand','factor','substitute','declare_relation')
                     if operation['kind'] not in allowed or operation['kind']=='declare_relation' and key not in closures.values():
                         reject('reaction_constraint_not_deduced','The virtual Gibbs chain must use recorded differential variations, the recorded chemical-potential relations and algebraic normalization.',key)
                     if operation['kind']=='substitute' and operation['relation'] not in closures.values():
@@ -177,6 +179,76 @@ class ReactionBlock(NonlinearBlock):
         self.last_certificate=None
         if self.closure is not None:
             self.energy_function=lambdify_numeric(self.arguments,si_magnitude(system._expand(self.closure.energy)).subs(system.parameter_values),'numpy')
+
+    def _second_law(self, system, visited, located):
+        """The ancestry of the equilibrium condition deduced from the entropy balance, or an empty set.
+
+        `equilibrium_condition` has already established, on the whole recorded graph, that the region is closed,
+        that the production is Sigma = sum_r c_r r_r and that every rate r_r takes both signs independently, so
+        c_r = 0. Its ancestry needs no second proof of the affinity: the caller compares the final row with
+        sum_i nu_i mu_i/(R T).
+
+        The rows of that ancestry which contain the entropy, its flux, its production or a chemical potential
+        define those quantities along the executed path (T dS = dU + P dV - sum mu_i dn_i, then dS = Q dt/T + dS_prod).
+        Solve gives them no value, so they are virtual, and so is the premise T(x,t) = T(t) of the uniform region.
+        Every other row of the ancestry (component balances, volume, first law, heat) keeps the ordinary check. A row outside the ancestry, such as a declared
+        constant entropy, is never virtual and is rejected there."""
+        nodes=system.graph.nodes
+        conditions=[k for k in visited if nodes[k].rule=='two_sided_inequality']
+        if not conditions:
+            return set()
+        operations=system.replayed.definition['operations']
+        if len(conditions)!=1:
+            reject('reaction_constraint_not_deduced','Each affinity follows from one equilibrium condition.',located)
+        condition=conditions[0]
+        if condition not in self.second_law:
+            law=set()
+            def visit(key):
+                if key in law:return
+                law.add(key)
+                for parent in nodes[key].inputs:visit(parent)
+            visit(condition)
+            balances=[k for k in law if k.startswith('operation.') and operations[int(k.split('.')[1])-1]['kind']=='declare_entropy_balance']
+            if not any(nodes[k].equation.has(sp.Function('s_specific__'+self.owner)) for k in balances):
+                reject('reaction_constraint_not_deduced','The equilibrium condition must follow from the entropy balance of the reaction region.',condition)
+            self.second_law[condition]=law
+            self.virtual_rows|={k for k in law if k.startswith('operation.') and (self._entropic(nodes[k].equation) or self._uniform_temperature(nodes[k]))}
+        return self.second_law[condition]
+
+    def _uniform_temperature(self, node):
+        """The recorded premise T(x,t) = T(t) of the reaction region."""
+        from core.mathematics.admissibility import uniformity
+        return uniformity(node) and node.equation.rhs.func.__name__=='T__'+self.owner and len(node.equation.rhs.args)==1
+
+    def _entropic(self, expression):
+        """Whether it contains the entropy of the region, its flux or production, or a chemical potential."""
+        names={f.func.__name__ for f in expression.atoms(sp.core.function.AppliedUndef)}
+        scope='__'+self.owner
+        return any(n in ('S'+scope,'s_specific'+scope,'entropy_flux'+scope,'entropy_production'+scope,'entropy_production_rate'+scope)
+                   or n.endswith(scope) and n.startswith(('mu_','mass_potential_')) for n in names)
+
+    def _second_law_premise(self, predicate):
+        """Premises of the entropy balance that the executed state satisfies.
+
+        sigma >= 0 is the second law itself, and Sigma = sum_r c_r r_r is zero on every executed state because each
+        c_r is. The local temperature equals the region temperature, which has its own premise, when that uniformity is recorded."""
+        if not self.second_law:
+            return None
+        graph=self.system.graph;law=set().union(*self.second_law.values());scope='__'+self.owner
+        for key in sorted(law&set(graph.domains)):
+            premise=graph.domains[key]
+            if predicate==premise.expression and premise.domain=='nonnegative' and self._entropic(premise.quantity):
+                return key
+        local=sp.Function('T'+scope)
+        fields={f for f in predicate.atoms(local) if f.args!=(self.system.time,)}
+        if len(fields)!=1:
+            return None
+        field=fields.pop()
+        value=sp.cancel(si_magnitude(predicate.lhs-predicate.rhs)/field) if isinstance(predicate,(sp.Unequality,sp.StrictGreaterThan)) else (
+            sp.S.One if any(p.expression==predicate and p.domain=='positive' and p.quantity==field for p in graph.domains.values()) else sp.S.Zero)
+        if not (value.is_number and value>0):
+            return None
+        return next((k for k in sorted(law) if self._uniform_temperature(graph.nodes[k]) and graph.nodes[k].equation.lhs==field),None)
 
     def _pressure_rows(self, system, mu, amounts, located):
         """Admit the recorded deduction of the pressure that a rigid vapour closure executes.
@@ -217,7 +289,7 @@ class ReactionBlock(NonlinearBlock):
         exactly nu_ai/n_i, the form that the certificate encloses, and the temperature
         path is Delta_r u Delta_r u^T / (R T^2 C_v)."""
         state=self.state(args);T=float(state['T'])
-        rows=np.asarray(self.nu[self.independent,:],dtype=float)
+        rows=self.nu_values[self.independent,:]
         if self.rigid:
             closure=state['closure'];n=np.asarray(state['n'],dtype=float)
             partial=np.divide(rows,n,out=np.zeros_like(rows),where=rows!=0)
@@ -606,7 +678,7 @@ class ReactionBlock(NonlinearBlock):
     def virtual_condition(self, predicate):
         """Discharged Model premises on an eliminated virtual coordinate, or
         the log-argument premise of a matched liquid potential relation."""
-        provider_source=self._provider_premise(predicate)
+        provider_source=self._provider_premise(predicate) or self._second_law_premise(predicate)
         if provider_source is not None:
             return provider_source
         if not isinstance(predicate,(sp.Unequality,sp.Contains)):
@@ -683,6 +755,16 @@ class ReactionBlock(NonlinearBlock):
         return gammas[present[0]] if sign>0 else None
 
     def state(self,args):
+        """The reaction state at the arguments. Newton, its guards and its certificate read the same point several times."""
+        key=tuple(map(float,args))
+        if key not in self.evaluated_states:
+            state=self._evaluate_state(args)
+            if len(self.evaluated_states)>=16:
+                self.evaluated_states.pop(next(iter(self.evaluated_states)))
+            self.evaluated_states[key]=state
+        return self.evaluated_states[key]
+
+    def _evaluate_state(self,args):
         n=self.n_function(*args)
         closure=None
         if self.closure is None:
@@ -693,7 +775,7 @@ class ReactionBlock(NonlinearBlock):
             closure=self._closure_state(args,n)
             T=float(closure['T'])
         P=float(closure['P'] if self.rigid else self.pressure)
-        state=chemistry.evaluate_reactions(self.provider,np.asarray(self.nu,dtype=float),T=T,P=P,n=n,phase_id=self.declaration['phaseId'],standard_state=self.declaration['standardState'])
+        state=chemistry.evaluate_reactions(self.provider,self.nu_values,T=T,P=P,n=n,phase_id=self.declaration['phaseId'],standard_state=self.declaration['standardState'])
         if not state['valid']:
             raise NonlinearError('reaction_domain',state['validity']['message'])
         if closure is not None:
