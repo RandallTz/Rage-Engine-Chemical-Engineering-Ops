@@ -195,6 +195,38 @@ def test_the_slope_of_a_product_with_its_magnitude_exists_at_zero(build):
         assert found(at) == pytest.approx((exact(at + 1e-7) - exact(at - 1e-7)) / 2e-7, abs=2e-5)
 
 
+NESTED = [lambda a, b, k: sp.Abs(a * sp.Abs(b)), lambda a, b, k: a * sp.Abs(a * sp.Abs(b)), lambda a, b, k: sp.Abs(a * sp.Abs(a)), lambda a, b, k: sp.Abs((a - b) * sp.Abs(a)),
+          lambda a, b, k: sp.Abs(a * sp.Abs(k)), lambda a, b, k: sp.Abs(a * sp.Abs(a) - b), lambda a, b, k: sp.Abs(b * sp.Abs(a * sp.Abs(b)) - a) * b]
+
+
+@pytest.mark.parametrize('build', NESTED)
+def test_the_slope_of_nested_magnitudes(build):
+    """S-1 of the second re-check: |F m| was split into m |F|, and the slope of one factor was lost."""
+    from core.mathematics.graph import EquationGraph
+    time, k = sp.Symbol('t', real=True), sp.Symbol('k')
+    a, b, y = (sp.Function(name)(time) for name in 'aby')
+    graph = EquationGraph({})
+    graph.add('law', y, build(a, b, k), 'Law')
+    graph.differentiate('rate', 'law', time, 'Differentiate')
+    path = {a: sp.Rational(3, 2) + time, b: 2 - 3 * time, k: -2}
+    exact, found = (sp.lambdify(time, e.subs(path).doit()) for e in (build(a, b, k), graph.nodes['rate'].equation.rhs))
+    for at in (-2.2, .1, 1.3):                                   # every combination of signs, away from the zeros
+        assert found(at) == pytest.approx((exact(at + 1e-6) - exact(at - 1e-6)) / 2e-6, rel=1e-6)
+
+
+def test_the_slope_of_nested_magnitudes_through_the_workbench():
+    import test_control_kernel as control
+    session, _ = control.author_pid()
+    time = sp.Symbol('t', real=True)
+    flow, opening = sp.Function('flow')(time), sp.Function('opening')(time)
+    for name, unit in (('flow', 'kg/s'), ('opening', '1'), ('size', 'kg^2/s^2')):
+        session.append('declare_function', name=name, unit=unit, dependencies=[session.quantity(time)])
+    for right, expected in (('flow*abs(flow*abs(opening))', 16), ('abs(flow*abs(flow))', 4)):
+        row = session.append('declare_relation', left='size', right=right, relationKind='definition', reason='Test')
+        row = session.append('differentiate', sources=[row], symbol=session.quantity(time))
+        assert session.result.graph.nodes[row].equation.rhs.subs({flow: 2 + time, opening: 3 + time}).doit().subs(time, 0) == expected
+
+
 def test_the_rate_of_the_recorded_closure_holds_no_condition_on_the_flow():
     session, _ = author('inertial')
     time = sp.Symbol('t', real=True)

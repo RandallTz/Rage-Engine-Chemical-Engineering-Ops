@@ -76,9 +76,9 @@ def along(expression, variable):
     clock = names.get(variable, variable)
     magnitudes = {}
     for magnitude in sorted(value.atoms(sp.Abs), key=lambda m: (sp.count_ops(m), sp.srepr(m))):
-        inner = magnitude.xreplace(magnitudes)
+        inner = magnitude.args[0].xreplace(magnitudes)      # the argument, not |argument|: SymPy would split |F m| into m |F|
         magnitudes[magnitude] = sp.Dummy('m', nonnegative=True)
-        signs[magnitudes[magnitude]] = inner.args[0], sp.Dummy('sign', real=True)
+        signs[magnitudes[magnitude]] = inner, sp.Dummy('sign', real=True)
     value = value.xreplace(magnitudes)
     def slope(e):
         """The total rate of an expression in the dummies."""
