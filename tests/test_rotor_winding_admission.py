@@ -104,6 +104,42 @@ def test_a_wrong_part_that_no_speed_multiplies_is_refused(source, work, laws):
     wrong('of its supply|does not balance|electric supply', source, work, laws)
 
 
+DATUM, TORQUE, DRIVER = sp.symbols('currentDatum torqueDatum driverResistance', real=True)
+
+
+def without_voltage(source, laws, data, extra=()):
+    """The same motor with a current and no recorded voltage."""
+    kept = {q: law for q, law in MOTOR_LAWS.items() if q not in (U, back)}
+    units = {**{q: u for q, u in UNITS.items() if u != 'V'}, DATUM: 'A', TORQUE: 'N*m', DRIVER: 'ohm'}
+    return shares({V('m'): source, W('m'): 0, **OUT}, ROWS, laws={**kept, load: c * w**2, bearing: sp.S.Zero, **laws},
+                  values={**{q: v for q, v in DATA.items() if q != supply}, **data}, units=units, domains={ohm: 'positive', **dict(extra)})
+
+
+@pytest.mark.parametrize('laws,data', [({motor: km * I, I: DATUM}, {DATUM: 3}), ({motor: TORQUE, I: TORQUE / km}, {TORQUE: .33})], ids=['current-datum', 'torque-datum'])
+def test_the_heat_of_a_motor_without_a_recorded_voltage(laws, data):
+    """R-3 of the review: nothing was checked without a voltage, so a heat of the wrong sign was admitted."""
+    assert without_voltage(ohm * I**2, laws, data) == {MOTOR: 1., ('r', 'fluid_torque'): 1.}           # published, not certified
+    for source in (-ohm * I**2, 2 * ohm * I**2, ohm * I**2 / 2):
+        with pytest.raises(LoweringError, match='of its supply') as caught:
+            without_voltage(source, laws, data)
+        assert caught.value.diagnostics[0]['code'] == 'rotor_interface_power'
+
+
+def test_the_heat_of_the_driver_is_admitted_without_a_certificate(monkeypatch):
+    """R-4 of the review: it was admitted before the first repair and refused after it."""
+    import test_rotor_admission as shared
+    systems, check = [], shared.admission.check
+    monkeypatch.setattr(shared.admission, 'check', lambda system, *a: (check(system, *a), systems.append(system)))
+    laws, data = {motor: km * I, I: DATUM}, {DATUM: 3, DRIVER: .1}
+    message = lambda: next(n['message'] for n in systems[-1].contact_powers if n['torque'] == 'motor_torque')
+    assert without_voltage(DRIVER * I**2, laws, data, {DRIVER: 'positive'}.items())[MOTOR] == 1.
+    assert 'driverResistance' in message() and 'not certified' in message() and 'No domain' not in message()
+    without_voltage((DRIVER + ohm) * I**2, laws, data)
+    assert 'windingResistance' in message() and 'No domain declares that driverResistance' in message()
+    with pytest.raises(LoweringError, match='of its supply'):
+        without_voltage(DRIVER * I**2, laws, {**data, DRIVER: -.1})
+
+
 def test_only_the_net_heat_that_is_proved_is_certified(monkeypatch):
     import test_rotor_admission as shared
     systems = []

@@ -35,7 +35,7 @@ compared with its first law or rotor equation, so two relations for one quantity
 The check proves how much power of the contact torques crosses the outer boundary. It does not judge the torque
 laws (a reversed one breaks the second law), which volume receives the power, or heat that no torque causes.
 """
-from itertools import product
+from itertools import combinations, product
 
 import sympy as sp
 
@@ -125,7 +125,7 @@ class Proof:
         self.kept = {*self.speeds.values(), *self.torques.values()}
         self.dummies, self.originals, self.opaque, self.absolute = {}, {}, {}, {}
         self.signs, self.links = {}, {}
-        self.windings, self.supplied, self.chosen, self.unsigned, self.leftover = None, {}, {}, None, sp.S.Zero
+        self.windings, self.supplied, self.chosen, self.unsigned, self.leftover, self.joule = None, {}, {}, None, sp.S.Zero, {}
         for premise in system.graph.domains.values():      # every declared domain is enforced during the run
             for name in ('positive', 'negative', 'nonnegative', 'nonpositive'):
                 if premise.domain == name or premise.domain == 'interval' and premise.allowed.is_subset(
@@ -454,15 +454,23 @@ class Proof:
     def _electric(self):
         """{motor pair: (data and quantities of its supply, torque law follows them)} for every motor with a recorded current.
 
-        They are the quantities with an electric unit that its torque depends on, with those of each voltage that shares one.
+        They are the quantities with an electric unit that its torque depends on. A current belongs to the motor when its
+        relation holds the torque, or shares a datum with it: a motor constant, or a torque datum in I = tau/k. The
+        quantities of each voltage that shares one of them are added. No voltage needs to be recorded.
         """
         found = {}
         dimension = lambda q: self._units_of(q) or {}
         electric = lambda q: 'I' in dimension(q)
         currents, volts = ([q for q in self._quantities() if dimension(q) == interpretar(u)['dimension']] for u in ('A', 'V'))
-        for rotor in self.rotors if currents and volts else ():
+        data = set(self.system.parameter_values)
+        for rotor in self.rotors if currents else ():
             pair = rotor, 'motor_torque'
-            law = {q for q in self.reach(self.torques[pair]) if electric(q)}
+            torque = self.reach(self.torques[pair])
+            law = {q for q in torque if electric(q)}
+            for q in currents:
+                reached = self.reach(q)
+                if self.torques[pair] in reached or reached & torque & data:
+                    law |= {p for p in reached if electric(p)}
             if not law:
                 continue
             for q in volts:
@@ -484,7 +492,7 @@ class Proof:
     def _supplies(self, total, shares, kind, key):
         """What V I and the shares leave in the first laws holds nothing of an electric supply."""
         electric = self._electric()
-        self.leftover = sp.S.Zero
+        self.leftover, self.joule = sp.S.Zero, {}
         if not electric:
             return
         rest = self.full(total)
@@ -502,12 +510,39 @@ class Proof:
                     break
         for pair, quantities in electric.items():
             held = self._holds(rest, quantities)
+            heat = self._joule(rest, quantities) if held and self.number(sp.cancel(shares[pair])) == 1 else None
+            if heat:                                            # its supply is not modelled: admitted, never certified
+                self.joule[pair] = heat
+                rest = self._reduced(rest - sum(self.full(r * i**2) for r, i in heat))
+                continue
             if held:
                 refuse('The ' + kind + ' of the first laws keep ' + self.text(rest) + ' besides the recorded powers of the motor of ' + pair[0] + '. It holds '
                        + ', '.join(held) + ' of its supply, so the heat of the winding is not the electric supply less the shaft power. '
                        'Give the winding the supply V I once and take the shaft power from it.'
                        + (' The electric supply would explain it if ' + self.unsigned + ' cannot be negative: declare the domain of the resistance.' if self.unsigned else ''), key)
         self.leftover = rest
+
+    def _joule(self, rest, quantities):
+        """[(R, I)]: recorded resistances, each once and not negative, whose heats R I^2 at a current of the motor explain the rest.
+
+        Without V I in the first laws nothing shows which resistance belongs to the motor, its winding or its driver.
+        """
+        ohm, ampere = (interpretar(unit)['dimension'] for unit in ('ohm', 'A'))
+        heats = []
+        for current in sorted((q for q in quantities if self._units_of(q) == ampere), key=str):
+            for resistance in (q for q in self._quantities() if self._units_of(q) == ohm):
+                value = self.full(resistance * current**2)
+                if not self.vanishes(value) and not any(self.vanishes(value - other) for _, other in heats):
+                    heats.append(((resistance, current), value))
+        for size in range(1, min(len(heats), 3) + 1):
+            for chosen in combinations(heats, size):
+                if self._holds(self._reduced(rest - sum(value for _, value in chosen)), quantities):
+                    continue
+                negative = next((r for (r, _), _ in chosen if not self._declared_loss(self.full(r)) and self.full(r).is_nonnegative is not True), None)
+                if negative is None:
+                    return [pair for pair, _ in chosen]
+                self.unsigned = str(negative)
+        return None
 
     def _reduced(self, expression):
         return sp.S.Zero if self.vanishes(expression) else sp.expand(sp.cancel(sp.together(expression)))
@@ -620,6 +655,11 @@ class Proof:
             usual = abs(share - external) < 1e-12 and not (external and len(self.rotors) > 1)
             power = self.resolve(self.system.graph.nodes['momentum.' + rotor + '.mechanical.power'].equation.rhs, self.kept)
             zero = self.number(self.full(self.torques[pair])) == 0
+            if pair in self.joule:
+                notices.append({'code': 'rotor_contact_power', 'ownerId': rotor, 'torque': name, 'share': share, 'message':
+                                'The first laws hold the electric heat ' + ' + '.join(str(r) + '*' + str(i) + '**2' for r, i in self.joule[pair]) + ' at the current of the motor of ' + rotor
+                                + ', and not its electric supply. It is not compared with the shaft power, so the heat of the winding is not certified.'
+                                + ''.join(' No domain declares that ' + str(r) + ' is not negative.' for r, _ in self.joule[pair] if not self._declared_loss(self.full(r)))})
             if pair in self.supplied:
                 _, loss, voltage, current = self.chosen[pair]
                 notices.append({'code': 'rotor_contact_power', 'ownerId': rotor, 'torque': name, 'share': share, 'message':
