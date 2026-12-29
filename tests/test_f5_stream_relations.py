@@ -191,6 +191,40 @@ def test_data_that_reverse_a_stream_are_refused(opened, stream, key):
         compiled({**opened, 'feed': {**opened['feed'], key: 0.}})      # a rate of zero is not reversed
 
 
+def second_feed(case, rates_, law='rA-rB-rC', unit='kg/s'):
+    """A second feed in the state of the first one, with a rate written in data (and in the pressure P, a datum here)."""
+    pressure = lambda q: q(C.f('P__region'))
+    feed = {key: case['feed'][key] for key in 'TPz'}
+    return {**case, 'moreStreams': [{'id': 'feed2', 'feed': feed, 'data': {name: (value, unit) for name, value in zip(('rA', 'rB', 'rC'), rates_)},
+                                     'law': lambda q, i: '(' + law.replace('PP', pressure(q)) + ')*' + q(C.f(f'inlet_mass_fraction_{i}__feed2')),
+                                     'enthalpy': lambda q: q(C.f('inlet_specific_enthalpy__feed2'))}]}
+
+
+@pytest.mark.parametrize('data', [(.34, .01, .33), (.17, .04, .13)])
+def test_a_rate_that_is_zero_in_decimals_is_not_reversed(opened, usual, data):
+    assert np.allclose(rates(second_feed(opened, data)), usual, rtol=1e-12)
+
+
+def test_a_rate_of_zero_is_admitted_for_the_only_feed(opened):
+    compiled({**second_feed(opened, (.34, .01, .33)), 'feed': {**opened['feed'], 'rate': 0.}})
+
+
+def test_a_small_reversal_is_still_refused(opened):
+    found = refusal(second_feed(opened, (.34, .01, .3300001)))
+    assert (found['code'], found['streamId']) == ('stream_direction_reversed', 'feed2')
+
+
+def test_a_flow_that_is_not_real_is_refused_at_its_stream(opened):
+    """The root law of a valve with the source pressure rA below the pressure of the region, both given by data."""
+    law = 'rC*(rB*(rA-PP))^(1/2)/rB'
+    case = second_feed(opened, (5e3, 1e5, 1e-5), law, 'Pa')
+    case['moreStreams'][0]['data']['rC'] = (1e-5, 'kg/s')
+    found = refusal(case)
+    assert (found['code'], found['streamId']) == ('stream_rate_undefined', 'feed2')
+    case['moreStreams'][0]['data']['rA'] = (2e4, 'Pa')
+    compiled(case)
+
+
 def leaking(monkeypatch):
     original = C._balances
 

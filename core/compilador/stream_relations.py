@@ -92,6 +92,10 @@ class Probe:
 
     def __call__(self, expression, data=None):
         """The value at the generic state; `data` gives the bound value of data symbols, in place of the generic one."""
+        return self.measured(expression, data)[0]
+
+    def measured(self, expression, data=None):
+        """(value, size of the largest term in it): a value far below that size is the rounding of an exact zero."""
         data = data or {}
         expression = self.system._expand(sp.sympify(expression), self.replacements)
         if expression.has(sp.Derivative):
@@ -100,10 +104,20 @@ class Probe:
         rates = sorted(expression.atoms(sp.Derivative), key=sp.srepr)
         expression = expression.xreplace({d: self.generic(d) for d in rates})
         atoms = sorted(expression.atoms(AppliedUndef, sp.Symbol), key=sp.srepr)
-        value = expression.xreplace({a: sp.Float(data[s], DIGITS) if (s := self.symbols.get(a) or a) in data else self.generic(a) for a in atoms}).evalf(DIGITS)
+        numbers = {a: sp.Float(data[s], DIGITS) if (s := self.symbols.get(a) or a) in data else self.generic(a) for a in atoms}
+        value = expression.xreplace(numbers).evalf(DIGITS)
         if value.is_number is not True or value.is_finite is not True:
             raise ValueError('The recorded expression has no value at a generic state.')
-        return value
+
+        def size(e):
+            if e.is_Add:
+                return max(map(size, e.args))
+            if e.is_Mul:
+                return sp.prod(map(size, e.args))
+            if e.is_Pow and e.exp.is_number and e.exp.is_positive:
+                return size(e.base) ** e.exp
+            return abs(e.xreplace(numbers).evalf(DIGITS))
+        return value, size(expression)
 
     def _state(self, closure):
         """Amounts of the region, then compositions and mean molar masses that satisfy their definitions."""
@@ -204,15 +218,23 @@ def data_flows(system, closure, stream, laws):
 def check_direction(system, closures, stream, laws, masses):
     """Refuse a stream whose total mass or molar flow is a negative number given by the data.
 
-    The total is independent of the state when it has one value at two generic states."""
+    The total is independent of the state when it has one value at two generic states. A negative total below 1e-12 of its
+    largest term is a zero with rounding, such as 0.34 - 0.01 - 0.33."""
     data = getattr(system, 'parameter_values', None)
     if data is None:      # the steady route keeps the numbers with the other replacements
         data = {q: system.replacements[q] for q in system.parameter_symbols if getattr(system.replacements.get(q), 'is_number', False)}
     probes = [Probe(system, closures, offset) for offset in (0, 40)]
     for divisors in ([1] * len(laws), masses):
-        first, second = (sum(probe(law, data) / sp.Float(m, DIGITS) for law, m in zip(laws, divisors)) for probe in probes)
+        try:
+            totals = [[probe.measured(law, data) for law in laws] for probe in probes]
+        except ValueError as error:
+            refuse('stream_rate_undefined', 'The data give stream ' + str(stream) + ' no finite flow: ' + str(error), stream)
+        first, second = (sum(value / sp.Float(m, DIGITS) for (value, _), m in zip(total, divisors)) for total in totals)
         if close(first, second):
-            if first < 0:
+            if first.is_real is not True:
+                refuse('stream_rate_undefined', 'The data give stream ' + str(stream) + ' a flow that is not a real number, such as the root of a '
+                       'negative pressure difference. Check the data of its flow law.', stream)
+            if -first > sp.Float('1e-12') * max(size / sp.Float(m, DIGITS) for (_, size), m in zip(totals[0], divisors)):
                 refuse('stream_direction_reversed', 'The data give stream ' + str(stream) + ' a negative flow. Its recorded relations carry the declared inlet '
                        'or donor state, which is wrong for a reversed stream: use a nonnegative rate, or declare a stream in the other direction.', stream)
             return
