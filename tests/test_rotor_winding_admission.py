@@ -88,4 +88,31 @@ def test_special_supplies():
     fan = {**brake, load: c * w**2, bearing: sp.S.Zero}                                                        # not proportional to the braking torque
     assert winding(ohm * I**2, 0, fan) == {MOTOR: 0., ('r', 'fluid_torque'): 1.}
     source = {I: supply / 10, U: ohm * I + back, load: c * w**2, bearing: sp.S.Zero}                   # constant current: constant heat
-    assert winding(U * I, -w * motor, source) == {('r', 'fluid_torque'): 1.}
+    assert winding(U * I, -w * motor, source) == {MOTOR: 1., ('r', 'fluid_torque'): 1.}
+
+
+FIXED = supply**2 / ohm                                                                                # no speed multiplies it
+CONSTANT = {I: supply / 10, U: ohm * I + back, load: c * w**2, bearing: sp.S.Zero}                     # a current source
+
+
+@pytest.mark.parametrize('source, work, laws', [
+    (U * I - FIXED, -w * motor, {}), (ohm * I**2 - FIXED, 0, {}), (ohm * I**2 + 10 * FIXED, 0, {}), (ohm * I**2 - 2 * FIXED, 0, {}), (FIXED, 0, {}),
+    (-ohm * I**2, 0, CONSTANT), (2 * ohm * I**2, 0, CONSTANT), (U * I, 0, CONSTANT)],
+    ids=['supply-less-fixed', 'heat-less-fixed', 'heat-and-ten', 'heat-less-two', 'fixed-only', 'constant-reversed', 'constant-double', 'constant-no-shaft'])
+def test_a_wrong_part_that_no_speed_multiplies_is_refused(source, work, laws):
+    """F-1 of the review: the proof covered only what changes with the speed."""
+    wrong('of its supply|does not balance|electric supply', source, work, laws)
+
+
+def test_only_the_net_heat_that_is_proved_is_certified(monkeypatch):
+    import test_rotor_admission as shared
+    systems = []
+    check = shared.admission.check
+    monkeypatch.setattr(shared.admission, 'check', lambda system, *a: (check(system, *a), systems.append(system)))
+    message = lambda: next(n['message'] for n in systems[-1].contact_powers if n['torque'] == 'motor_torque')
+    monkeypatch.setitem(OUT, Q('m'), sp.S.Zero)
+    winding(U * I, -w * motor)
+    assert 'winding heat' in message() and 'not certified' not in message()
+    winding(U * I - 100, -w * motor)                                                                   # a constant heat of unknown origin
+    assert '-100' in message() and 'not certified' in message()
+    assert winding(0, 0, CONSTANT) == {('r', 'fluid_torque'): 1.}                                      # no heat at constant current: no certificate

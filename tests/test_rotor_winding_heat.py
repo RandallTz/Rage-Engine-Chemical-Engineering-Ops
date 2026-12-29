@@ -80,6 +80,18 @@ def test_a_wrong_first_law_is_refused_before_the_run(extra, value):
     assert caught.value.diagnostics[0]['code'] == 'rotor_interface_power', caught.value
 
 
+def test_a_first_law_without_the_fixed_part_of_the_heat_is_refused(monkeypatch):
+    """F-1 of the review: V I - V^2/R - omega tau changes with the speed exactly as R I^2, and cooled the winding."""
+    import rotor_winding_inputs as inputs
+    relation = inputs.Author.relation
+    def edited(self, left, right, reason, *args, **kwargs):
+        return relation(self, left, right + ('-windingVoltage^2/windingResistance' if reason.startswith('Poynting') else ''), reason, *args, **kwargs)
+    monkeypatch.setattr(inputs.Author, 'relation', edited)
+    with pytest.raises(LoweringError, match='of its supply') as caught:
+        resolver(select(*author()))
+    assert caught.value.diagnostics[0]['code'] == 'rotor_interface_power'
+
+
 def test_a_negative_resistance_is_refused(recorded):
     with pytest.raises(AdmissionError, match='windingResistance'):
         resolver(select(*recorded, {'resistance': -.8}))
