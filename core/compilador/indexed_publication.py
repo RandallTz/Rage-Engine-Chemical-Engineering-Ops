@@ -5,6 +5,7 @@ from core.compilador.derived_graph import lambdify_numeric
 
 from core.resultados import conjunto, eje, evento, serie, leer_resultados
 from core.solvers import integrar
+from core.solvers.nonlinear import NonlinearError
 from .derived import premise_stop
 from .indexed_network import discharge, _failure
 from .indexed_display import Namer, stage_display, port_display
@@ -28,7 +29,7 @@ def dynamic_result(system):
                     events.append(evento('desaparicion_fase','t',t,phase+' disappears',owners[owner]))
         else:
             events.append(evento(code,'t',t,message,f'{system.expansion["indexSetId"]}.stage.{stop["stage"]}' if stop else None))
-    result = _publish(system, times, samples, 'dynamic', events=events,
+    result = _publish(system, times, samples, 'dynamic', events=events, trajectory=trajectory,
         status='parcial' if trajectory.detenida else 'resuelto',
         evidence={'steps':trajectory.pasos,'rejections':trajectory.rechazos,
                   'stop':str(trajectory.detenida) if trajectory.detenida else None})
@@ -45,12 +46,17 @@ def port_name(port_id, stage):
 
 
 def steady_result(system):
-    root, evidence = system.solve()
+    try:
+        root, evidence = system.solve()
+    except NonlinearError as error:
+        failure = _failure(error.code, str(error), getattr(system.dynamic, 'location', 'indexSet'))
+        failure.diagnostics = [{'path': failure.diagnostics[0]['path'], **error.diagnostic}]
+        raise failure from error
     return _publish(system.dynamic, [0.], [system.state(root)], 'steady',
                     evidence={'solver':evidence,'balances':system.verifications})
 
 
-def _publish(system, times, samples, mode, *, events=(), status='resuelto', evidence=None):
+def _publish(system, times, samples, mode, *, events=(), status='resuelto', evidence=None, trajectory=None):
     expansion = system.expansion
     identity = expansion['indexSetId']
     dynamic = mode == 'dynamic'
@@ -197,6 +203,8 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
         {'motor':getattr(system,'publication_engine','rage.compilador.indexed_network'),'metodo':system.method if dynamic else 'damped_newton',
          'firma':expansion['sourceSignature'],'networkEvidence':{'version':1,'mode':mode,'linearPolicy':system.linear_policy,
          'numerical':evidence,'unresolvedPortSeries':missing}},axes,rows,events,checks,modeloId=system.model['id'])
+    from .premise_margins import network_margins
+    result['procedencia'].update(network_margins(system, times, samples, trajectory=trajectory))
     result['indexedNetwork'] = {'version':3,'indexSetId':identity,'count':len(stages),'mode':mode,
         'stageAxisId':None if dynamic else 'j','stages':stages,
         'endPorts':[p for p in ports if p['stage'] in (1,len(stages))],

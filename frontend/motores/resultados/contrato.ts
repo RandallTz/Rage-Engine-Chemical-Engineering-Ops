@@ -22,6 +22,8 @@ export type ConjuntoResultados = {
     nonlinearDiagnostics?:{version:1;method:'damped_newton';sourceSignature:string;settings:NonNullable<import('../modelo/derivedExecution').DerivedExecution['nonlinear']>;evaluatedSolves:number;lastEvaluation:Record<string,unknown>;failures:Record<string,unknown>[];publishedSamples:number;scope:string};
     assessment?: import('../modelo/assessment').ModelAssessment;
     runTimeline?: import('./runTimeline').RunTimeline;
+    /** Smallest distance to each recorded limit; absent in results stored before 28 December 2026. */
+    domainMargins?: import('./domainMargins').DomainMargins;
     physicalCertification?: import('../../app/motor/contratoEnsamblajeV2').CertificacionV2 | null;
     equilibrium?: NonNullable<import('../../app/motor/contratoEnsamblajeV2').RespuestaResolucionV2['resultados']>;
     diagnostics?: {codigo:string; estado:string; mensaje:string; variableIds:string[]; origen:{propietarioId:string; ruta:string}}[] };

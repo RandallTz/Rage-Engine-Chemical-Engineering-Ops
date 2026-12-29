@@ -99,7 +99,7 @@ def test_a_bound_stage_keeps_every_guard_of_a_direct_compilation(brake):
     conditions = lambda s: {k: [sp.srepr(p) for p in n.predicates] for k, n in s.graph.nodes.items()}
     premises = lambda s: {k: n.assumptions for k, n in s.graph.nodes.items() if n.rule == 'domain_assumption'}
     assert conditions(bound) == conditions(direct) and premises(bound) == premises(direct)
-    assert bound.margins == direct.margins and bound.premises == direct.premises and any(not p[-1] for p in direct.premises.values())
+    assert bound.margins == direct.margins and bound.premises == direct.premises and any(not p[4] for p in direct.premises.values())  # p[4]: depletion
     y = np.array(direct.initial(), dtype=float)
     assert np.allclose(bound.rhs(0., y), direct.rhs(0., y), rtol=1e-12, atol=0.)
 

@@ -47,3 +47,6 @@ verificar_stream_modes.mjs :: ../tests/test_stream_modes.py   # ~3 s
 verificar_domain_stops.mjs :: ../tests/test_domain_stops.py   # a missing publication fails
 verify_lv_branches.mjs                 # ~25 s; spawns Python for actual route publications, starts no server
 verify_three_liquid_diagrams.mjs       # ~90 s; spawns Python for actual route publications, starts no server
+verificar_source_edit.mjs :: ../tests/test_source_edit.py   # ~25 s; a missing publication fails
+verificar_source_range.mjs :: ../tests/test_source_range.py   # ~6 s; a missing publication fails
+verificar_domain_margins.mjs :: ../tests/test_domain_margins.py   # ~22 s; a missing publication fails

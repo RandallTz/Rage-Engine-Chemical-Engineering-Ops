@@ -299,6 +299,7 @@ class TimelineRun:
             combined.tramos += seg.tramos
             combined.eventos += seg.eventos
             combined.event_contexts.update(seg.event_contexts)
+            combined.interior.update(seg.interior)
             combined.pasos += seg.pasos
             combined.rechazos += seg.rechazos
         combined._refine = self._refiner(combined)
@@ -348,6 +349,7 @@ class TimelineRun:
             combined.eventos = [e for e in combined.eventos if e[1] <= start] + tail.eventos
             combined.event_contexts = {t: v for t, v in combined.event_contexts.items() if t <= start}
             combined.event_contexts.update(tail.event_contexts)
+            combined.interior.update(tail.interior)
             combined.t_fin, combined.y_fin, combined.detenida = tail.t_fin, tail.y_fin, tail.detenida
             combined.rechazos += tail.rechazos + 1
             if missed is not None:

@@ -103,6 +103,21 @@ class SteadySystem(DerivedGraph):
     def fail(self, code, message, key=None):
         raise LoweringError(code, message, key)
 
+    def fail_domain(self, code, message, values):
+        """Reject a point outside its domain and name the solver bound or the recorded limit it violates."""
+        from .premise_margins import name_rejection, steady_violation
+        error = LoweringError(code, message)
+        outside = next((i for i, (x, (lo, hi)) in enumerate(zip(values, self.bounds)) if not lo <= x <= hi), None)
+        if outside is None:
+            name_rejection(error, steady_violation(self, values))
+        else:
+            row = error.diagnostics[0]
+            row.update(message=f"{message} {self.unknowns[outside]} = {float(values[outside]):.12g} is outside its solver bounds "
+                               f"[{self.bounds[outside][0]:.12g}, {self.bounds[outside][1]:.12g}] {self._unit(self.unknowns[outside])}.",
+                       quantityIds=[self.selection['unknowns'][outside]])
+            error.args = (row['message'],)
+        raise error
+
     def fail_subset(self, code, message, rows, columns):
         """Reject with the rows and unknowns that cause it, not with the whole selection."""
         error = LoweringError(code, message)
@@ -352,7 +367,7 @@ class SteadySystem(DerivedGraph):
             self.checks.append((row['equationId'], value, scale))
         self._exponent_conditions()
         if not self.admissible(self.seed):
-            self.fail('nonlinear_invalid_seed', 'The declared seed violates its bounds or a retained guard.')
+            self.fail_domain('nonlinear_invalid_seed', 'The declared seed violates its bounds or a retained guard.', self.seed)
         self.report = self.compilation_report()
 
     def _closure_residual(self, expressions):
@@ -613,6 +628,8 @@ class SteadySystem(DerivedGraph):
             return float(lambdify_checked([variables], expression, modules='mpmath')([mpmath.mpf(v) for v in point]))
 
     def audit_graph(self):
+        from .premise_margins import recorded_limits
+        self.limits = []
         active = {v['id']: v['balances'] for v in self.model['volumenes']}
         selected = {row['equationId'] for field in ('states', 'algebraic', 'reconstructions', 'checks') for row in self.selection[field]}
         selected.update(key for key in self.graph.nodes if key.startswith('operation.'))
@@ -651,8 +668,11 @@ class SteadySystem(DerivedGraph):
                 self.require_consequence(self.specialize(value.lhs-value.rhs), key, value.args)
             elif value is sp.S.false:
                 self.fail('steady_constraint_conflict', 'A bound validity condition is false.', key)
-            elif value is not sp.S.true:
-                self.add_condition(value, key)
+            else:
+                if value is not sp.S.true:
+                    self.add_condition(value, key)
+                if predicate.free_symbols or predicate.atoms(sp.core.function.AppliedUndef):  # a unit alone limits nothing
+                    self.limits.extend(recorded_limits(self, predicate, key))  # also the limits that the data already satisfy
         for volume in self.model['volumenes']:
             closure = volume['termodinamica']
             if closure.get('supuesto') != 'u_lineal' or not volume['balances']['energia']: continue
@@ -666,7 +686,9 @@ class SteadySystem(DerivedGraph):
                 self.fail('steady_unsupported_structure', 'The caloric temperature must be retained or reconstructed.')
             lo = self._datum(parameters['TMinId'], {'Theta': 1}); hi = self._datum(parameters['TMaxId'], {'Theta': 1})
             if lo >= hi: self.fail('steady_domain', 'The caloric interval must be ordered.')
-            self.add_condition(sp.Contains(temperature, sp.Interval(lo, hi)), 'thermodynamics.'+owner+'.caloric-inventory')
+            declared = sp.Contains(temperature, sp.Interval(lo, hi))
+            self.add_condition(declared, 'thermodynamics.'+owner+'.caloric-inventory')
+            self.limits.extend(recorded_limits(self, declared, 'thermodynamics.'+owner+'.caloric-inventory'))
 
     def add_condition(self, value, key):
         if isinstance(value, sp.Contains):
@@ -698,6 +720,11 @@ class SteadySystem(DerivedGraph):
         self.fail('steady_unsupported_structure', 'Unsupported steady validity predicate: '+str(value), key)
 
     def admissible(self, values):
+        admitted = self._admitted(values)
+        if not admitted: self.rejected = [float(v) for v in values]
+        return admitted
+
+    def _admitted(self, values):
         if len(values) != len(self.bounds) or any(not math.isfinite(float(x)) or x < lo or x > hi for x, (lo, hi) in zip(values, self.bounds)):
             return False
         try:
@@ -736,7 +763,7 @@ class SteadySystem(DerivedGraph):
 
     def final_check(self, root):
         if not self.admissible(root):
-            self.fail('steady_domain', 'Final candidate violates an original domain guard.')
+            self.fail_domain('steady_domain', 'Final candidate violates an original domain guard.', root)
         substitutions = dict(zip(self.unknowns, map(sp.Float, root)))
         if self.closures:
             substitutions.update(zip(self.closures.outputs, map(sp.Float, self.closures.vector(root))))
@@ -770,6 +797,8 @@ class SteadySystem(DerivedGraph):
         return residuals, checks, substitutions
 
     def solve(self, *, linear_solver=None):
+        from .premise_margins import name_rejection, steady_margins, steady_violation
+        self.rejected = None
         try:
             selected_solver = linear_solver or self.linear_policy['selected']
             if selected_solver not in ('dense', 'sparse'): raise ValueError('Unknown linear solver.')
@@ -824,10 +853,15 @@ class SteadySystem(DerivedGraph):
                            'tolerancia': self.config['residualTolerance'], 'descripcion': 'Maximum original scaled residual'})
             result = conjunto(self.model['id'], self.model['nombre'], 'resuelto',
                 {'motor': 'rage.compilador.steady', 'metodo': 'damped_newton', 'firma': None,
-                 'compilation': run_report, 'steadyDiagnostics': evidence}, [], output, verificaciones=checks, modeloId=self.model['id'])
+                 'compilation': run_report, 'steadyDiagnostics': evidence, **steady_margins(self, substitutions)}, [], output, verificaciones=checks, modeloId=self.model['id'])
             result['procedencia']['steadyDiagnostics']['resultSignature'] = steady_result_signature(result)
             return result
         except nonlinear.NonlinearError as error:
+            blocked = getattr(error, 'blocked', None)
+            if blocked is not None:
+                error.variable = blocked[0]  # the Newton direction leaves a declared solver bound of this unknown
+            elif error.code in ('nonlinear_invalid_seed', 'nonlinear_domain') and self.rejected is not None:
+                name_rejection(error, steady_violation(self, self.rejected))
             failure = LoweringError(error.code, str(error)); failure.diagnostics = [error.diagnostic]
             if error.variable is not None:
                 error.diagnostic['quantityIds'] = [self.selection['unknowns'][error.variable]]

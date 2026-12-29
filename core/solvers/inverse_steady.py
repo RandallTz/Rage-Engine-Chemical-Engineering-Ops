@@ -142,7 +142,7 @@ class InverseSteadySystem(SteadySystem):
             self.checks.append((row['equationId'], value, scale))
         self._exponent_conditions()
         if not self.admissible(self.seed):
-            self.fail('nonlinear_invalid_seed', 'The declared seed violates its bounds or a retained guard.')
+            self.fail_domain('nonlinear_invalid_seed', 'The declared seed violates its bounds or a retained guard.', self.seed)
         self.problem = inverse_spec.InverseProblem(
             lambda w: np.asarray(self.residual(list(w)), float), lambda w: np.asarray(self.jacobian(list(w)), float),
             n_forward, targets, self.seed, self.bounds, self.scales, self.residual_scales, incidence, labels,

@@ -157,6 +157,12 @@ def leer_resultados(dato):
             read_assessment(proc['assessment'], result=dato)
         except (ValueError, TypeError, KeyError) as error:
             _fallo('procedencia.assessment', str(error))
+    if 'domainMargins' in proc:
+        from .domain_margins import read_domain_margins
+        try:
+            read_domain_margins(dato)
+        except (ValueError, TypeError, KeyError) as error:
+            _fallo('procedencia.domainMargins', str(error))
     if 'runTimeline' in proc:
         from .run_timeline import read_run_timeline
         try:

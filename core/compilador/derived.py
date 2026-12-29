@@ -18,6 +18,8 @@ from core.mathematics.graph import math_latex, solve_unique
 from core.mathematics.linear_system import ConstantAffineBlock, AffineBlockError
 from core.mathematics.validity import HoldsForState, HoldsOnInterval
 from core.solvers.nonlinear import NonlinearError
+from .data_agreement import data_agree
+from .derived_closure import undisturbed
 from .nonlinear_block import NonlinearBlock, NonlinearRuntime
 from core.modelo import leer_modelo_comun
 from core.modelo.derived_execution import read_definition
@@ -763,7 +765,7 @@ class DerivedSystem(DerivedGraph):
             if lower >= upper:
                 raise LoweringError('invalid_caloric_interval', 'The declared caloric validity interval is empty or reversed.')
             q = self._quantity(row['quantityId'])
-            self.premises.update({len(self.margins): (q, q, lower, False, False), len(self.margins)+1: (q, q, upper, True, False)})
+            self.premises.update({len(self.margins): (q, q, lower, False, False, 1), len(self.margins)+1: (q, q, upper, True, False, 1)})
             self.margins.extend([(expression-lower, False, row['equationId'], 'Declared caloric lower temperature'),
                                  (upper-expression, False, row['equationId'], 'Declared caloric upper temperature')])
         hydraulic = self.model['motores'].get('hydraulicNetwork')
@@ -774,7 +776,7 @@ class DerivedSystem(DerivedGraph):
                         self.margins.append((q, False, row['equationId'], 'Nonnegative material inventory'))
 
     def _premise_bounds(self, predicate):
-        """(quantity, expression with its dimension, bound, is upper bound, depletion) of each margin of a recorded premise, in margin order.
+        """(quantity, expression with its dimension, bound, is upper bound, depletion, margin per SI unit of the quantity) of each margin of a recorded premise, in margin order.
 
         Depletion is an amount, a mass or their concentration reaching a zero lower bound or an excluded zero: the
         material runs out. Every other bound is a limit of the recorded premise. The fourth entry is None for an excluded value."""
@@ -787,14 +789,14 @@ class DerivedSystem(DerivedGraph):
             if factor.is_positive and quantity != 1:
                 bound = si_magnitude(bound)/factor
             else:
-                quantity, bound = factor*quantity, si_magnitude(bound)
+                quantity, bound, factor = factor*quantity, si_magnitude(bound), 1
             measured = quantity if quantity.is_Symbol or quantity.is_Function else original
             # A difference of two amounts can vanish without running out of either.
             total = all(term.as_coeff_Mul()[0].is_positive for term in sp.Add.make_args(quantity))
             dimension = self._dim(measured) if bound == 0 and upper is not True and total else {}
             material = ({k: v for k, v in dimension.items() if (k, v) != ('L', -3)} in ({'M': 1}, {'N': 1})
                         or bool(dimension) and quantity in matter_states)
-            return (quantity, measured, bound, upper, material)
+            return (quantity, measured, bound, upper, material, factor)
         if isinstance(predicate, sp.Contains) and isinstance(predicate.args[1], sp.Interval):
             q, allowed = predicate.args
             return [row(q, bound, upper) for bound, upper in ((allowed.start, False), (allowed.end, True)) if bound.is_finite]
@@ -822,7 +824,7 @@ class DerivedSystem(DerivedGraph):
 
     def domain_stop(self, index, t, owner=''):
         """Name the recorded premise of margin `index`; None when it is depletion or not a recorded premise."""
-        quantity, measured, bound, upper, depletion = self.premises.get(index, (*[None]*4, True))
+        quantity, measured, bound, upper, depletion, _ = self.premises.get(index, (*[None]*4, True, 1))
         if depletion:
             return None
         _, strict, key, condition = self.margins[index]
@@ -884,6 +886,28 @@ class DerivedSystem(DerivedGraph):
             return
         raise LoweringError('unsupported_condition', 'The selected predicate cannot be compiled by this explicit runtime.', key)
 
+    def _data_agree(self, left, tolerance=1e-12, *, expected=sp.S.Zero):
+        """Whether the bound data make `left` equal `expected`; None while a quantity of the run remains.
+
+        A small enough relative change of each datum must make the two equal (`data_agreement`): the size of the two
+        sides is not used, so writing the relation differently rarely changes the verdict (limits in that module).
+        """
+        return data_agree(si_magnitude(left), si_magnitude(sp.sympify(expected)), self.parameter_values, tolerance)
+
+    def _recorded_agree(self, equation, residual):
+        """The same for a recorded equation, whose normalized residual decides when its sides keep a quantity of the run."""
+        sides = []
+        for side in equation.args:
+            side = self._expand(side).doit()
+            for _ in range(len(self.rates) + 2):
+                following = self._expand(side.xreplace(self.rates)).doit()
+                if following == side:
+                    break
+                side = following
+            sides.append(side)
+        verdict = self._data_agree(sides[0], expected=sides[1])
+        return self._data_agree(residual) if verdict is None else verdict
+
     def _check_operations(self):
         active = {v['id']: v['balances'] for v in self.model['volumenes']}
         for key in self.replayed.selected:
@@ -910,8 +934,7 @@ class DerivedSystem(DerivedGraph):
             equation = self.graph.nodes[key].equation
             if not isinstance(equation, sp.Equality) or equation.has(sp.Derivative):
                 continue
-            value = si_magnitude(self._expand(equation.lhs-equation.rhs)).subs(self.parameter_values)
-            if value.is_number is True and abs(float(value)) > 1e-9:
+            if self._data_agree(self._expand(equation.lhs), 1e-9, expected=self._expand(equation.rhs)) is False:
                 raise LoweringError('inconsistent_parameter_premise', 'Numerical data contradict a replayed algebraic or geometric premise.', key)
 
         self._check_declared_port_relations(used)
@@ -933,8 +956,7 @@ class DerivedSystem(DerivedGraph):
                 if not any(row['equationId'] == key for row in getattr(self, 'inactive', [])):
                     self.__dict__.setdefault('inactive', []).append({'equationId': key, 'kind': 'inactive_row', 'latex': math_latex(node.equation, self.graph.names)})
                 continue
-            numerical = si_magnitude(residual).subs(self.parameter_values)
-            if numerical.is_number is True and abs(float(numerical)) <= 1e-12:
+            if self._recorded_agree(node.equation, residual):
                 continue
             raise LoweringError('unsupported_operation', 'The recorded operation is not an identity, explicit closure or consequence of the selected rates. General constraints and integral/spatial operators are not lowered.', key)
 
@@ -974,7 +996,7 @@ class DerivedSystem(DerivedGraph):
             if actual.is_number is not True:
                 raise LoweringError('unsupported_physical_binding',
                     'The substituted port relation must resolve to a constant before its declared datum can be certified: '+data_id, key)
-            if not math.isclose(float(actual), float(expected), rel_tol=1e-12, abs_tol=1e-12):
+            if not self._data_agree(self._expand(node.equation.rhs), expected=expected):
                 raise LoweringError('inconsistent_physical_binding',
                     'The declared stream datum contradicts the replayed port relation: '+data_id, key)
 
@@ -1111,6 +1133,14 @@ class DerivedSystem(DerivedGraph):
             'execution': {'version': 1, 'objectives': [], 'freeScales': free}}
         self.scaled = TransformedSystem(self.lowered)
         self.scaled.domain_stop = lambda index, tau: self.domain_stop(index, tau*self.scaled.time_scale)
+        self.scaled.interior_margins = self.interior_margins
+        def margins_inside(tau, state):
+            with undisturbed(self.closures):
+                return self.scaled.dominio(tau, state)
+        def rhs_inside(tau, state):
+            with undisturbed(self.closures):
+                return self.scaled.rhs(tau, state)
+        self.scaled.margins_inside, self.scaled.rhs_inside = margins_inside, rhs_inside
 
     def _validate_initial(self):
         try:
@@ -1136,8 +1166,7 @@ class DerivedSystem(DerivedGraph):
         def check_binding(expression, data_id):
             expression = physical_quantity(str(expression))
             expected = self._datum(data_id, self._dim(expression))
-            actual = self._expand(expression).subs(self.parameter_values)
-            if actual.is_number is not True or not math.isclose(float(actual), float(expected), rel_tol=1e-12, abs_tol=1e-12):
+            if not self._data_agree(self._expand(expression), expected=expected):
                 raise LoweringError('inconsistent_physical_binding', 'The graph parameter must use the same declared physical datum: ' + str(expression))
         for volume in self.model['volumenes']:
             closure = volume['termodinamica']
@@ -1732,6 +1761,20 @@ class DerivedSystem(DerivedGraph):
     def describir_dominio(self, index):
         return self.numeric.describir_dominio(index)
 
+    @property
+    def interior_margins(self):
+        """The margins of recorded premises, which the integrator also reads inside each accepted step."""
+        return sorted(self.premises)
+
+    def margins_inside(self, t, state):
+        """`dominio` for a reading that the run itself does not need: later evaluations are not affected."""
+        with undisturbed(self.closures):
+            return self.dominio(t, state)
+
+    def rhs_inside(self, t, state):
+        with undisturbed(self.closures):
+            return self.rhs(t, state)
+
     def prescribed_boundary(self):
         """First excluded zero of a prescribed polynomial validity margin.
 
@@ -1942,6 +1985,8 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
         signature = hashlib.sha256(json.dumps([system.report['signature'], document], sort_keys=True).encode()).hexdigest()
         events.extend(timeline_events(document, 't'))
         partial = partial or document['termination']['reason'] != 'completed'
+    from .premise_margins import dynamic_margins
+    margins = dynamic_margins(system, physical_times, values, runtime, trajectory, time_scale)  # last: it evaluates the guards again
     return conjunto(system.model['id'], system.model['nombre'], 'fallido' if not values else 'parcial' if partial else 'resuelto',
         {'motor': 'rage.compilador.derived', 'metodo': system.method, 'firma': signature,
          'compilation': system.report, 'pasos': trajectory.pasos, 'rechazos': trajectory.rechazos,
@@ -1956,6 +2001,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
              'reactionEquilibrium': getattr(system, 'reaction_limits', [])} if getattr(system, 'closures', None) else {}),
          **({'regimes': system.regime_publication()} if getattr(system, 'regimes', None) else {}),
          **({'stop': stop} if stop is not None else {}),
+         **margins,
          **({'mensaje': str(trajectory.detenida)} if trajectory.detenida else
             {'mensaje': 'The operator stopped the run.'} if partial else {})},
         [eje('t', 'Physical time', 'tiempo', 's', physical_times)], series, events, verifications, modeloId=system.model['id'])

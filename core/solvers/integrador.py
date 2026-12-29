@@ -30,6 +30,13 @@ localiza por bisección sobre la salida densa y la trayectoria se DETIENE ahí
 (código `agotamiento`, o el que dé `domain_stop(k, t)` si el sistema lo
 declara): nunca se recorta ni se sigue con valores fuera de dominio. Un valor nulo en t = 0 con derivada negativa detiene en t = 0.
 
+`interior_margins` (optional) lists the margins that are also read inside each accepted step, on its dense output: at
+the quarter points and at the minimum of the parabola through the nearest ones when it would be the smallest value so
+far. `margins_inside(t, y)` and `rhs_inside(t, y)`, where offered, replace `dominio` and `rhs` for these readings, so
+that they leave the trajectory unchanged. A value outside the domain that neither the declared tolerance nor its own round-off covers rejects the
+step, which is repeated with a quarter of its length until the crossing is located. `Trayectoria.interior` keeps the
+smallest value of each step. A finite number of readings cannot prove that no shorter excursion exists.
+
 Métodos: Dormand-Prince 5(4) (scipy RK45, por omisión) o BDF implícito de
 orden variable (scipy BDF, para sistemas rígidos), con tolerancias por componente.
 
@@ -72,9 +79,9 @@ MARGIN_MIN_STEP = 1e-8
 REFINE_LIMIT = 8
 
 
-def _event_state(system, t, y):
+def _event_state(system, t, y, seen=None):
     check_cancelled()
-    _check_domain(system, t, y)
+    _check_domain(system, t, y, seen)
     if not hasattr(system, 'event_state'):
         return system.firma(t, y), ()
     signature, margins = system.event_state(t, y)
@@ -128,8 +135,8 @@ def _domain_stop(system, index, t):
     return system.domain_stop(index, t) if hasattr(system, 'domain_stop') else None
 
 
-def _check_domain(system, t, y):
-    outside = _fuera(system, t, y)
+def _check_domain(system, t, y, seen=None):
+    outside = _fuera(system, t, y, seen)
     if outside:
         raise DomainViolation(system, outside[0], t)
 
@@ -153,6 +160,7 @@ class Trayectoria:
     pasos: int = 0
     rechazos: int = 0
     event_contexts: dict = field(default_factory=dict)
+    interior: dict = field(default_factory=dict)        # (t0, t1) of a segment -> its interior_minima
     _refine: object = field(default=None, repr=False)
 
     def y(self, t):
@@ -286,12 +294,16 @@ def _scoped(admission, generator):
             admission.entry = None
 
 
-def _rate_not_outward(sistema, t, y, indices, horizon):
-    """Indices whose margin does not decrease along the right-hand side at (t, y); [] if it cannot be evaluated."""
+def _rate_not_outward(sistema, t, y, indices, horizon, read=None):
+    """Indices whose margin does not decrease along the right-hand side at (t, y); [] if it cannot be evaluated.
+
+    `read` is the reader of a reading inside a step, whose rate must not affect later evaluations either."""
+    rhs = sistema.rhs if read is None else getattr(sistema, 'rhs_inside', sistema.rhs)
+    read = read or sistema.dominio
     try:
-        margins = np.asarray(sistema.dominio(t, y), dtype=float)
-        rate = np.asarray(sistema.rhs(t, y), dtype=float)
-        predicted = np.asarray(sistema.dominio(t + horizon, y + horizon * rate), dtype=float)
+        margins = np.asarray(read(t, y), dtype=float)
+        rate = np.asarray(rhs(t, y), dtype=float)
+        predicted = np.asarray(read(t + horizon, y + horizon * rate), dtype=float)
     except Exception:  # noqa: BLE001 - an unevaluable point is not an admissible one
         return []
     return [k for k in indices if np.isfinite(predicted[k]) and predicted[k] >= margins[k]]
@@ -313,43 +325,115 @@ def _admit_bound_states(sistema, t, y, horizon_time):
             admission.entry = (frozenset(keep), horizon)
 
 
-def _fuera(sistema, t, y):
-    """Índices de dominio con valor negativo, o [] (sin dominio declarado: nunca)."""
+def _inside_reader(sistema):
+    """`margins_inside(t, y)`, where offered, is `dominio` without an effect on later evaluations (such as a starting state)."""
+    return getattr(sistema, 'margins_inside', sistema.dominio)
+
+
+def _fuera(sistema, t, y, seen=None, read=None):
+    """Índices de dominio con valor negativo, o [] (sin dominio declarado: nunca). `seen` keeps the margins read, by time."""
     if not hasattr(sistema, "dominio"):
         return []
-    d = sistema.dominio(t, y)
+    d = (read or sistema.dominio)(t, y)
+    if seen is not None:
+        seen[t] = d
     bad = [k for k, v in enumerate(d) if not v >= 0]
     admission = _ACTIVE.get()
     admitted = admission.entry if admission is not None else None
     if bad and admitted:
         keep = [k for k in bad if k in admitted[0]]
         if keep:
-            inward = _rate_not_outward(sistema, t, y, keep, admitted[1])
+            inward = _rate_not_outward(sistema, t, y, keep, admitted[1], read)
             bad = [k for k in bad if k not in keep or k not in inward]
     return bad
 
 
-def _within_tolerance(sistema, t, y, rtol, atol):
+def _within_tolerance(sistema, t, y, rtol, atol, read=None):
     """`y` moved into its domain by the least change that the declared tolerance of one state per margin covers, or None."""
     y = np.array(y, dtype=float)
-    for k in _fuera(sistema, t, y):
+    margins = read or sistema.dominio
+    for k in _fuera(sistema, t, y, read=read):
         tolerance = np.broadcast_to(atol, y.shape) + rtol * np.abs(y)
         for j, sign in ((j, sign) for j in range(len(y)) for sign in (1., -1.)):
             trial, base = y.copy(), y[j]
             trial[j] = base + sign * tolerance[j]
-            if not sistema.dominio(t, trial)[k] >= 0:
+            if not margins(t, trial)[k] >= 0:
                 continue
             lo, hi = 0., 1.
             for _ in range(60):
                 m = 0.5 * (lo + hi)
                 trial[j] = base + sign * m * tolerance[j]
-                lo, hi = (lo, m) if sistema.dominio(t, trial)[k] >= 0 else (m, hi)
+                lo, hi = (lo, m) if margins(t, trial)[k] >= 0 else (m, hi)
             trial[j] = base + sign * hi * tolerance[j]
             y = trial
             break
         else:
             return None
-    return None if _fuera(sistema, t, y) else y
+    return None if _fuera(sistema, t, y, read=read) else y
+
+
+def _round_off(read, t, y, index, value):
+    """Whether a negative margin is within the rounding of its own terms, seen in its spread at neighbouring times.
+
+    A limit touched exactly at a time that the data prescribe can read -1.8e-15 there, and no state tolerance covers it."""
+    near = [float(read(t*(1 + k*np.finfo(float).eps), y)[index]) for k in range(-8, 9)]
+    return value >= -4*(max(near) - min(near))
+
+
+def interior_minima(sistema, segment, lowest=None, seen=None):
+    """{index: (smallest margin found inside one accepted step, its time)} for the system's `interior_margins`.
+
+    `lowest` holds the smallest values of the run so far: an estimated minimum is only read when it would be smaller."""
+    indices = getattr(sistema, 'interior_margins', ())
+    if not indices:
+        return {}
+    start, end, dense = segment
+    raw, seen, lowest = getattr(dense, 'raw', dense), seen or {}, lowest or {}
+    margins = _inside_reader(sistema)
+
+    def read(t):
+        return seen[t] if t in seen else margins(t, raw(t))
+
+    readings = {t: read(t) for t in [start+(end-start)*k/4 for k in range(4)] + [end]}
+    found = {}
+    for index in indices:
+        rows = sorted((t, float(values[index])) for t, values in readings.items())
+        for _ in range(3):
+            smallest = min(range(len(rows)), key=lambda j: rows[j][1])
+            (ta, a), (tb, b), (tc, c) = rows[max(0, min(smallest-1, len(rows)-3)):][:3]
+            if not ta < tb < tc or not np.isfinite(a+b+c):
+                break
+            slope = (b-a)/(tb-ta)
+            curvature = ((c-b)/(tc-tb) - slope)/(tc-ta)
+            if not curvature > 0:
+                break
+            vertex = 0.5*(ta+tb) - slope/(2*curvature)
+            estimate = a + slope*(vertex-ta) + curvature*(vertex-ta)*(vertex-tb)
+            if (not start < vertex < end or any(vertex == t for t, _ in rows)
+                    or not estimate < min(rows[smallest][1], lowest.get(index, np.inf))):
+                break
+            rows = sorted([*rows, (vertex, float(read(vertex)[index]))])
+        t, value = min(rows, key=lambda row: row[1])
+        found[index] = value, t
+    return found
+
+
+def _interior(sistema, segment, lowest, rtol, atol, seen=None):
+    """`interior_minima` of a step, or a DomainViolation where a value leaves its domain by more than the tolerance."""
+    found = interior_minima(sistema, segment, lowest, seen)
+    for index, (value, t) in found.items():
+        if value >= 0:
+            continue
+        read, y = _inside_reader(sistema), getattr(segment[2], 'raw', segment[2])(t)
+        if not _round_off(read, t, y, index, value) and _within_tolerance(sistema, t, y, rtol, atol, read) is None:
+            raise DomainViolation(sistema, index, t, segment[1]-segment[0])
+    return found
+
+
+def _keep_interior(tray, segment, found, lowest):
+    tray.interior[segment[:2]] = found
+    for index, (value, _) in found.items():
+        lowest[index] = min(value, lowest.get(index, np.inf))
 
 
 def _past_tangent(sistema, tray, t_final, rtol, atol, max_step, h_min, metodo):
@@ -485,6 +569,7 @@ def _pasos(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, metodo,
         tray.eventos = [event for event in tray.eventos if event[1] <= start] + replacement.eventos
         tray.event_contexts = {t: v for t, v in tray.event_contexts.items() if t <= start}
         tray.event_contexts.update(replacement.event_contexts)
+        tray.interior.update(replacement.interior)
         tray.t_fin, tray.y_fin, tray.detenida = replacement.t_fin, replacement.y_fin, replacement.detenida
         tray.pasos = index + replacement.pasos
         tray.rechazos += replacement.rechazos + 1
@@ -617,6 +702,10 @@ def _integrar(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, meto
     paso_max = max_step
     margin_min_step = max(h_min, MARGIN_MIN_STEP*horizon)
     current_margins = initial_margins
+    lowest = {}
+    for found in tray.interior.values():
+        for index, (value, _) in found.items():
+            lowest[index] = min(value, lowest.get(index, np.inf))
     r = _rk(sistema, t, y, t_final, rtol, atol, paso_max, metodo)
     while r.status == "running" and tray.pasos < max_pasos:
         yield tray
@@ -706,13 +795,14 @@ def _integrar(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, meto
             dense = _dense(sistema, r.dense_output())
             checks = [t_a+(r.t-t_a)*k/4 for k in (1, 2, 3, 4)] if hasattr(sistema, 'event_state') else [r.t]
             samples = [(t_a, current_margins)]
-            changed_at = None
+            changed_at, seen = None, {}
             for probe in checks:
-                nueva, margins = _event_state(sistema, probe, r.y if probe == r.t else dense(probe))
+                nueva, margins = _event_state(sistema, probe, r.y if probe == r.t else dense(probe), seen)
                 if nueva != firma:
                     changed_at = probe
                     break
                 samples.append((probe, margins))
+            found = _interior(sistema, (t_a, r.t, dense), lowest, rtol, atol, seen) if changed_at is None else {}
         except DomainViolation as d:
             tray.rechazos += 1
             paso_max = (r.t - t_a) / 4
@@ -736,6 +826,7 @@ def _integrar(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, meto
                 r = _rk(sistema, t_a, y_a, t_final, rtol, atol, paso_max, metodo)
                 continue
             tray.tramos.append((t_a, r.t, _dense(sistema, r.dense_output())))
+            _keep_interior(tray, (t_a, r.t), found, lowest)
             current_margins = samples[-1][1]
             if len(samples) > 1:
                 paso_max = _margin_step(samples[-2], samples[-1], max_step, margin_min_step)
@@ -769,6 +860,7 @@ def _integrar(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, meto
             if nueva != firma and getattr(sistema, 'refine_signature_events', False):
                 hi, y_e, pending = _refine_change(sistema, firma, pending, lo, hi, y_e, rtol, atol, max_step, metodo)
                 nueva, next_margins = _event_state(sistema, hi, y_e)
+            interior = [_interior(sistema, segment, lowest, rtol, atol) for segment in pending] if nueva != firma else []
         except DomainViolation as error:
             tray.rechazos += 1
             attempted = r.t - t_a
@@ -788,6 +880,8 @@ def _integrar(sistema, y0, t_final, rtol, atol, max_step, h_min, max_pasos, meto
             current_margins = _event_state(sistema, t_a, y_a)[1]
             continue
         tray.tramos.extend(pending)
+        for segment, found in zip(pending, interior):
+            _keep_interior(tray, segment, found, lowest)
         current_margins = next_margins
         tray.eventos.append(("cambio_firma", hi, firma, nueva, ""))
         if hasattr(sistema, 'capture_event_context'):

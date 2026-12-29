@@ -231,7 +231,11 @@
       "test_eos_derived_kinetics.py",
       "test_flowsheet_work.py",
       "test_exponential_laws.py",
-      "test_domain_stops.py"
+      "test_domain_stops.py",
+      "test_small_data_constraints.py",
+      "test_source_edit.py",
+      "test_domain_margins.py",
+      "test_source_range.py"
     ]
   },
   "pytest_shards": {
@@ -276,6 +280,10 @@
     "test_custom_relation_route.py": 47,
     "test_stream_modes.py": 4.82,
     "test_exponential_laws.py": 168,
+    "test_small_data_constraints.py": 12,
+    "test_source_edit.py": 25,
+    "test_domain_margins.py": 22,
+    "test_source_range.py": 6,
     "test_domain_stops.py": 135,
     "test_declared_relation_functions.py": 66.9,
     "test_demo01_flash.py": 1721.8,

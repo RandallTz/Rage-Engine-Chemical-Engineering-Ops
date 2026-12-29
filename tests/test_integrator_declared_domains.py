@@ -36,7 +36,93 @@ class Stiff(Reaction):
         return np.array([-1000 * (y[0] - .001), 0.])
 
 
+class Decay:
+    """dy/dt = -y with one margin that only depends on time, read inside the steps too."""
+    interior_margins = [0]
+
+    def __init__(self, margin):
+        self.margin = margin
+
+    def rhs(self, t, y):
+        return -y
+
+    def firma(self, t, y):
+        return None
+
+    def dominio(self, t, y):
+        return [self.margin(t)]
+
+    def describir_dominio(self, index):
+        return 'limit'
+
+
+class Resting:
+    """A run on its limit whose evaluations depend, in their last digits, on the point of the previous plain one (H-5)."""
+    interior_margins = [0]
+
+    def __init__(self):
+        self.last, self.inside = 0., 0
+
+    def _warm(self, t):
+        shift, self.last = 1e-13*np.sin(1e3*self.last), t
+        return shift
+
+    def rhs(self, t, y):
+        return np.array([-3*(y[0] - 1), np.cos(t) + self._warm(t)])
+
+    def dominio(self, t, y):
+        self._warm(t)
+        return [y[0] - 1 - 1e-16*(np.sin(7*t) > .5)]
+
+    def firma(self, t, y):
+        return None
+
+    def describir_dominio(self, index):
+        return 'limit'
+
+    def _undisturbed(self, function, t, y):
+        self.inside += 1
+        last = self.last
+        try:
+            return function(t, y)
+        finally:
+            self.last = last
+
+    def margins_inside(self, t, y):
+        return self._undisturbed(self.dominio, t, y)
+
+    def rhs_inside(self, t, y):
+        return self._undisturbed(self.rhs, t, y)
+
+
 class DomainTests(unittest.TestCase):
+    def test_a_reading_inside_a_step_on_its_limit_does_not_affect_the_run(self):
+        for method in ('RK45', 'BDF'):
+            with self.subTest(method=method):
+                system, plain = Resting(), Resting()
+                plain.interior_margins = []
+                with patch.object(system, 'rhs_inside', wraps=system.rhs_inside) as rate:
+                    read = integrar(system, np.array([1., 0.]), 5., metodo=method, rtol=1e-6, atol=1e-8)
+                original = integrar(plain, np.array([1., 0.]), 5., metodo=method, rtol=1e-6, atol=1e-8)
+                self.assertTrue(rate.called and plain.inside == 0)
+                self.assertEqual((read.t_fin, read.pasos, read.rechazos), (original.t_fin, original.pasos, original.rechazos))
+                np.testing.assert_array_equal(read.y_fin, original.y_fin)
+
+    def test_a_limit_touched_exactly_is_not_passed_by_round_off(self):
+        """F4 finding G-3: the touch read -1.8e-15 and stopped the run; a real excursion of 1e-9 still stops it."""
+        for a, touch, bound in ((.13, 3.3, 1.7), (2.817, .47, 233.51), (.1, 2., 1.6), (1.9, 4.61, 88.2)):
+            constant, slope = bound + a*touch*touch, -2*a*touch
+            for method in ('RK45', 'BDF'):
+                for excess in (0., 1e-9):
+                    with self.subTest(a=a, method=method, excess=excess):
+                        system = Decay(lambda t: constant + slope*t + a*t*t - bound - excess)
+                        result = integrar(system, np.array([1.]), 5., metodo=method, rtol=1e-6, atol=1e-8)
+                        if excess:
+                            self.assertIsNotNone(result.detenida)
+                            self.assertAlmostEqual(result.t_fin, touch - np.sqrt(excess/a), delta=2e-6)
+                        else:
+                            self.assertIsNone(result.detenida)
+
     def test_first_order_reaction(self):
         for method in ('RK45', 'BDF'):
             with self.subTest(method=method):

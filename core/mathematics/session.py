@@ -14,6 +14,8 @@ from .dimensions import catalog,known_unit,dimension as infer_dimension,parse_ex
 from .contract import read_definition,FORMAT,keys
 from .provenance import input_ids,source_signatures
 from .replay_prefix import Prefix
+from .source_edit import without_edits
+from .source_range import admit_ranges
 from .validity import finite
 from . import second_law
 
@@ -75,6 +77,10 @@ def edit_history(source,selected,owners,declared_units,definition,action,*,requi
         if signatures:operation['sourceSignatures']=signatures
         updated['operations']=updated['operations'][:updated['cursor']]+[operation]
         updated['cursor']+=1
+        # A new operation starts another branch: undone edits can no longer be redone.
+        if 'edits' in updated:
+            updated['edits']['entries']=updated['edits']['entries'][:updated['edits']['cursor']]
+            if not updated['edits']['entries']:del updated['edits']
     else:raise JournalError('Unknown equation history action.')
     # Undo/rewind must remain available even when an earlier operation needs
     # review. Their caller can publish a recovery preview without losing data.
@@ -120,12 +126,13 @@ def _reject_degenerate_relation(key,left,right):
         raise _located(key,'contradictory_relation','This declared relation is inconsistent; it has no solutions.')
 
 
-def replay_operations(source,selected,owners,declared_units,definition,*,require_same_family=False,unit_resolver=known_unit):
-    read_definition(definition)
+def replay_operations(source,selected,owners,declared_units,definition,*,require_same_family=False,unit_resolver=known_unit,revision=None):
+    """`revision` (core.mathematics.source_edit) replays an edited operation and re-pins its consequences; it never enters the reuse."""
+    read_definition(definition);definition=without_edits(definition)
     graph=copy.deepcopy(source);final=list(selected);locations=dict(owners);units=dict(declared_units)
     definition=copy.deepcopy(definition);introduced={};blocking=False;receipts=[];independences=[]
     # Operations of an identical, already verified prefix are not executed again.
-    prefix=Prefix(source,selected,owners,declared_units,definition['operations'][:definition['cursor']],require_same_family,unit_resolver)
+    prefix=Prefix(source,selected,owners,declared_units,definition['operations'][:definition['cursor'] if revision is None else revision.first],require_same_family,unit_resolver)
     done,state=prefix.start()
     if state:graph,final,locations,units,introduced,blocking,receipts,independences=state
     def _dimension(value,local_units):return infer_dimension(value,local_units,unit_resolver)
@@ -133,6 +140,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
     def _parse(text,quantities,conditions=None,units=None):return parse_expression(text,quantities,conditions,units,unit_resolver)
     for index,op in enumerate(definition['operations'][done:definition['cursor']],done):
         check_cancelled()
+        if revision is not None and revision.skips(index):continue
         key='operation.'+str(index+1);kind=op['kind'];quantities={**catalog(graph,units),**introduced};sources=op.get('sources',[])
         inputs=input_ids(op)
         if any(source not in graph.nodes for source in inputs):raise JournalError('An input equation changed or was removed. Undo this operation or rebuild from its law.')
@@ -146,6 +154,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             if left is not None and right is not None and left!=right:
                 raise JournalError('An input equation has incompatible dimensions; algebra cannot certify it by cancellation.')
         signatures=source_signatures(graph,op,units,unit_resolver)
+        if revision is not None:revision.repin(index,op,signatures)
         if 'sourceSignatures' in op and op['sourceSignatures']!=signatures:
             raise JournalError('An input equation or its declared units/conditions changed behind the same ID. Review the saved operation; it will not be applied to a different mathematical source.')
         recorded_signatures=op.get('sourceSignatures',{})
@@ -245,6 +254,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                     raise JournalError('Relation domain '+domain_id+': its quantity needs a declared absolute unit.')
             source=op.get('source')
             if source is not None:
+                admit_ranges(source,(left,right),quantities,lambda q:_known_unit(q,units))
                 conditions.append('Source: '+json.dumps(source,sort_keys=True,ensure_ascii=False,separators=(',',':')))
             graph.add(key,left,right,title,'declared_relation',inputs=tuple(domain_ids),assumptions=tuple(dict.fromkeys(conditions)),family=op['family'],kind=relation_kind,
                       predicates=tuple(graph.domains[domain_id].expression for domain_id in domain_ids))
@@ -275,6 +285,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             relation_kind=op.get('relationKind','definition')
             source=op.get('source')
             if source is not None:
+                admit_ranges(source,(left,right),quantities,lambda q:_known_unit(q,units))
                 conditions.append('Source: '+json.dumps(source,sort_keys=True,ensure_ascii=False,separators=(',',':')))
             graph.add(key,left,right,'Declared rate ('+relation_kind+')','declared_rate',assumptions=tuple(dict.fromkeys(conditions)),
                       family=op['family'],kind=relation_kind)
@@ -486,5 +497,5 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
     # A relation recorded after a partial derivative must leave its held quantities independent,
     # including a derivative inside the reused prefix.
     for independence in independences:independence.recheck(graph,definition['operations'])
-    prefix.finish(done,(graph,final,locations,units,introduced,blocking,receipts,independences))
+    if revision is None:prefix.finish(done,(graph,final,locations,units,introduced,blocking,receipts,independences))
     return ReplayResult(graph,final,locations,units,definition,blocking,introduced,tuple(receipts))

@@ -37,6 +37,11 @@
 .historyActions { display:flex; flex-wrap:wrap; gap:8px 16px; margin:12px 0; }
 .historyActions button,.recovery button { padding:8px 10px; border:1px solid var(--motor-borde,#d7dbcf); border-radius:4px; cursor:pointer; font-size:11px; }
 .historyActions button:disabled,.tools button:disabled { opacity:.45; cursor:default; }
+.affected ol { list-style:none; padding:0; margin:0; }
+.affected li { border-left:2px solid var(--motor-borde,#d7dbcf); padding:6px 0 6px 12px; margin:12px 0; overflow-x:auto; }
+.affected li[data-status=failing] { border-left-color:#a27a48; }
+.affected strong { font-weight:500; }
+.affected p { margin:6px 0; }
 .apply { width:100%; padding:10px 12px; background:var(--motor-acento-suave,#dde5d3); border:1px solid var(--motor-acento-borde,#899a78); border-radius:4px; font-size:12px; cursor:pointer; margin-top:16px; }
 .recovery { border-left:2px solid #a27a48; padding:8px 16px; margin:22px 0; font-size:12px; line-height:1.7; background:#f0eadf; }
 .recovery h3 { font-size:14px; font-weight:500; }
