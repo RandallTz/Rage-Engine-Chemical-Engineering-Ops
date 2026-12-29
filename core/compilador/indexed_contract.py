@@ -150,7 +150,7 @@ def read_compilation(value):
         if not required <= set(report) or set(report)-required-optional:
             fail('Unknown or missing dynamic compilation fields.')
         derived = report.get('derivedExecution')
-        if not isinstance(derived, dict) or set(derived)-set('version sourceSignature selection proofConditions runtimeConditions reconstructions algebraicBlock nonlinearBlock dae thermodynamicClosures'.split()):
+        if not isinstance(derived, dict) or set(derived)-set('version sourceSignature selection proofConditions runtimeConditions reconstructions algebraicBlock nonlinearBlock dae thermodynamicClosures inactiveBranches flowLaws'.split()):
             fail('Invalid dynamic derivation evidence.')
         from core.modelo.derived_execution import read_definition
         read_definition(derived.get('selection'))

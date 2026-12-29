@@ -22,6 +22,8 @@ import mpmath
 import sympy as sp
 from sympy.core.function import AppliedUndef
 
+from core.mathematics.numeric_lowering import lambdify_checked
+
 DIGITS = 80
 STEP = mpmath.mpf(10)**-30       # relative step of the numerical derivatives
 STEPS = 100
@@ -38,7 +40,7 @@ def _number(value):
 
 
 def _function(expression, symbols):
-    compiled = sp.lambdify(symbols, expression, modules='mpmath')
+    compiled = lambdify_checked(symbols, expression, modules='mpmath')
 
     def evaluate(point):
         try:
