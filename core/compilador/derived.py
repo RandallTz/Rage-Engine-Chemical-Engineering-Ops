@@ -277,10 +277,10 @@ class DerivedSystem(DerivedGraph):
             equation = self._equation(row['equationId']).equation
             derivative = sp.Derivative(q, self.time, evaluate=False)
             if self.is_dae:
-                from .dae import FUTURE
-                residual = self._expand(equation.lhs-equation.rhs, self.runtime_replacements).doit()
+                from .dae import FUTURE, cancel_rates, retained_rates
+                residual = cancel_rates(self._expand(equation.lhs-equation.rhs, self.runtime_replacements).doit(), derivative)
                 if residual.atoms(sp.Derivative) != {derivative}:
-                    raise LoweringError('dae_implicit_unsupported', 'Select semi-explicit first-order differential rows. '+FUTURE, row['equationId'])
+                    raise LoweringError('dae_implicit_unsupported', (self.model['motores'].get('equilibriumReactions') and retained_rates(residual, derivative, self.algebraic_quantities)) or 'Select semi-explicit first-order differential rows. '+FUTURE, row['equationId'])
                 coefficient = sp.diff(residual, derivative)
                 bound = si_magnitude(coefficient).subs(self.parameter_values)
                 if coefficient.has(derivative) or bound.is_number is not True or bound == 0:
@@ -288,6 +288,8 @@ class DerivedSystem(DerivedGraph):
             if self.algebraic_block is not None:
                 runtime_equation = sp.Eq(self._expand(equation.lhs, self.runtime_replacements).doit(),
                                          self._expand(equation.rhs, self.runtime_replacements).doit(), evaluate=False)
+                if self.is_dae:
+                    runtime_equation = cancel_rates(runtime_equation, derivative)
                 if runtime_equation.atoms(sp.Derivative) != {derivative}:
                     raise LoweringError('unsupported_rate', 'Affine-block RHS rows must isolate one first derivative without differentiating algebraic unknowns.', row['equationId'])
                 rate, guards = solve_unique(runtime_equation, derivative, self.graph.names)
@@ -298,6 +300,8 @@ class DerivedSystem(DerivedGraph):
             # density-volume balances without inserting a replacement law.
             expanded = sp.Eq(self._expand(equation.lhs).doit(),
                              self._expand(equation.rhs).doit(), evaluate=False)
+            if self.is_dae:
+                expanded = cancel_rates(expanded, derivative)
             if expanded.atoms(sp.Derivative) != {derivative}:
                 raise LoweringError('unsupported_rate', 'The selected row must determine one first time derivative; coupled derivative constraints need another lowering.', row['equationId'])
             if expanded.lhs == derivative:
@@ -321,6 +325,11 @@ class DerivedSystem(DerivedGraph):
                 # pseudo-state carries its zero rate there too.
                 self.runtime_rates.append(sp.S.Zero)
         self.reconstructed =[(row, self._expand(self._quantity(row['quantityId']))) for row in self.selection['reconstructions']]
+        if self.model['motores'].get('equilibriumReactions'):
+            # A reaction rate solved from the balance of its extent species holds the time derivative of an algebraic
+            # extent. It enters the operation checks; it has no runtime value, so it is reported and not published.
+            self.implied_rates = [row for row, e in self.reconstructed if any(d.args[0].has(*self.algebraic_quantities) for d in e.atoms(sp.Derivative))]
+            self.reconstructed = [(row, e) for row, e in self.reconstructed if row not in self.implied_rates]
         for closure in self.closures:
             closure.bind_inputs(self.algebraic_quantities if self.thermal_reaction else ())
         self._initial_conditions()
@@ -592,6 +601,8 @@ class DerivedSystem(DerivedGraph):
                     if sp.simplify(self.replacements[target]-node.equation.rhs) != 0:
                         raise LoweringError('kinetic_competing_closure', 'A second relation competes with the declared kinetic definition.', key)
                 else:self.replacements[target] = node.equation.rhs
+        from .stream_relations import check_kinetic_streams
+        check_kinetic_streams(self)
 
     def _initial_conditions(self):
         feeds = self._feed_temperatures()
@@ -950,7 +961,9 @@ class DerivedSystem(DerivedGraph):
             residual = self._normalize(node.equation.lhs-node.equation.rhs)
             if residual == 0 or self._closure_identity(residual):
                 continue
-            if self._inactive(residual):
+            # A row that keeps the derivative of an equilibrium extent restricts a reaction rate: it is never inactive.
+            implied = bool(getattr(self, 'implied_rates', None)) and any(d.args[0].has(*self.algebraic_quantities) for d in residual.atoms(sp.Derivative))
+            if not implied and self._inactive(residual):
                 # Demo 0.3 C1: a row of an inactive declared rate (or a row
                 # reduced to it) is listed, never lowered nor enforced.
                 if not any(row['equationId'] == key for row in getattr(self, 'inactive', [])):

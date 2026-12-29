@@ -62,13 +62,16 @@
       "test_v2_route_switch.py"
     ],
     "group-4": [
-      "test_demo01_flash.py"
+      "test_demo01_flash.py",
+      "test_f5_open_region.py"
     ],
     "group-5": [
       "test_demo02_cstr.py"
     ],
     "group-6": [
-      "test_demo02_drum.py"
+      "test_demo02_drum.py",
+      "test_f5_second_law_execution.py",
+      "test_f5_stream_relations.py"
     ],
     "group-7": [
       "test_compiled_templates.py",
@@ -113,7 +116,8 @@
       "test_reaction_relations.py",
       "test_retired_v1_assembly.py",
       "test_solver_stage_stop.py",
-      "test_thermodynamic_events.py"
+      "test_thermodynamic_events.py",
+      "test_f5_coupled_extents.py"
     ],
     "group-9": [
       "test_boundary_conditions.py",
@@ -320,12 +324,16 @@
     "test_f3_nonlinear_algebraic.py": 78.1,
     "test_f3_root_regularity.py": 41.31,
     "test_f3_steady_state.py": 44.75,
+    "test_f5_coupled_extents.py": 415,
     "test_f5_feed_temperature.py": 1061.08,
     "test_f5_newton_resolution.py": 36.11,
     "test_f5_newton_resolution_componentwise.py": 5.09,
     "test_f5_newton_roundoff.py": 25.84,
+    "test_f5_open_region.py": 520,
     "test_f5_rigid_region.py": 1322,
+    "test_f5_second_law_execution.py": 300,
     "test_f5_standard_potential.py": 717.51,
+    "test_f5_stream_relations.py": 185,
     "test_flowsheet_network.py": 1221.72,
     "test_hydraulic_execution.py": 71.67,
     "test_iapws95_critical_reliability.py": 22.95,

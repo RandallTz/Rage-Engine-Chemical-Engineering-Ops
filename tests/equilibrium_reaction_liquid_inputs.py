@@ -135,9 +135,10 @@ VAPOUR_REFERENCE = (2, 6, 0, 0)
 
 
 def thermal_source(owner, species, package, phase, anchor, pressure, *, rigid=False, volume_source=False,
-                   formation=True, closure_package=None, rigid_volume=1e-3):
+                   formation=True, closure_package=None, rigid_volume=1e-3, streams=False):
     """Closed region whose recorded closure is the package; controls: rigid (UV), a volumetric energy source
-    left in the balance, no formation reference, another closure package."""
+    left in the balance, no formation reference, another closure package. streams: a rigid region records
+    the step that joins the internal energy and flow work of its streams into their enthalpy."""
     model = _thermal_source((owner,))
     v = model['volumenes'][0]
     model['id'] = 'thermal-equilibrium-reaction'
@@ -160,7 +161,7 @@ def thermal_source(owner, species, package, phase, anchor, pressure, *, rigid=Fa
     v['supuestos']['materia'] = _material.replay_volume(journal['volumes'][owner])[-1]
     actions = ('start', 'pressure_stress', 'no_kinetic', 'no_viscous_work', 'no_body_work') + \
         (() if volume_source else ('no_volume_source',)) + ('integrate', 'reynolds', 'total') + \
-        (('uniform_state', 'uniform_pressure') if rigid else ('enthalpy', 'uniform_state', 'uniform_pressure', 'prescribed_pressure'))
+        ((*(('enthalpy',) if streams else ()), 'uniform_state', 'uniform_pressure') if rigid else ('enthalpy', 'uniform_state', 'uniform_pressure', 'prescribed_pressure'))
     ej = {'format': 'rage.energy-derivation', 'version': 1, 'volumes': {}}
     for action in actions:
         ej = _energy.edit_journal(ej, owner, {'kind': action})
