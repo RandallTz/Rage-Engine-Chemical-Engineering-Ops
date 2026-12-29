@@ -275,10 +275,10 @@ class DerivedSystem(DerivedGraph):
             equation = self._equation(row['equationId']).equation
             derivative = sp.Derivative(q, self.time, evaluate=False)
             if self.is_dae:
-                from .dae import FUTURE
-                residual = self._expand(equation.lhs-equation.rhs, self.runtime_replacements).doit()
+                from .dae import FUTURE, cancel_rates, retained_rates
+                residual = cancel_rates(self._expand(equation.lhs-equation.rhs, self.runtime_replacements).doit(), derivative)
                 if residual.atoms(sp.Derivative) != {derivative}:
-                    raise LoweringError('dae_implicit_unsupported', 'Select semi-explicit first-order differential rows. '+FUTURE, row['equationId'])
+                    raise LoweringError('dae_implicit_unsupported', (self.model['motores'].get('equilibriumReactions') and retained_rates(residual, derivative, self.algebraic_quantities)) or 'Select semi-explicit first-order differential rows. '+FUTURE, row['equationId'])
                 coefficient = sp.diff(residual, derivative)
                 bound = si_magnitude(coefficient).subs(self.parameter_values)
                 if coefficient.has(derivative) or bound.is_number is not True or bound == 0:
@@ -286,6 +286,8 @@ class DerivedSystem(DerivedGraph):
             if self.algebraic_block is not None:
                 runtime_equation = sp.Eq(self._expand(equation.lhs, self.runtime_replacements).doit(),
                                          self._expand(equation.rhs, self.runtime_replacements).doit(), evaluate=False)
+                if self.is_dae:
+                    runtime_equation = cancel_rates(runtime_equation, derivative)
                 if runtime_equation.atoms(sp.Derivative) != {derivative}:
                     raise LoweringError('unsupported_rate', 'Affine-block RHS rows must isolate one first derivative without differentiating algebraic unknowns.', row['equationId'])
                 rate, guards = solve_unique(runtime_equation, derivative, self.graph.names)
@@ -296,6 +298,8 @@ class DerivedSystem(DerivedGraph):
             # density-volume balances without inserting a replacement law.
             expanded = sp.Eq(self._expand(equation.lhs).doit(),
                              self._expand(equation.rhs).doit(), evaluate=False)
+            if self.is_dae:
+                expanded = cancel_rates(expanded, derivative)
             if expanded.atoms(sp.Derivative) != {derivative}:
                 raise LoweringError('unsupported_rate', 'The selected row must determine one first time derivative; coupled derivative constraints need another lowering.', row['equationId'])
             if expanded.lhs == derivative:

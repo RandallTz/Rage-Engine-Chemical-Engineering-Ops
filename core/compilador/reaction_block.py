@@ -257,7 +257,7 @@ class ReactionBlock(NonlinearBlock):
         Wrong relations here would either leave a reaction rate in a conserved coordinate, a structure that says
         nothing about its cause, or change the solution without violating any balance. The rows of this check name
         the relation; `_conserved_coordinates` later proves the result on the rates that are executed."""
-        from .stream_relations import Probe,check_streams,close
+        from .stream_relations import Probe,check_prescribed_state,check_streams,close
         self.probe=probe=Probe(system,[c for c in system.closures if c.owner==self.owner])
         source=getattr(self.provider,'sistema',None)
         published=source.M if source is not None else [s.M for s in self.provider.especies]
@@ -295,6 +295,8 @@ class ReactionBlock(NonlinearBlock):
             raise LoweringError('reaction_source_mismatch','The recorded generation and consumption of the region are not a combination of the declared '
                                 'reactions: check the source density relation of component '+names+'. A reaction conserves its elements, so it cannot create mass.',key)
         self.stream_flows=check_streams(system,self.owner,probe)
+        if self.closure is None:
+            check_prescribed_state(system,self.owner,probe,self.molar_masses)
 
     def _stoichiometric(self, sources, skipped):
         """Whether the sources of all other species are a combination of the declared reactions."""

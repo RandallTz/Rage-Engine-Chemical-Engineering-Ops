@@ -8,9 +8,16 @@ compared here with the package quantities before anything is integrated.
 
     feed:    q_i = F(...) w_i,          sum of the transported enthalpies = inlet_specific_enthalpy
     outlet:  q_i = F(...) x_i^k M_i,    sum of the transported enthalpies = h^k / M^k
+    or, from two phases, their whole contents: q_i = F(...) n_i M_i and (U + P V) / sum(n_i M_i)
 
 F is any expression that all components of the stream share. A selective outlet is refused: its material
-would not carry the enthalpy h^k / M^k of the phase.
+would not carry the enthalpy h^k / M^k of the phase. A species with a declared fraction of exactly zero may
+have the flow zero, and a closed stream (every flow zero) needs no enthalpy law if none of its enthalpy is
+left in the balances. A region with prescribed T and P has no package enthalpy: only the composition of its
+feeds is compared there.
+
+The relations of a feed and an outlet hold for flow in the declared direction only, so a flow that the data
+make negative is refused. A flow that also depends on the state or on a time input has no sign before the run.
 
 The comparison is a numerical identity test. Every quantity, every datum included, takes a generic
 value; the composition, the amounts and the mean molar masses keep their definitions. Two expressions
@@ -50,10 +57,10 @@ def ancestry(system):
 class Probe:
     """Values of recorded expressions at one generic state of the volumes that have a package closure."""
 
-    def __init__(self, system, closures):
+    def __init__(self, system, closures, offset=0):
         self.system = system
         self.values = {}
-        self.count = 0
+        self.count = offset      # another offset is another generic state
         self.symbols = getattr(system, 'parameter_symbols', {})
         inlets = [q for closure in closures for inlet in closure.inlets.values() for q in inlet['values']]
         masses = {q: M for closure in closures for q, M in closure.constants.items()}
@@ -83,7 +90,9 @@ class Probe:
             self.values[atom] = sp.Float('0.4', DIGITS) + root - sp.floor(root)
         return self.values[atom]
 
-    def __call__(self, expression):
+    def __call__(self, expression, data=None):
+        """The value at the generic state; `data` gives the bound value of data symbols, in place of the generic one."""
+        data = data or {}
         expression = self.system._expand(sp.sympify(expression), self.replacements)
         if expression.has(sp.Derivative):
             expression = expression.doit()
@@ -91,7 +100,7 @@ class Probe:
         rates = sorted(expression.atoms(sp.Derivative), key=sp.srepr)
         expression = expression.xreplace({d: self.generic(d) for d in rates})
         atoms = sorted(expression.atoms(AppliedUndef, sp.Symbol), key=sp.srepr)
-        value = expression.xreplace({a: self.generic(a) for a in atoms}).evalf(DIGITS)
+        value = expression.xreplace({a: sp.Float(data[s], DIGITS) if (s := self.symbols.get(a) or a) in data else self.generic(a) for a in atoms}).evalf(DIGITS)
         if value.is_number is not True or value.is_finite is not True:
             raise ValueError('The recorded expression has no value at a generic state.')
         return value
@@ -163,13 +172,14 @@ def one_law(probe, quantity, stream):
 def check_composition(stream, flows, weights, meaning, declared=None):
     """Every flow is one common factor times its weight; name the component that differs from the others."""
     values = [value for _, value in flows]
-    factors = [value / weight for value, weight in zip(values, weights)]
-    groups = [[j for j, other in enumerate(factors) if close(factor, other)] for factor in factors]
-    common = max(groups, key=len)
-    wrong = [i for i in range(len(factors)) if i not in common]
+    absent = [declared is not None and declared[1][i] == 0 and values[i] == 0 for i in range(len(values))]
+    factors = {i: value / weight if weight != 0 else sp.zoo for i, (value, weight) in enumerate(zip(values, weights)) if not absent[i]}
+    groups = [[j for j, other in factors.items() if factor is not sp.zoo and other is not sp.zoo and close(factor, other)] for factor in factors.values()]
+    common = max(groups, key=len, default=[])
+    wrong = [i for i in factors if i not in common]
     if not wrong:
         return
-    if declared is not None:        # component flows given as data: compare them with the declared composition
+    if declared is not None and declared[0] is not None:        # component flows given as data: compare them with the declared composition
         data, fractions = declared
         total = sum(data)
         if all(abs(q - total * w) <= 1e-9 * abs(total) for q, w in zip(data, fractions)):
@@ -180,14 +190,72 @@ def check_composition(stream, flows, weights, meaning, declared=None):
 
 
 def data_flows(system, closure, stream, laws):
-    """(flows, declared fractions) when every component flow of a feed is a number from the data, or None."""
+    """(flows, declared fractions) of a feed; the flows are None unless every one is a number from the data."""
     values = [si_magnitude(system._expand(value)).subs(getattr(system, 'parameter_values', {})) for value in laws]
     inlet = closure.inlets[stream]
+    fractions = [float(v) for v in list(inlet['values'].values())[3:]]
     used = set().union(*(system._expand(value, {k: v for k, v in system.replacements.items() if k not in inlet['values']}).atoms(AppliedUndef, sp.Symbol)
                          for value in laws))
     if used & {*inlet['values'], *(system.parameter_symbols.get(q) for q in inlet['values'])} or not all(v.is_number for v in values):
+        return None, fractions
+    return [float(v) for v in values], fractions
+
+
+def check_direction(system, closures, stream, laws, masses):
+    """Refuse a stream whose total mass or molar flow is a negative number given by the data.
+
+    The total is independent of the state when it has one value at two generic states."""
+    data = getattr(system, 'parameter_values', None)
+    if data is None:      # the steady route keeps the numbers with the other replacements
+        data = {q: system.replacements[q] for q in system.parameter_symbols if getattr(system.replacements.get(q), 'is_number', False)}
+    probes = [Probe(system, closures, offset) for offset in (0, 40)]
+    for divisors in ([1] * len(laws), masses):
+        first, second = (sum(probe(law, data) / sp.Float(m, DIGITS) for law, m in zip(laws, divisors)) for probe in probes)
+        if close(first, second):
+            if first < 0:
+                refuse('stream_direction_reversed', 'The data give stream ' + str(stream) + ' a negative flow. Its recorded relations carry the declared inlet '
+                       'or donor state, which is wrong for a reversed stream: use a nonnegative rate, or declare a stream in the other direction.', stream)
+            return
+
+
+def remains(system, probe, quantity):
+    """Whether a quantity is still in the selected rows after every recorded relation is applied."""
+    rows = [row for part in ('states', 'algebraic') for row in system.selection.get(part, [])]
+    return any(system._expand(side, probe.replacements).has(quantity) for row in rows
+               for side in (system.graph.nodes[row['equationId']].equation.lhs, system.graph.nodes[row['equationId']].equation.rhs))
+
+
+def declared_fractions(system, stream, components, masses):
+    """Mass fractions of the declared exterior composition of a feed, or None."""
+    composition = (stream.get('estadoExterior') or {}).get('composicion')
+    if stream['desde'] is not None or not composition:
         return None
-    return [float(v) for v in values], [float(v) for v in list(inlet['values'].values())[3:]]
+    try:
+        values = [float(composition['fracciones'][str(c)]) for c in components]
+    except (KeyError, TypeError, ValueError):
+        refuse('missing_inlet_composition', 'Declare one exterior fraction per volume component.', stream['id'])
+    if not all(0 <= v <= 1 for v in values) or abs(sum(values) - 1) > 1e-10:
+        refuse('invalid_inlet_composition', 'Exterior fractions must be finite, nonnegative and sum to one.', stream['id'])
+    weights = [sp.Float(v, DIGITS) * (m if composition.get('base') == 'molar' else 1) for v, m in zip(values, masses)]
+    return [w / sum(weights) for w in weights]
+
+
+def check_prescribed_state(system, owner, probe, masses):
+    """The feeds of a region with prescribed T and P: flows with the declared exterior composition, in the declared direction."""
+    components = next(v for v in system.model['volumenes'] if v['id'] == owner)['componenteIds']
+    for stream in system.model['corrientes']:
+        if owner not in (stream['desde'], stream['hasta']):
+            continue
+        name = stream['id']
+        quantities = [sp.Function(f'q__{name}__{c}')(system.time) for c in components]
+        fractions = declared_fractions(system, stream, components, masses)
+        if fractions is not None:
+            flows = [one_law(probe, q, name) for q in quantities]
+            numbers = [si_magnitude(system._expand(q)).subs(system.parameter_values) for q in quantities]
+            data = [float(v) for v in numbers] if all(v.is_number for v in numbers) else None
+            check_composition(name, flows, fractions, 'the declared inlet mass fraction', (data, [float(w) for w in fractions]))
+        laws = [(probe.laws(q) or [(None, q)])[0][1] for q in quantities]
+        check_direction(system, [], name, laws, masses)
 
 
 def transported(system, owner):
@@ -219,30 +287,40 @@ def check_streams(system, owner, probe=None):
                    'package closure, so its composition and enthalpy cannot be verified.', name)
         flows = [one_law(probe, sp.Function(f'q__{name}__{c}')(system.time), name) if str(c) in carried else (None, sp.S.Zero) for c in closure.components]
         averages = [sp.Function(f'energy_average_{k}__{name}')(system.time) for k in transported(system, owner)] if volume['balances']['energia'] else []
+        laws = [(probe.laws(sp.Function(f'q__{name}__{c}')(system.time)) or [(None, sp.S.Zero)])[0][1] if str(c) in carried else sp.S.Zero for c in closure.components]
+        if all(value == 0 for _, value in flows) and not any(probe.laws(q) or remains(system, probe, q) for q in averages):
+            checked[name] = [value for _, value in flows]      # a closed stream that leaves no enthalpy in the balances
+            continue
         enthalpies = [one_law(probe, q, name) for q in averages]
         carried_enthalpy = sum(value for _, value in enthalpies)
         if inlet is not None:
             quantities = list(inlet['values'])
-            laws = [(probe.laws(sp.Function(f'q__{name}__{c}')(system.time)) or [(None, sp.S.Zero)])[0][1] for c in closure.components]
             check_composition(name, flows, [probe(q) for q in quantities[3:]], 'the declared inlet mass fraction',
                               data_flows(system, closure, name, laws))
             expected, meaning = probe(quantities[2]), 'the package enthalpy of the declared inlet state, inlet_specific_enthalpy__' + str(name)
         else:
             outputs = {key: q for q, key in donor.output_map}
-            weights = {k: [probe(outputs['x', k, i]) * sp.Float(m, DIGITS) for i, m in enumerate(donor.molar_masses)] for k in donor.phases}
-            for label in donor.phases:
+            masses = [sp.Float(m, DIGITS) for m in donor.molar_masses]
+            states = [([probe(outputs['x', k, i]) * m for i, m in enumerate(masses)], probe(outputs['h', k]) / probe(outputs['M', k])) for k in donor.phases]
+            meaning = 'the package enthalpy of that phase, phase_h/phase_M'
+            if not donor.single:      # two phases: the outlet may also carry the whole contents of the volume
+                contents = [probe(q) * m for q, m in zip(donor.amounts, masses)]
+                enthalpy = donor.energy if next(v for v in system.model['volumenes'] if v['id'] == source)['supuestos']['energia'].get('entalpia') \
+                    else donor.energy + donor.P * donor.V
+                states.append((contents, probe(enthalpy) / sum(contents)))
+                meaning = 'the package enthalpy of what it draws: phase_h/phase_M of a phase, or the enthalpy of the contents over their mass'
+            for index, (weights, expected) in enumerate(states):
                 try:
-                    check_composition(name, flows, weights[label], 'the mole fraction and molar mass of the phase that it is drawn from '
+                    check_composition(name, flows, weights, 'the mole fraction and molar mass of the phase that it is drawn from '
                                       '(phase_x_i M_i). A selective outlet is not supported')
                     break
                 except LoweringError:
-                    if label == donor.phases[-1]:
+                    if index == len(states) - 1:
                         raise
-            expected = probe(outputs['h', label]) / probe(outputs['M', label])
-            meaning = 'the package enthalpy of that phase, phase_h/phase_M'
         if averages and not close(carried_enthalpy, expected):
             refuse('stream_enthalpy_mismatch', 'The specific enthalpy recorded for stream ' + str(name) + ' is not ' + meaning
                    + ' (with the formation reference of the volume).', name, enthalpies[0][0])
+        check_direction(system, list(closures.values()), name, laws, closure.molar_masses)
         checked[name] = [value for _, value in flows]
     return checked
 

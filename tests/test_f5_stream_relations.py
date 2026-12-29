@@ -5,6 +5,7 @@ result as solved, or a refusal that did not name the row. Independent review of 
 """
 import copy
 
+import numpy as np
 import pytest
 import sympy as sp
 
@@ -60,7 +61,7 @@ def fraction(row):
     (ENTHALPY, 1, lambda s, _: s + '*(1+feedRate/(10^8*feedRate))', 'stream_enthalpy_mismatch'),
     (ENTHALPY, 2, lambda s, _: '2*' + s, 'stream_enthalpy_mismatch'),
     (FEED, 2, lambda s, seen: s.replace(fraction(s), fraction(seen[0])), 'stream_composition_mismatch'),
-    (FEED, 2, lambda s, _: '0*' + s, 'stream_composition_mismatch'),
+    (FEED, 2, lambda s, _: '0', 'stream_composition_mismatch'),
     (OUTLET, 3, lambda s, _: '0*' + s, 'stream_composition_mismatch'),
     (OUTLET, 2, lambda s, _: '-' + s, 'stream_composition_mismatch'),
     (OUTLET, 1, lambda s, _: '2*' + s, 'stream_composition_mismatch'),
@@ -100,6 +101,94 @@ def test_the_energy_balance_uses_the_flows_of_the_component_balances(opened, mon
         return original(d, case, {**flows, ('feed', 1): other})
     monkeypatch.setattr(C, '_energy', energy)
     assert refusal(opened)['code'] == 'stream_law_conflict'
+
+
+# --- correct relations in another form, closed streams, more feeds and reversed streams ------------------------
+X = lambda q, i: q(C.f(f'phase_x_{i}__region__V'))
+M = lambda q, i: q(sp.Symbol(f'molar_mass_{i}__region', real=True))
+N = lambda q, i: q(C.f(f'n_{i}__region'))
+CONTENTS = lambda q: '(' + '+'.join(N(q, j) for j in range(1, 5)) + ')'
+
+
+def rates(case):
+    system = compiled(case)
+    return np.array(system.rhs(0., system.initial()), float)[:len(system.states)]
+
+
+@pytest.fixture(scope='module')
+def usual(opened):
+    return rates(opened)
+
+
+def restated(monkeypatch, laws):
+    """Record other expressions {(stream, component or 'h'): right(q, i)} for the same stream relations."""
+    original = second_law_inputs.PinnedAuthor.relation
+    seen = []
+
+    def relation(self, left, right, reason, *arguments, **keywords):
+        for (stream, item), law in laws.items():
+            for i in range(1, 5):
+                if left == self.quantity(C.f(f'q__{stream}__{i}')) and item in ('q', i) or item == 'h' and left == self.quantity(C.f('energy_average_0__' + stream)):
+                    right = law(self.quantity, i)
+                    seen.append(right)
+                    break
+        return original(self, left, right, reason, *arguments, **keywords)
+    monkeypatch.setattr(second_law_inputs.PinnedAuthor, 'relation', relation)
+    return seen
+
+
+@pytest.mark.parametrize('laws', [
+    {('feed', 4): lambda q, i: '0'},
+    {('product', 'q'): lambda q, i: f'{N(q, i)}*productRate/{CONTENTS(q)}*{M(q, i)}',
+     ('product', 'h'): lambda q, i: q(C.f('phase_h__region__V')) + '/(' + '+'.join(f'{X(q, j)}*{M(q, j)}' for j in range(1, 5)) + ')'},
+    {('product', 'q'): lambda q, i: f'0.25*productRate*{X(q, i)}*{M(q, i)}+0.75*{N(q, i)}*{M(q, i)}*productRate/{CONTENTS(q)}'},
+    {('feed', 'h'): lambda q, i: q(C.f('inlet_molar_enthalpy__feed')) + '/' + q(C.f('inlet_molar_mass__feed'))},
+], ids=['absent species with flow 0', 'outlet by n over the total', 'outlet in two terms', 'molar feed enthalpy'])
+def test_a_correct_relation_in_another_form_gives_the_same_rates(opened, usual, laws, monkeypatch):
+    seen = restated(monkeypatch, laws)
+    assert np.allclose(rates(opened), usual, rtol=1e-9, atol=1e-12) and seen
+
+
+def closed_outlet(enthalpy=None):
+    return {'id': 'bypass', 'law': lambda q, i: '0', 'enthalpy': enthalpy}
+
+
+def test_a_closed_outlet_needs_no_enthalpy_law(opened, usual):
+    assert np.allclose(rates({**opened, 'moreStreams': [closed_outlet()]}), usual, rtol=1e-12)
+
+
+def test_an_enthalpy_that_stays_without_a_flow_is_refused(opened, monkeypatch):
+    average = C.f('energy_average_0__bypass')
+    original = second_law_inputs.PinnedAuthor.relation
+
+    def relation(self, left, right, reason, *arguments, **keywords):
+        if reason == 'Adiabatic boundary':
+            right = 'feedRate*' + self.quantity(average)
+        return original(self, left, right, reason, *arguments, **keywords)
+    monkeypatch.setattr(second_law_inputs.PinnedAuthor, 'relation', relation)
+    found = refusal({**opened, 'moreStreams': [closed_outlet()]})
+    assert (found['code'], found['streamId']) == ('stream_law_unverified', 'bypass')
+
+
+def test_two_feeds_add_their_own_material_and_enthalpy(opened, usual):
+    feed = {'T': 450., 'P': 1e4, 'z': [.2, .5, .2, .1]}
+    second = {'id': 'feed2', 'feed': feed, 'data': {'secondRate': (.03, 'kg/s')},
+              'law': lambda q, i: 'secondRate*' + q(C.f(f'inlet_mass_fraction_{i}__feed2')), 'enthalpy': lambda q: q(C.f('inlet_specific_enthalpy__feed2'))}
+    # Independent: b = n_others + C n_K with C = -nu_others/nu_K, and the ideal-gas enthalpy with formation reference.
+    masses = [C.L.data.especie(c).M for c in opened['species']]
+    flow = .03 / np.dot(feed['z'], masses) * np.array(feed['z'])
+    (k,), nu = opened['extentSpecies'], np.array(opened['nu'][0], float)
+    expected = [flow[j] - nu[j] / nu[k] * flow[k] for j in range(4) if j != k]
+    enthalpy = sum(n * float(C.L.gas_enthalpy_molar(c, C.L.mp.mpf(feed['T']))) for n, c in zip(flow, opened['species']))
+    assert np.allclose(rates({**opened, 'moreStreams': [second]}) - usual, [*expected, enthalpy], rtol=1e-7, atol=1e-10)
+
+
+@pytest.mark.parametrize('stream, key', [('feed', 'rate'), ('product', 'product')])
+def test_data_that_reverse_a_stream_are_refused(opened, stream, key):
+    found = refusal({**opened, 'feed': {**opened['feed'], key: -.05}})
+    assert (found['code'], found['streamId']) == ('stream_direction_reversed', stream)
+    if key == 'rate':
+        compiled({**opened, 'feed': {**opened['feed'], key: 0.}})      # a rate of zero is not reversed
 
 
 def leaking(monkeypatch):
@@ -164,6 +253,74 @@ def test_a_region_with_prescribed_temperature_and_pressure_has_the_same_material
     assert error.value.diagnostics[0]['code'] == code
 
 
+def prescribed_region(inputs, monkeypatch, flows, declared, rate):
+    """The ideal-gas region at prescribed T and P with one feed of `flows` mol/mol and an outlet that draws the contents."""
+    from core.compilador.derived_graph import source_signature
+    from derived_closure_inputs import _datum
+    source, original, seen, isolated = inputs.thermal_source, SharedAuthor.append, [], []
+
+    def thermal_source(owners):
+        model = source(owners)
+        for name in ('feed', 'product'):
+            stream = {'id': name, 'desde': None if name == 'feed' else 'gas', 'hasta': 'gas' if name == 'feed' else None, 'componenteIds': [1, 2, 3, 4],
+                      'mecanismo': 'convectivo', 'constante': False, 'materia': {'modo': 'por_componente', 'base': 'masica', 'caudalIds': {}}}
+            if name == 'feed' and declared:
+                stream['estadoExterior'] = {
+                    'temperaturaId': _datum(model, 'feed.T', 800, 'K', 'frontera'), 'presion': {'tipo': 'dato', 'datoId': _datum(model, 'feed.P', 1e5, 'Pa', 'frontera')},
+                    'composicion': {'base': 'molar', 'fracciones': {str(i): x for i, x in enumerate(declared, 1)}}}
+            model['corrientes'].append(stream)
+        return model
+
+    def append(self, kind, family='matter', **fields):
+        q = self.quantity
+        if kind == 'divide' and len(seen) < 4:
+            i = len(seen) + 1
+            if i == 1:
+                original(self, 'declare_symbol', name='feedMolar', unit='mol/s')
+                original(self, 'declare_symbol', name='productRate', unit='1/s')
+            mass, key = fields['right'], fields['sources'][0]
+            for name, law in [('feed', f'feedMolar*{flows[i - 1]}*{mass}'), ('product', f"productRate*{q(C.f(f'n_{i}__gas'))}*{mass}")]:
+                flow = q(C.f(f'q__{name}__{i}'))
+                relation = original(self, 'declare_relation', left=flow, right=law, reason='Component flow', relationKind='constitutive')
+                key = original(self, 'substitute', sources=[key], relation=relation, symbol=flow)
+            seen.append(original(self, 'expand', sources=[original(self, 'divide', sources=[key], right=mass)]))
+            return seen[-1]
+        if kind == 'declare_relation' and 'integrated reaction rate' in fields['reason']:      # r is isolated from the balance of the extent species
+            isolated.append({'quantityId': fields['left'], 'equationId': original(self, 'isolate', sources=[seen[3]], symbol=fields['left'])})
+            return isolated[0]['equationId']
+        key = original(self, kind, family, **fields)
+        return original(self, 'expand', sources=[key]) if kind == 'combine' and len(seen) == 4 else key
+    with monkeypatch.context() as patch:
+        patch.setattr(inputs, 'thermal_source', thermal_source)
+        patch.setattr(SharedAuthor, 'append', append)
+        model = inputs.author(state_width=.12)
+    model = model if isinstance(model, dict) else model[0]
+    selection = model['motores']['derivedExecution']
+    selection['reconstructions'] += isolated
+    selection['parameters'].update(feedMolar=_datum(model, 'feedMolar', rate, 'mol/s'), productRate=_datum(model, 'productRate', .025, '1/s'))
+    selection['sourceSignature'] = source_signature(model)
+    return model
+
+
+@pytest.mark.parametrize('flows, declared, rate, code', [
+    ([.5, .5, 0, 0], (.5, .5, 0., 0.), .1, None),
+    ([.8, .2, 0, 0], (.5, .5, 0., 0.), .1, 'stream_composition_mismatch'),
+    ([.5, .4, .1, 0], (.5, .5, 0., 0.), .1, 'stream_composition_mismatch'),
+    ([.8, .2, 0, 0], None, .1, None),
+    ([.5, .5, 0, 0], (.5, .5, 0., 0.), -.1, 'stream_direction_reversed'),
+], ids=['declared', 'another composition', 'a species declared absent', 'nothing declared', 'reversed'])
+def test_a_feed_at_prescribed_temperature_and_pressure_has_its_declared_composition(flows, declared, rate, code, monkeypatch):
+    import equilibrium_reaction_inputs as inputs
+    from core.modelo import leer_modelo_comun
+    model = leer_modelo_comun(prescribed_region(inputs, monkeypatch, flows, declared, rate))
+    if code is None:
+        DerivedSystem(model)
+        return
+    with pytest.raises(LoweringError) as error:
+        DerivedSystem(model)
+    assert (error.value.diagnostics[0]['code'], error.value.diagnostics[0]['streamId']) == (code, 'feed')
+
+
 # --- open kinetic volumes: the same comparison -----------------------------------------------------------------
 KINETIC_FEED, KINETIC_ENTHALPY = 'Prescribed feed rate', 'Inlet stream specific enthalpy'
 
@@ -196,6 +353,103 @@ def test_the_steady_route_makes_the_same_comparison(monkeypatch):
         SteadySystem(copy.deepcopy(steady))
     with pytest.raises(LoweringError) as error:
         SteadySystem(copy.deepcopy(steady))
+    assert error.value.diagnostics[0]['code'] == 'stream_enthalpy_mismatch'
+
+
+def test_a_product_absent_from_the_feed_may_have_the_flow_zero(monkeypatch):
+    from demo02_cstr import author_demo_cstr
+    system = DerivedSystem(author_demo_cstr()[0])
+    expected = np.array(system.rhs(0., system.initial()), float)
+    original, seen = SharedAuthor.append, []
+
+    def append(self, kind, family='matter', **fields):
+        if kind == 'declare_relation' and KINETIC_FEED in fields.get('reason', ''):
+            seen.append(fields['right'])
+            if len(seen) > 2:
+                fields['right'] = '0'
+        return original(self, kind, family, **fields)
+    monkeypatch.setattr(SharedAuthor, 'append', append)
+    system = DerivedSystem(author_demo_cstr()[0])
+    assert len(seen) == 4 and np.array_equal(np.array(system.rhs(0., system.initial()), float), expected)
+
+
+def test_a_negative_feed_of_a_kinetic_reactor_is_refused_in_both_routes(monkeypatch):
+    from core.compilador.steady import SteadySystem
+    from core.modelo.steady_transform import prepare_steady_transform
+    from demo02_cstr import author_demo_cstr, demo_data
+    model, _ = author_demo_cstr(dict(demo_data(), feed=-1e-3))
+    code = lambda route, m: pytest.raises(LoweringError, route, copy.deepcopy(m)).value.diagnostics[0]['code']
+    assert code(DerivedSystem, model) == 'stream_direction_reversed'
+    steady = prepare_steady_transform(author_demo_cstr()[0])['model']
+    SteadySystem(copy.deepcopy(steady))
+    rate = next(d for d in steady['motores']['derivedExecution']['parameters'].values() if d.endswith('.F'))
+    steady['datos'][rate]['declaracion']['texto'] = '-0.001'
+    assert code(SteadySystem, steady) == 'stream_direction_reversed'
+
+
+def two_phase_reactor(monkeypatch, factor):
+    """Toluene + methanol = ethanol + benzene with vapour and liquid; the outlet draws the whole contents."""
+    import derived_reactor_inputs as R
+    from core.modelo import leer_modelo_comun
+    from core.modelo.equation_workbench import build
+    from core.compilador.derived_graph import source_signature
+    from core.mathematics.dimensions import catalog
+    owner, f = R.OWNER, lambda name: sp.Function(name)(R.T)
+    monkeypatch.setattr(R, 'SPECIES', ('108-88-3', '67-56-1', '64-17-5', '71-43-2'))
+    monkeypatch.setattr(R, 'ELEMENTS', {'C': (7, 1, 2, 6), 'H': (8, 4, 6, 6), 'O': (0, 1, 1, 0)})
+    source, original = R.reactor_model, SharedAuthor.append
+
+    def opened_model(*arguments, **keywords):
+        model = source(*arguments, **keywords)
+        model['corrientes'] = [{'id': 'out', 'desde': owner, 'hasta': None, 'componenteIds': [1, 2, 3, 4], 'mecanismo': 'convectivo', 'constante': False,
+                                'materia': {'modo': 'por_componente', 'base': 'masica', 'caudalIds': {}}}]
+        return leer_modelo_comun(model)
+    laws, last = {}, []
+
+    def append(self, kind, family='matter', **fields):
+        key = original(self, kind, family, **fields)
+        q = self.quantity
+        mass = lambda i: f"{q(f(f'amount_{i}__{owner}'))}*{q(sp.Symbol(f'molar_mass_{i}__{owner}', real=True))}"
+        apply = lambda key, relation, name, family: original(self, 'substitute', family, sources=[key], relation=relation, symbol=q(f(name)))
+        declare = lambda name, right, family, reason: original(self, 'declare_relation', family, left=q(f(name)), right=right, reason=reason, relationKind='constitutive')
+        if kind == 'substitute' and '.amount.' in fields['relation']:
+            last[:] = [int(fields['relation'][-1])]
+        elif kind == 'expand' and last:
+            i = last.pop()
+            if i == 1:
+                original(self, 'declare_symbol', 'matter', name='outRate', unit='1/s')
+            laws[i] = declare(f'q__out__{i}', f'outRate*{mass(i)}', 'matter', 'Outlet with the overall composition')
+            key = apply(key, laws[i], f'q__out__{i}', 'matter')
+        elif kind == 'substitute' and family == 'energy':
+            total = '(' + '+'.join(map(mass, laws)) + ')'
+            for i in laws:
+                key = apply(key, laws[i], f'q__out__{i}', 'energy')
+            for k, right in enumerate([factor + q(f('U__' + owner)), q(f('P__' + owner)) + '*' + q(f('V__' + owner))]):
+                name = f'energy_average_{k}__out'
+                key = apply(key, declare(name, right + '/' + total, 'energy', 'Enthalpy of the contents'), name, 'energy')
+        return key
+    with monkeypatch.context() as patch:
+        patch.setattr(R, 'reactor_model', opened_model)
+        patch.setattr(SharedAuthor, 'append', append)
+        model = R.author_reactor(dict(R.REACTOR, n0=(5., 2., 2., 2.), T0=340., V=.01), journal_extra=('liquid_formation_reference',),
+                                 policy={'cantidad': 'sin_restriccion', 'cambioInterno': 'permitido', 'evaluacion': 'equilibrio_estable'})
+    model = model[0] if isinstance(model, tuple) else model
+    graph, selection = build(model), model['motores']['derivedExecution']
+    names = {str(v): k for k, v in {**catalog(graph.graph, graph.units), **graph.introduced}.items()}
+    selection['parameters'].pop(names[f'P__{owner}(t)'])
+    selection['parameters'][names['outRate']] = R._datum(model, 'outRate', .001, '1/s')
+    selection['sourceSignature'] = source_signature(model)
+    return leer_modelo_comun(model)
+
+
+def test_an_outlet_may_draw_the_whole_contents_of_a_two_phase_reactor(monkeypatch):
+    """Admission only: the equilibrium-limit check of a kinetic result still covers one phase."""
+    DerivedSystem(two_phase_reactor(monkeypatch, ''))
+
+
+def test_the_contents_of_a_two_phase_reactor_leave_with_their_own_enthalpy(monkeypatch):
+    with pytest.raises(LoweringError) as error:
+        DerivedSystem(two_phase_reactor(monkeypatch, '1.01*'))
     assert error.value.diagnostics[0]['code'] == 'stream_enthalpy_mismatch'
 
 

@@ -12,6 +12,36 @@ from core.solvers.nonlinear import NonlinearError
 FUTURE = 'Higher-index or fully implicit systems require a residual DAE solver such as IDA in a future slice; no fallback was used.'
 
 
+def cancel_rates(row, derivative):
+    """The row without the other rates whose exact coefficient is zero.
+
+    A reaction rate isolated from one balance brings the rate of its extent into the conserved balances, where it
+    cancels. Several streams or quotients can hide that cancellation; each coefficient is therefore compared with zero."""
+    others = sorted(row.atoms(sp.Derivative)-{derivative}, key=sp.srepr)
+    if not others:
+        return row
+    residual = row.lhs-row.rhs if isinstance(row, sp.Equality) else row
+    names = {d: sp.Dummy('rate') for d in (derivative, *others)}
+    value = residual.xreplace(names)
+    for d in others:
+        coefficient = sp.diff(value, names[d])
+        if sp.cancel(sp.nsimplify(coefficient, rational=True)) == 0:
+            value = value.xreplace({names[d]: sp.S.Zero})
+    if value.atoms(sp.Dummy) & {names[d] for d in others}:
+        return row
+    value = value.xreplace({names[derivative]: derivative})
+    return sp.Eq(value, 0, evaluate=False) if isinstance(row, sp.Equality) else value
+
+
+def retained_rates(residual, derivative, algebraic):
+    """The message for a row that keeps the rate of an algebraic unknown, or None."""
+    kept = [d for d in residual.atoms(sp.Derivative)-{derivative} if d.args[0] in algebraic]
+    if not kept:
+        return None
+    return ('The selected row keeps the time derivative of '+', '.join(sorted(str(d.args[0]) for d in kept))+', an algebraic unknown. In the balance of a '
+            'conserved coordinate it must cancel. Check the reaction rates and the stream relations substituted in this row.')
+
+
 def interval(expression, bounds):
     """Exact interval enclosure of rational arithmetic; unknown is rejection."""
     if expression in bounds:

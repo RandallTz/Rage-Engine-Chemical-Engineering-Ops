@@ -21,7 +21,9 @@ OWNER = 'region'
 
 
 def source(case):
-    """The physical journals of the region and, in an open region, one inlet and one outlet."""
+    """The physical journals of the region and, in an open region, one inlet and one outlet.
+
+    `moreStreams` adds streams {id, law(q, i), enthalpy(q) or None, feed: {T, P, z} or None, data: {name: (value, unit)}}."""
     count = len(case['species'])
     model = L.thermal_source(OWNER, case['species'], case['package'], case['phase'], case['anchor'], case.get('pressure', 1e5),
                              rigid='volume' in case, rigid_volume=case.get('volume', 1.), streams=bool(case.get('feed')))
@@ -38,6 +40,15 @@ def source(case):
                 stream['estadoExterior'] = {'temperaturaId': 'feed.T', 'presion': {'tipo': 'dato', 'datoId': 'feed.P'},
                                             'composicion': {'base': 'molar', 'fracciones': {str(i): z for i, z in enumerate(feed['z'], 1)}}}
             model['corrientes'].append(stream)
+        for more in case.get('moreStreams', []):
+            stream = copy.deepcopy(model['corrientes'][0 if more.get('feed') else 1])
+            stream['id'] = more['id']
+            if more.get('feed'):
+                _datum(model, more['id'] + '.T', more['feed']['T'], 'K', 'frontera')
+                _datum(model, more['id'] + '.P', more['feed']['P'], 'Pa', 'frontera')
+                stream['estadoExterior'].update(temperaturaId=more['id'] + '.T', presion={'tipo': 'dato', 'datoId': more['id'] + '.P'})
+                stream['estadoExterior']['composicion']['fracciones'] = {str(i): z for i, z in enumerate(more['feed']['z'], 1)}
+            model['corrientes'].append(stream)
     return leer_modelo_comun(model)
 
 
@@ -45,6 +56,9 @@ def _balances(d, case, rates):
     """dn_i/dt = F_i + sum_r nu_ir r_r, with the package molar masses and the recorded stream laws."""
     a, q, rows, flows = d.author, d.q, [], {}
     V = f('V__' + OWNER)
+    for more in case.get('moreStreams', []):
+        for name, (_, unit) in more.get('data', {}).items():
+            d.add('declare_symbol', name=name, unit=unit)
     for i in range(1, len(case['species']) + 1):
         M, mass, n = sp.Symbol(f'molar_mass_{i}__{OWNER}', real=True), f(f'm__{OWNER}__{i}'), f(f'n_{i}__{OWNER}')
         relation = a.relation(q(mass), q(M) + '*' + q(n), 'Mass from the amount and the package molar mass', kind='definition')
@@ -59,7 +73,8 @@ def _balances(d, case, rates):
         if case.get('feed'):
             fraction = q(f(f'phase_x_{i}__{OWNER}__' + ('L' if case['phase'] == 'liquid' else 'V')))
             for stream, right, reason in [('feed', 'feedRate*' + q(f(f'inlet_mass_fraction_{i}__feed')), 'Prescribed feed rate with the declared inlet composition'),
-                                          ('product', f'productRate*{fraction}*{q(M)}', 'The outlet draws the uniform contents of the region')]:
+                                          ('product', f'productRate*{fraction}*{q(M)}', 'The outlet draws the uniform contents of the region'),
+                                          *((more['id'], more['law'](q, i), 'Law of one more stream') for more in case.get('moreStreams', []))]:
                 flow = f(f'q__{stream}__{i}')
                 flows[stream, i] = a.relation(q(flow), right, reason, kind='constitutive')
                 current = a.substitute(current, flows[stream, i], flow)
@@ -77,7 +92,8 @@ def _energy(d, case, flows):
             current = a.substitute(current, relation, f(f'q__{stream}__{i}'), 'energy')
         label = 'L' if case['phase'] == 'liquid' else 'V'
         for stream, right in [('feed', q(f('inlet_specific_enthalpy__feed'))),
-                              ('product', q(f(f'phase_h__{OWNER}__{label}')) + '/' + q(f(f'phase_M__{OWNER}__{label}')))]:
+                              ('product', q(f(f'phase_h__{OWNER}__{label}')) + '/' + q(f(f'phase_M__{OWNER}__{label}'))),
+                              *((more['id'], more['enthalpy'](q)) for more in case.get('moreStreams', []) if more.get('enthalpy'))]:
             average = f('energy_average_0__' + stream)
             relation = a.relation(q(average), right, 'Stream specific enthalpy of the package, with the formation reference of the region', 'energy', 'constitutive')
             current = a.substitute(current, relation, average, 'energy')
@@ -242,6 +258,7 @@ def author(case):
         parameters['heaterPower'] = datum('heaterPower', case['heat'], 'W')
     if case.get('feed'):
         parameters.update(feedRate=datum('feedRate', case['feed']['rate'], 'kg/s'), productRate=datum('productRate', case['feed']['product'], 'mol/s'))
+        parameters.update({name: datum(name, *value) for more in case.get('moreStreams', []) for name, value in more.get('data', {}).items()})
     boxes = case.get('conservedBoxes') or [[case['n0'][j] - 1e-3, case['n0'][j] + 1e-3] for j in others]
     initial = {q(x): datum(f'initial{j}', case['n0'][left], 'mol') for j, (x, left) in enumerate(zip(b, others))}
     bounds = {q(x): {'lowerDataId': datum(f'b{j}lower', box[0], 'mol'), 'upperDataId': datum(f'b{j}upper', box[1], 'mol')} for j, (x, box) in enumerate(zip(b, boxes))}
