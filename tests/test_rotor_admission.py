@@ -32,11 +32,11 @@ ROWS = {'r': S('r'), 'film': W('film') + Q('film'), 'w': W('w') + Q('w')}
 RIGHT = {W('w'): w * load, W('film'): w * bearing, Q('film'): -W('film'), Q('w'): -Q('film')}
 
 
-def shares(changes=(), rows=(), rotors=('r',), laws=LAWS, unbalanced=(), values=VALUES, algebraic=(), executed=(), rates=(), domains=()):
+def shares(changes=(), rows=(), rotors=('r',), laws=LAWS, unbalanced=(), values=VALUES, algebraic=(), executed=(), rates=(), domains=(), units=()):
     """Admit the model and return its notices as {(rotor, torque): share}.
 
     `algebraic` {unknown: right side of its own row}; `executed` relations that only the integrated rows use;
-    `rates` {declared auxiliary state: rate}; `domains` {quantity: declared sign}.
+    `rates` {declared auxiliary state: rate}; `domains` {quantity: declared sign}; `units` {quantity: unit}.
     """
     rows, nodes, algebraic, rates = {**ROWS, **dict(rows)} if rotors == ('r',) else dict(rows), {}, dict(algebraic), dict(rates)
     relations = {**laws, **(RIGHT if rotors == ('r',) else {}), **dict(changes)}
@@ -60,7 +60,7 @@ def shares(changes=(), rows=(), rotors=('r',), laws=LAWS, unbalanced=(), values=
         add('row.' + str(z), z, right)
     system = SimpleNamespace(
         model={'volumenes': [{'id': v, 'balances': {'energia': True, 'momento': v in rotors}} for v in rows]}, time=t,
-        replayed=SimpleNamespace(selected=list(nodes), introduced={str(q): q for q in rates}, units={T: 'K', **{q: 'W' for q in algebraic}, wall: 'K'}),
+        replayed=SimpleNamespace(selected=list(nodes), introduced={str(q): q for q in rates}, units={T: 'K', **{q: 'W' for q in algebraic}, wall: 'K', **dict(units)}),
         graph=SimpleNamespace(nodes=nodes, domains={str(q): DomainPremise(q, d) for q, d in dict(domains).items()}),
         replacements=relations, parameter_values={**values, J: .02}, parameter_symbols={},
         states=list(states), algebraic_quantities=list(algebraic), closure_quantities=[],

@@ -7,6 +7,7 @@ import sympy as sp
 
 from core.compilador.derived_graph import lambdify_checked
 
+from core.mathematics import magnitudes
 from core.mathematics.constants import si_magnitude, UnitBasis
 from core.solvers.nonlinear import solve, NonlinearError
 from .compilador import temporal_method
@@ -44,7 +45,7 @@ class NonlinearBlock:
         for expression in expressions:
             self.validate(expression)
         self.residual = lambdify_checked(self.arguments, expressions, modules='math', cse=True)
-        jacobian = self.jacobian_expression = sp.Matrix(expressions).jacobian(self.unknowns)
+        jacobian = self.jacobian_expression = magnitudes.jacobian(expressions, self.unknowns)
         self.jacobian = lambdify_checked(self.arguments, list(jacobian), modules='math', cse=True)
         self.conditions = []
         self.last = None
@@ -58,8 +59,12 @@ class NonlinearBlock:
         # specialization. Exact parameter binding is part of this compilation.
         dummies = {q: sp.Dummy() for q in self.arguments}
         self.dummies = dummies
-        polynomials = [sp.fraction(sp.cancel(e.xreplace(dummies)))[0] for e in expressions]
-        self.basis = sp.groebner(polynomials, *dummies.values(), domain='QQ')
+        self.generators = {}  # One per magnitude |q| or root, for example of a friction law without a stated direction.
+        polynomials = [self._numerator(e) for e in expressions]
+        self.basis = sp.groebner(polynomials, *dummies.values(), *self.generators.values(), domain='QQ')
+
+    def _numerator(self, expression):
+        return sp.fraction(sp.cancel(magnitudes.generic(expression.xreplace(self.dummies), self.generators)))[0]
 
     def validate(self, expression):
         if expression in self.arguments or expression.is_Number:
@@ -71,12 +76,18 @@ class NonlinearBlock:
         if expression.is_Pow and expression.exp.is_Integer:
             self.validate(expression.base)
             return
-        raise NonlinearError('nonlinear_unsupported_expression', 'Only bound arithmetic with integer powers and guarded division is admitted: '+str(expression))
+        argument = magnitudes.admitted(expression)
+        if argument is not None:
+            self.validate(argument)
+            return
+        raise NonlinearError('nonlinear_unsupported_expression', 'Only bound arithmetic with integer powers, magnitudes, roots of magnitudes and guarded division is admitted: '+str(expression))
 
     def is_consequence(self, expression):
         try:
             expression = si_magnitude(expression).subs(self.system.parameter_values)
-            numerator = sp.fraction(sp.cancel(expression.xreplace(self.dummies)))[0]
+            numerator = self._numerator(expression)
+            if not numerator.free_symbols <= set(self.basis.gens):  # A magnitude that no retained row holds.
+                return False
             return self.basis.reduce(numerator)[1] == 0
         except (sp.PolynomialError, ValueError, sp.polys.polyerrors.CoercionFailed):
             return False

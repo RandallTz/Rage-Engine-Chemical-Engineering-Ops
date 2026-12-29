@@ -306,8 +306,16 @@ class EquationGraph:
 
     def differentiate(self, id_, source, variable, title):
         equation=self.nodes[source].equation
-        return self.add(id_,sp.diff(equation.lhs,variable),sp.diff(equation.rhs,variable),
-                        title,'differentiate',(source,),(),self.nodes[source].family,predicates=(calculus_premise(equation,variable),))
+        premises=[calculus_premise(equation,variable)]
+        sides=[]
+        for side in (equation.lhs,equation.rhs):
+            if side.has(sp.Abs,sp.sign):
+                from .magnitudes import along
+                side,kinks=along(side,variable)
+                premises.extend(sp.Ne(q,0,evaluate=False) for q in kinks)
+            else:side=sp.diff(side,variable)
+            sides.append(side)
+        return self.add(id_,*sides,title,'differentiate',(source,),(),self.nodes[source].family,predicates=tuple(dict.fromkeys(premises)))
 
     def transform(self,id_,source,function,title,rule,assumptions=()):
         equation=self.nodes[source].equation

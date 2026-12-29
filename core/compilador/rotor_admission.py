@@ -14,6 +14,14 @@ constant combination of the powers omega tau as an identity of rational function
 other function are free generators of that identity, so it holds on every branch or it is not proved. What is
 not proved, or cannot be resolved, is refused by name.
 
+An electric motor receives more than its shaft power: V I = omega tau + R I^2 when V = R I + k omega and tau = k I. The
+winding heat R I^2 is no multiple of omega tau. It is admitted when one recorded voltage V and one recorded current I of an
+external motor satisfy, with every law applied, V I - omega tau = c tau^2. The factor c must hold no speed and no torque, and
+the declared domains must prove c >= 0. The first laws together must hold exactly one V I. What remains after V I and the other
+shares holds no speed and no torque; it must hold no voltage, current, resistance or motor constant of that motor either, so a
+heat such as V^2/R in the place of R I^2, or a wrong heat at constant current, is refused. Any other remainder, such as the
+cooling or a constant heat, is named in the notice, which then does not certify the net heat of the winding.
+
 The share s is the part of the power that crosses the outer boundary of the model.
 - Fluid and bearing: 0 <= s <= 1.
 - Motor and body-force moment: external only when the torque is shown to be independent of every torque and speed of
@@ -27,6 +35,8 @@ compared with its first law or rotor equation, so two relations for one quantity
 The check proves how much power of the contact torques crosses the outer boundary. It does not judge the torque
 laws (a reversed one breaks the second law), which volume receives the power, or heat that no torque causes.
 """
+from itertools import combinations, product
+
 import sympy as sp
 
 from core.balances.rotor_reductions import energy_findings
@@ -39,6 +49,7 @@ LABELS = {'motor_torque': 'motor torque', 'fluid_torque': 'fluid torque', 'beari
 DELIVERED = ('fluid_torque', 'bearing_torque')
 HEAT, SOURCE = 'energy_heat_rate', 'energy_source_rate'
 Applied = sp.core.function.AppliedUndef
+ELECTRIC = 'electric supply'
 ASK = ' Write the power that a rotor delivers with its recorded torque and its own speed.'
 
 
@@ -114,6 +125,7 @@ class Proof:
         self.kept = {*self.speeds.values(), *self.torques.values()}
         self.dummies, self.originals, self.opaque, self.absolute = {}, {}, {}, {}
         self.signs, self.links = {}, {}
+        self.windings, self.supplied, self.chosen, self.unsigned, self.leftover, self.joule = None, {}, {}, None, sp.S.Zero, {}
         for premise in system.graph.domains.values():      # every declared domain is enforced during the run
             for name in ('positive', 'negative', 'nonnegative', 'nonpositive'):
                 if premise.domain == name or premise.domain == 'interval' and premise.allowed.is_subset(
@@ -267,10 +279,13 @@ class Proof:
             self.absolute[symbol] = e.args[0]
         return symbol
 
-    def original(self, expression):
+    def _opened(self, expression):
         while expression.free_symbols & set(self.opaque):
             expression = expression.xreplace(self.opaque)
-        return expression.xreplace(self.originals)
+        return expression
+
+    def original(self, expression):
+        return self._opened(expression).xreplace(self.originals)
 
     def text(self, expression):
         """For messages: a datum carries the name of its quantity."""
@@ -311,6 +326,7 @@ class Proof:
 
     def shares(self, total, rates, kind, key):
         """{(rotor, torque): share} proved for the sum of the first laws; `rates` stay unresolved (first the work alone)."""
+        self.supplied = {}
         opened = self.canonical(self.resolve(total, self.kept | rates))
         actors = {self.dummy(q) for q in self.kept}
         shares, rest, free = dict.fromkeys(self.torques, sp.S.Zero), sp.S.Zero, sp.S.Zero
@@ -328,7 +344,19 @@ class Proof:
         self._explained(free, rates, kind, key)
         if rest != 0:
             for pair, extra in self._attribute(rest, kind, key).items():
-                shares[pair] += extra
+                if pair[1] == ELECTRIC:
+                    self.supplied[pair[0], 'motor_torque'] = extra
+                else:
+                    shares[pair] += extra
+        for pair, times in self.supplied.items():               # V I already holds the shaft power of its motor
+            others = self.number(sp.cancel(shares[pair]))
+            if self.number(times) != 1 or others is None or others != 0:
+                refuse('The ' + kind + ' of the first laws hold ' + self.text(times) + ' times the electric supply V I of the motor of ' + pair[0] + ' and ' + self.text(shares[pair])
+                       + ' times its shaft power besides. The supply must enter once, and the shaft power that it holds must leave the winding. '
+                       'Check the sign and the factor of the first law of the winding.', key)
+            shares[pair] = sp.S.One
+        if not rates:
+            self._supplies(total, shares, kind, key)
         result = {}
         for pair, share in shares.items():
             value = self.number(TORQUES[pair[1]] * sp.cancel(share))
@@ -373,8 +401,12 @@ class Proof:
         shown = {r for r, q in self.speeds.items() if self.dummy(q) in self._symbols(rest)}
         solution = self._combine(target, {pair: column for pair, column in columns.items() if pair[0] in shown}) or self._combine(target, columns)
         if not solution:
+            motors = {pair: columns[pair] for pair in self._windings()}
+            solution = self._with_windings(target, motors) or self._with_windings(target, columns) or solution
+        if not solution:
             refuse('The ' + kind + ' of the first laws keep ' + self.text(rest) + ', which is not proved to be a constant multiple of speed times contact torque '
-                   'on its whole domain' + ('' if solution is None else ' (two torques have proportional laws, so the split is not unique)') + '.' + ASK, key)
+                   'on its whole domain' + ('' if solution is None else ' (two torques have proportional laws, so the split is not unique)') + '.' + (self._current_advice(rest) or ASK)
+                   + (' The electric supply of the motor would explain it if ' + self.unsigned + ' cannot be negative: declare the domain of the resistance.' if self.unsigned else ''), key)
         return solution
 
     def _combine(self, target, columns):
@@ -387,6 +419,197 @@ class Proof:
         if solution is None:
             return None
         return {} if any(value.free_symbols for value in solution) else dict(zip(columns, solution))
+
+    # --- electric motors -------------------------------------------------------------------------------------------
+
+    def _windings(self):
+        """{motor pair: [(V I, c, voltage, current)]} for each external motor with V I = omega tau + c tau^2, c free of them and >= 0.
+
+        Several pairs fit when the resistance has several parts: the voltage of the source and that of the terminals.
+        """
+        if self.windings is None:
+            self.windings = {}
+            units = lambda unit: sorted((q for q, u in self.system.replayed.units.items() if u is not None
+                                         and interpretar(u)['dimension'] == interpretar(unit)['dimension']), key=str)
+            volts, amperes = units('V'), units('A')
+            for rotor in self.rotors if volts and amperes else ():
+                pair = rotor, 'motor_torque'
+                torque = self.full(self.torques[pair])
+                if self.vanishes(torque) or self._drive(pair)[0]:
+                    continue
+                shaft = self.full(self.speeds[rotor] * self.torques[pair])
+                for voltage, current in ((v, i) for v in volts for i in amperes):
+                    supply = self.full(voltage * current)
+                    loss = sp.cancel(sp.together((supply - shaft) / torque**2))
+                    if self._moving(loss):
+                        continue
+                    if self.vanishes(loss):
+                        continue
+                    if self._declared_loss(loss):
+                        self.windings.setdefault(pair, []).append((supply, loss, voltage, current))
+                    else:
+                        self.unsigned = self.text(loss)
+        return self.windings
+
+    def _electric(self):
+        """{motor pair: (data and quantities of its supply, torque law follows them)} for every motor with a recorded current.
+
+        They are the quantities with an electric unit that its torque depends on. A current belongs to the motor when its
+        relation holds the torque, or shares a datum with it: a motor constant, or a torque datum in I = tau/k. The
+        quantities of each voltage that shares one of them are added. No voltage needs to be recorded.
+        """
+        found = {}
+        dimension = lambda q: self._units_of(q) or {}
+        electric = lambda q: 'I' in dimension(q)
+        currents, volts = ([q for q in self._quantities() if dimension(q) == interpretar(u)['dimension']] for u in ('A', 'V'))
+        data = set(self.system.parameter_values)
+        for rotor in self.rotors if currents else ():
+            pair = rotor, 'motor_torque'
+            torque = self.reach(self.torques[pair])
+            law = {q for q in torque if electric(q)}
+            for q in currents:
+                reached = self.reach(q)
+                if self.torques[pair] in reached or reached & torque & data:
+                    law |= {p for p in reached if electric(p)}
+            if not law:
+                continue
+            for q in volts:
+                reached = {p for p in self.reach(q) if electric(p)}
+                if reached & law:
+                    law |= reached
+            found[pair] = law
+        return found
+
+    def _quantities(self):
+        return sorted((q for q, u in self.system.replayed.units.items() if u is not None), key=str)
+
+    def _units_of(self, q):
+        """Dimension of a quantity or of the datum that is bound to it."""
+        q = next((o for o, symbol in self.system.parameter_symbols.items() if symbol == q), q)
+        unit = self.system.replayed.units.get(q)
+        return None if unit is None else interpretar(unit)['dimension']
+
+    def _supplies(self, total, shares, kind, key):
+        """What V I and the shares leave in the first laws holds nothing of an electric supply."""
+        electric = self._electric()
+        self.leftover, self.joule = sp.S.Zero, {}
+        if not electric:
+            return
+        rest = self.full(total)
+        for pair, share in shares.items():
+            rest -= self.chosen[pair][0] if pair in self.supplied else share * self.full(self.speeds[pair[0]] * self.torques[pair])
+        rest = self._reduced(rest)
+        for pair, quantities in electric.items():
+            if pair in self.supplied or not self._holds(rest, quantities):
+                continue
+            # At constant current no term with the heat moves, so the supply was not needed to explain the powers.
+            for choice in self._windings().get(pair, ()) if shares[pair] == 1 else ():
+                other = self._reduced(rest - choice[0] + self.full(self.speeds[pair[0]] * self.torques[pair]))
+                if not self._holds(other, quantities):
+                    rest, self.supplied[pair], self.chosen[pair] = other, sp.S.One, choice
+                    break
+        for pair, quantities in electric.items():
+            held = self._holds(rest, quantities)
+            heat = self._joule(rest, quantities) if held and self.number(sp.cancel(shares[pair])) == 1 else None
+            if heat:                                            # its supply is not modelled: admitted, never certified
+                self.joule[pair] = heat
+                rest = self._reduced(rest - sum(self.full(r * i**2) for r, i in heat))
+                continue
+            if held:
+                refuse('The ' + kind + ' of the first laws keep ' + self.text(rest) + ' besides the recorded powers of the motor of ' + pair[0] + '. It holds '
+                       + ', '.join(held) + ' of its supply, so the heat of the winding is not the electric supply less the shaft power. '
+                       'Give the winding the supply V I once and take the shaft power from it.'
+                       + (' The electric supply would explain it if ' + self.unsigned + ' cannot be negative: declare the domain of the resistance.' if self.unsigned else ''), key)
+        self.leftover = rest
+
+    def _current_advice(self, rest):
+        """What helps when a torque is a datum and the current is recorded from the torque, I = tau/k."""
+        ampere, data = interpretar('A')['dimension'], set(self.system.parameter_values)
+        currents = [q for q in self._quantities() if self._units_of(q) == ampere]
+        for (rotor, name), torque in self.torques.items():
+            reached = self.reach(torque)
+            if name != 'motor_torque' or self.dummy(torque) not in self._symbols(rest) or not reached & data or reached & set(currents):
+                continue
+            current = next((q for q in currents if torque in self.reach(q)), None)
+            if current is not None:
+                return (f' The torque of the motor of {rotor} is given by data, and its current {current} is recorded from that torque. '
+                        'Write the current from the torque datum itself, I = T0/k, so that the heat R I^2 can be compared with the electric supply.')
+        return ''
+
+    def _joule(self, rest, quantities):
+        """[(R, I)]: recorded resistances, each once and not negative, whose heats R I^2 at a current of the motor explain the rest.
+
+        Without V I in the first laws nothing shows which resistance belongs to the motor, its winding or its driver.
+        """
+        ohm, ampere = (interpretar(unit)['dimension'] for unit in ('ohm', 'A'))
+        heats = []
+        for current in sorted((q for q in quantities if self._units_of(q) == ampere), key=str):
+            for resistance in (q for q in self._quantities() if self._units_of(q) == ohm):
+                value = self.full(resistance * current**2)
+                if not self.vanishes(value) and not any(self.vanishes(value - other) for _, other in heats):
+                    heats.append(((resistance, current), value))
+        for size in range(1, min(len(heats), 3) + 1):
+            for chosen in combinations(heats, size):
+                if self._holds(self._reduced(rest - sum(value for _, value in chosen)), quantities):
+                    continue
+                negative = next((r for (r, _), _ in chosen if not self._declared_loss(self.full(r)) and self.full(r).is_nonnegative is not True), None)
+                if negative is None:
+                    return [pair for pair, _ in chosen]
+                self.unsigned = str(negative)
+        return None
+
+    def _reduced(self, expression):
+        return sp.S.Zero if self.vanishes(expression) else sp.expand(sp.cancel(sp.together(expression)))
+
+    def _holds(self, expression, quantities):
+        """Names of the quantities that the value of the expression depends on."""
+        held = set()
+        for symbol in expression.free_symbols:
+            if not self.vanishes(sp.diff(expression, symbol)):
+                held |= {self.originals[s] for s in self._symbols(symbol) if s in self.originals and self.originals[s] in quantities}
+        names = {symbol: q for q, symbol in self.system.parameter_symbols.items()}
+        return sorted(str(names.get(q, q)) for q in held)
+
+    def _declared_loss(self, loss):
+        """c >= 0 from the declared domains alone: they are enforced in every run, also when a template gets other data."""
+        signs = dict(self.signs)
+        for original, symbol in self.system.parameter_symbols.items():
+            if original in self.signs:
+                signs[symbol] = self.signs[original]
+        real = {s: sp.Dummy(real=True, **{signs[q]: True for q in [self.originals[s]] if q in signs}) for s in self._symbols(loss) if s in self.originals}
+        above, below = sp.fraction(sp.together(self._opened(loss).xreplace(real)))
+        return (above * below).is_nonnegative is True
+
+    def _moving(self, expression):
+        """Whether it holds a speed, a contact torque or anything else that changes with them."""
+        return any(self.reach(self.originals[s]) & self.kept or self.originals[s] in self.kept for s in self._symbols(expression) if s in self.originals)
+
+    def _with_windings(self, target, columns):
+        """As `_combine`, with V I of each electric motor as one more column and up to terms free of every speed and torque.
+
+        V I of a motor at a constant voltage has a part that no speed multiplies, V^2/R, and the caller has already
+        put such terms aside. So the identity is proved for the derivatives with respect to every moving symbol.
+        """
+        motors = self._windings()
+        for choice in product(*motors.values()) if motors else ():
+            found = self._combine_moving(target, {**columns, **{(rotor, ELECTRIC): value[0] for (rotor, _), value in zip(motors, choice)}})
+            if found:
+                self.chosen = dict(zip(motors, choice))
+                return found
+        return None
+
+    def _combine_moving(self, target, columns):
+        unknown = {pair: sp.Dummy('k') for pair in columns}
+        residual = target - sp.Add(*(unknown[pair] * column for pair, column in columns.items()))
+        equations = []
+        for symbol in sorted((s for s in residual.free_symbols - set(unknown.values()) if self._moving(s)), key=str):
+            slope = self.numerator(sp.diff(residual, symbol))   # a function of a speed is one more independent symbol
+            generators = sorted(slope.free_symbols - set(unknown.values()), key=str)
+            equations += sp.Poly(slope, *generators).coeffs() if generators else [slope]
+        solution = next(iter(sp.linsolve(equations, *unknown.values())), None) if equations else None
+        if solution is None or any(value.free_symbols for value in solution):
+            return None
+        return {pair: value for pair, value in zip(columns, solution) if value != 0}
 
     # --- couplings -------------------------------------------------------------------------------------------------
 
@@ -446,6 +669,19 @@ class Proof:
             usual = abs(share - external) < 1e-12 and not (external and len(self.rotors) > 1)
             power = self.resolve(self.system.graph.nodes['momentum.' + rotor + '.mechanical.power'].equation.rhs, self.kept)
             zero = self.number(self.full(self.torques[pair])) == 0
+            if pair in self.joule:
+                notices.append({'code': 'rotor_contact_power', 'ownerId': rotor, 'torque': name, 'share': share, 'message':
+                                'The first laws hold the electric heat ' + ' + '.join(str(r) + '*' + str(i) + '**2' for r, i in self.joule[pair]) + ' at the current of the motor of ' + rotor
+                                + ', and not its electric supply. It is not compared with the shaft power, so the heat of the winding is not certified.'
+                                + ''.join(' No domain declares that ' + str(r) + ' is not negative.' for r, _ in self.joule[pair] if not self._declared_loss(self.full(r)))})
+            if pair in self.supplied:
+                _, loss, voltage, current = self.chosen[pair]
+                notices.append({'code': 'rotor_contact_power', 'ownerId': rotor, 'torque': name, 'share': share, 'message':
+                                'The electric supply of the motor of ' + rotor + ', ' + str(voltage) + ' times ' + str(current) + ', delivers its shaft power and the winding heat '
+                                + self.text(loss) + ' times the square of its torque. Both enter the model from outside.'
+                                + (' The first laws also hold ' + self.text(self.leftover) + ', which depends neither on a rotor nor on this supply. It is not compared with anything, '
+                                   'so the net heat of the winding is not certified.' if self.leftover != 0 else '')})
+                continue
             if usual or zero or abs(share) < 1e-12 and not power.has(self.torques[pair]):
                 continue
             if name in DELIVERED:

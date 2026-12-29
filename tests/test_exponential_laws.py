@@ -243,6 +243,13 @@ def test_true_undecided_constraints_hold_at_any_magnitude():
         assert recorded_case(EXPONENTIAL_ROWS, (left, right)).solve()['estado'] == 'resuelto', left
 
 
+def test_an_exponential_in_an_earlier_consequence_leaves_a_later_one_to_the_root():
+    """R-6 of the F6 review: v = 1 is not a consequence of v^2 = 1, and it holds at the root that is found."""
+    assert recorded_case(('u-v/2', 'v^2-1'), ('exp(v)-exp(1)', '0'), ('v', '1')).solve()['estado'] == 'resuelto'
+    with pytest.raises(LoweringError):
+        recorded_case(('u-v/2', 'v^2-1'), ('exp(v)-exp(1)', '0'), ('v', '-1')).solve()
+
+
 @pytest.mark.parametrize('size', ['1', '1e6', '1.3e7', '1.5e7', '1e9'])
 def test_a_large_consistent_constraint_is_accepted_and_a_false_one_is_not(size):
     """Terms of 1e7 Pa cannot close to 1e-10 Pa: the residual is relative to the terms, proved or undecided."""

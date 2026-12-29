@@ -10,6 +10,7 @@ from core.compilador.derived_graph import lambdify_checked, lambdify_numeric
 from core import unidades as units
 from core.mathematics.constants import si_magnitude
 from core.mathematics.dimensions import catalog, parse_expression
+from core.mathematics import magnitudes
 from core.mathematics.graph import math_latex, solve_unique
 from core.mathematics.validity import HoldsForState, HoldsOnInterval
 from core.modelo import leer_modelo_comun
@@ -251,6 +252,9 @@ class SteadySystem(DerivedGraph):
         DerivedSystem._kinetic_declarations(self)
         if not self.closures:
             self._record_signs()
+        from . import provider_admission
+        provider_admission.check(self)
+        self.flow_notices = ''.join(' Notice: '+row['message'] for row in provider_admission.notices(self))
         self.zero_rates = {sp.diff(q, self.time): sp.S.Zero for q in self.states if isinstance(q, sp.core.function.AppliedUndef)}
         self.invariant_records = []
         for row in self.selection['states']:
@@ -317,7 +321,7 @@ class SteadySystem(DerivedGraph):
         else:
             self.basis = self._proof_basis(expressions)
             if list(self.basis) == [1]:
-                rows = conflicting_rows(self.polynomials, [*self.symbols, *self.exponentials.values()])
+                rows = conflicting_rows(self.polynomials, [*self.symbols, *self.exponentials.values(), *self.magnitudes.values()])
                 # An unknown may enter a row only through the exponent of a generator.
                 present = lambda row, q: self.polynomials[row].has(q) or any(exponent.has(q) and self.polynomials[row].has(e) for exponent, e in self.exponentials.items())
                 self.fail_subset('steady_constraint_conflict', 'The retained specialized rows are algebraically inconsistent; the named rows have no common solution.',
@@ -455,7 +459,7 @@ class SteadySystem(DerivedGraph):
         for term in sorted(expression.atoms(sp.exp, sp.core.numbers.Exp1), key=sp.srepr):
             exponent = sp.expand(term.args[0]) if term.args else sp.S.One
             generators[term] = self.exponentials.setdefault(exponent, sp.Dummy('exponential'+str(len(self.exponentials)), real=True))
-        return expression.xreplace(generators)
+        return magnitudes.generic(expression.xreplace(generators), self.magnitudes)
 
     def _proof_basis(self, expressions):
         """Basis of the row numerators over the rationals.
@@ -465,9 +469,9 @@ class SteadySystem(DerivedGraph):
         exponentials, while an unproved consequence is undecided and is checked at the root.
         The numerators stay in self.polynomials, over self.symbols and the exponential generators.
         """
-        self.exponentials = {}
+        self.exponentials, self.magnitudes = {}, {}
         self.polynomials = [sp.fraction(sp.cancel(self._generic_exponentials(value)))[0] for value in expressions]
-        return sp.groebner(self.polynomials, *self.symbols, *self.exponentials.values(), domain='QQ')
+        return sp.groebner(self.polynomials, *self.symbols, *self.exponentials.values(), *self.magnitudes.values(), domain='QQ')
 
     def _exponent_conditions(self):
         """Representable-exponent conditions of every exponential the solve evaluates.
@@ -525,7 +529,12 @@ class SteadySystem(DerivedGraph):
             return
         if expression is sp.E:
             return
-        self.fail('steady_unsupported_structure', 'Only finite rational arithmetic with integer powers, guarded division and exponentials is admitted: '+str(expression))
+        argument = magnitudes.admitted(expression)
+        if argument is not None:
+            # |q| and a root of a magnitude are real for every q; their derivative at q = 0 is a kink, not a pole.
+            self.arithmetic(argument)
+            return
+        self.fail('steady_unsupported_structure', 'Only finite rational arithmetic with integer powers, magnitudes, guarded division and exponentials is admitted: '+str(expression))
 
     def require_consequence(self, value, key, sides):
         """Keep (key, value, recorded sides): final_check confirms a proved consequence and decides any other."""
@@ -536,10 +545,11 @@ class SteadySystem(DerivedGraph):
             self.extra_checks.append((key, value, sides))
             return
         try:
-            numerator = sp.fraction(sp.cancel(self._generic_exponentials(expression)))[0]
-            foreign = not numerator.free_symbols <= set(self.basis.gens)   # an exponential absent from every row
+            generic = self._generic_exponentials(expression)
+            numerator = magnitudes.numerator(generic) if self.magnitudes else sp.fraction(sp.cancel(generic))[0]
+            foreign = not numerator.free_symbols <= set(self.basis.gens)   # an exponential or a magnitude absent from every row
             remainder = None if foreign else self.basis.reduce(numerator)[1]
-            if self.exponentials and (foreign or remainder != 0 and not remainder.is_number):
+            if (self.exponentials or self.magnitudes) and (foreign or remainder != 0 and not remainder.is_number):
                 # Undecided with generic exponentials: verified at the root, never assumed. A nonzero
                 # constant remainder is decided: the constraint differs from zero wherever the rows hold.
                 self.extra_checks.append((key, value, sides))
@@ -725,12 +735,14 @@ class SteadySystem(DerivedGraph):
         return admitted
 
     def _admitted(self, values):
+        self.left = None    # the recorded condition that the last rejected point violates
         if len(values) != len(self.bounds) or any(not math.isfinite(float(x)) or x < lo or x > hi for x, (lo, hi) in zip(values, self.bounds)):
             return False
         try:
-            for function, kind, sign, _, _ in self.conditions:
+            for function, kind, sign, key, label in self.conditions:
                 value = sign*float(function(values))
                 if not math.isfinite(value) or (value == 0 if kind == 'nonzero' else value <= 0 if kind == 'positive' else value < 0):
+                    self.left = key, label
                     return False
         except (ArithmeticError, ValueError, TypeError):
             return False
@@ -755,7 +767,7 @@ class SteadySystem(DerivedGraph):
                 'rows': rows, 'residualRows': [{'id': key, 'unit': unit, 'scaleSI': scale} for (key, _, unit), scale in zip(self.rows, self.residual_scales)],
                 'invariants': self.invariant_records, 'parameters': self.parameter_records,
                 'proofConditions': self.proof_conditions, 'runtimeConditions': [{'equationId': key, 'kind': kind, 'latex': label} for _, kind, _, key, label in self.conditions],
-                'scope': 'Autonomous '+('exponential-rational' if any(row[1].has(sp.exp) for row in self.rows) and not self._kinetic() else 'rational')+' steady specialization; structural matching is not a rank or uniqueness proof; finite root probes do not prove global uniqueness. Linear algebra policy: '+json.dumps(self.linear_policy, sort_keys=True),
+                'scope': 'Autonomous '+('exponential-rational' if any(row[1].has(sp.exp) for row in self.rows) and not self._kinetic() else 'rational')+' steady specialization; structural matching is not a rank or uniqueness proof; finite root probes do not prove global uniqueness. Linear algebra policy: '+json.dumps(self.linear_policy, sort_keys=True)+self.flow_notices,
                 **({'thermodynamicClosures': self.closures.report(self._unit, {value: key for key, value in self.quantities.items()})} if self.closures else {}),
                 **({'kineticDiagnostics':{'version':1,'volumeIds':[c.owner for c in self.closures.closures
                     if c.owner in self.model['motores']['kineticReactions']['volumes']]}}
@@ -798,7 +810,7 @@ class SteadySystem(DerivedGraph):
 
     def solve(self, *, linear_solver=None):
         from .premise_margins import name_rejection, steady_margins, steady_violation
-        self.rejected = None
+        self.rejected = self.left = None
         try:
             selected_solver = linear_solver or self.linear_policy['selected']
             if selected_solver not in ('dense', 'sparse'): raise ValueError('Unknown linear solver.')
@@ -862,6 +874,10 @@ class SteadySystem(DerivedGraph):
                 error.variable = blocked[0]  # the Newton direction leaves a declared solver bound of this unknown
             elif error.code in ('nonlinear_invalid_seed', 'nonlinear_domain') and self.rejected is not None:
                 name_rejection(error, steady_violation(self, self.rejected))
+                if 'premise' not in error.diagnostic and self.left:  # a condition without a recorded premise
+                    key, label = self.left
+                    error.diagnostic.update(message=f"{error.diagnostic['message']} The iteration stops where the answer would leave a recorded condition: {label} (equation {key}).", equationId=key)
+                    error.args = (error.diagnostic['message'],)
             failure = LoweringError(error.code, str(error)); failure.diagnostics = [error.diagnostic]
             if error.variable is not None:
                 error.diagnostic['quantityIds'] = [self.selection['unknowns'][error.variable]]

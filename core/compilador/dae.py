@@ -5,6 +5,7 @@ No residual integrator, index reduction, or new physical equations live here.
 import math
 import numpy as np
 import sympy as sp
+from core.mathematics import magnitudes
 from core.mathematics.constants import si_magnitude
 from core.solvers.nonlinear import NonlinearError
 
@@ -64,6 +65,15 @@ def interval(expression, bounds):
         values=[lo**n,hi**n]
         if n and n%2==0 and lo<=0<=hi:values.append(sp.S.Zero)
         return min(values),max(values)
+    if isinstance(expression,(sp.Abs,sp.sign)):
+        lo,hi=interval(expression.args[0],bounds)
+        if isinstance(expression,sp.sign):return sp.sign(lo),sp.sign(hi)
+        return (sp.S.Zero if lo<=0<=hi else min(abs(lo),abs(hi))),max(abs(lo),abs(hi))
+    if expression.is_Pow and expression.exp.is_Rational:
+        lo,hi=interval(expression.base,bounds)
+        if lo<0:raise ValueError('A root interval includes a negative base.')
+        if expression.exp<0:lo,hi=hi,lo
+        return magnitudes.rational_power(lo,expression.exp,False),magnitudes.rational_power(hi,expression.exp,True)
     raise ValueError('Unsupported exact interval expression: '+str(expression))
 
 
@@ -72,14 +82,15 @@ def certify_index(residuals, unknowns, bounds):
         raise NonlinearError('dae_partition_invalid','A square nonempty algebraic partition is required. '+FUTURE)
     if any(e.has(sp.Derivative) for e in residuals):
         raise NonlinearError('dae_implicit_unsupported','Algebraic rows contain derivatives. '+FUTURE)
-    determinant=sp.factor(sp.Matrix(residuals).jacobian(unknowns).det())
+    jacobian=magnitudes.jacobian(residuals,unknowns)
+    determinant=sp.factor(jacobian.det())
     if determinant==0:
         from .constraint_diagnostics import null_directions
         error=NonlinearError('dae_index_unsupported','The algebraic Jacobian is identically singular; index one is not established. '+FUTURE)
         # A generic interior point of the box: the null spaces name the rows and unknowns involved.
         point={q:lo+(hi-lo)*sp.Rational(sp.prime(i+5)%97+1,101) for i,(q,(lo,hi)) in enumerate(bounds.items())}
         try:
-            rows,columns=null_directions(sp.Matrix(residuals).jacobian(unknowns).subs(point),(),())
+            rows,columns=null_directions(jacobian.subs(point),(),())
         except (ArithmeticError,ValueError,TypeError):
             raise error
         error.dependent=(rows,columns)
