@@ -212,6 +212,10 @@
     ],
     "group-13": [
       "test_research_replay.py",
+      "test_provider_network.py",
+      "test_reversing_network.py",
+      "test_rotor_winding_admission.py",
+      "test_rotor_winding_heat.py",
       "test_rotor_admission.py",
       "test_rotor_dynamics.py"
     ],
@@ -409,6 +413,8 @@
     "test_flowsheet_heat.py": 1450.0,
     "test_flowsheet_work.py": 130.0,
     "test_rotor_dynamics.py": 660.0,
+    "test_reversing_network.py": 260.0,
+    "test_provider_network.py": 60.0,
     "test_hydraulic_network.py": 885.0,
     "test_constraint_diagnostics.py": 6.8
   }
