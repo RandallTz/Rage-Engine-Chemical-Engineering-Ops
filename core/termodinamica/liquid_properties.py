@@ -95,6 +95,14 @@ def liquid_law(property, package, component):
                      "Perry's Chemical Engineers' Handbook, 8th ed., table 2-313, DIPPR equation 101 (chemicals mu_data_Perrys_8E_2_313)")
 
 
+def vapour_pressure(package, component, temperature):
+    """Vapour pressure [Pa] of the pure component in the package, or None outside its range."""
+    from core.termodinamica.derived_bridge import _system
+    species = _system(package, [component]).esp[0]
+    lower, upper = species.T_psat
+    return float(species.Psat(temperature)) if lower <= temperature <= min(upper, species.Tc) else None
+
+
 def component_law(property, model, package_id, component_id):
     """The law for a component and a package as the common model declares them."""
     package = next((p for p in model['termodinamica']['paquetes'] if p['id'] == package_id), None)

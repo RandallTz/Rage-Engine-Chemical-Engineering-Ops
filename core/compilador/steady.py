@@ -455,6 +455,8 @@ class SteadySystem(DerivedGraph):
         """
         self.exponentials, self.magnitudes = {}, {}
         self.polynomials = [sp.fraction(sp.cancel(self._generic_exponentials(value)))[0] for value in expressions]
+        # Of the rows alone: a later check may add generators, and the decision of another check must not depend on that.
+        self.row_magnitudes, self.row_generators = bool(self.magnitudes), bool(self.magnitudes or self.exponentials)
         return sp.groebner(self.polynomials, *self.symbols, *self.exponentials.values(), *self.magnitudes.values(), domain='QQ')
 
     def _exponent_conditions(self):
@@ -530,10 +532,10 @@ class SteadySystem(DerivedGraph):
             return
         try:
             generic = self._generic_exponentials(expression)
-            numerator = magnitudes.numerator(generic) if self.magnitudes else sp.fraction(sp.cancel(generic))[0]
+            numerator = magnitudes.numerator(generic) if self.row_magnitudes else sp.fraction(sp.cancel(generic))[0]
             foreign = not numerator.free_symbols <= set(self.basis.gens)   # an exponential or a magnitude absent from every row
             remainder = None if foreign else self.basis.reduce(numerator)[1]
-            if (self.exponentials or self.magnitudes) and (foreign or remainder != 0 and not remainder.is_number):
+            if (self.row_generators or foreign) and (foreign or remainder != 0 and not remainder.is_number):
                 # Undecided with generic exponentials: verified at the root, never assumed. A nonzero
                 # constant remainder is decided: the constraint differs from zero wherever the rows hold.
                 self.extra_checks.append((key, value, sides))

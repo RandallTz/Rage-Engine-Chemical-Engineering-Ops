@@ -1146,9 +1146,9 @@ class DerivedSystem(DerivedGraph):
             owner = volume['id']; parameters = closure['parametros']
             for symbol, key in [('caloric_capacity', 'cId'), ('T_reference', 'TRefId'), ('u_reference', 'uRefId')]:
                 check_binding(sp.Symbol(symbol+'__'+owner, real=True), parameters[key])
+        from .provider_admission import check as check_providers
         if self.model['motores'].get('hydraulicNetwork') is None:
             self._reduced_momentum_admission()
-            from .provider_admission import check as check_providers
             check_providers(self)
             return
         from .hydraulics import validate_admission
@@ -1201,6 +1201,7 @@ class DerivedSystem(DerivedGraph):
             if radius.is_number is not True or radius <= 0 or not math.isclose(2*float(radius), diameter, rel_tol=1e-8):
                 raise LoweringError('inconsistent_geometry', 'The positive outer-radius datum must agree with the circular diameter.')
             self.hydraulic_guards.append((flows[0], pressures, diameter, viscosity, minimum))
+        check_providers(self)
 
     def _reduced_momentum_admission(self):
         """Active momentum without a hydraulic-network definition (demo-02-momentum).

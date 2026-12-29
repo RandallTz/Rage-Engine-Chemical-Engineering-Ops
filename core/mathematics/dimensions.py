@@ -51,6 +51,7 @@ def dimension(expression,units,unit_resolver=known_unit):
     from .operators import StateDifferential
     if isinstance(expression,StateDifferential):return infer(expression.args[0],units)
     if expression.func==sp.Abs:return infer(expression.args[0],units)
+    if expression.func==sp.sign:return {}
     if expression.func in (sp.Min,sp.Max):
         # Saturation (Demo 0.3 C1): every argument carries the same dimension.
         dimensions=[infer(term,units) for term in expression.args]

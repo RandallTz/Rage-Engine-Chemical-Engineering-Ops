@@ -55,6 +55,20 @@ def derivative(expression, variable):
     return value.xreplace(back)
 
 
+def along(expression, variable):
+    """(d/dt of an expression in functions of t, the arguments of the signs that remain).
+
+    A sign that remains is the slope of a magnitude alone, which does not exist where its argument is zero; that of
+    F |F| does, and holds no sign.
+    """
+    real = {f: sp.Function(f.func.__name__ + '_real', real=True)(*f.args) for f in expression.atoms(sp.core.function.AppliedUndef)}
+    back = {g: f for f, g in real.items()}
+    value = sp.expand(sp.diff(expression.xreplace(real), variable))
+    value = value.replace(lambda e: e.is_Mul and any(isinstance(a, sp.sign) for a in e.args), _signed)
+    value = value.xreplace(back).doit()
+    return value, sorted({s.args[0] for s in value.atoms(sp.sign)}, key=sp.srepr)
+
+
 def _signed(product):
     """x^n sign(x) = x^(n-1) |x|, for one product."""
     powers = product.as_powers_dict()

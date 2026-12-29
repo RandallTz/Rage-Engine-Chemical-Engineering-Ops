@@ -157,3 +157,23 @@ def test_the_numerator_differs_from_the_reduced_one_by_denominator_factors(expre
     assert sp.denom(extra).is_number                             # a polynomial multiple of the reduced numerator
     for x0, y0 in ((2, 5), (-3, 7), (4, -1)):                    # that does not vanish where the expression is defined
         assert extra.subs({x: x0, y: y0}) != 0
+
+
+def test_the_derivative_of_a_magnitude_has_its_units_and_records_where_it_exists():
+    """F-5 (b) of the review: the closure row could not be differentiated in time (a misleading dimension error)."""
+    from core.mathematics.dimensions import dimension
+    from core.mathematics.graph import EquationGraph
+    time = sp.Symbol('t', real=True); flow, loss, r = sp.Function('F')(time), sp.Function('loss')(time), sp.Symbol('r')
+    units = {time: 's', flow: 'kg/s', loss: 'Pa', r: 'Pa*s^2/kg^2'}
+    graph = EquationGraph({})
+    graph.add('signed', loss, r * flow * sp.Abs(flow), 'Loss')
+    graph.differentiate('signed.rate', 'signed', time, 'Differentiate')
+    node = graph.nodes['signed.rate']
+    assert sp.expand(node.equation.rhs - 2 * r * sp.Abs(flow) * flow.diff(time)) == 0
+    assert not any(isinstance(p, sp.Ne) for p in node.predicates)                    # F |F| is differentiable at zero
+    assert dimension(node.equation.rhs, units) == dimension(node.equation.lhs, units)
+    graph.add('size', loss, sp.Abs(flow), 'Magnitude alone')
+    graph.differentiate('size.rate', 'size', time, 'Differentiate')
+    node = graph.nodes['size.rate']
+    assert node.equation.rhs == sp.sign(flow) * flow.diff(time) and dimension(node.equation.rhs, units) == {'M': 1, 'T': -2}
+    assert sp.Ne(flow, 0, evaluate=False) in node.predicates                         # a corner, recorded as a condition

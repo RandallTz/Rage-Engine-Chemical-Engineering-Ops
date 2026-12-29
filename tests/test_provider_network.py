@@ -10,19 +10,24 @@ import math
 
 import numpy as np
 import pytest
+import sympy as sp
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
 
+import provider_network_inputs as inputs
 from core.compilador import resolver
 from core.compilador.compilador import AdmissionError
 from core.compilador.derived import DerivedSystem
 from core.compilador.derived_graph import LoweringError
 from core.compilador.steady import SteadySystem
+from core.mathematics.dimensions import catalog
+from core.modelo.equation_workbench import build
 from core.termodinamica.liquid_properties import PropertyError, liquid_law
 from test_compiled_templates import forget, store, text  # noqa: F401 (store is a fixture)
 from provider_network_inputs import DATA, LAMINAR, PACKAGE, author, select
 
 WATER, ETHANOL = '7732-18-5', '64-17-5'
+DENSITY = {WATER: 997.0642571373307, ETHANOL: 785.1620202880626}     # kg/m3 at 298.15 K, literal
 
 
 # ---------------------------------------------------------------- independent reference
@@ -34,7 +39,7 @@ def viscosity(cas, t):
 
 def acceleration(data, flow, upstream):
     """(L/A) dF/dt = p_1 - p_2 + rho g (z_1 - z_2) - (f L/D + K) F|F|/(2 rho A^2)."""
-    rho = {WATER: 997.0642571373307, ETHANOL: None}[data['cas']] or liquid_law('density', PACKAGE, ETHANOL).value(298.15)
+    rho = DENSITY[data['cas']]
     area, mu = math.pi*data['diameter']**2/4, viscosity(data['cas'], data['temperature'])
     re = 4*abs(flow)/(math.pi*data['diameter']*mu)
     f = 64/re if data['friction'] == 'laminar' else .316*re**-.25
@@ -119,7 +124,7 @@ def test_the_steady_flow_with_the_blasius_law():
 def test_the_steady_laminar_flow_is_that_of_hagen_and_poiseuille():
     result = resolver(model('steady', LAMINAR))
     assert result['estado'] == 'resuelto', result['procedencia'].get('mensaje')
-    rho = liquid_law('density', PACKAGE, ETHANOL).value(298.15)
+    rho = DENSITY[ETHANOL]
     drop = LAMINAR['reservoirPressure'] - LAMINAR['dischargePressure']
     exact = rho*math.pi*LAMINAR['diameter']**4*drop/(128*viscosity(ETHANOL, 298.15)*LAMINAR['length'])
     found = values(result)
@@ -185,6 +190,99 @@ def test_a_law_of_ones_own_also_needs_the_range():
     accepted = select(*author('inertial', DATA, edit=own), 'inertial', DATA)
     assert DerivedSystem(accepted).momentum_paths == ['drainline']
     assert refusal(select(*author('inertial', DATA, ('friction range',), own), 'inertial', DATA))[0] == 'friction_range_missing'
+
+
+OWN = {'kind': 'empirical correlation', 'citation': 'Test data', 'validRange': 'Turbulent flow'}
+
+
+def as_unknown(document, name='frictionFactor(t)'):
+    """The same document with one reconstruction moved to the algebraic unknowns of the steady run."""
+    selection, replayed = document['motores']['derivedExecution'], build(document)
+    ids = {str(q): key for key, q in {**catalog(replayed.graph, replayed.units), **replayed.introduced}.items()}
+    row = next(r for r in selection['reconstructions'] if r['quantityId'] == ids[name])
+    selection['reconstructions'].remove(row); selection['algebraic'].append(row); selection['unknowns'].append(ids[name])
+    datum = lambda key, value: inputs.datum(document, 'unknown.' + key, value, '1')
+    selection['nonlinear']['variables'][ids[name]] = {'seedDataId': datum('seed', .03), 'lowerDataId': datum('lower', 1e-4), 'upperDataId': datum('upper', 10.), 'scaleDataId': datum('scale', .03)}
+    selection['nonlinear']['residualScales'][row['equationId']] = datum('residual', .03)
+    return document
+
+
+def own_law(kind, fields):
+    if fields.get('left') == 'frictionFactor': fields['source'] = OWN
+    return fields
+
+
+@pytest.mark.parametrize('without,expected', [(('friction range',), 'friction_range_missing'), ((), None)])
+def test_a_factor_that_is_an_unknown_is_followed_through_its_row(without, expected):
+    """F-2 (a) of the review: Blasius as an algebraic unknown ran at Re = 316 without a range."""
+    document = as_unknown(select(*author('steady', DATA, without, own_law), 'steady', DATA))
+    if expected:
+        assert refusal(document, 'steady')[0] == expected
+    else:
+        found = values(resolver(document))
+        assert found['q__in__1'] == pytest.approx(brentq(lambda f: acceleration(DATA, f, DATA['reservoirPressure'])[0], .1, 2., xtol=1e-14), rel=1e-9)
+
+
+def test_an_implicit_friction_law_is_followed_through_its_row():
+    """Colebrook in a smooth pipe holds the factor on both sides."""
+    def colebrook(kind, fields):
+        if fields.get('left') == 'frictionFactor':
+            fields.update(source=OWN, left='frictionFactor*log(reynolds*frictionFactor/2.51)^2', right='1.3')
+        return fields
+    session, out = author('steady', DATA, ('friction range',), colebrook)
+    assert refusal(as_unknown(select(session, out, 'steady', DATA)), 'steady')[0] == 'friction_range_missing'
+
+
+def in_the_local_coefficient(mode, data, without, implicit=False):
+    """The friction law written in K = f L/D, with f = 0; `implicit`: through another unknown that no relation isolates."""
+    def zero(kind, fields):
+        if fields.get('left') == 'frictionFactor': fields.update(right='0', source=OWN)
+        return fields
+    session, out = author(mode, data, without, zero)
+    K, D, L = (inputs.constant(name + '__' + inputs.PATH) for name in 'KDL')
+    if implicit:
+        session.append('declare_function', 'momentum', name='drag', unit='1', dependencies=[session.q(sp.Symbol('t', real=True))])
+        law = session.append('declare_relation', 'momentum', left='drag*reynolds^0.25', right='0.316', relationKind='constitutive', source=OWN, reason='Test')
+        out['reconstruct'].append((sp.Function('drag')(sp.Symbol('t', real=True)), law))
+    row = session.append('declare_relation', 'momentum', left=session.q(K), right=f'{"drag" if implicit else "0.316/reynolds^0.25"}*{session.q(L)}/{session.q(D)}', relationKind='constitutive', source=OWN, reason='Test')
+    out['reconstruct'].append((K, row))
+    document = select(session, out, mode, data)
+    replayed = build(document)
+    document['motores']['derivedExecution']['parameters'].pop(next(key for key, q in catalog(replayed.graph, replayed.units).items() if q == K))
+    return document
+
+
+@pytest.mark.parametrize('mode', ['inertial', 'steady'])
+def test_a_law_in_the_local_loss_coefficient_needs_the_range_too(mode):
+    """F-2 (b) of the review."""
+    code, equation, message = refusal(in_the_local_coefficient(mode, DATA, ('friction range',)), mode)
+    assert code == 'friction_range_missing' and equation.startswith('operation.') and 'K__drainline' in message
+    accepted = in_the_local_coefficient(mode, DATA, ())
+    (SteadySystem if mode == 'steady' else DerivedSystem)(accepted)
+
+
+def test_a_coefficient_is_followed_through_another_unknown_with_an_implicit_law():
+    document = as_unknown(in_the_local_coefficient('steady', DATA, ('friction range',), implicit=True), 'drag(t)')
+    code, _, message = refusal(document, 'steady')
+    assert code == 'friction_range_missing' and 'K__drainline' in message
+
+
+def test_a_liquid_that_would_boil_is_refused():
+    """F-4 of the review: the vapour pressure of water at 450 K is 9.3 bar."""
+    code, _, message = refusal(model('inertial', {**DATA, 'temperature': 450.}))
+    assert code == 'provider_not_liquid' and '101325' in message
+    pressed = {'surfacePressure': 1.2e6, 'dischargePressure': 1.2e6}
+    assert DerivedSystem(model('inertial', {**DATA, 'temperature': 450., 'flow0': .05, **pressed})).provider_laws
+
+
+def test_the_law_of_a_pure_liquid_is_not_used_for_a_mixture():
+    from core.compilador import provider_admission
+    system = DerivedSystem(model('inertial'))
+    system.model['componentes'].append({'id': 2, 'nombre': 'Ethanol', 'simbolo': 'E', 'identidadQuimica': {'cas': ETHANOL}})
+    next(v for v in system.model['volumenes'] if v['id'] == inputs.PATH)['componenteIds'].append(2)
+    with pytest.raises(LoweringError) as caught:
+        provider_admission.check(system)
+    assert caught.value.diagnostics[0]['code'] == 'provider_component_mismatch'
 
 
 # ---------------------------------------------------------------- prepared templates
