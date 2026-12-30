@@ -400,6 +400,12 @@ class PackageClosure:
         return np.array(row), values
 
     # --- initialization ---------------------------------------------------------------------------
+    def phase_state(self, N, H, U, V, amounts):
+        """{closure output: value} of the per-phase quantities of a single phase."""
+        M = sum(x * sp.Rational(float(m)) for x, m in zip(amounts, self.molar_masses)) / N
+        values = {'amount': N, 'h': H / N, 'u': U / N, 'v': V / N, 'M': M, 'present': sp.S.One, 'liquid_volume': V if self.phases == ('L',) else sp.S.Zero}
+        return {quantity: amounts[key[2]] / N if key[0] == 'x' else values[key[0]] for quantity, key in self.output_map if key[0] == 'x' or key[0] in values}
+
     def initial_energy(self, n, mechanical, temperature):
         """Energy inventory whose closure reproduces the initial temperature datum."""
         quantity = 'H' if self.spec == 'PH' else 'U'
@@ -518,12 +524,6 @@ class RigidVapourClosure(PackageClosure):
         self.output_map.insert(1, (self.P, ('P',)))
         self.outputs = [quantity for quantity, _ in self.output_map]
         self.pressure_relation = self._deduced_pressure()
-
-    def phase_state(self, N, H, U, V, amounts):
-        """{closure output: value} of the per-phase quantities of a single phase."""
-        M = sum(x * sp.Rational(float(m)) for x, m in zip(amounts, self.molar_masses)) / N
-        values = {'amount': N, 'h': H / N, 'u': U / N, 'v': V / N, 'M': M, 'present': sp.S.One, 'liquid_volume': V if self.phases == ('L',) else sp.S.Zero}
-        return {quantity: amounts[key[2]] / N if key[0] == 'x' else values[key[0]] for quantity, key in self.output_map if key[0] == 'x' or key[0] in values}
 
     def check_package_rows(self, keys, potentials):
         """Prove each recorded row on the ideal-gas state that the recorded chemical potentials define.
