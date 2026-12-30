@@ -59,7 +59,8 @@
       "test_v2_compatibility.py"
     ],
     "group-3": [
-      "test_v2_route_switch.py"
+      "test_v2_route_switch.py",
+      "test_f5_reaction_replacements.py"
     ],
     "group-4": [
       "test_demo01_flash.py",
@@ -337,6 +338,7 @@
     "test_f5_newton_resolution_componentwise.py": 5.09,
     "test_f5_newton_roundoff.py": 25.84,
     "test_f5_open_region.py": 520,
+    "test_f5_reaction_replacements.py": 1300,
     "test_f5_rigid_eos.py": 700,
     "test_f5_rigid_region.py": 1322,
     "test_f5_second_law_execution.py": 300,
