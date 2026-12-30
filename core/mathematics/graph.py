@@ -9,6 +9,7 @@ from functools import lru_cache
 import sympy as sp
 from sympy.printing.latex import LatexPrinter
 from core.cancellation import check as check_cancelled
+from .constants import si_magnitude
 from .errors import MathematicsError as JournalError
 from .preparation import proof_reuse, symbolic_context
 from .proofs import exact, pure
@@ -47,8 +48,51 @@ def _solve_exponent(residual,target):
     return sp.factor((sp.log(ratio)-b)/c),tuple(dict.fromkeys(conditions))
 
 
+# An explicit transcendental relation at least this large is used as recorded. Smaller ones keep the simplified
+# form, because recorded histories carry signatures of it.
+EXPLICIT_OPERATIONS=200
+
+
+def _large_explicit(equation,unknown):
+    """unknown = R with R free of the unknown is its own unique solution. Simplifying a large R with logarithms or roots, such as
+    a derivative of a residual Helmholtz energy, takes minutes. Only the simplification is skipped: `_explicit_domain` keeps
+    the conditions of R."""
+    return (isinstance(equation,sp.Equality) and equation.lhs==unknown and not equation.rhs.has(unknown)
+            and (equation.rhs.has(sp.log) or any(p.exp.is_Rational and not p.exp.is_Integer for p in equation.rhs.atoms(sp.Pow)))
+            and sp.count_ops(equation.rhs)>=EXPLICIT_OPERATIONS)
+
+
+def _vanishes(expression):
+    """True when the expression is zero to 30 digits at every one of three generic points: a denominator that simplification
+    would have cancelled to zero. One nonzero value proves that it is not identically zero."""
+    expression=si_magnitude(expression)
+    atoms=sorted((a for a in expression.atoms(sp.Symbol,sp.core.function.AppliedUndef,sp.Derivative,sp.Integral)),key=sp.srepr)
+    names={a:sp.Dummy('v',positive=True) for a in atoms}
+    replaced=expression.xreplace(names)
+    decided=False
+    for shift in (2,5,11):
+        point={v:sp.Rational(7*i+shift+13,3*i+shift+4) for i,v in enumerate(names.values())}
+        terms=[sp.N(term.xreplace(point),60) for term in sp.Add.make_args(replaced)]
+        if not all(term.is_number and term.is_finite for term in terms):
+            continue
+        if abs(sp.Add(*terms))>sp.Float('1e-30')*max(abs(term) for term in terms):
+            return False
+        decided=True
+    return decided
+
+
+def _explicit_domain(expression):
+    """The conditions of an expression that is used as recorded: nonzero denominators, and the domains of roots and logarithms."""
+    guards=expression_guards(expression)
+    if any(isinstance(guard,sp.Unequality) and _vanishes(guard.lhs) for guard in guards):
+        raise JournalError('A denominator of this relation is zero for every state; it does not determine the quantity.')
+    return guards
+
+
 @pure(4096, expressions=True)
 def _solve_unique(equation,unknown):
+    if _large_explicit(equation,unknown):
+        return equation.rhs,_explicit_domain(equation.rhs)
     target=sp.Dummy('isolated')
     changed=equation.xreplace({unknown:target}) if isinstance(equation,sp.Equality) else equation
     if not isinstance(changed,sp.Equality):

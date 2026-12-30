@@ -52,6 +52,7 @@ from core import paquetes_volumen as pv
 from core.cancellation import check as check_cancelled
 
 from .capa import EOS_PAQUETES
+from .cubic_eos import PengRobinsonMixture
 from .eos_closure import EOSPhase, EOSSystem
 
 R = mz.R
@@ -435,6 +436,57 @@ def vapour_at_volume(package, species, n, V, target, *, anchor=None, formation_s
     out = phase_temperature(package, species, n, total * T / V, target, check_stability=check_stability, **options)
     out["P"], out["V"] = total * out["T"] / V, float(V)
     out["H"] = out["U"] + out["P"] * out["V"]
+    return out
+
+
+def energy_at_volume(package, species, n, V, T, *, anchor=None, formation_source=None):
+    """U(T, V, n) [J] of one Peng-Robinson phase in the volume V [m3], with the enthalpy reference of the anchor."""
+    from core.reactions.helmholtz_bounds import internal_energy
+    s = _system(package, species)
+    n = _amounts(s, n)
+    lo, hi = s.T_rango
+    if not (isinstance(s, EOSSystem) and type(s.full) is PengRobinsonMixture):
+        raise DerivedThermoError("UNSUPPORTED_STATE", f"{s.paquete.id}: the energy at fixed volume covers the Peng-Robinson package.", native_reason="no_soportado")
+    if not (lo <= T <= hi and math.isfinite(V) and V > float(n @ s.full.b)):
+        raise DerivedThermoError("OUT_OF_DOMAIN", f"T = {T:.6g} K and V = {V:.6g} m3 are outside the domain of {s.paquete.id}.", native_reason="fuera_de_dominio")
+    return internal_energy(s.full, _shift(s, anchor, formation_source)[0], T, V, n)[0]
+
+
+def phase_at_volume(package, species, n, V, target, *, phase, anchor=None, formation_source=None, check_stability=True):
+    """T and P of one Peng-Robinson phase with U(T, V, n) = target [J] in the fixed volume V [m3] (F5).
+
+    T, V and n are the natural variables of a cubic equation of state: U(T) at fixed V and n is increasing (C_v > 0), so T is
+    the only root, and P(T, V, n) is explicit. No volume root is solved; the package's own root of the declared phase at (T, P, n)
+    must return V, otherwise V lies on another branch (UNSUPPORTED_STATE, cause 'declared_phase_absent'). The caloric
+    state is then that of `phase_caloric`, with 'Cv' and the optional tangent-plane stability test."""
+    from core.reactions.helmholtz_bounds import internal_energy
+    s = _system(package, species)
+    n = _amounts(s, n)
+    kind = _kind(phase)
+    if not (isinstance(s, EOSSystem) and type(s.full) is PengRobinsonMixture):
+        raise DerivedThermoError("UNSUPPORTED_STATE", f"{s.paquete.id} has no inversion at fixed U and V in this function; it covers the "
+                                 "Peng-Robinson package.", native_reason="no_soportado")
+    if not (math.isfinite(V) and V > float(n @ s.full.b)):
+        raise DerivedThermoError("OUT_OF_DOMAIN", f"The volume {V:.6g} m3 does not exceed the co-volume {float(n @ s.full.b):.6g} m3 of the amounts.",
+                                 native_reason="fuera_de_dominio")
+    shift, _ = _shift(s, anchor, formation_source)
+    offset = lambda T: internal_energy(s.full, shift, T, V, n)[0] - target
+    lo, hi = s.T_rango
+    if offset(lo) > 0 or offset(hi) < 0:
+        raise DerivedThermoError("OUT_OF_DOMAIN", f"No state with U = {target:.9g} J at V = {V:.6g} m3 has T in [{lo:.6g}, {hi:.6g}] K.",
+                                 native_reason="fuera_de_dominio")
+    T = brentq(offset, lo, hi, xtol=1e-12, rtol=4 * np.finfo(float).eps, maxiter=200)
+    U, Cv = internal_energy(s.full, shift, T, V, n)
+    P = float(s.full.pressure(T, V, n))
+    out = phase_caloric(package, species, T, P, n, phase=phase, anchor=anchor, formation_source=formation_source)
+    if not out["phase_exists"] or abs(out["V"] / V - 1) > 1e-8:
+        raise DerivedThermoError("UNSUPPORTED_STATE", f"The {phase} root of {s.paquete.id} at T = {T:.6g} K and P = {P:.6g} Pa is not the volume "
+                                 f"{V:.6g} m3 of the region.", native_reason="no_soportado", cause="declared_phase_absent", T=T, P=P)
+    out.update(U=U, V=float(V), H=U + P * V, Cv=Cv, residual=abs(U - target) / max(abs(target), R * T * float(n.sum())))
+    if check_stability:
+        tm, label = _native(lambda: s.single_phase_stability(kind, T, P, n))
+        out["single_phase_stable"] = bool(tm >= -mz.TOL_TM)
+        out["stability"] = {"min_tm": tm, "vapour_assessed": True, "trial_phase": label}
     return out
 
 

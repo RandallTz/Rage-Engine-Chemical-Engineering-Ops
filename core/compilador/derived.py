@@ -224,6 +224,8 @@ class DerivedSystem(DerivedGraph):
                 # at each instant) are evaluated by their recorded constitutive
                 # relation with its own premise and are not rejected here.
                 raise LoweringError('constant_time_join', 'A declared constant symbol is joined to a time-dependent expression: ' + str(target), key)
+            if any(target in closure.proved_outputs for closure in self.closures):
+                continue   # the closure executes this quantity and the reaction block proves the recorded relation
             if isinstance(target, (sp.Symbol, sp.core.function.AppliedUndef)) and target not in self.states and target not in self.replacements and target not in self.algebraic_quantities:
                 self.replacements[target] = equation.rhs
         self._kinetic_declarations()
@@ -941,7 +943,7 @@ class DerivedSystem(DerivedGraph):
         for row in [*self.selection['states'], *self.selection['reconstructions'], *self.algebraic_rows]:
             visit(row['equationId'])
         for key in self.graph.nodes:
-            if key not in used:
+            if key not in used or key in getattr(self.algebraic_block, 'proved_rows', ()):
                 continue
             equation = self.graph.nodes[key].equation
             if not isinstance(equation, sp.Equality) or equation.has(sp.Derivative):
@@ -1565,7 +1567,7 @@ class DerivedSystem(DerivedGraph):
     # --- package closures (FD-1 to FD-4, F5-C2) -----------------------------------------------------
     def _package_closures(self, volumes):
         from .derived_closure import PackageClosure, RigidVapourClosure
-        self.closures = [(RigidVapourClosure if self.thermal_reaction and RigidVapourClosure.applies(self, volume) else PackageClosure)(self, volume)
+        self.closures = [(RigidVapourClosure.of if self.thermal_reaction and RigidVapourClosure.applies(self, volume) else PackageClosure)(self, volume)
                          for volume in volumes]
         self.closure_quantities = [q for closure in self.closures for q in closure.outputs]
         reverse = {value: key for key, value in self.quantities.items()}

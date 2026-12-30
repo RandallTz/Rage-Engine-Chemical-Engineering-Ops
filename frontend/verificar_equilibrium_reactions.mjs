@@ -95,6 +95,11 @@ for(const mutate of mutations){const bad=structuredClone(model);mutate(bad.motor
     structure:verdict('structure','not_evaluated',[placeholder]),initialization,certification:verdict('certification','not_evaluated',[])});
   assert.equal(rejectedAssessment(assessed(verdict('initialization','unsupported',[cause]))).message,'cause');checks++;
   assert.equal(rejectedAssessment(assessed(verdict('initialization','not_evaluated',[]))).message,'placeholder');checks++;}
+// Rigid Peng-Robinson regions, vapour and liquid, of tests/test_f5_rigid_eos.py: the same readers and evidence.
+for(const kind of ['vapor','liquido']){const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-rigid-eos-'+kind+'-result.json'),'utf8')),report=run.procedencia.compilation;
+  assert.deepEqual(leerResultados(run),run);checks++;
+  assert.deepEqual(readCompilationReport(structuredClone(report)),report);checks++;
+  assert.ok(report.derivedExecution.dae.pressureBox[0]>0&&/^operation\.\d+$/.test(report.derivedExecution.thermodynamicClosures[0].pressureRelationId));checks++;}
 // The same region with P = n R T/V deduced by recorded operations (state_derivative with an explicit held set).
 {const run=JSON.parse(fs.readFileSync(path.join(here,'../.tmp/f5-rigid-pressure-result.json'),'utf8')),report=run.procedencia.compilation,React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
   assert.deepEqual(leerResultados(run),run);checks++;

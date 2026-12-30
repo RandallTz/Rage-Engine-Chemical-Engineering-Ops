@@ -5,10 +5,13 @@ import sympy as sp
 from core.compilador.derived_graph import lambdify_checked, lambdify_numeric
 from core.mathematics.constants import si_magnitude
 from core.reactions import chemical_equilibrium as chemistry
+from core.reactions import helmholtz_bounds as helmholtz
 from core.solvers.nonlinear import NonlinearError
 from .nonlinear_block import NonlinearBlock
 from .reaction_extent import certify_extent, reject, outward
 from .dae import interval
+from .derived_closure import EosVolumeClosure
+from .reaction_eos import RecordedPhase,certify_at_volume
 from .derived_graph import LoweringError
 
 
@@ -25,6 +28,8 @@ class ReactionBlock(NonlinearBlock):
         # B3 part 2: the region's own package closure is the caloric closure.
         self.closure=next((c for c in system.closures if c.owner==self.owner),None) if thermal else None
         self.stage='initialization'
+        # F5: one phase of an equation-of-state package at fixed U and V (reaction_eos).
+        self.eos=isinstance(self.closure,EosVolumeClosure);self.phase=None;self.certificates={};self.solutions={};self.autonomous=False
         if volume['balances']['energia'] and self.closure is None:
             # F2 precondition: the volume's recorded caloric assumption is not
             # the provider's caloric potential, so an energy balance would mix
@@ -40,7 +45,7 @@ class ReactionBlock(NonlinearBlock):
         if self.closure is not None:
             self._thermal_preconditions(system,volume,entry)
             rigid=self.closure.spec=='UV'
-            self.caloric_limitation=('Thermal coupling: T = '+('T(U, V, n(xi)) and P = n R T / V' if rigid else 'T(H, P, n(xi))')
+            self.caloric_limitation=('Thermal coupling: T = '+('T(U, V, n(xi)) and P = '+('P(T, V, n) of the equation of state' if self.eos else 'n R T / V') if rigid else 'T(H, P, n(xi))')
                 +' from the package closure of '+self.owner+' (specification '
                 +self.closure.spec+', formation anchor '+str(self.closure.anchor)+'), the same provider as the reaction potentials; '
                 'the formation-referenced '+('internal energy' if rigid else 'enthalpy')+' carries the reaction heat once and the energy balance has no volumetric source.')
@@ -118,6 +123,8 @@ class ReactionBlock(NonlinearBlock):
         RT=sp.Rational(str(chemistry.R))*self.temperature
         self.virtual_rows=set();self.second_law={};self.potential_rows={};self.standard_functions={};self.deduced_standard={}
         located='motores.equilibriumReactions.volumes.'+self.owner
+        if self.eos:
+            self.phase=RecordedPhase(system,self.owner,self.provider,expected_amounts,mu,located)
         for j,row in enumerate(entry['reactions']):
             node=system._equation(row['equationId'])
             visited=set()
@@ -130,23 +137,14 @@ class ReactionBlock(NonlinearBlock):
             fundamental='thermodynamics.'+self.owner+'.fundamental'
             if fundamental not in visited:
                 reject('reaction_constraint_not_deduced','Select the normalized affinity derived from the fundamental Gibbs differential.', located+'.reactions.'+str(j))
-            closures=self._potential_closures(system,visited,mu,expected_amounts,located)
+            closures=self.phase.closures(visited) if self.eos else self._potential_closures(system,visited,mu,expected_amounts,located)
             for i,key in closures.items():
                 if self.potential_rows.setdefault(i,key)!=key:
                     reject('reaction_chemical_potential_ambiguous','Every reaction must use the same recorded chemical-potential relation of each species.',key)
-            expression=si_magnitude(system._expand(node.equation.lhs-node.equation.rhs)).subs(system.parameter_values).xreplace(self.T_local)
-            # Unsubstituted species keep the generic mu_i; substituted ones use
-            # the recorded constitutive right-hand side.
-            terms=[system.graph.nodes[closures[i]].equation.rhs if i in closures else q for i,q in enumerate(mu)]
-            expected=si_magnitude(system._expand(sum(self.nu[j,i]*q for i,q in enumerate(terms)))).subs(system.parameter_values).xreplace(self.T_local)/RT
-            same=lambda a,b:sp.simplify(sp.expand_log(a-b,force=True))==0
-            if not same(expression,expected) and not same(expression,-expected):
-                ratio=sp.simplify(expression/expected)
-                if ratio.is_number and ratio not in (sp.S.One,-sp.S.One) and ratio != 0:
-                    reject('reaction_gas_constant_mismatch',
-                           'Normalize affinity with the provider gas constant 8.314462618 J/(mol K).',
-                           located+'.reactions.'+str(j))
-                reject('reaction_constraint_not_deduced','Select the normalized affinity derived from the fundamental Gibbs differential.', located+'.reactions.'+str(j))
+            if self.eos:
+                self.phase.check_affinity(row['equationId'],list(self.nu[j,:]),located+'.reactions.'+str(j))
+            else:
+                self._check_affinity(system,node,mu,closures,j,RT,located)
             # A species that does not take part in this reaction contributes
             # mu_i * 0 and cannot be substituted in its affinity; each species
             # needs its recorded potential in every reaction where it reacts.
@@ -162,13 +160,20 @@ class ReactionBlock(NonlinearBlock):
             for key in sorted(visited-law):
                 if key.startswith('operation.'):
                     operation=system.replayed.definition['operations'][int(key.split('.')[1])-1]
+                    if self.eos and key in self.phase.rows:
+                        self.virtual_rows.add(key);continue
                     allowed=(*(() if law else ('state_variation',)),'divide','multiply','expand','factor','substitute','declare_relation')
                     if operation['kind'] not in allowed or operation['kind']=='declare_relation' and key not in closures.values():
                         reject('reaction_constraint_not_deduced','The virtual Gibbs chain must use recorded differential variations, the recorded chemical-potential relations and algebraic normalization.',key)
                     if operation['kind']=='substitute' and operation['relation'] not in closures.values():
                         reject('reaction_constraint_not_deduced','Only the recorded chemical-potential relations may be substituted into the equilibrium affinity.',key)
                     self.virtual_rows.add(key)
-        self._pressure_rows(system,mu,expected_amounts,located)
+        if self.eos:
+            # Rows proved against the executed package, and the affinity rows that they enter: no datum check adds to that proof.
+            self.proved_rows=self.phase.descendants()
+            self.virtual_rows|=set(self.phase.rows);self.closure.pressure_relation=self.phase.pressure_relation
+        else:
+            self._pressure_rows(system,mu,expected_amounts,located)
         self._matter_relations(system,expected_amounts)
         # Reuse the common settings, damped Newton, guards and diagnostics.
         super().__init__(system,[sp.S.Zero]*len(residuals))
@@ -179,7 +184,24 @@ class ReactionBlock(NonlinearBlock):
         self.jacobian=self._jacobian
         self.last_certificate=None
         if self.closure is not None:
+            self.autonomous=self.eos and not any(self._timed(e) for e in [*self.amounts,*self.references,si_magnitude(system._expand(self.closure.energy))])
             self.energy_function=lambdify_numeric(self.arguments,si_magnitude(system._expand(self.closure.energy)).subs(system.parameter_values),'numpy')
+
+    def _check_affinity(self, system, node, mu, closures, j, RT, located):
+        """The selected row is the normalized affinity sum_i nu_i mu_i/(R T) of reaction j with the recorded potentials."""
+        expression=si_magnitude(system._expand(node.equation.lhs-node.equation.rhs)).subs(system.parameter_values).xreplace(self.T_local)
+        # Unsubstituted species keep the generic mu_i; substituted ones use
+        # the recorded constitutive right-hand side.
+        terms=[system.graph.nodes[closures[i]].equation.rhs if i in closures else q for i,q in enumerate(mu)]
+        expected=si_magnitude(system._expand(sum(self.nu[j,i]*q for i,q in enumerate(terms)))).subs(system.parameter_values).xreplace(self.T_local)/RT
+        same=lambda a,b:sp.simplify(sp.expand_log(a-b,force=True))==0
+        if not same(expression,expected) and not same(expression,-expected):
+            ratio=sp.simplify(expression/expected)
+            if ratio.is_number and ratio not in (sp.S.One,-sp.S.One) and ratio != 0:
+                reject('reaction_gas_constant_mismatch',
+                       'Normalize affinity with the provider gas constant 8.314462618 J/(mol K).',
+                       located+'.reactions.'+str(j))
+            reject('reaction_constraint_not_deduced','Select the normalized affinity derived from the fundamental Gibbs differential.', located+'.reactions.'+str(j))
 
     def _second_law(self, system, visited, located):
         """The ancestry of the equilibrium condition deduced from the entropy balance, or an empty set.
@@ -355,8 +377,18 @@ class ReactionBlock(NonlinearBlock):
                 recorded={k for k in members if k.startswith('operation.')}
                 if all(kind(k) in consequences or system.graph.nodes[k].rule=='declared_relation' and system.graph.nodes[k].equation.lhs in mu for k in recorded):
                     chain|=recorded
+        # A relation declared for U, H, S, G or a standard potential enters no execution, so only this proof compares it with the phase.
+        standard=[f for f in self.standard_functions.values() if isinstance(f,sp.Basic)]
+        owned={sp.Function(name+'__'+self.owner)(system.time) for name in ('U','H','S','G')}|set(standard)
+        law=set().union(*self.second_law.values()) if self.second_law else set()
+        for key,node in system.graph.nodes.items():
+            if (node.rule=='declared_relation' and isinstance(node.equation,sp.Equality) and key not in law and key not in self.potential_rows.values()
+                    and node.equation.lhs not in mu and (node.equation.lhs in owned or node.equation.lhs.func==sp.Function('G_package__'+self.owner)
+                    or node.equation.has(*standard))):
+                chain.add(key)
         if chain:
             relations=self._potential_closures(system,chain,mu,amounts,located)   # rejects a potential that is not the provider's
+            relations={**self.potential_rows,**relations}
             self.closure.check_package_rows([k for k in ancestry if k in chain and k not in relations.values()],
                                             [(q,system.graph.nodes[relations[i]].equation.rhs if i in relations else None) for i,q in enumerate(mu)])
             self.virtual_rows|=chain
@@ -369,6 +401,10 @@ class ReactionBlock(NonlinearBlock):
         path is Delta_r u Delta_r u^T / (R T^2 C_v)."""
         state=self.state(args);T=float(state['T'])
         rows=self.nu_values[self.independent,:]
+        if self.eos:
+            slope=np.asarray(state['dg_dT'])[self.independent]
+            return (np.asarray(state['dg_dn'])[self.independent,:]@np.asarray(self.N,dtype=float)
+                    +chemistry.R*T*T/float(state['Cv'])*np.outer(slope,slope))
         if self.rigid:
             closure=state['closure'];n=np.asarray(state['n'],dtype=float)
             partial=np.divide(rows,n,out=np.zeros_like(rows),where=rows!=0)
@@ -407,11 +443,15 @@ class ReactionBlock(NonlinearBlock):
                    +str(kind)+' policy.','volumenes.'+owner+'.termodinamica.politica')
         if closure.spec!='PH':
             from core.termodinamica import derived_bridge as bridge
-            if bridge.PACKAGE_ALIASES.get(closure.package,closure.package) in bridge.EOS_PAQUETES:
+            package=bridge.PACKAGE_ALIASES.get(closure.package,closure.package);eos=package in bridge.EOS_PAQUETES
+            if eos and package!='peng-robinson-vdw1f':
                 # The shared layer closes these phases at fixed U and V, but has no certified reaction bounds for them.
                 reject('PROVIDER_UNSUPPORTED','The equation-of-state package '+repr(closure.package)+' has no certified reaction bounds, so its rigid '
                        'coupled region is not admitted.','motores.equilibriumReactions.volumes.'+owner+'.packageId')
-            if kind=='liquid':
+            if eos and any(owner in (s['desde'],s['hasta']) for s in system.model['corrientes']):
+                reject('PROVIDER_UNSUPPORTED','A rigid region closed by an equation of state is admitted closed to matter only; its streams have no verified case.',
+                       'motores.equilibriumReactions.volumes.'+owner+'.packageId')
+            if kind=='liquid' and not eos:
                 reject('reaction_rigid_liquid_ill_posed','A rigid incompressible liquid region with Delta_r v != 0 does not determine its pressure, '
                        'and the single-phase UV closure keeps P a datum (dropping P Delta_r v work). Use the prescribed-pressure (PH) region.',
                        'volumenes.'+owner+'.frontera')
@@ -659,6 +699,16 @@ class ReactionBlock(NonlinearBlock):
             try:return chemistry.IdealGasPhase(entry['species']),None
             except chemistry.ChemicalEquilibriumError as error:
                 reject(error.code,str(error),located+'.species')
+        if self.eos:
+            if entry['standardState']!='ideal_gas_P0' or entry['anchor']!='gas':
+                reject('STANDARD_STATE_MISMATCH','A phase of an equation-of-state package, vapour or liquid, uses the ideal_gas_P0 standard state and the gas formation anchor.',located)
+            from core.termodinamica import derived_bridge as bridge
+            from core.termodinamica.eos_closure import EOSPhase
+            if list(entry['species'])!=list(self.closure.species):
+                reject('reaction_coordinate_mismatch','The reaction species must be the species of the region package, in the same order.',located+'.species')
+            try:return EOSPhase(bridge._system(self.closure.package,entry['species']),entry['phaseId'],anchor='gas'),None
+            except chemistry.ChemicalEquilibriumError as error:
+                reject(error.code,str(error),located+'.species')
         vapour=(entry['phaseId'],entry['standardState'])==('vapor','ideal_gas_P0') and self.closure is not None
         if (entry['phaseId'],entry['standardState'])!=('liquido','pure_liquid_TP') and not vapour:
             reject('STANDARD_STATE_MISMATCH','A package reaction region is one liquid phase with the pure_liquid_TP standard state, '
@@ -706,6 +756,9 @@ class ReactionBlock(NonlinearBlock):
             reject(error.code,str(error),located+('.anchor' if error.code=='LIQUID_ANCHOR_REQUIRED' else '.species'))
 
     def _provider_text(self):
+        if self.eos:
+            return ('package '+self.declaration['packageId']+' '+('vapour' if self.provider.tipo=='vapor' else 'liquid')+' ('+self.provider.sistema.paquete.id
+                    +', Peng-Robinson equation of state, ideal-gas standard state, formation anchor '+self.provider.anchor+')')
         if self.activity is None and isinstance(self.provider,chemistry.PackagePhase):
             return ('package '+self.declaration['packageId']+' vapour ('+self.provider.sistema.paquete.id+', ideal gas, formation anchor '
                     +self.provider.anchor+')')
@@ -716,6 +769,8 @@ class ReactionBlock(NonlinearBlock):
                 +', formation anchor '+self.provider.anchor+')')
 
     def _form_text(self):
+        if self.eos:
+            return 'mu_i = mu_i0(T) + R T log(n_i R T/(V P0)) + dA_res/dn_i'
         if self.activity is None:
             return 'mu_i = mu_i0(T) + R T log(n_i P/(n P0))'
         return 'mu_i = mu_i*(T,P) + R T log(n_i/n'+(' gamma_i)' if self.activity=='activity' else ')')
@@ -757,6 +812,8 @@ class ReactionBlock(NonlinearBlock):
     def virtual_condition(self, predicate):
         """Discharged Model premises on an eliminated virtual coordinate, or
         the log-argument premise of a matched liquid potential relation."""
+        if self.eos and self.phase.positive_at_volume(predicate):
+            return next(iter(self.phase.rows))
         provider_source=self._provider_premise(predicate) or self._second_law_premise(predicate)
         if provider_source is not None:
             return provider_source
@@ -854,7 +911,9 @@ class ReactionBlock(NonlinearBlock):
             closure=self._closure_state(args,n)
             T=float(closure['T'])
         P=float(closure['P'] if self.rigid else self.pressure)
-        state=chemistry.evaluate_reactions(self.provider,self.nu_values,T=T,P=P,n=n,phase_id=self.declaration['phaseId'],standard_state=self.declaration['standardState'])
+        if self.eos:
+            state=helmholtz.state_at_volume(self.provider,self.nu_values,T,self.mechanical,n)
+        else:state=chemistry.evaluate_reactions(self.provider,self.nu_values,T=T,P=P,n=n,phase_id=self.declaration['phaseId'],standard_state=self.declaration['standardState'])
         if not state['valid']:
             raise NonlinearError('reaction_domain',state['validity']['message'])
         if closure is not None:
@@ -885,10 +944,15 @@ class ReactionBlock(NonlinearBlock):
         # Margins may use closure outputs (T, V, ...), evaluated at n(xi).
         self.condition_arguments=[*self.arguments,*self.closure.outputs]
         self.conditions=[]
+        self.autonomous=self.autonomous and not any(self._timed(si_magnitude(expr)) for expr,*_ in margins)
         for expr,strict,key,label in margins:
             value=si_magnitude(expr).subs(self.system.parameter_values)
             self._validate_condition(value)
             self.conditions.append((lambdify_checked(self.condition_arguments,value,modules='math'),strict,key,label))
+
+    def _timed(self,expression):
+        """Whether the time enters an expression by itself, not through a state, an extent or a closure output."""
+        return expression.replace(lambda e:isinstance(e,sp.core.function.AppliedUndef),lambda e:sp.S.One).has(self.system.time)
 
     def _validate_condition(self,expression):
         if expression in self.condition_arguments or expression.is_Number:
@@ -905,6 +969,13 @@ class ReactionBlock(NonlinearBlock):
         # Margins of the recorded closure-temperature interval: the extent proof
         # covers the extent box times that interval, and only this runtime
         # check keeps T inside it (B3 part 2 review R2).
+        # Without explicit time the block is a function of the state: a region at rest asks for one solution at every step.
+        kept=(tuple(args[1:]),tuple(map(float,self.seed)),stage=='runtime') if self.autonomous else None
+        if kept in self.solutions:
+            z,detail=self.solutions[kept]
+            self.calls+=1
+            self.last={**detail,**self.location(t,stage)}
+            return z.copy(),detail['residualNorm']
         interval_keys={key for key,premise in self.system.graph.domains.items()
                        if premise.quantity==self.closure.T and premise.domain=='interval'}
         excluded=[]
@@ -954,6 +1025,9 @@ class ReactionBlock(NonlinearBlock):
             raise error
         self.calls+=1
         self.last={**detail,**self.location(t,stage)}
+        if kept is not None:
+            if len(self.solutions)>=16:self.solutions.pop(next(iter(self.solutions)))
+            self.solutions[kept]=(np.array(z,dtype=float),detail)
         return z,detail['residualNorm']
 
     def certify_index(self,bounds):
@@ -964,7 +1038,9 @@ class ReactionBlock(NonlinearBlock):
         thermal=self.closure is not None
         temperature=self.temperature_box() if thermal else [float(self.temperature)]*2
         try:
-            proof=certify_extent(self.provider,self.nu.tolist(),reference,[bounds[q] for q in self.unknowns],
+            if self.eos:proof=certify_at_volume(self.provider,self.nu.tolist(),reference,[bounds[q] for q in self.unknowns],
+                temperature,[self.mechanical]*2,phase_id=self.declaration['phaseId'])
+            else:proof=certify_extent(self.provider,self.nu.tolist(),reference,[bounds[q] for q in self.unknowns],
                 temperature,None if self.rigid else [float(self.pressure)]*2,phase_id=self.declaration['phaseId'],
                 standard_state=self.declaration['standardState'],thermal=thermal,volume=[self.mechanical]*2 if self.rigid else None)
         except LoweringError as error:
@@ -994,7 +1070,15 @@ class ReactionBlock(NonlinearBlock):
             z,residual=self._coupled_solve(t,state,stage)
         args=[float(t),*map(float,state[:len(self.system.states)]),*z]
         evaluated=self.state(args)
-        certificate=chemistry.certify_reactions(evaluated,n0=self.ref_function(*args),A=chemistry.element_matrix(self.provider.cas)[0])
+        reference=np.asarray(self.ref_function(*args),dtype=float)
+        # The certificate depends on the state alone; at rest every step asks for the same one, with its phase-stability test.
+        key=(evaluated['T'],evaluated['P'],tuple(evaluated['n']),tuple(reference)) if self.eos else None
+        certificate=self.certificates.get(key) if key else None
+        if certificate is None:
+            certificate=chemistry.certify_reactions(evaluated,n0=reference,A=chemistry.element_matrix(self.provider.cas)[0])
+            if key:
+                if len(self.certificates)>=16:self.certificates.pop(next(iter(self.certificates)))
+                self.certificates[key]=certificate
         if certificate.get('certified') is not True:
             raise NonlinearError('reaction_not_certified','The recomputed reaction/conservation certificate failed.',**self.location(t,stage))
         self.last_certificate=certificate

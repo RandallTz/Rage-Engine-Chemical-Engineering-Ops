@@ -190,7 +190,7 @@ def thermal_source(owner, species, package, phase, anchor, pressure, *, rigid=Fa
 def thermal_author(owner, species, nu, reference, package, phase, anchor, pressure, energy, temperature_box,
                    extent_box, seed, *, energy_width=1., state_width=1e-3, step_tolerance=1e-12, record_box=True,
                    temperature_datum=None, heat=None, product=0, pressure_datum=None, virtual=None, final_time=1,
-                   samples=3, **source):
+                   samples=3, potential=None, **source):
     """Model -> Transform -> Solve of the coupled region through the shared operations only.
 
     energy: the initial enthalpy inventory H(0) [J] (the unreacted feed's formation-referenced enthalpy,
@@ -199,6 +199,8 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
     A rigid vapour region (F5 item 4) has U as its energy (`energy` = U(0)) and no pressure datum unless
     pressure_datum=True (control); its virtual variation is taken at fixed U, V and S from the fundamental
     relation (virtual='UVS'), or at fixed T, P and G as in the isobaric region (virtual='TPG').
+    potential: records the chemical potential of one species by another recorded route (tests/rigid_eos_inputs.py: a phase
+    closed by an equation of state) and returns that row; its standard state is the ideal gas for both phases.
     product: amount [mol] of the extent species already in the feed; when nonzero the references record it,
     n_k = n_k0 + xi and n_ref_j = b_j - c_j n_k0, so that zero extent is the actual feed."""
     count = len(species)
@@ -207,6 +209,7 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
     others = [j for j in range(count) if j != k]
     model = thermal_source(owner, species, package, phase, anchor, pressure, **source)
     rigid = source.get('rigid', False)
+    gas_state = phase != 'liquid' or potential is not None
     a = _SharedAuthor(model); q = a.quantity; t = _sp.Symbol('t', real=True)
     f = lambda name: _sp.Function(name)(t)
 
@@ -272,7 +275,7 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
                  domain='interval', lower=repr(float(temperature_box[0])), upper=repr(float(temperature_box[1])), lowerOpen=False,
                  upperOpen=False, endpointUnit='K', reason='Declared validity interval of the closure temperature')
     # Stationary Gibbs energy at fixed T and P (virtual variation), as in B3 part 1.
-    rigid_vapour = rigid and phase != 'liquid'
+    rigid_vapour = rigid and gas_state
     if (virtual or ('UVS' if rigid_vapour else 'TPG')) == 'UVS':
         current = 'thermodynamics.' + owner + '.fundamental'
         steps = [('U', 'Virtual composition variation at the recorded internal energy'), ('V', 'Rigid region: the volume does not vary'),
@@ -290,12 +293,15 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
              reason='Nonzero virtual stoichiometric displacement for the stationary Gibbs variation')
     current = a.append('divide', family='thermodynamics', sources=[current], right='virtualExtent*gasConstant*' + q(T))
     total = '(' + '+'.join(q(n) for n in amounts) + ')'
-    if phase != 'liquid':
+    if gas_state:
         a.append('declare_symbol', name='standardPressure', unit='Pa')
     for i, n in enumerate(amounts, 1):
         if nu[i - 1] == 0:
             continue
         mu = f('mu_' + str(i) + '__' + owner)
+        if potential is not None:
+            current = a.substitute(current, potential(a, i, mu), mu, family='thermodynamics')
+            continue
         if phase == 'liquid':
             standard = declare('pureLiquidPotential' + str(i), 'J/mol')
             gamma = declare('activityCoefficient' + str(i), '1')
@@ -310,7 +316,7 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
     model['motores']['equationWorkbench'] = a.definition
     kind = 'liquido' if phase == 'liquid' else 'vapor'
     entry = {'provider': 'package', 'species': list(species), 'phaseId': kind,
-             'standardState': 'pure_liquid_TP' if phase == 'liquid' else 'ideal_gas_P0', 'anchor': anchor, 'packageId': 'reactionPackage',
+             'standardState': 'ideal_gas_P0' if gas_state else 'pure_liquid_TP', 'anchor': anchor, 'packageId': 'reactionPackage',
              'temperatureId': q(T), 'pressureId': q(P), 'amountIds': [q(n) for n in amounts],
              'referenceIds': [references[others.index(i)] if i != k else 'zeroReference' for i in range(count)],
              'extentIds': [q(xi)], 'reactions': [{'id': 'reaction', 'stoichiometry': [str(c) for c in nu], 'equationId': current}]}
@@ -319,7 +325,7 @@ def thermal_author(owner, species, nu, reference, package, phase, anchor, pressu
     def datum(key, value, unit):
         return _datum(model, key, value, unit)
     parameters = {**({} if rigid_vapour and not pressure_datum else {q(P): owner + '.pressure'}), 'zeroReference': datum('zero', product, 'mol'), 'gasConstant': datum('R', 8.314462618, 'J/(mol*K)')}
-    if phase != 'liquid':
+    if gas_state:
         parameters['standardPressure'] = datum('P0', 1e5, 'Pa')
     if rigid:
         parameters[q(V)] = owner + '.rigidVolume'
