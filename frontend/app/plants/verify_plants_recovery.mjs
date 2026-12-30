@@ -75,9 +75,9 @@ const cases = {
   async 'inherited identities, kept declarations, undo from a radio button'() {
     const { context, page } = await open('valueOf', 'plant', ['constructor', 'toString', 'hasOwnProperty']); assert.equal(await page.locator('.react-flow__node').count(), 2);
     await pick(page, 'Potato'); assert.equal(await page.getByLabel('Fraction of Water', { exact: true }).inputValue(), '0.9');
-    await page.getByText('The sum of its fractions was not checked').waitFor();
+    await until(async () => await page.getByText('The sum of its fractions was not checked').count() === 0, 'the Engine adds 0.9 and 10 percent');
     await pick(page, 'Reaction'); const before = await stored(page, 'valueOf'), basis = async () => (await stored(page, 'valueOf')).blocks[0].basis, choose = (name) => page.locator('label', { hasText: name }).last().click();
-    await choose('Calculated'); await page.getByText(/Its declared value is kept but not used/).waitFor(); await until(async () => (await basis()).type === 'calculated', 'calculated is saved');
+    await choose('To calculate'); await page.getByText(/Its declared value is kept but not used/).waitFor(); await until(async () => (await basis()).type === 'calculated', 'calculated is saved');
     assert.equal(await page.evaluate(() => document.activeElement.type), 'radio'); await page.keyboard.press('Control+z'); await until(async () => (await basis()).type === 'assumed', 'Ctrl+Z works from a radio button'); await page.keyboard.press('Control+y'); await until(async () => (await basis()).type === 'calculated', 'redo');
     await choose('Assumed'); await until(async () => (await basis()).type === 'assumed', 'assumed again'); assert.deepEqual(await basis(), before.blocks[0].basis); assert.equal(await page.getByLabel('Source').inputValue(), 'A book');
     // In a text field Ctrl+Z belongs to the browser.

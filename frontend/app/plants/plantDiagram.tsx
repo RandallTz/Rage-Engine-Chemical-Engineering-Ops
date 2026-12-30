@@ -69,7 +69,7 @@ export function nextMaterialPosition(plant: Plant, role: 'raw_material' | 'produ
   return role === 'raw_material' ? [0, 181] : [right, 181];
 }
 
-export function plantDiagram(plant: Plant, level: string | null, findings: Finding[], values: (id: string) => MaterialValues | null = () => null): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
+export function plantDiagram(plant: Plant, level: string | null, findings: Finding[], values: (id: string) => MaterialValues | null = () => null, calculated = false): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
   const nodes: DiagramNode[] = [];
   const marks = (id: string) => findings.filter((f) => f.select === id && isPending(f));
   const mark = (id: string) => { const rows = marks(id); return rows.length ? <span className={styles.mark} data-severity={rows.some((f) => f.severity === 'wrong') ? 'wrong' : 'missing'} title={rows.map((f) => f.message).join('\n')}>{rows.length}</span> : null; };
@@ -78,6 +78,8 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
     ports: [{ id: direction, direction, side: direction === 'out' ? 'right' : 'left', x: direction === 'out' ? FLAG.width : 0, y: FLAG.height / 2, label: spoken, kind: 'material' }],
     content: <div className={styles.flag} data-direction={direction}><svg aria-hidden="true" viewBox={`0 0 ${FLAG.width} ${FLAG.height}`}><path d={direction === 'out' ? 'M1 1H138L159 33L138 65H1Z' : 'M1 33L22 1H159V65H22Z'} /></svg><strong>{name}</strong><small title={detail}>{detail}</small>{matter}{mark(canMark)}</div>,
   });
+  // What the person declared. Only a current run makes something calculated.
+  const basis = (b: Block) => (b.basis.type === 'assumed' ? 'Assumed' : calculated ? 'Calculated' : 'To calculate');
   const children = childrenOf(plant, level);
   const matterOf = (m: Material | undefined) => (m?.role === 'raw_material' && plant.substances.length ? <MaterialBar plant={plant} values={values(m.id)} /> : null);
   // The shares in words beside their colours, or what is wrong with them.
@@ -107,8 +109,8 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
       id: b.id, position, ...size, label: `${b.level === 'stage' ? 'Stage' : 'Operation'} ${b.name}`, canEnter: true,
       ports: [{ id: 'in', direction: 'in', side: 'left', x: 0, y: size.height / 2, label: 'Streams that enter', kind: 'material' }, { id: 'out', direction: 'out', side: 'right', x: size.width, y: size.height / 2, label: 'Streams that leave', kind: 'material' }],
       content: b.level === 'stage'
-        ? <div className={styles.stage}><header><strong>{b.name}</strong>{b.name !== kind && <small>{kind}</small>}</header><ProcessSymbol name={symbolOf(b)} fit={62} /><footer><span>{inside ? `${inside} ${parts}` : 'Empty'}</span><span>{b.basis.type === 'assumed' ? 'Assumed' : 'Calculated'}</span></footer>{mark(b.id)}</div>
-        : <div className={styles.operation}><ProcessSymbol name={symbolOf(b)} fit={44} /><div><strong>{b.name}</strong>{b.name !== kind && <small>{kind}</small>}<small>{inside ? `${inside} ${parts}` : 'Empty'}, {b.basis.type}</small></div>{mark(b.id)}</div>,
+        ? <div className={styles.stage}><header><strong>{b.name}</strong>{b.name !== kind && <small>{kind}</small>}</header><ProcessSymbol name={symbolOf(b)} fit={62} /><footer><span>{inside ? `${inside} ${parts}` : 'Empty'}</span><span>{basis(b)}</span></footer>{mark(b.id)}</div>
+        : <div className={styles.operation}><ProcessSymbol name={symbolOf(b)} fit={44} /><div><strong>{b.name}</strong>{b.name !== kind && <small>{kind}</small>}<small>{inside ? `${inside} ${parts}` : 'Empty'}, {basis(b).toLowerCase()}</small></div>{mark(b.id)}</div>,
     });
   }
   const edges = streamsIn(plant, level).map((s): DiagramEdge => {

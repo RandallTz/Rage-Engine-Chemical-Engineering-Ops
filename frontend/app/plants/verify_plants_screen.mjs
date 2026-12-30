@@ -76,7 +76,7 @@ try {
   p = await plant((x) => x.blocks.length === 6, 'operations'); const op = Object.fromEntries(p.blocks.filter((b) => b.level === 'operation').map((b) => [b.kind, b.id])), [, s2] = p.streams.map((s) => s.id);
   await plant((x) => x.streams.length === 7, 'the operations follow the stream that enters'); await drag(portOf(op.cooking, 'out'), portOf(`@${s2}`, 'in')); await plant((x) => x.streams.length === 8, 'the inner streams'); await shot('3-plant-operations');
   await pick('Cooking'); await nodeOf('Cooking').press('Enter'); await sheet('Cooking');
-  await add('pump'); await add('cooker'); await add('heat_exchanger'); await button('Fit').click(); await page.waitForTimeout(300); await page.getByText('none can be calculated yet').waitFor(); await button('Tidy up').click(); await button('Fit').click(); await page.waitForTimeout(400);
+  await add('pump'); await add('cooker'); await add('heat_exchanger'); await button('Fit').click(); await page.waitForTimeout(300); await page.getByText('each one says whether it can be calculated').waitFor(); await button('Tidy up').click(); await button('Fit').click(); await page.waitForTimeout(400);
   p = await plant((x) => x.blocks.length === 9, 'equipment'); const eq = Object.fromEntries(p.blocks.filter((b) => b.level === 'equipment').map((b) => [b.kind, b.id])), inner = p.streams.filter((s) => s.parent === stage.preparation);
   const into = (id, port) => (s) => s.to.block === id && s.to.port === port;
   await linked(portOf(`@${inner[1].id}`, 'out'), portOf(eq.pump, 'inlet'), into(eq.pump, 'inlet')); await linked(portOf(eq.pump, 'outlet'), portOf(eq.cooker, 'inlet'), into(eq.cooker, 'inlet')); await linked(portOf(eq.cooker, 'outlet'), portOf(eq.heat_exchanger, 'hot_in'), into(eq.heat_exchanger, 'hot_in'));

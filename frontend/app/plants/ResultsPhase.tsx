@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { CheckProblem, Failure, isCurrent, number, RunButton, RunState, type Calculation } from './Calculation';
 import { isPending, type Finding } from './document/checks';
 import type { Plant } from './document/contract';
@@ -35,16 +35,19 @@ function Numbers({ plant, result, onShow }: { plant: Plant; result: PlantResult;
 
 /** What was calculated, or why there is nothing yet. A result of the plant before an edit is always marked. */
 export default function ResultsPhase({ plant, findings, engine, onOpen, onShow }: { plant: Plant; findings: Finding[]; engine: Calculation; onOpen: (phase: 'setup' | 'plant') => void; onShow: (block: string) => void }) {
-  const open = findings.filter(isPending).length, stops = findings.filter((f) => f.severity === 'unavailable'), running = engine.status === 'running', current = isCurrent(engine);
+  const open = findings.filter(isPending).length, stops = findings.filter((f) => f.severity === 'unavailable'), running = engine.status === 'running', current = isCurrent(engine), unreachable = engine.check === 'offline' || engine.check === 'failed';
+  // The button of the run leaves when it ends: the focus goes to the state, which is announced.
+  const top = useRef<HTMLElement>(null), before = useRef(engine.status);
+  useEffect(() => { if (before.current === 'running' && engine.status !== 'running' && document.activeElement === document.body) top.current?.focus({ preventScroll: true }); before.current = engine.status; }, [engine.status]);
   const title = running ? 'Calculating' : engine.failed ? 'The calculation failed' : current ? null : engine.result ? 'The plant changed after this calculation' : 'Nothing has been calculated yet';
   return (
     <div className={styles.page}>
-      {title && <section className={styles.verdict}><h2>{title}</h2><div>
-        {running ? <p>It usually takes less than a minute. You can go to another part meanwhile.</p> : engine.failed ? <Failure engine={engine} plant={plant} onShow={onShow} /> : engine.result ? <p>These values belong to the plant before the last edit.</p>
-          : engine.ready ? <p>The plant is ready.</p> : open > 0 ? <p>The Engine needs the missing data before it can calculate.</p> : stops.length > 0 ? <p>The Engine cannot calculate this plant.</p> : null}
-        {!running && !engine.ready && stops.length > 0 && <ul className={styles.stops}>{stops.slice(0, 6).map((f) => <li key={f.id}><System block>{f.subject}: {f.message}</System></li>)}{stops.length > 6 && <li>And {stops.length - 6} more in Plant, To complete.</li>}</ul>}
+      <section ref={top} tabIndex={-1} className={styles.verdict} data-done={!title} aria-label="State of the calculation">{title && <h2>{title}</h2>}<div>
+        {running ? <p>It usually takes less than a minute. You can go to another part meanwhile.</p> : engine.failed ? <Failure engine={engine} plant={plant} onShow={onShow} /> : current ? null : engine.result ? <p>These values belong to the plant before the last edit.</p>
+          : unreachable ? null : engine.ready ? <p>The plant is ready.</p> : open > 0 ? <p>The Engine needs the missing data before it can calculate.</p> : stops.length > 0 ? <p>The Engine cannot calculate this plant.</p> : null}
+        {!running && !current && !engine.ready && stops.length > 0 && <ul className={styles.stops}>{stops.slice(0, 6).map((f) => <li key={f.id}><System block>{f.subject}: {f.message}</System></li>)}{stops.length > 6 && <li>And {stops.length - 6} more in Plant, To complete.</li>}</ul>}
         <CheckProblem engine={engine} /><RunState engine={engine} />
-        <div className={styles.addRow}><RunButton engine={engine} className={styles.primary} />{!running && !engine.ready && open > 0 && <button type="button" className={styles.primary} onClick={() => onOpen(findings.some((f) => isPending(f) && f.phase !== 'plant') ? 'setup' : 'plant')}>Go to what is missing ({open})</button>}</div></div></section>}
+        <div className={styles.addRow} data-empty={current}><RunButton engine={engine} className={styles.primary} />{!running && !current && !engine.ready && open > 0 && <button type="button" className={styles.primary} onClick={() => onOpen(findings.some((f) => isPending(f) && f.phase !== 'plant') ? 'setup' : 'plant')}>Go to what is missing ({open})</button>}</div></div></section>
       <section className={styles.resultSection} aria-label="Materials">{engine.result && <h3>Materials</h3>}<MaterialTable plant={plant} level={null} engine={engine} /></section>
       {engine.result && <div data-old={!current} className={styles.numbers}>{!current && <System state="todo" block>Outdated: before the last edit</System>}<Numbers plant={plant} result={engine.result} onShow={onShow} /></div>}
     </div>

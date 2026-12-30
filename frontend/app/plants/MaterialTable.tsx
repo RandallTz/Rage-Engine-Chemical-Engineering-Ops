@@ -11,12 +11,12 @@ const SHOW = { amount: 'Amount', percent: 'Percent', fraction: 'Fraction' } as c
 type Show = keyof typeof SHOW;
 const ORDER = { enters: 'Enters', after: 'After', leaves: 'Product' } as const;
 /** A place that waits for the calculation is dotted; a value that is not known says so. Neither is ever zero. */
-const Pending = () => <span className={styles.pending} title="Not calculated yet"><span className={styles.hidden}>Not calculated yet</span></span>;
+const Pending = ({ given }: { given: boolean }) => <span className={styles.pending} title={given ? 'Not checked' : 'Not calculated yet'}><span className={styles.hidden}>{given ? 'Not checked' : 'Not calculated yet'}</span></span>;
 const written = (v: number | null) => (v === null ? <span className={styles.unknown}>unknown</span> : number(v));
 
 function Says({ column: c, show, wanted, checking }: { column: MaterialColumn; show: Show; wanted: Basis; checking: boolean }) {
   const v = c.values;
-  if (!v) return <System>{c.state === 'checking' ? 'checking' : 'not calculated'}</System>;
+  if (!v) return <System>{{ checking: 'checking', not_checked: 'not checked' }[c.state as string] ?? 'not calculated'}</System>;
   return <>{c.state === 'contradictory' ? <System state="wrong">contradictory data</System> : c.state === 'incomplete' ? <System state="todo">incomplete data</System> : c.state === 'not_given' ? <System state="todo">no data yet</System> : null}
     {!c.current && (checking && c.material !== null ? <System>checking</System> : <System state="todo">before the last edit</System>)}
     {c.state !== 'not_given' && <small>{show === 'amount' ? v.unit ?? 'amount not known' : `${show} by ${v.basis === 'mass' ? 'mass' : 'moles'}`}</small>}
@@ -27,8 +27,8 @@ export default function MaterialTable({ plant, level, engine, selected = null }:
   const [show, setShow] = useState<Show>('amount'), [basis, setBasis] = useState<Basis>('mass'), columns = engine.materials(level, basis);
   if (!plant.substances.length) return <p className={styles.quiet}>Choose the substances of the plant first. Each one gets a row here.</p>;
   if (!columns.length) return <p className={styles.quiet}>Add a raw material and the first stage. Each one gets a column here.</p>;
-  const cell = (c: MaterialColumn, id: string) => { const share = c.values?.shares.find((s) => s.substance === id); return !c.values ? <Pending /> : written(share?.[show] ?? null); };
-  const total = (c: MaterialColumn) => (!c.values ? <Pending /> : written(show === 'amount' ? c.values.total : c.values[show])), on = (c: MaterialColumn) => ({ 'data-on': [c.id, c.block].includes(selected ?? ''), 'data-old': !!c.values && !c.current });
+  const cell = (c: MaterialColumn, id: string) => { const share = c.values?.shares.find((s) => s.substance === id); return !c.values ? <Pending given={c.material !== null} /> : written(share?.[show] ?? null); };
+  const total = (c: MaterialColumn) => (!c.values ? <Pending given={c.material !== null} /> : written(show === 'amount' ? c.values.total : c.values[show])), on = (c: MaterialColumn) => ({ 'data-on': [c.id, c.block].includes(selected ?? ''), 'data-old': !!c.values && !c.current });
   const problems = columns.filter((c) => c.values?.problems.length);
   return (
     <div className={styles.materials}>

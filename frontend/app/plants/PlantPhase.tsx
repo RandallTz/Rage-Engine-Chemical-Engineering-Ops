@@ -5,7 +5,7 @@ import { isPending, type Finding } from './document/checks';
 import { levelInside, type Plant } from './document/contract';
 import { addBlock, addMaterial, childrenOf, connect, findBlock, follow, move, pathTo, remove, rootStream, type Point } from './document/edit';
 import { blockSize, clearProducts, endpointOf, flagSize, isTerminal, nextMaterialPosition, nextPosition, plantDiagram, terminalId, tidy } from './plantDiagram';
-import { CheckProblem, Failure, isCurrent, Proposals, RunButton, RunState, type Calculation } from './Calculation';
+import { CheckProblem, Failure, progress, Proposals, RunButton, RunState, type Calculation } from './Calculation';
 import MaterialTable from './MaterialTable';
 import { Notices } from './SetupPhase';
 import System from './System';
@@ -44,7 +44,7 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, engine, 
     return plantDiagram(plant, level, findings, (id) => {
       const m = plant.materials.find((x) => x.id === id); if (m?.role === 'raw_material') return given?.[m.composition.basis].find((c) => c.id === id) ?? null;
       const s = m ? plant.streams.find((x) => 'material' in x.to && x.to.material === id) : null, root = m ? s && rootStream(plant, s).id : id; return made?.mass.find((c) => c.id === root) ?? null;
-    });
+    }, !!made);
   }, [plant, level, findings, calculation, result, outdated]);
   const selection = useMemo(() => view.selection.filter((id) => nodes.some((n) => n.id === id) || edges.some((e) => e.id === id)), [view.selection, nodes, edges]);
   const select = useCallback((ids: string[], data = true) => setView({ level, selection: ids, data: data && ids.length > 0 }), [level, setView]);
@@ -67,6 +67,7 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, engine, 
     if (own.length) edit((p) => remove(p, own));
   }
   const order = { wrong: 0, missing: 1, unchecked: 2, unavailable: 3 }, listed = findings.filter((f) => f.phase === 'plant').sort((a, b) => order[a.severity] - order[b.severity]);
+  const whole = progress(listed, engine, findings.filter((f) => f.phase !== 'plant'));
   const pending = listed.filter(isPending).length, chosen = selection.length === 1 ? selection[0].replace(/^@/, '') : null;
   const place = (f: Finding) => ['Stages', ...pathTo(plant, f.level).map((b) => b.name)].join(' › ');
   function show(f: Finding) {
@@ -92,16 +93,16 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, engine, 
       </div>
       {tray && <section id="plant-tray" tabIndex={-1} className={styles.tray} data-tray={tray} aria-label={trays.find((t) => t.id === tray)!.label}>
         {tray === 'add' && <PlantPalette key={level} level={inside} parent={parent} onAdd={add} />}
-        {tray === 'materials' && <MaterialTable plant={plant} level={level} engine={engine} selected={chosen} />}
+        {tray === 'materials' && <CheckProblem engine={engine} />}{tray === 'materials' && <MaterialTable plant={plant} level={level} engine={engine} selected={chosen} />}
         {tray === 'missing' && <><CheckProblem engine={engine} /><Failure engine={engine} plant={plant} onShow={onShow} /><Proposals plant={plant} edit={edit} engine={engine} /></>}
-        {tray === 'missing' && (listed.length ? <ul className={styles.missing}>{listed.map((f) => <li key={f.id}><button type="button" onClick={() => show(f)}><System state={f.severity === 'wrong' ? 'wrong' : f.severity === 'missing' ? 'todo' : 'idle'}>{SEVERITY[f.severity]}</System><strong>{f.subject}</strong><span>{f.message}</span><small>{place(f)}</small></button></li>)}</ul> : <System state="ok" block>The plant is complete.</System>)}
+        {tray === 'missing' && (listed.length ? <ul className={styles.missing}>{listed.map((f) => <li key={f.id}><button type="button" onClick={() => show(f)}><System state={f.severity === 'wrong' ? 'wrong' : f.severity === 'missing' ? 'todo' : 'idle'}>{SEVERITY[f.severity]}</System><strong>{f.subject}</strong><span>{f.message}</span><small>{place(f)}</small></button></li>)}</ul> : <System state={whole.state} block>{whole.state === 'ok' ? 'The plant is complete.' : whole.text === 'Waits for Setup' ? 'Nothing is missing in the drawing. Setup still needs data.' : whole.text}</System>)}
       </section>}
         {view.data && <aside id="plant-data" tabIndex={-1} className={styles.properties} aria-label="Data"><button type="button" className={styles.close} onClick={closeData}>Close data</button>
           <PlantProperties plant={plant} edit={edit} engine={engine} level={level} selected={chosen} count={selection.length} notices={<Notices findings={findings.filter((f) => f.select !== null && f.select === (chosen ?? level) && f.severity !== 'unavailable' && !(f.id.startsWith('engine:') && f.message.startsWith('Choose the published unit')))} />} onEnter={onEnter} onDeleted={() => (chosen && chosen !== level ? select([]) : onLeave(parent?.parent ?? null))} /></aside>}
       </div>
       <footer className={styles.foot}>
         <div role="group" aria-label="Drawers">{trays.map((t) => <button key={t.id} id={`plant-${t.id}-toggle`} type="button" aria-expanded={tray === t.id} aria-controls="plant-tray" onClick={() => toggle(tray === t.id ? null : t.id)}>{t.label}{!!t.count && <em>{t.count}</em>}</button>)}</div>
-        <RunState engine={engine} />{engine.status === 'running' || (engine.ready && !isCurrent(engine)) ? <RunButton engine={engine} className={styles.next} /> : <button type="button" className={styles.next} onClick={onNext}>Next: Results</button>}
+        <RunState engine={engine} /><RunButton engine={engine} className={styles.next} otherwise={{ label: 'Next: Results', onClick: onNext }} />
       </footer>
     </div>
   );
