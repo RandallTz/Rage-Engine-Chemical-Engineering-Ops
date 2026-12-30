@@ -1,55 +1,70 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { CheckProblem, Failure, isCurrent, number, RunButton, RunState, type Calculation } from './Calculation';
+import { useEffect, useRef, useState } from 'react';
+import { downloadText } from '../../modules/document-store';
+import { CheckProblem, Failure, isCurrent, RunButton, RunState, says, type Calculation } from './Calculation';
 import { isPending, type Finding } from './document/checks';
 import type { Plant } from './document/contract';
-import { findBlock } from './document/edit';
-import type { PlantResult, ResultStream } from './engine/usePlantEngine';
+import { resultCsv } from './engine/csv';
+import { UNIT_SETS, type DisplayUnits, type UnitSet } from './engine/displayUnits';
+import type { StudyControl } from './engine/useStudy';
 import MaterialTable from './MaterialTable';
-import { Swatch } from './matter';
-import System from './System';
+import { plantFileName } from './plantStore';
+import { BalanceTables, EquipmentTable, Products, ResultNotices, StreamTables } from './ResultTables';
+import StudyStep from './StudyStep';
+import System, { type State } from './System';
+import type { EditPlant } from './usePlantDocument';
+import VersionsStep, { useKept } from './VersionsStep';
 import styles from './plants.module.css';
 
-const PHASE = { liquid: 'Liquid', vapour: 'Vapour', mixed: 'Liquid and vapour' } as const;
-const show = (v: number | null) => (v === null ? <span className={styles.unknown}>unknown</span> : number(v)), small = (v: number) => (v === 0 ? '0' : v.toExponential(1));
-const TEXT = new Set(['From', 'To', 'Phase', 'Calculated as']);
-function Table({ title, note, head, children }: { title: string; note?: string; head: [string, string?][]; children: ReactNode }) {
-  return <section className={styles.resultSection} aria-label={title}><h3>{title}</h3>{note && <p className={styles.quiet}>{note}</p>}<div className={`${styles.materials} ${styles.materialsScroll}`}><table data-plain="true"><thead><tr>{head.map(([name, unit]) => <th key={name} scope="col" data-text={TEXT.has(name) || undefined}>{name}{unit && <small>{unit}</small>}</th>)}</tr></thead><tbody>{children}</tbody></table></div></section>;
-}
-function Numbers({ plant, result, onShow }: { plant: Plant; result: PlantResult; onShow: (block: string) => void }) {
-  const place = (e: ResultStream['from']) => (e.block ? findBlock(plant, e.block)?.name : plant.materials.find((m) => m.id === e.material)?.name) ?? 'outside', { mass, energy, substances } = result.balance;
-  const equipment = (id: string) => { const b = findBlock(plant, id); return b ? <button type="button" className={styles.link} onClick={() => onShow(id)}>{b.name}</button> : id; }, stream = (s: ResultStream) => plant.streams.find((x) => x.id === s.id)?.name ?? s.name;
-  const subject = (n: PlantResult['notices'][number]) => (n.block ? findBlock(plant, n.block)?.name : n.stream ? `Stream ${plant.streams.find((s) => s.id === n.stream)?.name ?? n.stream}` : null);
-  const drawn = (s: ResultStream) => plant.streams.findIndex((x) => x.id === s.id), streams = [...result.streams].sort((a, b) => drawn(a) - drawn(b));
-  const reasons = result.streams.filter((s) => s.reason && !result.notices.some((n) => n.stream === s.id)), limits = result.limits.filter((l) => l.texts.length);
-  return <>
-    {(result.notices.length > 0 || reasons.length > 0) && <section className={styles.resultSection} aria-label="Notices"><h3>Notices</h3>{result.notices.map((n, i) => { const name = subject(n); return <System key={i} block state="todo">{name && !n.message.startsWith(name) ? `${name}: ` : ''}{n.message}</System>; })}{reasons.map((s) => <System key={s.id} block state="todo">Stream {stream(s)}: {s.reason}</System>)}</section>}
-    <Table title="Streams" head={[['Stream'], ['From'], ['To'], ['Mass flow', 'kg/s'], ['Molar flow', 'mol/s'], ['Temperature', 'K'], ['Pressure', 'Pa'], ['Phase'], ['Vapour fraction']]}>{streams.map((s) => <tr key={s.id}><th scope="row">{stream(s)}</th><td data-text>{place(s.from)}</td><td data-text>{place(s.to)}</td><td>{show(s.massFlow)}</td><td>{show(s.molarFlow)}</td><td>{show(s.temperature)}</td><td>{show(s.pressure)}</td><td data-text>{s.phase ? PHASE[s.phase] : show(null)}</td><td>{show(s.vapourFraction)}</td></tr>)}</Table>
-    <Table title="Equipment" head={[['Equipment'], ['Calculated as'], ['Heat received', 'W'], ['Temperature', 'K'], ['Liquid volume', 'm³']]}>{result.equipment.map((e) => <tr key={e.block}><th scope="row">{equipment(e.block)}</th><td data-text>{e.calculatedAs}</td><td>{show(e.heat)}</td><td>{show(e.temperature)}</td><td>{show(e.liquidVolume)}</td></tr>)}</Table>
-    <Table title="Balances of the whole plant" note="The energy of a stream depends on a reference, so only the differences have a meaning. The error compares the difference with the feed, or with the heat exchanged." head={[['Balance'], ['Enters'], ['Heat received'], ['Leaves'], ['Difference'], ['Relative error']]}>
-      <tr><th scope="row">Mass, kg/s</th><td>{show(mass.entering)}</td><td /><td>{show(mass.leaving)}</td><td>{small(mass.difference)}</td><td>{small(mass.relative)}</td></tr>
-      <tr><th scope="row">Energy, W</th><td>{show(energy.entering)}</td><td>{show(energy.heat)}</td><td>{show(energy.leaving)}</td><td>{small(energy.difference)}</td><td>{small(energy.relative)}</td></tr></Table>
-    <Table title="Balance of each substance" head={[['Substance'], ['Enters', 'kg/s'], ['Leaves', 'kg/s'], ['Formed', 'kg/s']]}>{substances.map((s) => <tr key={s.substance}><th scope="row"><Swatch substances={plant.substances} id={s.substance} />{plant.substances.find((x) => x.id === s.substance)?.name ?? s.substance}</th><td>{show(s.entering)}</td><td>{show(s.leaving)}</td><td>{Math.abs(s.formed) <= 1e-9 * mass.entering ? small(s.formed) : show(s.formed)}</td></tr>)}</Table>
-    {limits.length > 0 && <section className={styles.resultSection} aria-label="What these results assume"><h3>What these results assume</h3>{limits.map((l) => <details key={l.block} className={styles.assumes}><summary>{findBlock(plant, l.block)?.name ?? l.block}</summary><ul>{l.texts.map((t) => <li key={t}>{t}</li>)}</ul></details>)}</section>}
-  </>;
-}
+export type ResultStep = 'summary' | 'streams' | 'equipment' | 'balances' | 'study' | 'versions';
+const STEPS: { id: ResultStep; title: string; about: string }[] = [
+  { id: 'summary', title: 'Summary', about: 'What leaves the plant, and each material from the feed to the product.' }, { id: 'streams', title: 'Streams', about: 'Flow, condition and composition of every stream.' },
+  { id: 'equipment', title: 'Equipment', about: 'Heat, temperature and size of each equipment, and what its calculation assumes.' }, { id: 'balances', title: 'Balances', about: 'What enters is what leaves, for mass, energy and each substance.' },
+  { id: 'study', title: 'Study', about: 'Give one datum several values and see what changes.' }, { id: 'versions', title: 'Versions', about: 'Keep a result with a name, compare it with others and go back to it.' }];
 
-/** What was calculated, or why there is nothing yet. A result of the plant before an edit is always marked. */
-export default function ResultsPhase({ plant, findings, engine, onOpen, onShow }: { plant: Plant; findings: Finding[]; engine: Calculation; onOpen: (phase: 'setup' | 'plant') => void; onShow: (block: string) => void }) {
+function Verdict({ plant, findings, engine, onOpen, onShow }: { plant: Plant; findings: Finding[]; engine: Calculation; onOpen: (phase: 'setup' | 'plant') => void; onShow: (block: string) => void }) {
   const open = findings.filter(isPending).length, stops = findings.filter((f) => f.severity === 'unavailable'), running = engine.status === 'running', current = isCurrent(engine), unreachable = engine.check === 'offline' || engine.check === 'failed';
   // The button of the run leaves when it ends: the focus goes to the state, which is announced.
   const top = useRef<HTMLElement>(null), before = useRef(engine.status);
   useEffect(() => { if (before.current === 'running' && engine.status !== 'running' && document.activeElement === document.body) top.current?.focus({ preventScroll: true }); before.current = engine.status; }, [engine.status]);
   const title = running ? 'Calculating' : engine.failed ? 'The calculation failed' : current ? null : engine.result ? 'The plant changed after this calculation' : 'Nothing has been calculated yet';
   return (
-    <div className={styles.page}>
-      <section ref={top} tabIndex={-1} className={styles.verdict} data-done={!title} aria-label="State of the calculation">{title && <h2>{title}</h2>}<div>
-        {running ? <p>It usually takes less than a minute. You can go to another part meanwhile.</p> : engine.failed ? <Failure engine={engine} plant={plant} onShow={onShow} /> : current ? null : engine.result ? <p>These values belong to the plant before the last edit.</p>
-          : unreachable ? null : engine.ready ? <p>The plant is ready.</p> : open > 0 ? <p>The Engine needs the missing data before it can calculate.</p> : stops.length > 0 ? <p>The Engine cannot calculate this plant.</p> : null}
-        {!running && !current && !engine.ready && stops.length > 0 && <ul className={styles.stops}>{stops.slice(0, 6).map((f) => <li key={f.id}><System block>{f.subject}: {f.message}</System></li>)}{stops.length > 6 && <li>And {stops.length - 6} more in Plant, To complete.</li>}</ul>}
-        <CheckProblem engine={engine} /><RunState engine={engine} />
-        <div className={styles.addRow} data-empty={current}><RunButton engine={engine} className={styles.primary} />{!running && !current && !engine.ready && open > 0 && <button type="button" className={styles.primary} onClick={() => onOpen(findings.some((f) => isPending(f) && f.phase !== 'plant') ? 'setup' : 'plant')}>Go to what is missing ({open})</button>}</div></div></section>
-      <section className={styles.resultSection} aria-label="Materials">{engine.result && <h3>Materials</h3>}<MaterialTable plant={plant} level={null} engine={engine} /></section>
-      {engine.result && <div data-old={!current} className={styles.numbers}>{!current && <System state="todo" block>Outdated: before the last edit</System>}<Numbers plant={plant} result={engine.result} onShow={onShow} /></div>}
+    <section ref={top} tabIndex={-1} className={styles.verdict} data-done={!title} aria-label="State of the calculation">{title && <h2>{title}</h2>}<div>
+      {running ? <p>It usually takes less than a minute. You can go to another part meanwhile.</p> : engine.failed ? <Failure engine={engine} plant={plant} onShow={onShow} /> : current ? null : engine.result ? <p>These values belong to the plant before the last edit.</p>
+        : unreachable ? null : engine.ready ? <p>The plant is ready.</p> : open > 0 ? <p>The Engine needs the missing data before it can calculate.</p> : stops.length > 0 ? <p>The Engine cannot calculate this plant.</p> : null}
+      {!running && !current && !engine.ready && stops.length > 0 && <ul className={styles.stops}>{stops.slice(0, 6).map((f) => <li key={f.id}><System block>{f.subject}: {f.message}</System></li>)}{stops.length > 6 && <li>And {stops.length - 6} more in Plant, To complete.</li>}</ul>}
+      <CheckProblem engine={engine} /><RunState engine={engine} />
+      <div className={styles.addRow} data-empty={current}><RunButton engine={engine} className={styles.primary} />{!running && !current && !engine.ready && open > 0 && <button type="button" className={styles.primary} onClick={() => onOpen(findings.some((f) => isPending(f) && f.phase !== 'plant') ? 'setup' : 'plant')}>Go to what is missing ({open})</button>}</div></div></section>
+  );
+}
+
+type Props = { plant: Plant; edit: EditPlant; findings: Finding[]; engine: Calculation; units: DisplayUnits; study: StudyControl; step: ResultStep; setStep: (step: ResultStep) => void; onOpen: (phase: 'setup' | 'plant') => void; onShow: (block: string) => void };
+/** What was calculated, in sheets, or why there is nothing yet. A result of the plant before an edit is always marked. */
+export default function ResultsPhase({ plant, edit, findings, engine, units, study, step, setStep, onOpen, onShow }: Props) {
+  const { result } = engine, current = isCurrent(engine), [basis, setBasis] = useState<'mass' | 'mole'>('mass'), versions = useKept(plant.id).kept?.versions.length ?? 0, run = study.study, at = STEPS.find((s) => s.id === step)!, tables = step !== 'study' && step !== 'versions';
+  const calculated: { state: State; text: string } = !result ? { state: 'idle', text: 'Not calculated' } : current ? { state: 'ok', text: 'Calculated' } : { state: 'todo', text: 'Outdated' };
+  const state = (id: ResultStep): { state: State; text: string } => (id === 'summary' ? says(engine) : id === 'versions' ? { state: 'idle', text: versions ? `${versions} kept` : 'None kept' }
+    : id !== 'study' ? calculated : !run ? { state: 'idle', text: 'Optional' } : run.status === 'running' ? { state: 'idle', text: `${run.points.length} of ${run.texts.length}` } : study.outdated ? { state: 'todo', text: 'Outdated' } : run.status === 'done' ? (run.points.some((p) => !p.result) ? { state: 'todo', text: `${run.points.filter((p) => p.result).length} of ${run.points.length} points` } : { state: 'ok', text: `${run.points.length} points` }) : { state: 'todo', text: 'Stopped' });
+  return (
+    <div className={styles.setup} data-steps="many">
+      <nav className={styles.steps} aria-label="Result sheets">{STEPS.map((s) => <button key={s.id} type="button" aria-current={s.id === step ? 'true' : undefined} onClick={() => setStep(s.id)}><strong>{s.title}</strong><System state={state(s.id).state}>{state(s.id).text}</System></button>)}</nav>
+      <section className={styles.step} aria-label={`Sheet: ${at.title}`}>
+        <header className={styles.stepHead}><div><h2>{at.title}</h2><p>{at.about}</p></div>
+          {(result || run) && <div>{step === 'streams' && <div className={styles.switch} role="group" aria-label="Composition by">{(['mass', 'mole'] as const).map((b) => <button key={b} type="button" aria-pressed={basis === b} onClick={() => setBasis(b)}>{b === 'mass' ? 'Mass' : 'Moles'}</button>)}</div>}
+            <div className={styles.switch} role="group" aria-label="Units">{(Object.keys(UNIT_SETS) as UnitSet[]).map((u) => <button key={u} type="button" aria-pressed={units.set === u} onClick={() => units.choose(u)}>{UNIT_SETS[u].label}</button>)}</div>
+            {result && current && tables && <button type="button" className={styles.button} onClick={() => downloadText(plantFileName(plant).replace(/\.plant\.json$/, '-results.csv'), resultCsv(plant, result, units), 'text/csv;charset=utf-8')}>Download table</button>}</div>}</header>
+        <div className={styles.page}>
+          {(result || run) && units.waiting && <System block>Shown in SI: the units service has not answered.</System>}
+          {step === 'summary' && <Verdict plant={plant} findings={findings} engine={engine} onOpen={onOpen} onShow={onShow} />}
+          {tables && step !== 'summary' && !result && <p className={styles.quiet}>Nothing has been calculated yet.</p>}
+          {tables && result && <div data-old={!current} className={styles.numbers}>{!current && <System state="todo" block>Outdated: before the last edit</System>}
+            {step === 'summary' && <><Products plant={plant} result={result} units={units} /><ResultNotices plant={plant} result={result} /></>}{step === 'streams' && <StreamTables plant={plant} result={result} units={units} basis={basis} />}
+            {step === 'equipment' && <EquipmentTable plant={plant} result={result} units={units} onShow={onShow} />}{step === 'balances' && <BalanceTables plant={plant} result={result} units={units} />}</div>}
+          {step === 'summary' && <section className={styles.resultSection} aria-label="Materials">{result && <h3>Materials</h3>}<MaterialTable plant={plant} level={null} engine={engine} /></section>}
+          {step === 'study' && <StudyStep plant={plant} edit={edit} engine={engine} units={units} control={study} />}
+          {step === 'versions' && <VersionsStep plant={plant} edit={edit} engine={engine} units={units} />}
+        </div>
+      </section>
+      {step !== 'summary' && <footer className={styles.foot}><div /><RunState engine={engine} /><RunButton engine={engine} className={styles.next} /></footer>}
     </div>
   );
 }
