@@ -18,7 +18,10 @@ const until = async (f, text) => { const end = Date.now() + 6000; let v; do { v 
 const plant = (test, text) => until(async () => { const p = (await stored())[0]; return p && test(p) ? p : null; }, text);
 const button = (name, exact = true) => page.getByRole('button', { name, exact });
 const diagram = page.locator('.react-flow'), nodeOf = (name) => diagram.locator('.react-flow__node').filter({ hasText: name }).first();
-const add = (item) => page.locator(`[data-item="${item}"]`).click();
+const tray = async (id) => { const b = page.locator(`#plant-${id}-toggle`); if (await b.getAttribute('aria-expanded') !== 'true') await b.click(); await page.locator('#plant-tray').waitFor(); };
+const add = async (item) => { await tray('add'); await page.locator(`[data-item="${item}"]`).click(); };
+const shut = async () => { if (await button('Close data').count()) { await button('Close data').click(); await page.waitForTimeout(350); } }, pick = async (name) => { await shut(); await nodeOf(name).click(); await button('Close data').waitFor(); await page.waitForTimeout(550); };
+const sheet = (name) => page.locator('[data-depth] > header h2', { hasText: name }).waitFor(), linked = async (from, to, test) => { if (!(await stored())[0].streams.some(test)) await drag(from, to); };
 const portOf = (id, p) => page.locator(`[data-port="${id}:${p}"]`);
 async function drag(from, to) {
   const a = await from.boundingBox(), b = await to.boundingBox(); assert.ok(a && b, 'both ends are visible');
@@ -31,67 +34,71 @@ try {
   await page.getByLabel('New plant').fill('Trial plant'); await button('Create').click(); await page.waitForURL('**/plants/plant-*');
 
   // Substances: the list is the one of the Engine.
-  await page.getByLabel('Use Water', { exact: true }).check(); await page.getByLabel('Use Ethanol', { exact: true }).check(); await page.getByLabel('Use UNIFAC, Dortmund').check();
-  await page.getByLabel(/Material that is not in the list/).fill('Starch'); await button('Add').click(); await page.getByText('No property data').waitFor();
-  await page.getByText('Vapour pressure').waitFor(); await plant((p) => p.substances.length === 3 && p.propertyPackage?.id === 'unifac-dortmund-public', 'substances are saved'); await shot('1-substances');
+  await page.getByLabel('Use Water', { exact: true }).check(); await page.getByLabel('Use Ethanol', { exact: true }).check();
+  await page.getByLabel(/Another material/).fill('Starch'); await button('Add').click(); await page.getByText('No property data').waitFor(); await button('Next: Property package').click(); await page.getByLabel('Use UNIFAC, Dortmund').check(); await page.getByRole('button', { name: /^Choose/ }).click();
+  await button('Data of Ethanol').click(); await page.getByText('Vapour pressure').waitFor(); await button('Close data').click(); await plant((p) => p.substances.length === 3 && p.propertyPackage?.id === 'unifac-dortmund-public', 'substances are saved'); await shot('1-substances');
 
   // Plant: raw material, two stages by click, one dropped, and a product.
   await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Plant/ }).click();
-  await page.getByText('Start with the fundamental stages').waitFor();
-  await add('raw_material');
+  await page.getByText('Start with the raw material').waitFor();
+  await add('raw_material'); await pick('Raw material'); await tray('missing');
   await page.locator('label', { hasText: 'Solid' }).click(); await fill('Temperature', '20', 'degC'); await fill('Pressure', '1', 'kg'); await fill('Amount', 'ten'); await page.getByText('Write a number, for example 25.5.').waitFor(); await fill('Amount', '500', 'kg/h'); await fill('Piece size', '40', 'mm');
   await fill('Fraction of Water', '0.8'); await fill('Fraction of Starch', '0.1');
-  const missing = page.getByRole('region', { name: 'What is missing' });
+  const missing = page.locator('#plant-tray');
   await missing.getByText('"kg" is not a unit for its pressure.').waitFor(); await missing.getByText('adds up to 0.9, not 1').waitFor();
   await fill('Pressure', '1', 'bar'); await fill('Fraction of Starch', '0.2'); await missing.getByText('adds up to').waitFor({ state: 'detached' });
   for (const item of ['preparation', 'reaction', 'separation', 'finishing', 'product']) await add(item);
-  await button('Fit').click(); await page.waitForTimeout(300);
+  await button('Tidy up').click(); await button('Fit').click(); await page.waitForTimeout(300);
   let p = await plant((x) => x.blocks.length === 4 && x.materials.length === 2, 'the stages are saved'); const stage = Object.fromEntries(p.blocks.map((b) => [b.kind, b.id])), [raw, product] = p.materials.map((m) => m.id);
-  await drag(portOf(raw, 'out'), portOf(stage.preparation, 'in')); await drag(portOf(stage.preparation, 'out'), portOf(stage.reaction, 'in')); await drag(portOf(stage.reaction, 'out'), portOf(stage.separation, 'in')); await drag(portOf(stage.separation, 'out'), portOf(stage.finishing, 'in')); await drag(portOf(stage.finishing, 'out'), portOf(product, 'in'));
-  p = await plant((x) => x.streams.length === 5, 'five streams are drawn'); assert.equal(await diagram.locator('.react-flow__edge').count(), 5);
+  p = await plant((x) => x.streams.length === 5, 'each element follows the one before it'); assert.ok(p.layout[raw][0] < p.layout[stage.preparation][0] && p.layout[stage.finishing][0] < p.layout[product][0], 'in order from left to right');
+  await shut(); await page.locator('.react-flow__edge').last().click(); await shut(); await page.locator('.react-flow__edge').last().click(); await page.keyboard.press('Delete'); await plant((x) => x.streams.length === 4, 'a stream is deleted'); await shut(); await drag(portOf(stage.finishing, 'out'), portOf(product, 'in')); p = await plant((x) => x.streams.length === 5, 'and drawn by hand'); assert.equal(await diagram.locator('.react-flow__edge').count(), 5);
   await drag(portOf(raw, 'out'), portOf(stage.reaction, 'in')); await page.getByRole('alert').filter({ hasText: 'Already used' }).waitFor(); await button('Close').click();
 
   // Assumed behaviour with its source; then a move, undone and redone.
-  await nodeOf('Separation').click(); await button('Recovery').click(); await page.getByLabel('Substance', { exact: true }).selectOption({ label: 'Ethanol' }); await page.getByLabel('Recovered in').selectOption({ index: 1 }); await fill('Value', '0.95'); await page.getByLabel('Source').fill('Value used only by this check'); await page.getByLabel('Source').blur();
+  await pick('Separation'); await button('Recovery').click(); await page.getByLabel('Substance', { exact: true }).selectOption({ label: 'Ethanol' }); await page.getByLabel('Recovered in').selectOption({ index: 1 }); await fill('Value', '0.95'); await page.getByLabel('Source').fill('Value used only by this check'); await page.getByLabel('Source').blur();
   await plant((x) => x.blocks.find((b) => b.kind === 'separation').basis.declarations?.[0]?.source, 'the declaration is saved');
-  const before = (await stored())[0].layout[stage.reaction], box = await nodeOf('Reaction').boundingBox();
+  await shut(); const before = (await stored())[0].layout[stage.reaction], box = await nodeOf('Reaction').boundingBox();
   await page.mouse.move(box.x + 90, box.y + 30); await page.mouse.down(); await page.mouse.move(box.x + 90, box.y + 110, { steps: 8 }); await page.mouse.up();
   const moved = (await plant((x) => x.layout[stage.reaction][1] !== before[1], 'the move is saved')).layout[stage.reaction]; await page.keyboard.press('Control+z'); await plant((x) => x.layout[stage.reaction][1] === before[1], 'undo returns the stage'); await page.keyboard.press('Control+y'); await plant((x) => x.layout[stage.reaction][1] === moved[1], 'redo'); await page.keyboard.press('Control+z');
-  await page.mouse.click(box.x + 90, box.y - 120); await shot('2-plant-stages');
+  await shut();
+  // The materials: what the person gave, multiplied by nothing else, and no value after a stage.
+  await tray('materials'); const table = page.locator('#plant-tray table'), row = (name) => table.getByRole('row', { name: new RegExp(`^${name}`) }).innerText(); assert.match(await row('Water'), /\b400\b/); assert.match(await row('Starch'), /\b100\b/); assert.match(await row('Total'), /\b500\b/); assert.equal((await table.innerText()).match(/not calculated/g).length, 5);
+  await button('Percent').click(); assert.match(await row('Water'), /\b80\b/); await button('Fraction').click(); assert.match(await row('Water'), /0\.8/); assert.match(await row('Total'), /\b1\b/); await page.keyboard.press('Escape'); await page.locator('#plant-tray').waitFor({ state: 'detached' }); await shot('2-plant-stages');
 
   // Into a stage and an operation, by mouse and by keyboard.
-  await nodeOf('Preparation').dblclick(); await page.getByText('Preparation is empty').waitFor({ state: 'detached' }).catch(() => {}); await page.getByText('Enters here').waitFor(); await page.getByText('Leaves here').waitFor();
+  await nodeOf('Preparation').dblclick(); await sheet('Preparation'); await page.getByText('Enters here').waitFor(); await page.getByText('Leaves here').waitFor();
   await add('washing'); await add('cooking'); await button('Fit').click(); await page.waitForTimeout(300);
-  p = await plant((x) => x.blocks.length === 6, 'operations'); const op = Object.fromEntries(p.blocks.filter((b) => b.level === 'operation').map((b) => [b.kind, b.id])), [s1, s2] = p.streams.map((s) => s.id);
-  await drag(portOf(`@${s1}`, 'out'), portOf(op.washing, 'in')); await drag(portOf(op.washing, 'out'), portOf(op.cooking, 'in')); await drag(portOf(op.cooking, 'out'), portOf(`@${s2}`, 'in')); await plant((x) => x.streams.length === 8, 'the inner streams'); await shot('3-plant-operations');
-  await nodeOf('Cooking').click(); await page.keyboard.press('Enter'); await page.locator('[aria-current="location"]', { hasText: 'Cooking' }).waitFor();
-  await add('pump'); await add('cooker'); await add('heat_exchanger'); await button('Fit').click(); await page.waitForTimeout(300); await page.getByText('Not available yet. The Engine has no published template').waitFor();
+  p = await plant((x) => x.blocks.length === 6, 'operations'); const op = Object.fromEntries(p.blocks.filter((b) => b.level === 'operation').map((b) => [b.kind, b.id])), [, s2] = p.streams.map((s) => s.id);
+  await plant((x) => x.streams.length === 7, 'the operations follow the stream that enters'); await drag(portOf(op.cooking, 'out'), portOf(`@${s2}`, 'in')); await plant((x) => x.streams.length === 8, 'the inner streams'); await shot('3-plant-operations');
+  await pick('Cooking'); await nodeOf('Cooking').press('Enter'); await sheet('Cooking');
+  await add('pump'); await add('cooker'); await add('heat_exchanger'); await button('Fit').click(); await page.waitForTimeout(300); await page.getByText('none can be calculated yet').waitFor(); await button('Tidy up').click(); await button('Fit').click(); await page.waitForTimeout(400);
   p = await plant((x) => x.blocks.length === 9, 'equipment'); const eq = Object.fromEntries(p.blocks.filter((b) => b.level === 'equipment').map((b) => [b.kind, b.id])), inner = p.streams.filter((s) => s.parent === stage.preparation);
-  await drag(portOf(`@${inner[1].id}`, 'out'), portOf(eq.pump, 'inlet')); await drag(portOf(eq.pump, 'outlet'), portOf(eq.cooker, 'inlet')); await drag(portOf(eq.cooker, 'outlet'), portOf(eq.heat_exchanger, 'hot_in'));
-  await nodeOf('E-101').click(); await page.getByLabel('Hot outlet').selectOption({ label: `Stream ${p.streams[1].name}` }); await nodeOf('CK-101').click(); await fill('Temperature', '95', 'degC'); p = await plant((x) => x.streams.length === 12 && x.blocks.find((b) => b.id === eq.cooker).conditions.temperature, 'equipment streams and conditions'); await shot('4-plant-equipment');
-  await page.keyboard.press('Escape'); await nodeOf('E-101').click(); await page.keyboard.press('Delete'); await plant((x) => x.blocks.length === 8 && x.streams.length === 10, 'delete with its streams'); await page.keyboard.press('Control+z'); await plant((x) => x.blocks.length === 9 && x.streams.length === 12, 'undo the deletion');
-  await page.keyboard.press('Alt+ArrowUp'); await page.locator('[aria-current="location"]', { hasText: 'Preparation' }).waitFor(); await button('Trial plant').click(); await page.locator('[aria-current="location"]', { hasText: 'Trial plant' }).waitFor();
-  await missing.getByRole('button', { name: /E-101 Not connected/ }).click(); await page.locator('[aria-current="location"]', { hasText: 'Cooking' }).waitFor(); await page.getByRole('heading', { name: 'Heat exchanger' }).waitFor();
+  const into = (id, port) => (s) => s.to.block === id && s.to.port === port;
+  await linked(portOf(`@${inner[1].id}`, 'out'), portOf(eq.pump, 'inlet'), into(eq.pump, 'inlet')); await linked(portOf(eq.pump, 'outlet'), portOf(eq.cooker, 'inlet'), into(eq.cooker, 'inlet')); await linked(portOf(eq.cooker, 'outlet'), portOf(eq.heat_exchanger, 'hot_in'), into(eq.heat_exchanger, 'hot_in'));
+  await pick('E-101'); await page.getByLabel('Hot outlet').selectOption({ label: `Stream ${p.streams[1].name}` }); await pick('CK-101'); await fill('Temperature', '95', 'degC'); p = await plant((x) => x.streams.length === 12 && x.blocks.find((b) => b.id === eq.cooker).conditions.temperature, 'equipment streams and conditions'); await shot('4-plant-equipment');
+  await pick('E-101'); await nodeOf('E-101').press('Delete'); await plant((x) => x.blocks.length === 8 && x.streams.length === 10, 'delete with its streams'); await page.keyboard.press('Control+z'); await plant((x) => x.blocks.length === 9 && x.streams.length === 12, 'undo the deletion');
+  await page.keyboard.press('Alt+ArrowUp'); await sheet('Preparation'); await page.getByRole('button', { name: /^Back to Stages/ }).click(); await sheet('Stages'); await tray('missing');
+  await missing.getByRole('button', { name: /E-101 ?Not connected/ }).click(); await sheet('Cooking'); await page.getByRole('heading', { name: 'Heat exchanger' }).waitFor();
 
   // Results: no number of the process.
-  await page.getByRole('button', { name: /Results/ }).click(); await page.getByText('Nothing has been calculated yet').waitFor(); await shot('5-results');
+  await button('Next: Results').click(); await page.getByText('Nothing has been calculated yet').waitFor(); assert.match(await page.getByRole('row', { name: /^Water/ }).innerText(), /\b400\b/); await shot('5-results');
 
   // Reload, export, delete and import.
   const kept = (await stored())[0]; await page.reload(); await page.getByText('Nothing has been calculated yet').waitFor(); assert.deepEqual((await stored())[0], kept);
   const download = page.waitForEvent('download'); await button('Export').click(); const file = await (await download).path(), text = fs.readFileSync(file, 'utf8'); assert.deepEqual(JSON.parse(text), kept);
-  await page.getByRole('link', { name: 'Plants', exact: true }).last().click(); await page.waitForURL('**/plants'); await button('Delete Trial plant').click(); await button('Delete').click(); await page.getByText('There are no plants in this browser.').waitFor();
+  await page.getByRole('link', { name: 'All plants' }).click(); await page.waitForURL('**/plants'); await button('Delete Trial plant').click(); await button('Delete').click(); await page.getByText('There are no plants in this browser.').waitFor();
   const input = page.getByLabel('Plant file'), send = (name, body) => input.setInputFiles({ name, mimeType: 'application/json', buffer: Buffer.from(body) });
   await send('bad.json', '{"format":"rage.plant","version":9}'); await page.getByRole('alert').filter({ hasText: 'not a valid plant file' }).waitFor();
   await send('plant.json', text); await page.getByRole('link', { name: 'Trial plant' }).waitFor(); assert.deepEqual((await stored())[0], kept, 'an imported plant is the exported one');
   await send('plant.json', text); await until(async () => (await stored()).length === 2, 'a second import is a copy'); assert.notEqual((await stored())[0].id, (await stored())[1].id);
 
   // A full storage and an offline service are said plainly.
-  await page.getByRole('link', { name: 'Trial plant' }).first().click(); await page.getByText('Substances in the Engine').waitFor();
+  await page.getByRole('link', { name: 'Trial plant' }).first().click(); const cover = page.getByRole('navigation', { name: 'Phases' }); await cover.getByRole('button', { name: /Plant.*to complete/ }).waitFor(); await shot('0-cover'); await cover.getByRole('button', { name: /Substances/ }).click(); await page.getByLabel('Use Acetone').waitFor();
   await page.evaluate(() => { const real = Storage.prototype.setItem; window.__restore = () => { Storage.prototype.setItem = real; }; Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
   await page.getByLabel('Use Acetone').check(); await page.getByRole('alert').filter({ hasText: 'The browser storage is full' }).waitFor(); await page.evaluate(() => window.__restore()); await button('Save again').click(); await page.getByText(/^Saved in this browser/).waitFor();
   // Dropping from the library, and a change made in another window.
   await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Plant/ }).click(); const openId = new URL(page.url()).pathname.split('/').pop(), mine = async () => (await stored()).find((x) => x.id === openId);
-  await page.locator('[data-item="separation"]').dragTo(diagram, { targetPosition: { x: 420, y: 90 } }); await until(async () => (await mine()).blocks.filter((b) => b.level === 'stage').length === 5, 'a dropped stage');
+  await tray('add'); await page.locator('[data-item="separation"]').dragTo(diagram, { targetPosition: { x: 420, y: 90 } }); await until(async () => (await mine()).blocks.filter((b) => b.level === 'stage').length === 5, 'a dropped stage');
   await page.evaluate((id) => { const k = `rage.plant.v1.${id}`, v = JSON.parse(localStorage.getItem(k)); v.document.name = 'Changed elsewhere'; localStorage.setItem(k, JSON.stringify(v)); }, openId);
   await add('product'); await page.getByRole('alert').filter({ hasText: 'was changed in another window' }).waitFor(); assert.equal((await mine()).name, 'Changed elsewhere', 'the other version is not overwritten');
   await button('Open the other version').click(); await page.getByRole('heading', { level: 1, name: 'Changed elsewhere' }).waitFor(); await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Substances/ }).click();

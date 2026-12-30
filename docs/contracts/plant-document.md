@@ -2,7 +2,7 @@
 
 The file of one plant in the process simulator (`/plants`): what is processed, how the plant is divided and what is declared. It holds no equation and no result.
 
-- **Code:** `frontend/app/plants/document/`: `contract.ts` (strict reader), `kinds.ts` (vocabularies), `edit.ts` (edits), `checks.ts` (what is missing), `flowsheet.ts` (map to the Engine).
+- **Code:** `frontend/app/plants/document/`: `contract.ts` (strict reader), `kinds.ts` (vocabularies), `edit.ts` (edits), `checks.ts` (what is missing), `flow.ts` (order along the streams), `materials.ts` (given substances by step), `flowsheet.ts` (map to the Engine).
 - **Tests:** `frontend/app/plants/verify_plant_contract.mjs`, `verify_plant_units.mjs` (against `core/unidades`), `verify_plant_catalog.mjs` (English text of the catalog), `verify_plants_screen.mjs` and `verify_plants_recovery.mjs` (browser).
 
 ## Contents

@@ -21,5 +21,5 @@ assert.equal(T.substanceName('110-54-3'), 'CAS 110-54-3'); for (const id of ['co
 // The screen reads no published name directly, and says whose limits the package table shows.
 const screen = fs.readFileSync('app/plants/SubstancesPhase.tsx', 'utf8');
 for (const [, field] of screen.matchAll(/(?<!\$)\{[a-z]+\.(nombre|fuente|motivo|condicion|forma)\}/g)) assert.fail(`${field} is shown as published`);
-assert.match(screen, /They are not the range of your mixture/); assert.equal(screen.match(/<th>Package limits/g)?.length, 2);
+assert.match(screen, /They are not the range of your mixture/); assert.equal(screen.match(/<span>Package limits<\/span>/g)?.length, 1, 'the limits of each package say whose they are');
 console.log(`plant catalog: ${texts} texts in English`);

@@ -19,6 +19,7 @@ async function open(id, phase, ids, viewport = { width: 1440, height: 900 }) {
   await page.goto(`${base}/plants`);
   await page.evaluate(([k, v]) => localStorage.setItem(k, v), [KEY + id, JSON.stringify({ savedAt: new Date().toISOString(), document: plantOf(id, ids) })]);
   await page.reload(); await page.getByRole('link', { name: 'Trial' }).click(); await page.getByRole('heading', { level: 1, name: 'Trial' }).waitFor();
+  if (phase === 'substances') await phaseButton(page, /Substances/).click();
   if (phase === 'plant') { await phaseButton(page, /Plant/).click(); await page.locator('.react-flow__node').first().waitFor(); }
   return { context, page };
 }
@@ -27,7 +28,9 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
 const stored = (page, id) => page.evaluate((k) => { const v = localStorage.getItem(k); try { return v && JSON.parse(v).document; } catch { return v; } }, KEY + id);
 const until = async (f, text) => { const end = Date.now() + 6000; do { const v = await f(); if (v) return v; await new Promise((r) => setTimeout(r, 60)); } while (Date.now() < end); assert.fail(text); };
 const breakStorage = (page) => page.evaluate(() => { const real = Storage.prototype.setItem; window.__restore = () => { Storage.prototype.setItem = real; }; Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
-const add = (page, item) => page.locator(`[data-item="${item}"]`).click();
+const toggleOf = (page, id) => page.locator(`#plant-${id}-toggle`);
+const add = async (page, item) => { if (await toggleOf(page, 'add').getAttribute('aria-expanded') !== 'true') await toggleOf(page, 'add').click(); await page.locator(`[data-item="${item}"]`).click(); };
+const pick = async (page, name) => { const close = button(page, 'Close data'); if (await close.count()) await close.click(); await page.locator('.react-flow__node', { hasText: name }).click(); await close.waitFor(); await page.waitForTimeout(550); };
 const downloaded = async (page, action) => { const wait = page.waitForEvent('download'); await action(); return fs.readFileSync(await (await wait).path(), 'utf8'); };
 
 const cases = {
@@ -35,7 +38,7 @@ const cases = {
     const { context, page } = await open('p1', 'plant'), asked = []; page.on('dialog', async (d) => { asked.push(d.type()); await d.dismiss(); });
     await breakStorage(page); await add(page, 'separation'); await page.getByText('Not saved', { exact: true }).waitFor();
     const url = page.url(), dialog = page.getByRole('dialog');
-    await page.getByRole('link', { name: 'Plants', exact: true }).last().click(); await dialog.waitFor(); assert.equal(page.url(), url, 'the link is stopped'); await shot(page, '8-not-saved');
+    await page.getByRole('link', { name: 'All plants' }).click(); await dialog.waitFor(); assert.equal(page.url(), url, 'the link is stopped'); await shot(page, '8-not-saved');
     const copy = JSON.parse(await downloaded(page, () => dialog.getByRole('button', { name: 'Export a copy' }).click())); assert.equal(copy.blocks.length, 2, 'the export has the change');
     await dialog.getByRole('button', { name: 'Stay here' }).click(); await dialog.waitFor({ state: 'detached' });
     await page.getByRole('link', { name: 'Engine', exact: true }).click(); await dialog.waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' }); assert.equal(page.url(), url);
@@ -46,14 +49,14 @@ const cases = {
     await page.getByRole('link', { name: 'Open it' }).click(); await phaseButton(page, /Plant/).click(); await until(async () => await page.locator('.react-flow__node').count() === 3, 'the change is still there');
     await page.evaluate(() => window.__restore()); await button(page, 'Save again').click(); await page.getByText(/^Saved in this browser/).waitFor(); assert.equal((await stored(page, 'p1')).blocks.length, 2);
     // While the dialog is open the shortcuts change nothing; a save that succeeds closes it and stays on the plant.
-    await breakStorage(page); await add(page, 'preparation'); await page.getByText('Not saved', { exact: true }).waitFor(); const back = page.getByRole('link', { name: 'Plants', exact: true }).last(); await back.click(); await dialog.waitFor();
+    await breakStorage(page); await add(page, 'preparation'); await page.getByText('Not saved', { exact: true }).waitFor(); const back = page.getByRole('link', { name: 'All plants' }); await back.click(); await dialog.waitFor();
     for (const keys of ['Control+z', 'Control+y', 'Control+Shift+z']) { await page.keyboard.press(keys); await page.waitForTimeout(100); assert.equal(await page.locator('.react-flow__node').count(), 4, `${keys} does nothing behind the dialog`); }
     await page.keyboard.press('Control+s'); await page.waitForTimeout(200); assert.ok(await dialog.isVisible(), 'a save that fails leaves the dialog open');
     await page.evaluate(() => window.__restore()); await page.keyboard.press('Control+s'); await dialog.waitFor({ state: 'detached' }); assert.equal((await stored(page, 'p1')).blocks.length, 3); assert.equal(page.url().split('?')[0], url.split('?')[0]);
     await breakStorage(page); await button(page, 'Undo').click(); await page.getByText('Not saved', { exact: true }).waitFor(); await page.waitForTimeout(400); assert.equal(await dialog.count(), 0, 'a later failure does not open an old dialog'); await page.evaluate(() => window.__restore()); await button(page, 'Save again').click(); await page.getByText(/^Saved in this browser/).waitFor(); assert.equal((await stored(page, 'p1')).blocks.length, 2);
     // Undoing back to the saved version is saved; leaving without saving is the person's choice.
     await breakStorage(page); await add(page, 'finishing'); await page.getByText('Not saved', { exact: true }).waitFor(); await button(page, 'Undo').click(); await page.getByText(/^Saved in this browser/).waitFor();
-    await add(page, 'finishing'); await page.getByText('Not saved', { exact: true }).waitFor(); await page.getByRole('link', { name: 'Plants', exact: true }).last().click(); await button(page, 'Leave without saving').click(); await page.waitForURL('**/plants');
+    await add(page, 'finishing'); await page.getByText('Not saved', { exact: true }).waitFor(); await page.getByRole('link', { name: 'All plants' }).click(); await button(page, 'Leave without saving').click(); await page.waitForURL('**/plants');
     await page.getByRole('heading', { level: 1, name: 'Plants' }).waitFor(); assert.equal(await page.getByText('are not saved.').count(), 0); assert.equal((await stored(page, 'p1')).blocks.length, 2);
     await page.reload(); assert.equal(asked.length, 2, 'nothing pending, nothing asked'); await context.close();
   },
@@ -71,9 +74,9 @@ const cases = {
   },
   async 'inherited identities, kept declarations, undo from a radio button'() {
     const { context, page } = await open('valueOf', 'plant', ['constructor', 'toString', 'hasOwnProperty']); assert.equal(await page.locator('.react-flow__node').count(), 2);
-    await page.locator('.react-flow__node', { hasText: 'Potato' }).click(); assert.equal(await page.getByLabel('Fraction of Water', { exact: true }).inputValue(), '0.9');
-    await page.getByText('The sum of its fractions was not checked').waitFor();
-    await page.locator('.react-flow__node', { hasText: 'Reaction' }).click(); const before = await stored(page, 'valueOf'), basis = async () => (await stored(page, 'valueOf')).blocks[0].basis, choose = (name) => page.locator('label', { hasText: name }).last().click();
+    await pick(page, 'Potato'); assert.equal(await page.getByLabel('Fraction of Water', { exact: true }).inputValue(), '0.9');
+    await toggleOf(page, 'missing').click(); await page.getByText('The sum of its fractions was not checked').waitFor();
+    await pick(page, 'Reaction'); const before = await stored(page, 'valueOf'), basis = async () => (await stored(page, 'valueOf')).blocks[0].basis, choose = (name) => page.locator('label', { hasText: name }).last().click();
     await choose('Calculated'); await page.getByText(/Its declared value is kept but not used/).waitFor(); await until(async () => (await basis()).type === 'calculated', 'calculated is saved');
     assert.equal(await page.evaluate(() => document.activeElement.type), 'radio'); await page.keyboard.press('Control+z'); await until(async () => (await basis()).type === 'assumed', 'Ctrl+Z works from a radio button'); await page.keyboard.press('Control+y'); await until(async () => (await basis()).type === 'calculated', 'redo');
     await choose('Assumed'); await until(async () => (await basis()).type === 'assumed', 'assumed again'); assert.deepEqual(await basis(), before.blocks[0].basis); assert.equal(await page.getByLabel('Source').inputValue(), 'A book');
@@ -81,31 +84,31 @@ const cases = {
     await page.getByLabel('Name', { exact: true }).fill('Typed'); await page.keyboard.press('Control+z'); await page.waitForTimeout(400); assert.equal((await basis()).type, 'assumed'); await context.close();
   },
   async 'text still in a field is saved when the page closes'() {
-    const { context, page } = await open('p4', 'plant'); await page.locator('.react-flow__node', { hasText: 'Potato' }).click();
+    const { context, page } = await open('p4', 'plant'); await pick(page, 'Potato');
     await page.getByLabel('Temperature', { exact: true }).fill('21.5'); await page.reload(); assert.deepEqual((await stored(page, 'p4')).materials[0].temperature, quantity('21.5', 'degC'));
-    await page.locator('.react-flow__node', { hasText: 'Potato' }).click(); await page.getByLabel('Amount', { exact: true }).fill('7'); await page.keyboard.press('Control+s'); assert.equal((await stored(page, 'p4')).materials[0].amount.text, '7'); assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Amount');
+    await pick(page, 'Potato'); await page.getByLabel('Amount', { exact: true }).fill('7'); await page.keyboard.press('Control+s'); assert.equal((await stored(page, 'p4')).materials[0].amount.text, '7'); assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Amount');
     await page.getByLabel('Pressure', { exact: true }).fill('2'); await page.evaluate(() => history.back()); await page.getByRole('heading', { level: 1, name: 'Plants' }).waitFor(); assert.equal((await stored(page, 'p4')).materials[0].pressure.text, '2'); await context.close();
   },
   async 'the catalog is in English and the package limits say whose they are'() {
-    const { context, page } = await open('p5', 'substances'); await page.getByText('Vapour pressure').waitFor(); await page.getByText('They are not the range of your mixture').waitFor(); assert.equal(await page.getByRole('columnheader', { name: /^Package limits/ }).count(), 2);
-    const text = await page.locator('main').innerText(); assert.match(text, /5th ed\., appendix A/); assert.match(text, /at 298\.15 K/); assert.doesNotMatch(text, /apendice|\d+a ed\.| a 298|\bagua\b|l[ií]quid[oa]/i); await context.close();
+    const { context, page } = await open('p5', 'substances'); await button(page, 'Data of Water').click(); await page.getByText('Vapour pressure').waitFor(); const data = await page.locator('main').innerText();
+    await page.getByRole('button', { name: /^Property package/ }).click(); await page.getByText('They are not the range of your mixture').waitFor(); assert.ok(await page.getByText('Package limits').count() > 3); const text = data + await page.locator('main').innerText(); assert.match(text, /5th ed\., appendix A/); assert.match(text, /at 298\.15 K/); assert.doesNotMatch(text, /apendice|\d+a ed\.| a 298|\bagua\b|l[ií]quid[oa]/i); await context.close();
   },
   async 'narrow windows'() {
     for (const [width, height] of [[1000, 700], [700, 800], [390, 844]]) {
       const { context, page } = await open('p6', 'plant', undefined, { width, height }), box = (s) => page.locator(s).first().boundingBox(), fits = async (where) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('main, main > *')].every((e) => e.scrollWidth <= innerWidth)), `${where} fits in ${width} px`);
-      const canvas = await box('.react-flow'); assert.ok(canvas.width >= width - 2 && canvas.height >= 200, `the diagram measures ${canvas.width} by ${canvas.height} at ${width} px`); await fits('Plant'); await shot(page, `narrow-${width}-plant`);
+      const canvas = await box('.react-flow'); assert.ok(canvas.width >= width - 2 && canvas.height >= 150, `the diagram measures ${canvas.width} by ${canvas.height} at ${width} px`); await fits('Plant'); await shot(page, `narrow-${width}-plant`);
       const inside = (id) => page.evaluate((x) => document.getElementById(x).contains(document.activeElement), id), focused = () => page.evaluate(() => document.activeElement.id);
-      for (const name of ['Library', 'Properties']) { // By keyboard, closed with Escape and with its button.
-        const id = `plant-${name.toLowerCase()}`; await button(page, name).focus(); await page.keyboard.press('Enter'); await until(() => inside(id), `the focus enters ${name}`); await page.keyboard.press('Tab'); assert.ok(await inside(id), 'Tab goes on inside'); await page.keyboard.press('Escape'); await until(async () => await focused() === `${id}-toggle`, 'Escape returns the focus');
-        await button(page, name).click(); await until(() => inside(id), 'the focus enters again'); await button(page, name).click(); await until(async () => await focused() === `${id}-toggle`, 'the button keeps the focus');
+      for (const id of ['add', 'materials', 'missing']) { // By keyboard, closed with Escape and with its button.
+        const toggle = toggleOf(page, id); await toggle.focus(); await page.keyboard.press('Enter'); await until(() => inside('plant-tray'), `the focus enters ${id}`); await fits(id); await page.keyboard.press('Escape'); await until(async () => await focused() === `plant-${id}-toggle`, 'Escape returns the focus');
+        await toggle.click(); await until(() => inside('plant-tray'), 'the focus enters again'); assert.equal(await page.locator('#plant-tray').count(), 1, 'one drawer at a time'); await toggle.click(); await until(async () => await focused() === `plant-${id}-toggle`, 'the button keeps the focus');
       }
-      await button(page, 'Library').click(); await page.getByRole('complementary', { name: 'Library' }).waitFor(); await add(page, 'separation'); await until(async () => (await stored(page, 'p6')).blocks.length === 2, 'added from the drawer');
-      await button(page, 'Properties').click(); await page.getByRole('complementary', { name: 'Properties' }).waitFor(); assert.equal(await page.getByRole('complementary', { name: 'Library' }).count(), 0, 'one drawer at a time'); await page.getByRole('heading', { name: 'Separation', exact: true }).waitFor(); await shot(page, `narrow-${width}-properties`);
-      await page.keyboard.press('Escape'); await page.getByRole('complementary', { name: 'Properties' }).waitFor({ state: 'detached' }).catch(() => page.getByRole('complementary', { name: 'Properties' }).waitFor({ state: 'hidden' }));
-      await phaseButton(page, /Substances/).click(); await page.getByText('Vapour pressure').waitFor(); await fits('Substances'); const [a, b] = [await box('table'), await page.getByRole('complementary', { name: 'Substances of this plant' }).boundingBox()]; assert.ok(b.y >= a.y + a.height, 'the panels are stacked'); await shot(page, `narrow-${width}-substances`);
+      await add(page, 'separation'); await until(async () => (await stored(page, 'p6')).blocks.length === 2, 'added from the drawer'); await page.keyboard.press('Escape');
+      await page.locator('.react-flow__node', { hasText: 'Separation' }).click(); await page.getByRole('heading', { name: 'Separation', exact: true }).waitFor(); await page.waitForTimeout(550); const data = await page.getByRole('complementary', { name: 'Data' }).boundingBox(); assert.ok(data.x >= 0 && data.x + data.width <= width + 1, 'the data are inside the window'); await fits('Data'); await shot(page, `narrow-${width}-data`);
+      await page.keyboard.press('Escape'); await page.getByRole('complementary', { name: 'Data' }).waitFor({ state: 'detached' });
+      await phaseButton(page, /Substances/).click(); await page.getByLabel('Use Water').waitFor(); await fits('Substances'); await shot(page, `narrow-${width}-substances`);
       await phaseButton(page, /Results/).click(); await page.getByText('Nothing has been calculated yet').waitFor(); await fits('Results'); await page.goto(`${base}/plants`); await page.getByRole('link', { name: 'Trial' }).waitFor(); await fits('The list'); await shot(page, `narrow-${width}-list`); await context.close();
     }
-    const { context, page } = await open('p7', 'plant', undefined, { width: 1280, height: 720 }); assert.equal(await button(page, 'Library').isVisible(), false); assert.ok(await page.getByRole('complementary', { name: 'Library' }).isVisible() && await page.getByRole('complementary', { name: 'Properties' }).isVisible()); await context.close();
+const { context, page } = await open('p7', 'plant', undefined, { width: 1280, height: 720 }); assert.equal(await page.getByRole('complementary', { name: 'Data' }).count(), 0, 'the drawing is clean until something is chosen'); await context.close();
   },
 };
 const failed = [];

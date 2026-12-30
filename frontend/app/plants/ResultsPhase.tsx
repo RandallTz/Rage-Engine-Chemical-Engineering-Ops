@@ -1,21 +1,18 @@
+import { isPending, type Finding, type UnitReading } from './document/checks';
 import type { Plant } from './document/contract';
-import { isPending, type Finding } from './document/checks';
+import MaterialTable from './MaterialTable';
 import styles from './plants.module.css';
 
-/** No result exists in this version, so no number is shown. */
-export default function ResultsPhase({ plant, findings, onOpen }: { plant: Plant; findings: Finding[]; onOpen: (phase: 'substances' | 'plant') => void }) {
-  const open = findings.filter(isPending).length, units = plant.blocks.filter((b) => b.level === 'equipment').length;
+/** No result exists in this version, so the only numbers shown are the ones that the person gave. */
+export default function ResultsPhase({ plant, findings, units, onOpen }: { plant: Plant; findings: Finding[]; units: ReadonlyMap<string, UnitReading>; onOpen: (phase: 'substances' | 'plant') => void }) {
+  const open = findings.filter(isPending).length;
   return (
-    <div className={styles.results}><div>
-      <h2>Nothing has been calculated yet</h2>
-      <p>This version draws and saves the plant. It does not calculate it, so there are no flows, temperatures or energy uses to show.</p>
-      <dl>
-        <div><dt>Data still missing or wrong</dt><dd>{open}</dd></div>
-        <div><dt>Equipment in the plant</dt><dd>{units}</dd></div>
-        <div><dt>Equipment the Engine can calculate here</dt><dd>0</dd></div>
-      </dl>
-      <p>The results of each stream and each unit will appear here when the Engine publishes its equipment templates and this screen can run them.</p>
-      <p>{open > 0 && <button className={styles.primary} onClick={() => onOpen(findings.find(isPending)!.phase)}>Go to what is missing</button>}</p>
-    </div></div>
+    <div className={styles.page}>
+      <header className={styles.sheetHead}><h2>Results</h2><p>Each substance from the raw material to the product.</p></header>
+      <section className={styles.verdict}><strong>Nothing has been calculated yet</strong>
+        <p>This version draws and saves the plant. The Engine has no published equipment that this screen can run, so there are no flows, temperatures or energy uses to show.</p>
+        {open > 0 && <button className={styles.primary} onClick={() => onOpen(findings.find(isPending)!.phase)}>Go to what is missing ({open})</button>}</section>
+      <MaterialTable plant={plant} level={null} units={units} />
+    </div>
   );
 }

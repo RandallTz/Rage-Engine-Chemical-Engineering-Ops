@@ -67,6 +67,18 @@ export function connect(plant: Plant, parent: string | null, from: Endpoint, to:
   const names = new Set(plant.streams.map((s) => s.name)); let n = 1; while (names.has(String(n))) n++;
   return { plant: finish({ ...plant, streams: [...plant.streams, { id, parent, name: continues ? null : String(n), from, to }] }), id };
 }
+/** Joins a new element to the one it follows when there is only one way to do it; otherwise returns the same plant.
+ *  `previous` is a material, a block or a stream that enters this level. Without it, the first block of a level takes the only stream that enters. */
+export function follow(plant: Plant, parent: string | null, previous: string | null, added: string): Plant {
+  const owner = (e: Endpoint) => ('material' in e ? e.material : 'boundary' in e ? e.boundary : e.block);
+  const carriesMaterial = (e: Endpoint) => !('port' in e) || equipmentPorts(findBlock(plant, e.block)!.kind).find((p) => p.id === e.port)!.kind === 'material';
+  const free = (side: 'from' | 'to') => endpoints(plant, parent, side).filter((o) => !o.stream && carriesMaterial(o.endpoint)).map((o) => o.endpoint);
+  const first = childrenOf(plant, parent).length === 1, starts = free('from').filter((e) => (previous ? owner(e) === previous : first && 'boundary' in e)), ends = free('to').filter((e) => owner(e) === added);
+  if (starts.length !== 1 || ends.length !== 1 || previous === added) return plant;
+  // A stage or an operation that already sends its material on is branched only by the person.
+  if ('block' in starts[0] && !('port' in starts[0]) && boundaryStreams(plant, starts[0].block).leaving.length) return plant;
+  return connect(plant, parent, starts[0], ends[0]).plant;
+}
 /** Removes blocks with their contents, materials and streams, and every stream that depended on them. */
 export function remove(plant: Plant, ids: Iterable<string>): Plant {
   const gone = new Set(ids);

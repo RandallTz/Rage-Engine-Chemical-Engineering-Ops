@@ -46,6 +46,12 @@ export type BlockDiagramProps = {
   /** Receives what `setDiagramItem` stored in a drag, and where it was dropped. */
   onDropItem?: (item: string, position: [number, number]) => void;
   empty?: ReactNode; label: string;
+  /** The page shows the path itself. */
+  hidePath?: boolean;
+  /** Pixels of the right side that a panel of the page covers: the selected node moves out from under it. */
+  covered?: number;
+  /** A click on a node, also on one that was already selected. */
+  onActivate?: (id: string) => void;
 };
 
 const ITEM = 'application/x-block-diagram-item';
@@ -72,22 +78,46 @@ function StreamView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, ta
   const [path, labelX, labelY] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 3, offset: 22 });
   return <BaseEdge id={id} path={path} markerEnd={markerEnd} label={label} labelX={labelX} labelY={labelY} labelShowBg labelBgPadding={[6, 3]} labelBgBorderRadius={2} interactionWidth={18} />;
 }
+const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const fitting = (covered: number) => ({ padding: { top: '7%', bottom: '7%', left: '5%', right: covered ? `${covered + 24}px` as const : '5%' as const }, maxZoom: 1 }) as const;
+/** While the whole drawing is in view it stays in view, whatever is added or however the window changes. */
+function KeepInView({ nodes, selection, covered, still }: { nodes: DiagramNode[]; selection: readonly string[]; covered: number; still: boolean }) {
+  const flow = useReactFlow(), width = useStore((s) => s.width), height = useStore((s) => s.height), last = useRef<{ width: number; height: number; covered: number; nodes: DiagramNode[] } | null>(null);
+  useEffect(() => {
+    if (!width || !height) return;
+    const before = last.current; last.current = { width, height, covered, nodes }; if (!before) return;
+    const room = before.width !== width || before.height !== height || before.covered > covered; // A panel that opens does not move the node just clicked.
+    if ((!room && before.nodes.length === nodes.length) || !nodes.length) return;
+    const { x, y, zoom } = flow.getViewport(), seen = (rows: DiagramNode[], w: number, h: number, edge: number) => rows.every((n) => n.position[0] * zoom + x >= edge && n.position[1] * zoom + y >= edge && (n.position[0] + n.width) * zoom + x <= w - edge && (n.position[1] + n.height) * zoom + y <= h - edge);
+    if (seen(before.nodes, before.width, before.height, 0) && (room || !seen(nodes, width - covered, height, 16))) void flow.fitView({ ...fitting(covered), duration: calm() ? 0 : 220 });
+  }, [nodes, width, height, covered, flow]);
+  const chosen = selection.length === 1 && covered && still ? nodes.find((n) => n.id === selection[0]) : undefined;
+  useEffect(() => {
+    if (!chosen) return;
+    const timer = setTimeout(() => { // After a possible second click, which opens the node.
+      const { x, y, zoom } = flow.getViewport(), hidden = (chosen.position[0] + chosen.width) * zoom + x - (width - covered - 32);
+      if (hidden > 0 && width - covered > chosen.width * zoom) void flow.setViewport({ x: x - hidden, y, zoom }, { duration: calm() ? 0 : 200 });
+    }, 420);
+    return () => clearTimeout(timer);
+  }, [chosen, covered, width, flow]);
+  return null;
+}
 const nodeTypes = { block: BlockView }, edgeTypes = { stream: StreamView };
 
-function Tools() {
+function Tools({ covered }: { covered: number }) {
   const flow = useReactFlow(), zoom = useStore((s) => s.transform[2]);
   return (
     <div className={styles.tools} role="group" aria-label="View">
       <button type="button" onClick={() => void flow.zoomOut()} aria-label="Zoom out">−</button>
       <button type="button" className={styles.zoom} onClick={() => void flow.zoomTo(1)} aria-label={`Zoom ${Math.round(zoom * 100)} percent. Set to 100 percent`}>{Math.round(zoom * 100)}%</button>
       <button type="button" onClick={() => void flow.zoomIn()} aria-label="Zoom in">+</button>
-      <button type="button" onClick={() => void flow.fitView({ padding: 0.07, maxZoom: 1.25 })}>Fit</button>
+      <button type="button" onClick={() => void flow.fitView(fitting(covered))}>Fit</button>
     </div>
   );
 }
 
 function Level(props: BlockDiagramProps) {
-  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label } = props;
+  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label, covered = 0, onActivate } = props;
   const flow = useRef<ReactFlowInstance<BlockNode, LabelledEdge> | null>(null);
   const [dragged, setDragged] = useState<Record<string, [number, number]>>({});
   const [startFitted] = useState(nodes.length > 0);
@@ -134,14 +164,16 @@ function Level(props: BlockDiagramProps) {
       nodes={shown} edges={drawn} nodeTypes={nodeTypes} edgeTypes={edgeTypes} aria-label={label}
       onInit={(instance) => { flow.current = instance; }} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
       onConnect={(c) => { const [a, b] = ends(c); const problem = connectionProblem?.(a, b); if (problem) onRejected?.(problem); else onConnect?.(a, b); }}
+      onNodeClick={(_, node) => onActivate?.(node.id)}
       onNodeDoubleClick={(_, node) => { if (node.data.block.canEnter) props.onEnter?.(node.id); }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes(ITEM)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
       onDrop={(e) => { const item = e.dataTransfer.getData(ITEM); if (!item || !flow.current) return; e.preventDefault(); const p = flow.current.screenToFlowPosition({ x: e.clientX, y: e.clientY }); onDropItem?.(item, [Math.round(p.x), Math.round(p.y)]); }}
       nodesConnectable={!!onConnect} nodesDraggable={!!onMove} deleteKeyCode={null} zoomOnDoubleClick={false} connectionRadius={26} connectionLineType={ConnectionLineType.SmoothStep}
-      fitView={startFitted} fitViewOptions={{ padding: 0.07, maxZoom: 1.25 }} minZoom={0.2} maxZoom={3} multiSelectionKeyCode={['Control', 'Meta', 'Shift']} selectionKeyCode="Shift" elevateNodesOnSelect={false}
+      fitView={startFitted} fitViewOptions={fitting(covered)} minZoom={0.2} maxZoom={3} multiSelectionKeyCode={['Control', 'Meta', 'Shift']} selectionKeyCode="Shift" elevateNodesOnSelect={false} selectNodesOnDrag={false}
     >
       <Background variant={BackgroundVariant.Lines} gap={24} color="var(--diagram-grid, #1b2027)" />
-      <Tools />
+      <Tools covered={covered} />
+      <KeepInView nodes={nodes} selection={selection} covered={covered} still={!Object.keys(dragged).length} />
       {!nodes.length && empty && <div className={styles.empty}>{empty}</div>}
     </ReactFlow>
   );
@@ -164,11 +196,11 @@ export function BlockDiagram(props: BlockDiagramProps) {
   }
   return (
     <div className={styles.frame} ref={frame} tabIndex={-1} onKeyDownCapture={onKeyDown} role="group" aria-label={label}>
-      <nav className={styles.path} aria-label="Level">
+      {!props.hidePath && <nav className={styles.path} aria-label="Level">
         {path.map((c, i) => i === path.length - 1
           ? <span key={c.id ?? ''} aria-current="location">{c.label}</span>
           : <button key={c.id ?? ''} type="button" onClick={() => onLeave?.(c.id)}>{c.label}</button>)}
-      </nav>
+      </nav>}
       <div className={styles.canvas} style={{ '--port': `${PORT}px` } as CSSProperties}>
         <Level key={level} {...props} />
       </div>

@@ -1,13 +1,16 @@
 /** Draws one level of a plant with the block-diagram and process-symbols modules. Presentation only. */
+import type { ReactNode } from 'react';
 import type { DiagramEdge, DiagramEnd, DiagramNode } from '../../modules/block-diagram';
 import { PROCESS_SYMBOLS, ProcessSymbol, type ProcessSymbolName } from '../../modules/process-symbols';
 import { EQUIPMENT, equipmentPorts, kindsOf, STATES, type EquipmentId, type OperationId, OPERATIONS } from './document/kinds';
-import { boundaryStreams, childrenOf, findBlock, streamName, streamsIn, type Point } from './document/edit';
-import { at, type Block, type Endpoint, type Plant } from './document/contract';
+import { boundaryStreams, childrenOf, findBlock, rootStream, streamName, streamsIn, type Point } from './document/edit';
+import { flowRanks } from './document/flow';
+import { CompositionBar, sharesOf } from './matter';
+import { at, type Block, type Endpoint, type Material, type Plant, type Stream } from './document/contract';
 import { isPending, type Finding } from './document/checks';
 import styles from './plants.module.css';
 
-const STAGE = { width: 176, height: 84 }, OPERATION = { width: 164, height: 72 }, FLAG = { width: 136, height: 42 }, GAP = 54;
+const STAGE = { width: 200, height: 188 }, OPERATION = { width: 190, height: 84 }, FLAG = { width: 160, height: 66 }, GAP = 60;
 /** A stream of the level above, drawn as a terminal in this level. */
 export const terminalId = (stream: string) => `@${stream}`;
 export const isTerminal = (id: string) => id.startsWith('@');
@@ -30,6 +33,19 @@ export function blockSize(level: Block['level'], kind: string) {
   return { width, height };
 }
 export const flagSize = FLAG;
+/** Every element of a level in columns, in the order of the flow. */
+export function tidy(plant: Plant, level: string | null): Record<string, Point> {
+  const { nodes, edges } = plantDiagram(plant, level, []), rank = flowRanks(nodes.map((n) => n.id), edges.map((e) => [e.from.node, e.to.node])), last = Math.max(0, ...rank.values());
+  const ends = new Set([...plant.materials.filter((m) => m.role === 'product').map((m) => m.id), ...(level ? boundaryStreams(plant, level).leaving.map((s) => terminalId(s.id)) : [])]), out: Record<string, Point> = {};
+  const columns = Array.from({ length: last + 1 }, (_, i) => nodes.filter((n) => (ends.has(n.id) ? last : rank.get(n.id)) === i).sort((a, b) => a.position[1] - b.position[1])).filter((c) => c.length);
+  let x = 0;
+  for (const column of columns) {
+    const width = Math.max(...column.map((n) => n.width)), gap = 56; let y = 214 - (column.reduce((sum, n) => sum + n.height + gap, -gap)) / 2;
+    for (const n of column) { out[isTerminal(n.id) ? `${n.id.slice(1)}@${level}` : n.id] = [Math.round(x + (width - n.width) / 2), Math.round(y)]; y += n.height + gap; }
+    x += width + GAP + 10;
+  }
+  return out;
+}
 /** To the right of what is already in the level, on the same line. */
 export function nextPosition(plant: Plant, parent: string | null): Point {
   const points = childrenOf(plant, parent).map((b) => at(plant.layout, b.id)).filter((p) => p !== undefined);
@@ -40,26 +56,28 @@ export function nextPosition(plant: Plant, parent: string | null): Point {
 }
 export function nextMaterialPosition(plant: Plant, role: 'raw_material' | 'product'): Point {
   const same = plant.materials.filter((m) => m.role === role).map((m) => at(plant.layout, m.id)).filter((p) => p !== undefined);
-  if (same.length) { const low = same.reduce((a, b) => (b[1] > a[1] ? b : a)); return [low[0], low[1] + 80]; }
+  if (same.length) { const low = same.reduce((a, b) => (b[1] > a[1] ? b : a)); return [low[0], low[1] + 100]; }
   const right = Math.max(400, ...childrenOf(plant, null).map((b) => (at(plant.layout, b.id)?.[0] ?? 0) + STAGE.width + GAP));
-  return role === 'raw_material' ? [0, 141] : [right, 141];
+  return role === 'raw_material' ? [0, 181] : [right, 181];
 }
 
 export function plantDiagram(plant: Plant, level: string | null, findings: Finding[]): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
   const nodes: DiagramNode[] = [];
   const marks = (id: string) => findings.filter((f) => f.select === id && isPending(f));
-  const mark = (id: string) => { const rows = marks(id); return rows.length ? <span className={styles.mark} data-severity={rows.some((f) => f.severity === 'wrong') ? 'wrong' : 'missing'} title={rows.map((f) => f.message).join('\n')} /> : null; };
-  const flag = (id: string, name: string, detail: string, direction: 'in' | 'out', position: Point, canMark: string, spoken: string) => nodes.push({
+  const mark = (id: string) => { const rows = marks(id); return rows.length ? <span className={styles.mark} data-severity={rows.some((f) => f.severity === 'wrong') ? 'wrong' : 'missing'} title={rows.map((f) => f.message).join('\n')}>{rows.length}</span> : null; };
+  const flag = (id: string, name: string, detail: string, direction: 'in' | 'out', position: Point, canMark: string, spoken: string, matter?: ReactNode) => nodes.push({
     id, position, ...FLAG, label: spoken,
     ports: [{ id: direction, direction, side: direction === 'out' ? 'right' : 'left', x: direction === 'out' ? FLAG.width : 0, y: FLAG.height / 2, label: spoken, kind: 'material' }],
-    content: <div className={styles.flag} data-direction={direction}><svg aria-hidden="true" viewBox={`0 0 ${FLAG.width} ${FLAG.height}`}><path d={direction === 'out' ? 'M1 1H118L135 21L118 41H1Z' : 'M1 21L18 1H135V41H18Z'} /></svg><strong>{name}</strong><small>{detail}</small>{mark(canMark)}</div>,
+    content: <div className={styles.flag} data-direction={direction}><svg aria-hidden="true" viewBox={`0 0 ${FLAG.width} ${FLAG.height}`}><path d={direction === 'out' ? 'M1 1H138L159 33L138 65H1Z' : 'M1 33L22 1H159V65H22Z'} /></svg><strong>{name}</strong><small>{detail}</small>{matter}{mark(canMark)}</div>,
   });
   const children = childrenOf(plant, level);
-  if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? 'Leaves the plant' : m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material', m.role === 'product' ? 'in' : 'out', at(plant.layout, m.id) ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`);
+  const matterOf = (m: Material | undefined) => (m?.role === 'raw_material' && plant.substances.length ? <CompositionBar substances={plant.substances} shares={sharesOf(plant, m)} /> : null);
+  const source = (s: Stream) => { const { from } = rootStream(plant, s); return 'material' in from ? plant.materials.find((m) => m.id === from.material) : undefined; };
+  if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? 'Leaves the plant' : m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material', m.role === 'product' ? 'in' : 'out', at(plant.layout, m.id) ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`, matterOf(m));
   else {
     const { entering, leaving } = boundaryStreams(plant, level), right = Math.max(420, ...children.map((b) => (at(plant.layout, b.id)?.[0] ?? 0) + (b.level === 'operation' ? OPERATION.width + GAP : 160)));
-    entering.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Enters here', 'out', at(plant.layout, `${s.id}@${level}`) ?? [0, 135 + i * 80], s.id, `Stream ${streamName(plant, s)}, enters`));
-    leaving.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Leaves here', 'in', at(plant.layout, `${s.id}@${level}`) ?? [right, 135 + i * 80], s.id, `Stream ${streamName(plant, s)}, leaves`));
+    entering.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Enters here', 'out', at(plant.layout, `${s.id}@${level}`) ?? [0, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, enters`, matterOf(source(s))));
+    leaving.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Leaves here', 'in', at(plant.layout, `${s.id}@${level}`) ?? [right, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, leaves`));
   }
   for (const b of children) {
     const size = blockSize(b.level, b.kind), kind = kindsOf(b.level)[b.kind].label, position = at(plant.layout, b.id) ?? [190, 120];
@@ -76,9 +94,9 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
     nodes.push({
       id: b.id, position, ...size, label: `${b.level === 'stage' ? 'Stage' : 'Operation'} ${b.name}`, canEnter: true,
       ports: [{ id: 'in', direction: 'in', side: 'left', x: 0, y: size.height / 2, label: 'Streams that enter', kind: 'material' }, { id: 'out', direction: 'out', side: 'right', x: size.width, y: size.height / 2, label: 'Streams that leave', kind: 'material' }],
-      content: <div className={styles.block} data-level={b.level} data-purpose={b.level === 'stage' ? b.kind : undefined}>
-        <ProcessSymbol name={symbolOf(b)} fit={30} /><div><strong>{b.name}</strong><small>{b.name === kind ? '' : kind}</small></div>
-        <footer><span data-basis={b.basis.type}>{b.basis.type === 'assumed' ? 'Assumed' : 'Calculated'}</span><span>{inside ? `${inside} ${parts}` : 'Empty'}</span></footer>{mark(b.id)}</div>,
+      content: b.level === 'stage'
+        ? <div className={styles.stage}><header><strong>{b.name}</strong>{b.name !== kind && <small>{kind}</small>}</header><ProcessSymbol name={symbolOf(b)} fit={62} /><footer><span>{inside ? `${inside} ${parts}` : 'Empty'}</span><span>{b.basis.type === 'assumed' ? 'Assumed' : 'Calculated'}</span></footer>{mark(b.id)}</div>
+        : <div className={styles.operation}><ProcessSymbol name={symbolOf(b)} fit={44} /><div><strong>{b.name}</strong>{b.name !== kind && <small>{kind}</small>}<small>{inside ? `${inside} ${parts}` : 'Empty'}, {b.basis.type}</small></div>{mark(b.id)}</div>,
     });
   }
   const edges = streamsIn(plant, level).map((s): DiagramEdge => {
