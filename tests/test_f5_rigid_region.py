@@ -373,9 +373,10 @@ def test_unstable_or_mismatched_feed_is_located(rigid):
     assert _rejection(model) == ('reaction_feed_inventory_mismatch', PATH)
 
 
-@pytest.mark.parametrize('package', bridge.EOS_PAQUETES)
 @pytest.mark.parametrize('phase, kind', [('liquido', 'liquid'), ('vapor', 'vapor')])
-def test_equation_of_state_rigid_region_names_the_missing_bounds(package, phase, kind):
+def test_psrk_rigid_region_names_the_missing_bounds(phase, kind):
+    """The Peng-Robinson package has certified bounds (tests/test_f5_rigid_eos.py); PSRK has none."""
+    package = 'psrk-unifac'
     region = SimpleNamespace(owner='gas', closure=SimpleNamespace(package=package, anchor='gas', single=True, kind=kind, spec='UV'))
     entry = {'provider': 'package', 'packageId': package, 'anchor': 'gas', 'phaseId': phase}
     volume = {'termodinamica': {'paqueteId': package}, 'frontera': {'tipo': 'rigida'}}

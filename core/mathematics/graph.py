@@ -25,8 +25,24 @@ def solve_unique(equation,unknown,names=None):
     return _solve_unique(equation,unknown)
 
 
+# An explicit transcendental relation at least this large is used as recorded. Smaller ones keep the simplified
+# form, because recorded histories carry signatures of it.
+EXPLICIT_OPERATIONS=200
+
+
+def _large_explicit(equation,unknown):
+    """unknown = R with R free of the unknown is its own unique solution. Simplifying a large R with logarithms or roots, such as
+    a derivative of a residual Helmholtz energy, takes minutes and proves nothing more: the row that recorded R already
+    carries the domain guards of its denominators, roots and logarithms (`add`)."""
+    return (isinstance(equation,sp.Equality) and equation.lhs==unknown and not equation.rhs.has(unknown)
+            and (equation.rhs.has(sp.log) or any(p.exp.is_Rational and not p.exp.is_Integer for p in equation.rhs.atoms(sp.Pow)))
+            and sp.count_ops(equation.rhs)>=EXPLICIT_OPERATIONS)
+
+
 @pure(4096, expressions=True)
 def _solve_unique(equation,unknown):
+    if _large_explicit(equation,unknown):
+        return equation.rhs,()
     target=sp.Dummy('isolated')
     changed=equation.xreplace({unknown:target}) if isinstance(equation,sp.Equality) else equation
     if not isinstance(changed,sp.Equality):

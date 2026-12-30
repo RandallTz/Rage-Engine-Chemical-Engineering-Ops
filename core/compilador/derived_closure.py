@@ -54,6 +54,8 @@ def _stability_text(stability):
 class PackageClosure:
     """One volume's recorded package closure, lowered for derived execution."""
 
+    proved_outputs = ()   # quantities whose recorded relation is proved equal to the executed one instead of replacing it
+
     def __init__(self, system, volume):
         self.system = system
         self.owner = owner = volume['id']
@@ -476,6 +478,14 @@ class RigidVapourClosure(PackageClosure):
         return (policy.get('cantidad') == 'monofasico' and q('V') in system.parameter_symbols
                 and q('P') not in system.parameter_symbols)
 
+    @staticmethod
+    def of(system, volume):
+        """The closure of a region that `applies`: an equation of state has its own inversion at fixed U and V."""
+        packages = {p['id']: p['modelo']['id'] for p in system.model['termodinamica']['paquetes']}
+        name = packages.get(volume['termodinamica'].get('paqueteId'))
+        eos = bridge.PACKAGE_ALIASES.get(name, name) in bridge.EOS_PAQUETES
+        return (EosVolumeClosure if eos else RigidVapourClosure)(system, volume)
+
     def __init__(self, system, volume):
         super().__init__(_PressureAsOutput(system, sp.Function('P__' + volume['id'])(system.time)), volume)
         self.system = system
@@ -564,7 +574,7 @@ class RigidVapourClosure(PackageClosure):
     def _single(self, n, energy, volume, stage):
         r = self._state(n, energy, volume, stage, True)
         if not r['single_phase_stable']:
-            message = ('Volume ' + self.owner + ': the declared single vapour phase is not stable at T = %.6g K and P = %.6g Pa (minimum tm %.3g); '
+            message = ('Volume ' + self.owner + ': the declared single ' + ('vapour' if self.kind == 'vapor' else 'liquid') + ' phase is not stable at T = %.6g K and P = %.6g Pa (minimum tm %.3g); '
                        'the policy no longer holds.' % (r['T'], r['P'], r['stability']['min_tm']))
             if stage == 'runtime':
                 raise Detencion('politica_incumplida', message)
@@ -584,6 +594,28 @@ class RigidVapourClosure(PackageClosure):
         pressure = float(sum(n)) * bridge.R * temperature / volume
         return self._call(bridge.phase_caloric, self.package, self.species, temperature, pressure, list(n), phase='vapor',
                           anchor=self.anchor, stage='initialization')['U']
+
+
+class EosVolumeClosure(RigidVapourClosure):
+    """One phase (vapour or liquid) of a cubic equation-of-state package at fixed U, V and amounts (F5).
+
+    T follows from U(T, V, n), increasing in T, and P = P(T, V, n) is explicit, so the volume of a rigid liquid determines its
+    pressure. The recorded rows are proved by `reaction_eos.RecordedPhase`, which names the pressure relation here."""
+
+    def _declared_volume(self, reactions, bound):
+        self.declared_volumes = []      # V is the only mechanical datum: there is no pressure for it to contradict
+
+    def _deduced_pressure(self):
+        self.proved_outputs = (self.P, *(sp.Function('mu_' + str(i) + '__' + self.owner)(self.system.time) for i in self.components))
+        return None
+
+    def _state(self, n, energy, volume, stage, check_stability):
+        return self._call(bridge.phase_at_volume, self.package, self.species, list(n), volume, energy, phase=self.kind, anchor=self.anchor,
+                          check_stability=check_stability, stage=stage)
+
+    def initial_energy(self, n, volume, temperature):
+        """U(T, V, n) of the feed; `_single` then admits the state as the declared stable phase."""
+        return self._call(bridge.energy_at_volume, self.package, self.species, list(n), volume, temperature, anchor=self.anchor, stage='initialization')
 
 
 @contextmanager
