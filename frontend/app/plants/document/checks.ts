@@ -2,7 +2,7 @@
 import { CONDITIONS, QUANTITIES, equipmentPorts, type ConditionId, type QuantityId } from './kinds';
 import { boundaryStreams, childrenOf, streamName, streamsIn } from './edit';
 import { equipmentFlowsheet, FLOWSHEET_INSTANCES } from './flowsheet';
-import type { Plant, Quantity } from './contract';
+import type { Plant, Quantity, RawMaterial } from './contract';
 
 /** `level` is the block whose contents show the item (null: the whole plant); `select` is what to select there. */
 export type Finding = { id: string; severity: 'missing' | 'wrong' | 'unchecked' | 'unavailable'; phase: 'substances' | 'plant'; level: string | null; select: string | null; subject: string; message: string };
@@ -31,6 +31,19 @@ export function quantitiesOf(plant: Plant): Used[] {
 }
 export const unitsOf = (plant: Plant) => [...new Set(quantitiesOf(plant).map((row) => row.value.unit))].sort();
 
+
+/** Why the fractions of a material cannot be read as a whole, or null when they add up. `short` fits beside a drawing. */
+export function compositionProblem({ fractions: given }: Pick<RawMaterial['composition'], 'fractions'>): { severity: 'missing' | 'wrong' | 'unchecked'; message: string; short: string } | null {
+  const fractions = Object.values(given);
+  if (!fractions.length) return { severity: 'missing', message: 'Give its composition.', short: 'No composition yet' };
+  // Fractions written with one plain unit can be added as typed; other spellings are left to the units service.
+  if (fractions.every((q) => q.unit === '1') || fractions.every((q) => q.unit === 'percent')) {
+    const whole = fractions[0].unit === '1' ? 1 : 100, sum = fractions.reduce((total, q) => total + Number(q.text), 0), text = Number(sum.toPrecision(6));
+    return Math.abs(sum - whole) > whole * 1e-6 ? { severity: 'wrong', message: `Its composition adds up to ${text}, not ${whole}.`, short: `Adds up to ${text}, not ${whole}` } : null;
+  }
+  const units = [...new Set(fractions.map((q) => `"${q.unit}"`))].sort();
+  return { severity: 'unchecked', message: `The sum of its fractions was not checked, because they are written in ${units.join(' and ')}. Write all of them in "1" or all in "percent".`, short: 'Sum not checked' };
+}
 export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
   const out: Finding[] = [];
   const add = (severity: Finding['severity'], phase: Finding['phase'], level: string | null, select: string | null, subject: string, message: string) => out.push({ id: `${select ?? phase}:${out.length}`, severity, phase, level, select, subject, message });
@@ -54,16 +67,7 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
     const absent = ([['temperature', m.temperature], ['pressure', m.pressure], ['amount', m.amount]] as const).filter(([, v]) => !v).map(([name]) => name);
     if ((m.state === 'solid' || m.state === 'mixed') && !m.pieceSize) say('missing', 'Give the piece size of the solid.');
     if (absent.length) say('missing', `Give its ${absent.join(', ').replace(/, ([^,]*)$/, ' and $1')}.`);
-    const fractions = Object.values(m.composition.fractions);
-    if (!fractions.length) say('missing', 'Give its composition.');
-    // Fractions written with one plain unit can be added as typed; other spellings are left to the units service.
-    else if (fractions.every((q) => q.unit === '1') || fractions.every((q) => q.unit === 'percent')) {
-      const whole = fractions[0].unit === '1' ? 1 : 100, sum = fractions.reduce((total, q) => total + Number(q.text), 0);
-      if (Math.abs(sum - whole) > whole * 1e-6) say('wrong', `Its composition adds up to ${Number(sum.toPrecision(6))}, not ${whole}.`);
-    } else {
-      const units = [...new Set(fractions.map((q) => `"${q.unit}"`))].sort();
-      say('unchecked', `The sum of its fractions was not checked, because they are written in ${units.join(' and ')}. Write all of them in "1" or all in "percent".`);
-    }
+    const sum = compositionProblem(m.composition); if (sum) say(sum.severity, sum.message);
   }
   if (!plant.materials.some((m) => m.role === 'product')) add('missing', 'plant', null, null, 'Product', 'Add the product that leaves the plant.');
   if (!childrenOf(plant, null).length) add('missing', 'plant', null, null, 'Stages', 'Add the first stage of the process.');

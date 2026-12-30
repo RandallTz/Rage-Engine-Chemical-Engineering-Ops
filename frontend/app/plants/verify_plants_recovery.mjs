@@ -93,6 +93,26 @@ const cases = {
     const { context, page } = await open('p5', 'substances'); await button(page, 'Data of Water').click(); await page.getByText('Vapour pressure').waitFor(); const data = await page.locator('main').innerText();
     await page.getByRole('button', { name: /^Property package/ }).click(); await page.getByText('They are not the range of your mixture').waitFor(); assert.ok(await page.getByText('Package limits').count() > 3); const text = data + await page.locator('main').innerText(); assert.match(text, /5th ed\., appendix A/); assert.match(text, /at 298\.15 K/); assert.doesNotMatch(text, /apendice|\d+a ed\.| a 298|\bagua\b|l[ií]quid[oa]/i); await context.close();
   },
+  async 'a product after a raw material, one hint, and Enter'() {
+    const { context, page } = await open('p8', 'plant'), nodes = page.locator('.react-flow__node'); await page.getByRole('button', { name: 'Back to Substances' }).waitFor();
+    await add(page, 'raw_material'); await add(page, 'product'); await until(async () => (await stored(page, 'p8')).materials.length === 3, 'the product is added after the raw material'); assert.equal((await stored(page, 'p8')).streams.length, 0); assert.deepEqual(await page.locator('main').getByRole('alert').allInnerTexts(), [], 'no error');
+    await add(page, 'raw_material'); await nodes.filter({ hasText: 'Raw material 2' }).focus(); await page.keyboard.press('Enter'); await until(() => page.evaluate(() => !!document.activeElement.closest('#plant-data')), 'Enter opens the data and the focus goes there'); await page.keyboard.press('Escape');
+    await phaseButton(page, /Results/).click(); await page.getByRole('button', { name: 'Back to Plant' }).filter({ hasText: /1 stage$/ }).waitFor(); await phaseButton(page, /Plant/).click();
+    await nodes.filter({ hasText: 'Reaction' }).dblclick(); await page.getByText('Add the operations of this stage.').waitFor(); assert.equal(await page.getByText('Start with the raw material').count(), 0, 'one hint'); await shot(page, '10-empty-level'); await context.close();
+  },
+  async 'a composition that is not a whole says so'() {
+    const { context, page } = await open('p9', 'plant'); await pick(page, 'Potato'); const fraction = async (name, text) => { await page.getByLabel(`Fraction of ${name}`, { exact: true }).fill(text); await page.getByLabel(`Fraction of ${name}, unit`, { exact: true }).fill('1'); await page.keyboard.press('Enter'); };
+    await fraction('Water', '0.9'); await fraction('Starch', '0.6'); await page.getByLabel('Amount', { exact: true }).fill('100'); await page.getByLabel('Amount, unit', { exact: true }).fill('kg/h'); await page.keyboard.press('Enter'); await toggleOf(page, 'materials').click();
+    const flag = page.locator('.react-flow__node', { hasText: 'Potato' }), row = (name) => page.locator('#plant-tray').getByRole('row', { name: new RegExp(`^${name}`) }).innerText(); await flag.getByText('Adds up to 1.5, not 1').waitFor(); assert.equal(await flag.locator('[data-problem=wrong]').count(), 1);
+    await page.locator('#plant-tray').getByText('Adds up to 150%').waitFor(); assert.doesNotMatch(await row('Water') + await row('Starch'), /\b(90|60)\b/, 'no amount from a composition that is not a whole'); await shot(page, '11-not-a-whole');
+    await fraction('Starch', '0.1'); await flag.getByText('Water 0.9, Starch 0.1').waitFor(); await until(async () => /\b90\b/.test(await row('Water')) && /\b10\b/.test(await row('Starch')), 'the supplied amounts are back'); assert.equal(await page.locator('[data-problem=wrong]').count(), 0); await context.close();
+  },
+  async 'the letters come from this server, with no other host'() {
+    const context = await browser.newContext(), page = await context.newPage(), outside = [], own = new Set(['localhost', '127.0.0.1', new URL(base).hostname]);
+    await context.route((url) => !own.has(url.hostname) && url.protocol.startsWith('http'), (r) => { outside.push(r.request().url()); return r.abort(); }); const fonts = []; page.on('response', (r) => { if (r.url().includes('.woff2')) fonts.push([new URL(r.url()).hostname, r.status()]); });
+    await page.goto(`${base}/plants`); await page.evaluate(() => document.fonts.ready); assert.deepEqual(outside, [], 'nothing is asked to another host'); assert.ok(fonts.length && fonts.every(([h, s]) => own.has(h) && s === 200), JSON.stringify(fonts));
+    assert.ok(await page.evaluate(() => { const name = getComputedStyle(document.querySelector('h1')).fontFamily.split(',')[0].replace(/["']/g, ''); return /archivo/i.test(name) && [...document.fonts].some((f) => f.family.replace(/["']/g, '') === name && f.status === 'loaded'); }), 'Archivo is loaded'); await context.close();
+  },
   async 'narrow windows'() {
     for (const [width, height] of [[1000, 700], [700, 800], [390, 844]]) {
       const { context, page } = await open('p6', 'plant', undefined, { width, height }), box = (s) => page.locator(s).first().boundingBox(), fits = async (where) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('main, main > *')].every((e) => e.scrollWidth <= innerWidth)), `${where} fits in ${width} px`);

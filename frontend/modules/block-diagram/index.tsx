@@ -51,7 +51,7 @@ export type BlockDiagramProps = {
   /** Pixels of the right side that a panel of the page covers: the selected node moves out from under it. */
   covered?: number;
   /** A click on a node, also on one that was already selected. */
-  onActivate?: (id: string) => void;
+  onActivate?: (id: string, byKey?: boolean) => void;
 };
 
 const ITEM = 'application/x-block-diagram-item';
@@ -191,7 +191,7 @@ export function BlockDiagram(props: BlockDiagramProps) {
     else if (command && key === 'y') run(onRedo);
     else if (command && key === 'a') run(() => onSelect([...nodes, ...edges].map((row) => row.id)));
     else if (e.key === 'Delete' || e.key === 'Backspace') { if (selection.length) run(onDelete && (() => { onDelete([...selection]); frame.current?.focus({ preventScroll: true }); })); }
-    else if (e.key === 'Enter' && selection.length === 1 && nodes.find((n) => n.id === selection[0])?.canEnter) run(onEnter && (() => onEnter(selection[0])));
+    else if (e.key === 'Enter' && selection.length === 1 && nodes.some((n) => n.id === selection[0])) run(nodes.find((n) => n.id === selection[0])!.canEnter ? onEnter && (() => onEnter(selection[0])) : props.onActivate && (() => props.onActivate!(selection[0], true)));
     else if (e.altKey && e.key === 'ArrowUp' && path.length > 1) run(onLeave && (() => onLeave(path[path.length - 2].id)));
   }
   return (

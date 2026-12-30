@@ -25,7 +25,8 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, units, v
   const [said, setSaid] = useState<{ level: string | null; text: string } | null>(null), [tray, setTray] = useState<Tray | null>(empty ? 'add' : null), [seen, setSeen] = useState(level);
   if (seen !== level) { setSeen(level); setTray(empty ? 'add' : tray === 'add' ? null : tray); }
   const setNotice = useCallback((text: string | null) => setSaid(text === null ? null : { level, text }), [level]), notice = said?.level === level ? said.text : null;
-  const design = useRef<HTMLDivElement>(null), byHand = useRef(false);
+  const design = useRef<HTMLDivElement>(null), byHand = useRef(false), keyed = useRef(false);
+  useEffect(() => { if (view.data && keyed.current) document.getElementById('plant-data')?.focus({ preventScroll: true }); keyed.current = false; }, [view]); // Opened with Enter: the focus goes to the data.
   // A drawer opened by its button takes the focus, and returns it to the button when it closes.
   const shown = useRef(tray);
   useEffect(() => {
@@ -72,11 +73,11 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, units, v
       </header>
       <div className={styles.work} data-data={view.data}><div className={styles.canvas}>
         <BlockDiagram label={`Diagram of ${parent?.name ?? plant.name}`} hidePath nodes={nodes} edges={edges} path={[{ id: null, label: plant.name }, ...pathTo(plant, level).map((b) => ({ id: b.id, label: b.name }))]}
-          covered={view.data ? PANEL : 0} selection={selection} onSelect={select} onActivate={(id) => { if (selection.length === 1 && selection[0] === id) select([id]); }} onEnter={onEnter} onLeave={onLeave} onUndo={undo} onRedo={redo} onDelete={drop} onDropItem={add} onRejected={setNotice}
+          covered={view.data ? PANEL : 0} selection={selection} onSelect={select} onActivate={(id, byKey) => { if (selection.length === 1 && selection[0] === id) { keyed.current = !!byKey; select([id]); } }} onEnter={onEnter} onLeave={onLeave} onUndo={undo} onRedo={redo} onDelete={drop} onDropItem={add} onRejected={setNotice}
           onMove={(positions) => edit((p) => move(p, Object.fromEntries(Object.entries(positions).map(([id, xy]) => [isTerminal(id) ? `${id.slice(1)}@${level}` : id, xy]))), `move:${Object.keys(positions).sort().join()}`)}
           connectionProblem={(from, to) => { try { join(plant, from, to); return null; } catch (e) { return (e as { reason?: string }).reason ?? (e as Error).message; } }}
           onConnect={(from, to) => { let id = ''; setNotice(edit((p) => { const made = join(p, from, to); id = made.id; return made.plant; })); if (id) select([id], false); }}
-          empty={<div className={styles.start}><strong>Start with the raw material</strong><p>Then add the stages in order. Each one connects to the one before it.</p></div>} />
+          empty={level !== null ? undefined : <div className={styles.start}><strong>Start with the raw material</strong><p>Then add the stages in order. Each one connects to the one before it.</p></div>} />
         {level !== null && empty && <p className={styles.startInside}>{inside === 'operation' ? 'Add the operations of this stage.' : 'Add the equipment of this operation.'}</p>}
         {notice && <p className={styles.toast} role="alert">{notice}<button className={styles.icon} aria-label="Close" onClick={() => setNotice(null)}>×</button></p>}
       </div>
@@ -85,7 +86,7 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, units, v
         {tray === 'materials' && <MaterialTable plant={plant} level={level} units={units} selected={chosen} />}
         {tray === 'missing' && (listed.length ? <ul className={styles.missing}>{listed.map((f) => <li key={f.id}><button type="button" onClick={() => show(f)}><span data-severity={f.severity}>{SEVERITY[f.severity]}</span><strong>{f.subject}</strong><span>{f.message}</span><small>{place(f)}</small></button></li>)}</ul> : <p className={styles.quiet}>All data are given.</p>)}
       </section>}
-        {view.data && <aside className={styles.properties} aria-label="Data"><button type="button" className={styles.close} onClick={closeData}>Close data</button>
+        {view.data && <aside id="plant-data" tabIndex={-1} className={styles.properties} aria-label="Data"><button type="button" className={styles.close} onClick={closeData}>Close data</button>
           <PlantProperties plant={plant} edit={edit} level={level} selected={chosen} count={selection.length} onEnter={onEnter} onDeleted={() => (chosen && chosen !== level ? select([]) : onLeave(parent?.parent ?? null))} /></aside>}
       </div>
       <footer className={styles.foot}>

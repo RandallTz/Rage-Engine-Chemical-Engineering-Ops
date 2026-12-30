@@ -5,9 +5,9 @@ import { PROCESS_SYMBOLS, ProcessSymbol, type ProcessSymbolName } from '../../mo
 import { EQUIPMENT, equipmentPorts, kindsOf, STATES, type EquipmentId, type OperationId, OPERATIONS } from './document/kinds';
 import { boundaryStreams, childrenOf, findBlock, rootStream, streamName, streamsIn, type Point } from './document/edit';
 import { flowRanks } from './document/flow';
-import { CompositionBar, sharesOf } from './matter';
+import { compositionText, MaterialBar } from './matter';
 import { at, type Block, type Endpoint, type Material, type Plant, type Stream } from './document/contract';
-import { isPending, type Finding } from './document/checks';
+import { compositionProblem, isPending, type Finding } from './document/checks';
 import styles from './plants.module.css';
 
 const STAGE = { width: 200, height: 188 }, OPERATION = { width: 190, height: 84 }, FLAG = { width: 160, height: 66 }, GAP = 60;
@@ -68,15 +68,17 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
   const flag = (id: string, name: string, detail: string, direction: 'in' | 'out', position: Point, canMark: string, spoken: string, matter?: ReactNode) => nodes.push({
     id, position, ...FLAG, label: spoken,
     ports: [{ id: direction, direction, side: direction === 'out' ? 'right' : 'left', x: direction === 'out' ? FLAG.width : 0, y: FLAG.height / 2, label: spoken, kind: 'material' }],
-    content: <div className={styles.flag} data-direction={direction}><svg aria-hidden="true" viewBox={`0 0 ${FLAG.width} ${FLAG.height}`}><path d={direction === 'out' ? 'M1 1H138L159 33L138 65H1Z' : 'M1 33L22 1H159V65H22Z'} /></svg><strong>{name}</strong><small>{detail}</small>{matter}{mark(canMark)}</div>,
+    content: <div className={styles.flag} data-direction={direction}><svg aria-hidden="true" viewBox={`0 0 ${FLAG.width} ${FLAG.height}`}><path d={direction === 'out' ? 'M1 1H138L159 33L138 65H1Z' : 'M1 33L22 1H159V65H22Z'} /></svg><strong>{name}</strong><small title={detail}>{detail}</small>{matter}{mark(canMark)}</div>,
   });
   const children = childrenOf(plant, level);
-  const matterOf = (m: Material | undefined) => (m?.role === 'raw_material' && plant.substances.length ? <CompositionBar substances={plant.substances} shares={sharesOf(plant, m)} /> : null);
+  const matterOf = (m: Material | undefined) => (m?.role === 'raw_material' && plant.substances.length ? <MaterialBar plant={plant} material={m} /> : null);
+  // The shares in words beside their colours, or what is wrong with them.
+  const saidOf = (m: Material | undefined, otherwise: string) => { if (m?.role !== 'raw_material') return otherwise; const problem = compositionProblem(m.composition); return problem?.severity === 'wrong' ? problem.short : compositionText(plant, m) || otherwise; };
   const source = (s: Stream) => { const { from } = rootStream(plant, s); return 'material' in from ? plant.materials.find((m) => m.id === from.material) : undefined; };
-  if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? 'Leaves the plant' : m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material', m.role === 'product' ? 'in' : 'out', at(plant.layout, m.id) ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`, matterOf(m));
+  if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? 'Leaves the plant' : saidOf(m, m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material'), m.role === 'product' ? 'in' : 'out', at(plant.layout, m.id) ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`, matterOf(m));
   else {
     const { entering, leaving } = boundaryStreams(plant, level), right = Math.max(420, ...children.map((b) => (at(plant.layout, b.id)?.[0] ?? 0) + (b.level === 'operation' ? OPERATION.width + GAP : 160)));
-    entering.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Enters here', 'out', at(plant.layout, `${s.id}@${level}`) ?? [0, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, enters`, matterOf(source(s))));
+    entering.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, saidOf(source(s), 'Enters here'), 'out', at(plant.layout, `${s.id}@${level}`) ?? [0, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, enters`, matterOf(source(s))));
     leaving.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Leaves here', 'in', at(plant.layout, `${s.id}@${level}`) ?? [right, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, leaves`));
   }
   for (const b of children) {

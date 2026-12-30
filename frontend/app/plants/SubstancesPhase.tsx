@@ -4,7 +4,7 @@ import type { CatalogoMotor, PropiedadPura } from '../motor/contratoCatalogo';
 import type { Plant } from './document/contract';
 import { addSubstance, removeSubstance, setPackage } from './document/edit';
 import { dataName, packageName, sourceText, substanceName } from './catalogText';
-import { toneOf } from './matter';
+import { toneOf, uncoloured } from './matter';
 import type { EngineCatalog } from './useEngine';
 import type { EditPlant } from './usePlantDocument';
 import styles from './plants.module.css';
@@ -30,7 +30,7 @@ export default function SubstancesPhase({ plant, edit, engine, onNext }: { plant
   return (
     <div className={styles.design} onKeyDown={(e) => { if (e.key === 'Escape' && shown) close(); }}>
       <header className={styles.sheetHead}>
-        <h2>Substances</h2><p>{page === 'choose' ? 'Choose everything that goes through the plant. Each substance keeps its colour in every sheet.' : 'How the Engine calculates the properties of these substances.'}</p>
+        <h2>Substances</h2><p>{page === 'choose' ? 'Choose everything that goes through the plant. Each one has the same colour in every sheet.' : 'How the Engine calculates the properties of these substances.'}</p>
       </header>
       <div className={styles.canvas}>
         <div className={styles.page}>
@@ -50,6 +50,7 @@ export default function SubstancesPhase({ plant, edit, engine, onNext }: { plant
                 <input id="other-material" value={material} maxLength={80} autoComplete="off" placeholder="Name" onChange={(e) => setMaterial(e.target.value)} /><button className={styles.button} disabled={!material.trim()}>Add</button>
                 <small>Without property data. Only stages marked as assumed can treat it.</small></form></li>
             </ul>
+            {uncoloured(plant.substances) && <p className={styles.quiet}>There are more substances than colours. Those with a white mark are told apart by their name.</p>}
             {!tiles.length && words && <p className={styles.quiet}>No substance matches “{filter}”.</p>}
           </> : <>
             <ul className={styles.packages} aria-label="Property packages">{packages.map((p) => {

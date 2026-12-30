@@ -66,7 +66,7 @@ try {
   await button('Percent').click(); assert.match(await row('Water'), /\b80\b/); await button('Fraction').click(); assert.match(await row('Water'), /0\.8/); assert.match(await row('Total'), /\b1\b/); await page.keyboard.press('Escape'); await page.locator('#plant-tray').waitFor({ state: 'detached' }); await shot('2-plant-stages');
 
   // Into a stage and an operation, by mouse and by keyboard.
-  await nodeOf('Preparation').dblclick(); await sheet('Preparation'); await page.getByText('Enters here').waitFor(); await page.getByText('Leaves here').waitFor();
+  await nodeOf('Preparation').dblclick(); await sheet('Preparation'); await page.getByText('Water 0.8, Starch 0.2').waitFor(); await page.getByText('Leaves here').waitFor();
   await add('washing'); await add('cooking'); await button('Fit').click(); await page.waitForTimeout(300);
   p = await plant((x) => x.blocks.length === 6, 'operations'); const op = Object.fromEntries(p.blocks.filter((b) => b.level === 'operation').map((b) => [b.kind, b.id])), [, s2] = p.streams.map((s) => s.id);
   await plant((x) => x.streams.length === 7, 'the operations follow the stream that enters'); await drag(portOf(op.cooking, 'out'), portOf(`@${s2}`, 'in')); await plant((x) => x.streams.length === 8, 'the inner streams'); await shot('3-plant-operations');

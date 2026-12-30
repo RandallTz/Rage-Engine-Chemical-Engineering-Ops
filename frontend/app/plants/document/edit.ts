@@ -72,9 +72,12 @@ export function connect(plant: Plant, parent: string | null, from: Endpoint, to:
 export function follow(plant: Plant, parent: string | null, previous: string | null, added: string): Plant {
   const owner = (e: Endpoint) => ('material' in e ? e.material : 'boundary' in e ? e.boundary : e.block);
   const carriesMaterial = (e: Endpoint) => !('port' in e) || equipmentPorts(findBlock(plant, e.block)!.kind).find((p) => p.id === e.port)!.kind === 'material';
-  const free = (side: 'from' | 'to') => endpoints(plant, parent, side).filter((o) => !o.stream && carriesMaterial(o.endpoint)).map((o) => o.endpoint);
-  const first = childrenOf(plant, parent).length === 1, starts = free('from').filter((e) => (previous ? owner(e) === previous : first && 'boundary' in e)), ends = free('to').filter((e) => owner(e) === added);
-  if (starts.length !== 1 || ends.length !== 1 || previous === added) return plant;
+  const material = (side: 'from' | 'to') => endpoints(plant, parent, side).filter((o) => carriesMaterial(o.endpoint));
+  const first = childrenOf(plant, parent).length === 1, from = material('from').filter(({ endpoint: e }) => (previous ? owner(e) === previous : first && 'boundary' in e)), to = material('to').filter((o) => owner(o.endpoint) === added);
+  // Used ends count too: with one of two outlets free, the person still chooses.
+  if (from.length !== 1 || to.length !== 1 || from[0].stream || to[0].stream || previous === added) return plant;
+  const starts = [from[0].endpoint], ends = [to[0].endpoint];
+  if (!('block' in starts[0]) && !('block' in ends[0])) return plant; // A raw material never goes straight to a product.
   // A stage or an operation that already sends its material on is branched only by the person.
   if ('block' in starts[0] && !('port' in starts[0]) && boundaryStreams(plant, starts[0].block).leaving.length) return plant;
   return connect(plant, parent, starts[0], ends[0]).plant;

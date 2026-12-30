@@ -2,7 +2,7 @@
 import { CONDITIONS, conditionsOf, equipmentPorts, kindsOf, PURPOSES, STATES, type MaterialState, type PurposeId } from './document/kinds';
 import { at, type Block, type Declaration, type Endpoint, type Plant, type Quantity, type RawMaterial, type Stream } from './document/contract';
 import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, remove, renamePlant, renameStream, rootStream, setBehaviour, streamName, updateBlock, updateMaterial } from './document/edit';
-import { CompositionBar, sharesOf } from './matter';
+import { MaterialBar } from './matter';
 import { Choice, QuantityField, Section, SelectField, TextField } from './fields';
 import type { EditPlant } from './usePlantDocument';
 import styles from './plants.module.css';
@@ -97,7 +97,7 @@ export default function PlantProperties({ plant, edit, level, selected, count, o
   if (count > 1) return <div className={styles.propertiesHead}><span>Selection</span><h2>{count} elements</h2><p>Drag to move them together, or press Delete to remove them.</p></div>;
   if (material) {
     const side = material.role === 'raw_material' ? 'from' : 'to', used = plant.streams.find((s) => key(s[side]) === key({ material: material.id }));
-    return <div key={material.id}><div className={styles.propertiesHead}><span>{material.role === 'product' ? 'Leaves the plant' : 'Enters the plant'}</span><h2>{material.role === 'product' ? 'Product' : 'Raw material'}</h2>{material.role === 'raw_material' && plant.substances.length > 0 && <CompositionBar substances={plant.substances} shares={sharesOf(plant, material)} />}</div>
+    return <div key={material.id}><div className={styles.propertiesHead}><span>{material.role === 'product' ? 'Leaves the plant' : 'Enters the plant'}</span><h2>{material.role === 'product' ? 'Product' : 'Raw material'}</h2>{material.role === 'raw_material' && plant.substances.length > 0 && <MaterialBar plant={plant} material={material} />}</div>
       <Section title="General"><TextField label="Name" value={material.name} onCommit={(name) => edit((p) => updateMaterial(p, material.id, { name }))} /></Section>
       {material.role === 'raw_material' && <RawMaterialProperties plant={plant} edit={edit} m={material} />}
       <Section title="Connection">{used ? <StreamRow plant={plant} edit={edit} stream={used} side={side} /> : <ConnectList plant={plant} edit={edit} level={null} side={side} end={{ material: material.id }} label={side === 'from' ? 'Send to' : 'Receive from'} />}</Section>

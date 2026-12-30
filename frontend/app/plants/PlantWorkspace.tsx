@@ -19,6 +19,7 @@ import { useEngineCatalog, useUnitReadings } from './useEngine';
 import { usePlantDocument, type OpenedPlant } from './usePlantDocument';
 import styles from './plants.module.css';
 
+const many = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 export type Phase = 'cover' | 'substances' | 'plant' | 'results';
 const PHASES: { id: Exclude<Phase, 'cover'>; label: string }[] = [{ id: 'substances', label: 'Substances' }, { id: 'plant', label: 'Plant' }, { id: 'results', label: 'Results' }];
 
@@ -50,8 +51,8 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const leave = (id: string | null) => setView({ level: id, selection: path.filter((b) => b.parent === id).map((b) => b.id), data: false });
   const inPlant = phase === 'plant' ? path : [], below: SheetBelow[] = phase === 'cover' || phase === 'substances' ? [] : [
     { id: 'substances', title: 'Substances', detail: plant.substances.length ? <SubstanceNames plant={plant} most={8} /> : 'None chosen yet', onOpen: () => go('substances') },
-    ...(phase === 'results' ? [{ id: 'plant', title: 'Plant', detail: `${plant.blocks.filter((b) => b.level === 'stage').length} stages`, onOpen: () => go('plant') }] : []),
-    ...inPlant.map((b): SheetBelow => ({ id: b.parent ?? 'stages', title: b.parent ? path.find((x) => x.id === b.parent)!.name : 'Stages', detail: `${childrenOf(plant, b.parent).length} ${b.parent ? 'operations' : 'stages'}`, onOpen: () => leave(b.parent) }))];
+    ...(phase === 'results' ? [{ id: 'plant', title: 'Plant', detail: many(plant.blocks.filter((b) => b.level === 'stage').length, 'stage'), onOpen: () => go('plant') }] : []),
+    ...inPlant.map((b): SheetBelow => ({ id: b.parent ?? 'stages', title: b.parent ? path.find((x) => x.id === b.parent)!.name : 'Stages', detail: many(childrenOf(plant, b.parent).length, b.parent ? 'operation' : 'stage'), onOpen: () => leave(b.parent) }))];
   const depth = ({ cover: 0, substances: 1, plant: 2, results: 6 } as const)[phase] + inPlant.length, label = phase === 'plant' ? inPlant.at(-1)?.name ?? 'Stages' : { cover: plant.name, substances: 'Substances', results: 'Results' }[phase];
   return (
     <div className={styles.workspace}>
