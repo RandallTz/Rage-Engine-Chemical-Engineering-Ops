@@ -56,7 +56,8 @@ from .eos_closure import EOSPhase, EOSSystem
 
 R = mz.R
 UNIFAC_PACKAGES = ("unifac-original-public", "unifac-dortmund-public")
-PACKAGES = UNIFAC_PACKAGES + EOS_PAQUETES
+DISSOLVED_GAS_PACKAGES = ("ideal-gas-henry",)      # ideal vapour, one solvent, permanent gases by Henry's law
+PACKAGES = UNIFAC_PACKAGES + DISSOLVED_GAS_PACKAGES + EOS_PAQUETES
 PACKAGE_ALIASES = {"unifac-original": "unifac-original-public", "unifac-dortmund": "unifac-dortmund-public"}
 ANCHORS = (None, "gas", "liquid")
 SPECIFICATIONS = ("UV", "PH")
@@ -145,14 +146,14 @@ def _data_sources():
     field of a record) is not seen, because comparing whole tables at every closure would cost more than the reuse
     saves. The product never edits them; a test or tool that does must call `forget_packages`."""
     from core import catalogo, mezclas_datos, unifac
-    from . import capa, cubic_eos, cubic_flash, eos_package, psrk, psrk_data
+    from . import capa, cubic_eos, cubic_flash, eos_package, permanent_gases, psrk, psrk_data
     return (_generation, mz.TOL_TM, mz.TOL_MU, mz.P_MIN, mz.P_MAX, cubic_flash.TOL_TM, cubic_flash.TOL_MU,
             eos_package.T_BOUNDS, eos_package.P_BOUNDS, tuple(unifac.RANGO_T.items())), (
             mz.Sistema, EOSSystem, mz.PAQUETES, mz.REFERENCIA, catalogo.REGISTRO, catalogo.REGISTRO_SOLO_LIQUIDO,
             catalogo.faltantes, mezclas_datos._ESPECIES, mezclas_datos._ESPECIES_SOLO_LIQUIDO, mezclas_datos.especie,
             unifac.LiquidoUNIFAC, unifac.tablas, unifac.asignacion, capa._ecuacion_estado, cubic_eos.PengRobinsonMixture,
             psrk.PSRKMixture, psrk.PSRKUnifac, psrk.psrk_table, psrk.psrk_groups, psrk.mathias_copeman,
-            psrk_data.record, psrk_data.ideal_gas_record)
+            psrk_data.record, psrk_data.ideal_gas_record, permanent_gases.PAIRS, permanent_gases.dissolved_gas)
 
 
 def _system(package, species, liquid_only=False):

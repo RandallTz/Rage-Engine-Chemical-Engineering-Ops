@@ -102,6 +102,10 @@ def faltantes(liquido, cas, paquete_id=None, solo_liquido=False):
             return [_falta(cas, "formulacion_iapws95", "COMPONENTE_NO_SOPORTADO",
                            f"El paquete {nombre} solo describe el agua ({CAS_AGUA}).")]
         return []
+    if liquido == "henry":
+        from core.termodinamica.permanent_gases import GASES
+        if cas in GASES:
+            return []           # not a catalog species: its record is complete per (gas, solvent) pair
     if cas in REGISTRO_SOLO_LIQUIDO and not solo_liquido:
         return [_falta(cas, "fase_vapor", "ESPECIE_SOLO_LIQUIDO",
                        f"{cas} is admitted only in liquid-only systems of package {nombre}: "
@@ -135,7 +139,9 @@ def requisitos(liquido):
         return {"porEspecie": ["formulacion_iapws95"], "porPar": [], "porGrupo": []}
     especie = [d for d, _, _ in DATOS_PUROS_MEZCLA]
     par, grupo = [], []
-    if liquido == "nrtl":
+    if liquido == "henry":
+        par = ["henry_constant", "partial_molar_volume_infinite_dilution"]
+    elif liquido == "nrtl":
         par = ["nrtl_bij_alphaij"]
     elif liquido == "nrtl_lle":
         especie.append("parametros_nrtl_lle")

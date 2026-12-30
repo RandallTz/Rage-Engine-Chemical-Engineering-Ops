@@ -17,6 +17,8 @@ molares coherentes con esas mu (g = sum x_i mu_i).
 Modelos de liquido:
     'ideal' : g^E = 0 (solucion ideal; con vapor ideal, ley de Raoult con
               correccion de Poynting por v_L)
+    'henry' : one catalog solvent as in 'ideal' and permanent gases dissolved by Henry's law on the
+              infinite-dilution reference (core/termodinamica/permanent_gases.py); gamma* = 1
     'nrtl'  : NRTL multicomponente, tau_ij = b_ij / T, G_ij = exp(-alpha_ij tau_ij),
               parametros de la base ChemSep incluida en thermo (IPDB 'ChemSep NRTL').
               Un par sin parametros no se completa con cero: el sistema no se publica.
@@ -134,6 +136,22 @@ class LiquidoIdeal:
         return np.zeros_like(X, dtype=float)
 
 
+class LiquidoHenry(LiquidoIdeal):
+    """Ideal-dilute liquid: activity coefficients 1, Raoult reference for the solvent and Henry reference for the gases.
+    A subset without the solvent has no liquid reference and is rejected."""
+    nombre = "ideal-dilute solution (Raoult solvent, Henry gases)"
+
+    def __init__(self, n, solvente):
+        super().__init__(n)
+        self.solvente = solvente
+
+    def subconjunto(self, idx):
+        if self.solvente not in idx:
+            raise FueraDeAlcance("no_soportado", "The dissolved-gas package needs its solvent: Henry's law has no liquid "
+                                 "reference for a state of permanent gases alone.", falta_solvente=True)
+        return LiquidoHenry(len(idx), list(idx).index(self.solvente))
+
+
 class LiquidoNRTL:
     nombre = "NRTL (tau_ij = a_ij + b_ij/T)"
 
@@ -184,12 +202,14 @@ class DescripcionPaquete:
     id: str
     version: str
     nombre: str
-    liquido: str            # 'ideal' | 'nrtl'
+    liquido: str            # 'ideal' | 'henry' | 'nrtl' | ...
 
 
 PAQUETES = {
     "mezcla-ideal": DescripcionPaquete("mezcla-ideal", "1", "Vapor ideal + solución líquida ideal (Raoult con Poynting)",
                                        "ideal"),
+    "ideal-gas-henry": DescripcionPaquete("ideal-gas-henry", "1",
+                                          "Ideal vapour + water with permanent gases dissolved by Henry's law", "henry"),
     "nrtl-chemsep": DescripcionPaquete("nrtl-chemsep", "1",
                                        "Vapor ideal + líquido NRTL con parámetros binarios ChemSep", "nrtl"),
     "nrtl-lle-agua-butanol": DescripcionPaquete(
@@ -330,7 +350,11 @@ class Sistema:
         self.cas = tuple(cas)
         self.solo_liquido = bool(solo_liquido)
         from core import catalogo
-        faltan = [c for c in cas if c not in datos.especies_disponibles() and c not in catalogo.REGISTRO_SOLO_LIQUIDO]
+        self.gases = {}         # index -> DissolvedGas record of the 'henry' packages
+        if self.paquete.liquido == "henry":
+            self.gases = self._dissolved_gases(self.cas, self.solo_liquido, sustituciones)
+        faltan = [c for i, c in enumerate(cas) if i not in self.gases and c not in datos.especies_disponibles()
+                  and c not in catalogo.REGISTRO_SOLO_LIQUIDO]
         if faltan:
             raise FaltaParametro(f"Sin datos de componente puro para {', '.join(faltan)}.", tuple(faltan),
                                  codigo="COMPONENTE_NO_SOPORTADO",
@@ -342,7 +366,7 @@ class Sistema:
             if f:
                 raise FaltaParametro(f[0]["mensaje"], (c,), codigo=f[0]["codigo"],
                                      detalle={"tipo": f[0]["dato"], "cas": c, "faltantes": f})
-        self.esp = [datos.especie(c) for c in cas]
+        self.esp = [self.gases[i] if i in self.gases else datos.especie(c) for i, c in enumerate(cas)]
         # F2.4: entradas sustituidas del potencial de cada especie (v_L, cp del gas ideal, Psat); h, s y mu se
         # derivan de ellas. Solo las de especies presentes; entran en la huella (sin sustitucion, la huella no cambia).
         self.sustituciones = {c: dict(v) for c, v in sorted((sustituciones or {}).items()) if c in cas}
@@ -379,6 +403,10 @@ class Sistema:
                                      codigo=codigo, detalle=x.detalle)
             self.procedencia = (f"UNIFAC {variante}: {unifac.tablas(variante)['ident']['fuente_interacciones']}; "
                                 f"{unifac.tablas(variante)['ident']['fuente_asignaciones']}")
+        elif self.gases:
+            self.liq = LiquidoHenry(len(cas), next(i for i in range(len(cas)) if i not in self.gases))
+            self.procedencia = "; ".join(sorted({g.fuente_henry for g in self.gases.values()}
+                                                | {g.fuente_vL for g in self.gases.values()}))
         else:
             self.liq = LiquidoIdeal(len(cas))
             self.procedencia = "sin parámetros binarios (g^E = 0)" if self.paquete.liquido == "ideal" else \
@@ -392,6 +420,29 @@ class Sistema:
             rango = unifac.RANGO_T.get(self.paquete.liquido.split("_", 1)[1])
             if rango is not None:           # tabla acotada por sus datos de ajuste (tambien para una especie)
                 self.T_rango = (max(self.T_rango[0], rango[0]), min(self.T_rango[1], rango[1]))
+
+    @staticmethod
+    def _dissolved_gases(cas, solo_liquido, sustituciones):
+        """{index: record} of the permanent gases of a 'henry' package. It needs exactly one solvent, and each
+        (gas, solvent) pair needs its Henry record."""
+        from core.termodinamica import permanent_gases as pg
+        gases = {i: c for i, c in enumerate(cas) if c in pg.GASES}
+        solventes = [c for c in cas if c not in pg.GASES]
+        if len(solventes) != 1:
+            raise FaltaParametro("The dissolved-gas package needs exactly one solvent; the declared species have "
+                                 f"{len(solventes)}.", tuple(cas), detalle={"tipo": "solvente", "especies": list(cas)})
+        for c in gases.values():
+            if (c, solventes[0]) not in pg.PAIRS:
+                raise FaltaParametro(f"No Henry constant for {c} in {solventes[0]}; it is not replaced by a default.",
+                                     (c, solventes[0]), detalle={"tipo": "henry", "par": [c, solventes[0]]})
+            if c in (sustituciones or {}):
+                raise FaltaParametro(f"The data of the dissolved gas {c} belong to its Henry record and cannot be "
+                                     "substituted one by one.", (c,), detalle={"tipo": "sustitucion", "cas": c})
+        if solo_liquido and gases:
+            raise FaltaParametro("Permanent gases need the vapour phase: a liquid-only system cannot limit the amount "
+                                 "dissolved.", tuple(gases.values()), codigo="ESPECIE_SOLO_LIQUIDO",
+                                 detalle={"tipo": "fase_vapor", "especies": list(gases.values())})
+        return {i: pg.dissolved_gas(c, solventes[0]) for i, c in gases.items()}
 
     def _exigir_vapor(self, operacion):
         """A liquid-only system has no vapour phase: fail closed instead of using the ideal vapour."""
@@ -448,7 +499,9 @@ class Sistema:
         clave = tuple(idx)
         cache = self.__dict__.setdefault("_subs", {})
         if clave not in cache:
-            if isinstance(self.liq, LiquidoIdeal) or len(idx) == 1:
+            if self.gases:
+                cache[clave] = self.liq.subconjunto(idx)
+            elif isinstance(self.liq, LiquidoIdeal) or len(idx) == 1:
                 cache[clave] = LiquidoIdeal(len(idx))
             elif hasattr(self.liq, "subconjunto"):
                 cache[clave] = self.liq.subconjunto(idx)          # UNIFAC: mismas tablas y asignaciones
@@ -541,6 +594,12 @@ class Sistema:
         if liquidas is not None:
             sin_refinar.extend(liquidas[1])
             return sal + liquidas[0]
+        if self.gases:
+            # gamma = 1 for every species: tm(w) = sum w_i (c_i + ln w_i) has one minimum, analytic like the vapour's
+            self._modelo_sub(idx)
+            c = (self._g_puros(T, P)[1][idx] - mu_ref) / RT
+            e = np.exp(-(c - c.min()))
+            return sal + [("liquido", e / e.sum(), float(-(np.log(e.sum()) - c.min())))]
         if n == 1:
             sal.append(("liquido", np.array([1.0]), self._tm_liquido(T, P, [1.0], mu_ref, idx)))
             return sal
@@ -919,6 +978,13 @@ class Sistema:
         dens = []
         for nf in liqs:
             x = nf / nf.sum()
+            dissolved = sum(x[k] for k, i in enumerate(idx) if i in self.gases)
+            if self.gases:
+                from core.termodinamica.permanent_gases import DILUTE_LIMIT
+                if dissolved > DILUTE_LIMIT:
+                    raise FueraDeAlcance("no_soportado", f"The liquid holds a mole fraction {dissolved:.3g} of dissolved "
+                                         f"gas, above the {DILUTE_LIMIT:g} limit of the linear Henry law.",
+                                         limite_dilucion=True)
             dens.append(float(np.sum(x * self.M[idx]) / np.sum(x * self.vL[idx])))
         orden_l = sorted(range(len(liqs)), key=lambda k: -dens[k])
         for t, nf in fases:
@@ -936,6 +1002,8 @@ class Sistema:
     def P_saturacion(self, T, i):
         """P de coexistencia del componente puro i a T en este modelo (con Poynting)."""
         self._exigir_vapor("A pure-component saturation pressure")
+        if i in self.gases:
+            self._modelo_sub([i])      # a permanent gas alone has no saturation: rejected with its reason
         e = self.esp[i]
         f = lambda P: e.g_L(T, P) - (e.g_ig0(T) + R * T * math.log(P / P0))
         Ps = e.Psat(T)
@@ -1215,9 +1283,79 @@ class Sistema:
         e.especificacion = "TV"
         return e
 
+    def _uv_trazas(self, U, V, n):
+        """UV of a solvent with a small amount of dissolved-gas species, or None (the general route follows).
+
+        The start is the saturated solvent alone, with each gas split by Henry's law at that T and P. The Newton UV
+        solves and certifies the complete equations from there. The TP searches cannot start here: with a trace of
+        gas, P changes by less than their tolerance between the first bubble and the last drop."""
+        s = next(i for i in range(len(n)) if i not in self.gases)
+        if not n[s] > 0 or n.sum() - n[s] > 1e-6 * n[s]:
+            return None
+        pure = np.zeros(len(n))
+        pure[s] = n[s]
+        base = self._uv_saturado(U, V, pure, s)
+        if base is None or len(base.fases) != 2:
+            return None
+        idx = [i for i in range(len(n)) if n[i] > 0]
+        T, P = base.T, base.P
+        gas, liquid = (next(f.n for f in base.fases if (f.tipo == "vapor") == vapor) for vapor in (True, False))
+        ratio = {i: math.exp((self.esp[i].g_L(T, P) - self.esp[i].g_ig0(T)) / (R * T)) * P0 / P for i in idx if i != s}   # y/x
+        up = np.array([gas if i == s else n[i] * gas * ratio[i] / (gas * ratio[i] + liquid) for i in idx])
+        try:
+            seed = self._empaquetar("UV", T, P, n, idx, [("vapor", up), ("liquido", n[idx] - up)])
+            e = self._newton("UV", U, V, n, seed)
+        except (FueraDeAlcance, _Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError):
+            return None
+        e.especificacion = "UV"
+        return e
+
+    def _uv_saturado(self, U, V, n, i):
+        """UV of one species with liquid and vapor, or None when one phase alone fills V.
+
+        T and P do not determine the split of a pure species, so the TP searches of the general route have no state
+        there. At each T the pressure is the saturation pressure and V gives the vapor amount (lever rule); U grows
+        with T along these states, and its root is the state. The result is certified as a plateau state."""
+        N = float(n[i])
+        lo, hi = self.T_rango
+
+        def lever(T):
+            P = self.P_saturacion(T, i)
+            vapor = (V - N * self.vL[i]) / (R * T / P - self.vL[i])
+            return P, vapor
+
+        def excess(T):
+            P, vapor = lever(T)
+            gas, liquid = self.fase("vapor-1", "vapor", T, P, [1.0], [i]), self.fase("liquido-1", "liquido", T, P, [1.0], [i])
+            return vapor * (gas.h - P * gas.v) + (N - vapor) * (liquid.h - P * liquid.v) - U
+        if V <= N * self.vL[i]:
+            return None
+        # highest T of the domain: P <= P_MAX, lowest: P >= P_MIN
+        for bound, limit in ((lo, P_MIN), (hi, P_MAX)):
+            if (self.P_saturacion(bound, i) < limit) == (limit == P_MIN):
+                inside = brentq(lambda T: self.P_saturacion(T, i) - limit, lo, hi, xtol=1e-12)
+                lo, hi = (inside, hi) if limit == P_MIN else (lo, inside)
+        if not excess(lo) <= 0 <= excess(hi):
+            return None
+        T = brentq(excess, lo, hi, xtol=1e-300, rtol=1e-15)
+        P, vapor = lever(T)
+        if not 0 < vapor < N:
+            return None
+        e = self._mesetas(T, P, n, "u", U)
+        return None if e is None else self._recalificar(e, "UV")
+
     def equilibrio_UV(self, U, V, n):
         self._exigir_vapor("A UV phase-equilibrium flash")
         n = np.asarray(n, dtype=float)
+        idx = [i for i in range(len(n)) if n[i] > 0]
+        if len(idx) == 1:
+            e = self._uv_saturado(U, V, n, idx[0])
+            if e is not None:
+                return e
+        if self.gases:
+            e = self._uv_trazas(U, V, n)
+            if e is not None:
+                return e
         e = _uv_acotado(self, U, V, n)
         if e is not None:
             e.especificacion = "UV"

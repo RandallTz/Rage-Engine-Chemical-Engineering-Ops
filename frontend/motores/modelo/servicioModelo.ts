@@ -96,7 +96,7 @@ export type VolumenTermodinamico = {
   id: string; componenteIds: number[]; frontera: string; relaciones: RelacionModelo[];
   cierre: { tipo: "equilibrio"; paquete: { id: string; version: string }; politica: { cantidad: string; cambioInterno: string; tiposPermitidos?: string[] } }
     | { tipo: "supuesto"; supuesto: "fase_no_evaluada" | "u_lineal"; motivo: string };
-  modeloEstado: { familia: "ideal" | "actividad" | "iapws95" | "no_envuelto"; modeloLiquido: string | null; nombre: string } | null;
+  modeloEstado: { familia: "ideal" | "actividad" | "dissolved_gas" | "iapws95" | "no_envuelto"; modeloLiquido: string | null; nombre: string } | null;
   candidatas: string[] | null; motivoCandidatas?: string;
 };
 export type DescripcionTermodinamica = { formato: "rage.modelo.termodinamica"; version: 0; volumenes: VolumenTermodinamico[] };

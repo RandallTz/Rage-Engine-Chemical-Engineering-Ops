@@ -12,7 +12,7 @@ from core.modelo import leer_modelo_comun, relaciones
 
 from . import capa
 
-_FAMILIA = {"ideal": ("ideal", None), "nrtl": ("actividad", "nrtl"), "nrtl_lle": ("actividad", "nrtl"),
+_FAMILIA = {"ideal": ("ideal", None), "henry": ("dissolved_gas", "henry"), "nrtl": ("actividad", "nrtl"), "nrtl_lle": ("actividad", "nrtl"),
             "unifac_original": ("actividad", "unifac_original"), "unifac_dortmund": ("actividad", "unifac_dortmund"),
             "unifac_lle": ("actividad", "unifac_lle")}
 

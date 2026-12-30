@@ -338,7 +338,7 @@ def _activity_kind(provider):
     liq = provider.sistema.liq
     if isinstance(liq, unifac.LiquidoUNIFAC):
         return "unifac"
-    if isinstance(liq, mezclas.LiquidoIdeal):
+    if isinstance(liq, mezclas.LiquidoIdeal) and not isinstance(liq, mezclas.LiquidoHenry):
         return "ideal"
     return None
 

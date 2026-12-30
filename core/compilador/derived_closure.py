@@ -31,6 +31,7 @@ from .compilador import temporal_method
 
 ANCHORS = {None: None, 'gas': 'gas', 'liquido': 'liquid'}
 RUNTIME_CODES = ('OUT_OF_DOMAIN', 'NOT_CONVERGED', 'UNSUPPORTED_STATE')
+ABSENT = 1e-12                # amount, over the total amount, of an absent species (core.mezclas.N_AUSENTE)
 T_INITIAL_TOLERANCE = 1e-9   # K, initial temperature datum reproduced by the closure
 # |V_declared - V_package| / V_declared of a liquid whose volume is a datum. The volume enters the concentrations, so a rate of
 # total order m is off by (m - 1) times this value: 5 % at second order. That is below the mean error of the packages' own liquid
@@ -269,6 +270,10 @@ class PackageClosure:
         if cached is not None:
             return cached
         n, energy, mechanical = self._inputs(t, y)
+        # A species that leaves with a stream decays towards zero, and the integration error then changes the sign of what is
+        # left. The package takes a phase below ABSENT of the total as absent; the same limit applies here to a species.
+        absent = ABSENT * sum(abs(v) for v in n)
+        n = [0. if -absent <= v < 0 else v for v in n]
         if not all(math.isfinite(v) and v >= 0 for v in n) or not sum(n) > 0:
             stop = Detencion('closure_invalid_amounts', 'Volume ' + self.owner + ': the package amounts must be nonnegative with a positive total.')
             if stage == 'runtime':

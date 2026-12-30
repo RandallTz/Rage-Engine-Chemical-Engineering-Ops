@@ -160,6 +160,14 @@ def describe_volume(journal,owner,fixed):
                     {'id':operation['id']+'.caloric','title':'Caloric and volume properties from the same excess potential','latex':r's^E=-\left(\frac{\partial g^E}{\partial T}\right)_{P,\mathbf x},\quad h^E=g^E+Ts^E,\quad v^E=\left(\frac{\partial g^E}{\partial P}\right)_{T,\mathbf x}=0,\quad u=h-Pv'},
                     {'id':operation['id']+'.fugacity','title':'Published mixture model · ideal vapor and liquid Poynting correction','latex':r'y_iP=x_i\gamma_i P_i^{\mathrm{sat}}\exp\!\left[\frac{v_i^L(P-P_i^{\mathrm{sat}})}{RT}\right]'},
                 ])
+            if family['familia']=='dissolved_gas':
+                steps.extend([
+                    {'id':operation['id']+'.solvent','title':'Solvent · Raoult reference with the Poynting correction, ideal vapour','latex':r'y_sP=x_sP_s^{\mathrm{sat}}\exp\!\left[\frac{v_s^L(P-P_s^{\mathrm{sat}})}{RT}\right]'},
+                    {'id':operation['id']+'.henry','title':'Permanent gases dissolved in the solvent · Henry reference at infinite dilution','latex':r'\mu_i^L=g_i^{\mathrm{ig}}(T,P_0)+RT\ln\frac{k_{H,i}(T)}{P_0}+v_i^{\infty}\left(P-P_s^{\mathrm{sat}}\right)+RT\ln x_i,\quad y_iP=x_i\,k_{H,i}(T)\exp\!\left[\frac{v_i^{\infty}(P-P_s^{\mathrm{sat}})}{RT}\right]'},
+                    {'id':operation['id']+'.henry-constant','title':'Henry constant · IAPWS G7-04 correlation on the saturation boundary of water','latex':r'\ln\frac{k_{H,i}}{P_s^{\mathrm{sat}}}=\frac{A_i}{T_R}+\frac{B_i\tau^{0.355}}{T_R}+C_iT_R^{-0.41}e^{\tau},\quad T_R=T/T_c,\quad \tau=1-T_R'},
+                    {'id':operation['id']+'.dilute','title':'Domain of the linear Henry law','latex':r'\sum_{i\ne s}x_i\le 10^{-3}'},
+                    {'id':operation['id']+'.caloric','title':'Caloric properties from the same potential · heat of solution included','latex':r'\bar h_i^L-h_i^{\mathrm{ig}}=-RT^2\frac{d\ln k_{H,i}}{dT}+v_i^{\infty}\left(P-P_s^{\mathrm{sat}}+T\frac{dP_s^{\mathrm{sat}}}{dT}\right),\quad u=h-Pv'},
+                ])
             if family['familia']=='iapws95':
                 steps.append({'id':operation['id']+'.helmholtz','title':'IAPWS-95 Helmholtz potential','latex':r'P=\rho^2(\partial a/\partial\rho)_T,\quad s=-(\partial a/\partial T)_\rho,\quad u=a+Ts'})
     state=states[-1]

@@ -95,7 +95,7 @@ def candidatas(modelo, vid):
     if liquido is None:
         raise NoSoportado(f"el paquete {paq['modelo']['id']} todavía no está envuelto por la capa")
     ids = ["vapor-1", "liquido-1"]
-    if liquido != "ideal" and len(v["componenteIds"]) > 1:
+    if liquido not in ("ideal", "henry") and len(v["componenteIds"]) > 1:
         ids.append("liquido-2")     # una solución ideal es siempre estable frente a separarse en dos líquidos
     return ids
 
