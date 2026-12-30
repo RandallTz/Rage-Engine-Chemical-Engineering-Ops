@@ -1,7 +1,7 @@
 /** Closed vocabularies of the plant document (`rage.plant` v1): purposes, operations, equipment and quantities.
  *
  * Nothing here is a model. An equipment kind only names the ports a drawing needs; its equations come from a
- * published Engine template, and no template is published yet.
+ * published Engine template. `backend/plant_units.py` says which kinds have one and what each condition gives to it.
  */
 
 /** A quantity is defined by its dimension. `magnitudes` are names published by the units service (core/unidades);
@@ -16,6 +16,7 @@ export const QUANTITIES = {
   power: { label: 'Power', magnitudes: ['potencia'], suggested: ['kW', 'W', 'MW'] },
   volume: { label: 'Volume', magnitudes: ['volumen'], suggested: ['m3', 'L'] },
   area: { label: 'Area', magnitudes: ['area'], suggested: ['m2'] },
+  heat_transfer: { label: 'Heat transfer', magnitudes: ['conductancia_termica'], suggested: ['W/K', 'kW/K'] },
   time: { label: 'Time', magnitudes: ['tiempo'], suggested: ['h', 'min', 's', 'day'] },
 } as const satisfies Record<string, { label: string; magnitudes: readonly string[]; suggested: readonly string[] }>;
 export type QuantityId = keyof typeof QUANTITIES;
@@ -29,6 +30,9 @@ export const CONDITIONS = {
   power: { label: 'Shaft power', quantity: 'power' },
   volume: { label: 'Volume', quantity: 'volume' },
   area: { label: 'Area', quantity: 'area' },
+  cross_section: { label: 'Vessel cross-section', quantity: 'area' },
+  jacket_temperature: { label: 'Jacket temperature', quantity: 'temperature' },
+  heat_transfer: { label: 'Jacket heat transfer (UA)', quantity: 'heat_transfer' },
   time: { label: 'Time', quantity: 'time' },
   outlet_size: { label: 'Outlet piece size', quantity: 'length' },
 } as const satisfies Record<string, { label: string; quantity: QuantityId }>;
@@ -58,19 +62,19 @@ export const EQUIPMENT = {
   valve: { label: 'Valve', tag: 'V', symbol: 'valve', ports: through(), conditions: ['outlet_pressure', 'pressure_drop'] },
   compressor: { label: 'Compressor', tag: 'K', symbol: 'compressor', ports: [...through('Suction', 'Discharge'), energy('work', 'Shaft work', 'in', 'bottom')], conditions: ['outlet_pressure', 'power'] },
   turbine: { label: 'Turbine', tag: 'KT', symbol: 'turbine', ports: [...through(), energy('work', 'Shaft work', 'out', 'bottom')], conditions: ['outlet_pressure', 'power'] },
-  heater: { label: 'Heater', tag: 'H', symbol: 'heater', ports: [...through(), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['temperature', 'duty', 'pressure_drop'] },
+  heater: { label: 'Heater', tag: 'H', symbol: 'heater', ports: [...through(), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['temperature', 'duty', 'pressure', 'cross_section', 'pressure_drop'] },
   cooler: { label: 'Cooler', tag: 'C', symbol: 'cooler', ports: [...through(), energy('heat', 'Heat removed', 'out', 'bottom')], conditions: ['temperature', 'duty', 'pressure_drop'] },
   heat_exchanger: { label: 'Heat exchanger', tag: 'E', symbol: 'heat_exchanger', ports: [material('hot_in', 'Hot inlet', 'in', 'top'), material('hot_out', 'Hot outlet', 'out', 'bottom'), material('cold_in', 'Cold inlet', 'in', 'left'), material('cold_out', 'Cold outlet', 'out', 'right')], conditions: ['area', 'duty'] },
   condenser: { label: 'Condenser', tag: 'E', symbol: 'condenser', ports: [...through('Vapour', 'Condensate'), energy('heat', 'Heat removed', 'out', 'top')], conditions: ['temperature', 'pressure', 'duty'] },
   reboiler: { label: 'Reboiler', tag: 'E', symbol: 'reboiler', ports: [material('inlet', 'Liquid', 'in', 'left'), material('vapour', 'Vapour', 'out', 'top'), material('liquid', 'Bottoms', 'out', 'right'), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['pressure', 'duty'] },
-  cooker: { label: 'Cooker', tag: 'CK', symbol: 'cooker', ports: [...through(), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['temperature', 'pressure', 'time', 'volume'] },
+  cooker: { label: 'Cooker', tag: 'CK', symbol: 'cooker', ports: [...through(), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['temperature', 'duty', 'pressure', 'cross_section', 'time', 'volume'] },
   washer: { label: 'Washer', tag: 'W', symbol: 'washer', ports: [material('solid_in', 'Solid', 'in', 'left'), material('water_in', 'Water', 'in', 'top'), material('solid_out', 'Clean solid', 'out', 'right'), material('water_out', 'Used water', 'out', 'bottom')], conditions: ['temperature', 'time'] },
   mill: { label: 'Mill', tag: 'ML', symbol: 'mill', ports: [...through('Solid', 'Ground solid'), energy('work', 'Drive power', 'in', 'bottom')], conditions: ['outlet_size', 'power'] },
-  stirred_reactor: { label: 'Stirred reactor', tag: 'R', symbol: 'stirred_reactor', ports: [...through('Feed', 'Product'), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['temperature', 'pressure', 'volume', 'duty'] },
+  stirred_reactor: { label: 'Stirred reactor', tag: 'R', symbol: 'stirred_reactor', ports: [...through('Feed', 'Product'), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['jacket_temperature', 'heat_transfer', 'pressure', 'cross_section', 'temperature', 'volume', 'duty'] },
   batch_reactor: { label: 'Batch reactor', tag: 'R', symbol: 'batch_reactor', ports: [...through('Charge', 'Discharge'), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['temperature', 'pressure', 'volume', 'time'] },
   tubular_reactor: { label: 'Tubular reactor', tag: 'R', symbol: 'tubular_reactor', ports: [...through('Feed', 'Product'), energy('heat', 'Heat supplied', 'in', 'bottom')], conditions: ['temperature', 'pressure', 'volume'] },
   fermenter: { label: 'Fermenter', tag: 'F', symbol: 'fermenter', ports: [material('inlet', 'Mash', 'in', 'left'), material('outlet', 'Fermented liquid', 'out', 'right'), material('gas', 'Gas', 'out', 'top'), energy('heat', 'Heat removed', 'out', 'bottom')], conditions: ['temperature', 'pressure', 'volume', 'time'] },
-  flash_drum: { label: 'Flash drum', tag: 'D', symbol: 'flash_drum', ports: [material('feed', 'Feed', 'in', 'left'), material('vapour', 'Vapour', 'out', 'top'), material('liquid', 'Liquid', 'out', 'bottom')], conditions: ['temperature', 'pressure', 'duty'] },
+  flash_drum: { label: 'Flash drum', tag: 'D', symbol: 'flash_drum', ports: [material('feed', 'Feed', 'in', 'left'), material('vapour', 'Vapour', 'out', 'top'), material('liquid', 'Liquid', 'out', 'bottom')], conditions: ['temperature', 'pressure', 'duty', 'cross_section'] },
   decanter: { label: 'Decanter', tag: 'D', symbol: 'decanter', ports: [material('feed', 'Feed', 'in', 'left'), material('light', 'Light liquid', 'out', 'right'), material('heavy', 'Heavy liquid', 'out', 'bottom')], conditions: ['temperature', 'time'] },
   distillation_column: { label: 'Distillation column', tag: 'T', symbol: 'distillation_column', ports: [material('feed', 'Feed', 'in', 'left'), material('distillate', 'Distillate', 'out', 'rightTop'), material('bottoms', 'Bottoms', 'out', 'rightBottom')], conditions: ['pressure', 'duty'] },
   absorber: { label: 'Absorber', tag: 'T', symbol: 'packed_column', ports: [material('gas_in', 'Gas inlet', 'in', 'leftBottom'), material('liquid_in', 'Solvent', 'in', 'leftTop'), material('gas_out', 'Clean gas', 'out', 'rightTop'), material('liquid_out', 'Rich solvent', 'out', 'rightBottom')], conditions: ['temperature', 'pressure'] },

@@ -82,7 +82,8 @@ def drum4_source(data=DRUM4):
     tj = {'format': thermodynamics.FORMAT, 'version': 1, 'volumes': {}}
     tj = thermodynamics.edit_journal(tj, OWNER, {'kind': 'start'})
     tj = thermodynamics.edit_journal(tj, OWNER, {'kind': 'select_closure'}, thermodynamics.expected_closure(model, volume))
-    for kind in ('liquid_only', 'liquid_formation_reference'):
+    # Without a reaction the formation reference is a choice; connected units must record the same one.
+    for kind in ('liquid_only', 'liquid_formation_reference') if data.get('formationReference', True) else ('liquid_only',):
         tj = thermodynamics.edit_journal(tj, OWNER, {'kind': kind})
     model['motores']['thermodynamicDerivation'] = tj
     es = replay(ej['volumes'][OWNER], energy.fundamental, energy.normalize)[-1]

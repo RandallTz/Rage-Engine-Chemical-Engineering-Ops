@@ -67,10 +67,10 @@ def dynamic_stop(ends):
             'to drive the liquid out against that pressure, and the unit does not represent reverse flow. The steady state exists.')
 
 
-def heated_tank(names, cas, masses, feed, feed_T=335., initial_T=335.):
+def heated_tank(names, cas, masses, fractions, feed_T=335., initial_T=335., **more):
     def build():
         import flowsheet_inputs as inputs
-        return inputs.author_drum4({**inputs.DRUM4, 'names': names, 'species': cas, 'm0': masses, 'zF': feed, 'TF': feed_T, 'T0': initial_T})[0]
+        return inputs.author_drum4({**inputs.DRUM4, 'names': names, 'species': cas, 'm0': masses, 'zF': fractions, 'TF': feed_T, 'T0': initial_T, **more})[0]
     return build
 
 
@@ -83,9 +83,23 @@ def tank(title, names, cas, masses, feed, minimum, maximum):
                        parameter('solve.Q', 'Heat duty', -60., 30., 'operation', 'Positive heats the liquid; negative cools it.')],
         'feeds': {'feed': (minimum, maximum)},
         'fixed': {**COMMON, **unused('drum', 'solve.kV')},
-        'limits': [*LIQUID_LIMITS, RANGE_LIMIT, dynamic_stop('the lowest vessel pressure or the highest discharge pressure')],
+        'limits': [*LIQUID_LIMITS, 'The feed needs a trace of every substance: the steady solver does not converge when one of them is absent.', RANGE_LIMIT, dynamic_stop('the lowest vessel pressure or the highest discharge pressure')],
         'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
         'review': 'The same recipe was accepted for four species inside the reactor, drum and reactor flowsheet (F3).'}
+
+
+def process_tank():
+    """The same recorded unit at the size of the two-phase drum, with that drum's energy reference, so that it can feed it."""
+    names, both = ('ethanol', 'water'), {'1': 0.05, '2': 0.05}
+    small = tank('Heated tank, process size: ethanol and water', names, ('64-17-5', '7732-18-5'), (50., 50.), (0.3, 0.7), both, {'1': 0.95, '2': 0.95})
+    small['build'] = heated_tank(names, ('64-17-5', '7732-18-5'), (50., 50.), (0.3, 0.7), 320., 335., feed=0.5, Q=2.5e4, area=0.5, length=1.,
+                                 pipeArea=7e-4, loss=16., F0=0.5, formationReference=False)
+    changed = {'solve.F': (0.35, 1.), 'feed.T': (300., 335.), 'solve.A': (0.2, 2.), 'solve.pipeArea': (5e-4, 1.2e-3), 'solve.length': (0.5, 5.),
+               'solve.K': (10., 30.), 'drum.mass': (0., 400.), 'drum.mass2': (0., 400.), 'solve.F0': (0.05, 1.), 'solve.Q': (-3e4, 5.5e4)}
+    for row in small['parameters']:
+        if row['id'] in changed:
+            row['minimum'], row['maximum'] = changed[row['id']]
+    return small
 
 
 def cstr():
@@ -105,8 +119,10 @@ KINETICS = 'Forward and reverse constants were calibrated together against the e
 UNITS = {
     'heated-tank-ethanol-water': tank('Heated tank: ethanol and water', ('ethanol', 'water'), ('64-17-5', '7732-18-5'), (0.2, 0.2), (0.3, 0.7),
                                       {'1': 0.05, '2': 0.05}, {'1': 0.95, '2': 0.95}),
+    'heated-tank-ethanol-water-process': process_tank(),
     'heated-tank-esterification': tank('Heated tank: ethanol, acetic acid, ethyl acetate and water', ESTERIFICATION, CAS4,
-                                       (0.12, 0.15, 0.12, 0.025), (0.33, 0.33, 0.17, 0.17), {k: 0.02 for k in '1234'}, {k: 0.9 for k in '1234'}),
+                                       (0.12, 0.15, 0.12, 0.025), (0.33, 0.33, 0.17, 0.17),
+                                       {'1': 0.02, '2': 0.02, '3': 0.001, '4': 0.001}, {k: 0.9 for k in '1234'}),
     'cstr-esterification': {
         'unit': 'jacketed-cstr', 'title': 'Jacketed stirred reactor: ethanol and acetic acid to ethyl acetate and water', 'build': cstr,
         'summary': 'A continuous stirred liquid reactor with reversible esterification, a jacket at a given temperature and a level-driven outlet.',

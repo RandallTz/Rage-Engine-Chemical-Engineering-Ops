@@ -169,6 +169,12 @@ def leer_resultados(dato):
             read_notices(dato)
         except (ValueError, TypeError, KeyError) as error:
             _fallo('procedencia.notices', str(error))
+    if 'networkStreams' in proc:
+        from .network_streams import read_network_streams
+        try:
+            read_network_streams(dato)
+        except (ValueError, TypeError, KeyError) as error:
+            _fallo('procedencia.networkStreams', str(error))
     if 'runTimeline' in proc:
         from .run_timeline import read_run_timeline
         try:

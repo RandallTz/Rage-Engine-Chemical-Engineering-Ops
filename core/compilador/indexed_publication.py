@@ -232,6 +232,9 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
     result['procedencia'].update(network_margins(system, times, samples, trajectory=trajectory))
     from .result_notices import document, network_notices
     result['procedencia'].update(document(network_notices(system, times, samples, evaluate, dynamic=dynamic)))
+    if not dynamic:
+        from .network_streams import network_streams
+        result['procedencia'].update(network_streams(system, evaluate))
     result['indexedNetwork'] = {'version':3,'indexSetId':identity,'count':len(stages),'mode':mode,
         'stageAxisId':None if dynamic else 'j','stages':stages,
         'endPorts':[p for p in ports if p['stage'] in (1,len(stages))],

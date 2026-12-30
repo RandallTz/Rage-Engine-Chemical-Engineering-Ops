@@ -2,8 +2,8 @@
 
 The file of one plant in the process simulator (`/plants`): what is processed, how the plant is divided and what is declared. It holds no equation and no result.
 
-- **Code:** `frontend/app/plants/document/`: `contract.ts` (strict reader), `kinds.ts` (vocabularies), `edit.ts` (edits), `checks.ts` (what is missing), `flow.ts` (order along the streams), `materials.ts` (given substances by step), `flowsheet.ts` (map to the Engine).
-- **Tests:** `frontend/app/plants/verify_plant_contract.mjs`, `verify_plant_units.mjs` (against `core/unidades`), `verify_plant_catalog.mjs` (English text of the catalog), `verify_plants_screen.mjs` and `verify_plants_recovery.mjs` (browser).
+- **Code:** `frontend/app/plants/document/`: `contract.ts` (strict reader), `kinds.ts` (vocabularies), `edit.ts` (edits), `checks.ts` (what is missing), `flow.ts` (order along the streams), `materials.ts` (given substances by step), `flowsheet.ts` (map of the streams to equipment ports). `frontend/app/plants/engine/usePlantEngine.ts` is the one interface between the screen and the Engine. `backend/plant_calculation.py` and `backend/plant_units.py` calculate the plant.
+- **Tests:** `frontend/app/plants/verify_plant_contract.mjs`, `verify_plant_units.mjs` (against `core/unidades`), `verify_plant_catalog.mjs` (English text of the catalog), `verify_plants_screen.mjs` and `verify_plants_recovery.mjs` (browser); `tests/test_plant_calculation.py` and `frontend/app/plants/engine/verify_plant_engine.mjs` (calculation).
 
 ## Contents
 
@@ -34,9 +34,27 @@ A quantity is `{text, unit}`: the number as typed and its unit. Null means not g
 
 `equipmentFlowsheet(plant)` follows each stream through the levels and returns `instances`, `connections`, `exposures`, `recycles` (connections to declare so that the rest has no cycle) and `unresolved` streams. Identities use the flowsheet grammar and the same limit of 64 instances.
 
+## Calculation with published units
+
+`template` is null or the identity `{id, version, fingerprint}` of a [published template](../engine/multiphysics-roadmap.md). The person chooses it, or accepts the proposal; nothing is chosen silently.
+
+| Drawn equipment | Published unit | Conditions that it takes | Necessary |
+|---|---|---|---|
+| `heater`, `cooker` | `heated-tank`: a stirred heated tank that holds liquid only | heat duty, pressure, vessel cross-section | heat duty |
+| `stirred_reactor` | `jacketed-cstr` | jacket temperature, jacket heat transfer (UA), pressure, vessel cross-section | the first two |
+| `flash_drum` | `two-phase-drum`: heated, vapour and liquid in equilibrium | heat duty, pressure, vessel cross-section | the first two |
+
+Any other equipment is `unavailable`, with its reason. A condition that a unit calculates instead of taking, such as the outlet temperature, is refused, not ignored. A unit fits when it was published with the property package of the plant, covers every substance that reaches the equipment and takes the flow of the raw material.
+
+- `POST /plants/calculation {plant}` returns `rage.plant-calculation` v1: `availability` of each equipment, `findings` (`missing`, `wrong` and `unavailable` stop the calculation, `note` does not) and, when nothing stops it, `model` (`rage.flowsheet`) and its steady `selection`.
+- The run uses `/modelo/flowsheet-execution` and `/modelo/resolver`, as any flowsheet.
+- `POST /plants/result {plant, result}` returns `rage.plant-result` v1 in SI: streams (total and per-substance flow, mass and mole fractions, temperature, pressure, phase), equipment (heat, temperature, liquid volume), balances of mass, energy and each substance, and notices. It refuses a result that does not belong to the current plant.
+
+Quantities, amounts in moles and mole or mass fractions are converted in Python. A raw material must be a liquid below its boiling point with a flow rate; a solid, a gas or a batch amount is refused. The liquid of a unit is discharged against the pressure of the vessel that receives it. The remaining values are those of the published unit, listed in a note. A result is never written into the plant document. Any edit outdates it, except a new name or position.
+
 ## Limits
 
-- `template` is always null today: no equipment template is published. The port names in `kinds.ts` are the drawing's; each published template will need a check that its ports match, or a map.
-- Heat and work connections do not yet carry the coupling that the Engine requires.
+- Steady state only. No recycle (each published unit has one feed, so it needs a published mixer), no specification such as a wanted temperature, no assumed blocks, no heat or work connection between equipment.
+- The small ethanol and water tank and the flash drum were published for different sizes; only the tank of process size connects to the drum.
 - The reader does not check ranges that need a unit conversion, such as a temperature below absolute zero.
 - Fractions are added only when all use `1`, or all use `percent`. With any other or mixed units the list of what is missing says that the sum was not checked.
