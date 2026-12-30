@@ -50,8 +50,8 @@ try {
   await page.locator('label', { hasText: 'Solid' }).click(); await fill('Temperature', '20', 'degC'); await fill('Pressure', '1', 'kg'); await fill('Amount', 'ten'); await page.getByText('Write a number, for example 25.5.').waitFor(); await fill('Amount', '500', 'kg/h'); await fill('Piece size', '40', 'mm');
   await fill('Fraction of Water', '0.8'); await fill('Fraction of Starch', '0.1');
   const missing = page.locator('#plant-data');
-  await missing.getByText('"kg" is not a unit for its pressure.').waitFor(); await missing.getByText('adds up to 0.9, not 1').waitFor();
-  await fill('Pressure', '1', 'bar'); await fill('Fraction of Starch', '0.2'); await missing.getByText('adds up to').waitFor({ state: 'detached' });
+  await missing.getByText('"kg" is not a unit for its pressure.').waitFor(); await missing.getByText(/adds? up to 0.9, not 1/).waitFor();
+  await fill('Pressure', '1', 'bar'); await fill('Fraction of Starch', '0.2'); await missing.getByText(/adds? up to/).waitFor({ state: 'detached' });
   for (const item of ['preparation', 'reaction', 'separation', 'finishing', 'product']) await add(item);
   await button('Tidy up').click(); await button('Fit').click(); await page.waitForTimeout(300);
   let p = await plant((x) => x.blocks.length === 4 && x.materials.length === 2, 'the stages are saved'); const stage = Object.fromEntries(p.blocks.map((b) => [b.kind, b.id])), [raw, product] = p.materials.map((m) => m.id);
