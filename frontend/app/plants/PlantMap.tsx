@@ -21,14 +21,14 @@ export default function PlantMap({ plant, level, engine, units, onLevel, onPick 
     stream: (id) => { const s = result.streams.find((x) => x.id === id); return s && [`${brief(units.show('massFlow', s.massFlow))} ${units.unit('massFlow')}`, ...(s.temperature === null ? [] : [`${brief(units.show('temperature', s.temperature))} ${units.unit('temperature')}`])]; },
     equipment: (id) => { const e = result.equipment.find((x) => x.block === id); return e ? `${brief(units.show('heat', e.heat))} ${units.unit('heat')}${e.temperature === null ? '' : `, ${brief(units.show('temperature', e.temperature))} ${units.unit('temperature')}`}` : null; },
   }), [plant, level, result, given, units]);
-  // Wider than in Plant, so the values of a stream fit between two elements.
-  const nodes = useMemo(() => drawing.nodes.map((n) => ({ ...n, position: [n.position[0] * 1.5, n.position[1]] as [number, number] })), [drawing]), { edges } = drawing;
+  // Wider and taller than in Plant, so the values of a stream fit between two elements.
+  const nodes = useMemo(() => drawing.nodes.map((n) => ({ ...n, position: [n.position[0] * 1.5, n.position[1] * 1.3] as [number, number] })), [drawing]), { edges } = drawing;
   const select = (ids: string[]) => {
     setSelection(ids); if (ids.length !== 1) return;
     const id = ids[0].replace(/^@/, ''), material = plant.materials.some((m) => m.id === id), stream = plant.streams.find((s) => (material ? [s.from, s.to].some((e) => 'material' in e && e.material === id) : s.id === id));
     if (stream) onPick({ kind: 'stream', id: rootStream(plant, stream).id }); else if (!isTerminal(ids[0]) && findBlock(plant, id)?.level === 'equipment') onPick({ kind: 'equipment', id });
   };
   const enter = (id: string | null) => { setSelection([]); onLevel(id); };
-  return <section className={styles.map} aria-label="The plant with its results"><BlockDiagram label={`${plant.name}, to read`} ground={{ pattern: 'lines', gap: 16 }} nodes={nodes} edges={edges} path={[{ id: null, label: 'Stages' }, ...pathTo(plant, level).map((b) => ({ id: b.id, label: b.name }))]}
+  return <section className={styles.map} aria-label="The plant with its results"><BlockDiagram label={`${plant.name}, to read`} ground={{ pattern: 'lines', gap: 16 }} headroom={46} footroom={50} nodes={nodes} edges={edges} path={[{ id: null, label: 'Stages' }, ...pathTo(plant, level).map((b) => ({ id: b.id, label: b.name }))]}
     selection={selection} onSelect={select} onEnter={enter} onLeave={enter} empty={<p>The plant has no drawing yet.</p>} /></section>;
 }

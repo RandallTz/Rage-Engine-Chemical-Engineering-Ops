@@ -34,7 +34,7 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, engine, 
   const design = useRef<HTMLDivElement>(null), byHand = useRef(false), keyed = useRef(false), wanted = useRef<string | null>(null);
   useEffect(() => { if (view.data && keyed.current) document.getElementById('plant-data')?.focus({ preventScroll: true }); keyed.current = false; }, [view]); // Opened with Enter: the focus goes to the data.
   // A finding about one field leads to that field.
-  useEffect(() => { const field = wanted.current; wanted.current = null; if (field) document.querySelector<HTMLElement>(`#plant-data [data-field="${CSS.escape(field)}"] input`)?.focus(); }, [view]);
+  useEffect(() => { const field = wanted.current; wanted.current = null; if (!field) return; const input = document.querySelector<HTMLElement>(`#plant-data [data-field="${CSS.escape(field)}"] input`); input?.focus({ preventScroll: true }); input?.scrollIntoView({ block: 'center' }); }, [view]);
   // A drawer opened by its button takes the focus, and returns it to the button when it closes.
   const shown = useRef(tray);
   useEffect(() => {

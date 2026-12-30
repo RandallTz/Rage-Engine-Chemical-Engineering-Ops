@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import type { DiagramEdge, DiagramEnd, DiagramNode } from '../../modules/block-diagram';
 import { PROCESS_SYMBOLS, ProcessSymbol, type ProcessSymbolName } from '../../modules/process-symbols';
 import { EQUIPMENT, equipmentPorts, kindsOf, STATES, type EquipmentId, type OperationId, OPERATIONS } from './document/kinds';
-import { boundaryStreams, childrenOf, findBlock, rootStream, streamName, streamsIn, type Point } from './document/edit';
+import { boundaryStreams, childrenOf, findBlock, offeredPorts, rootStream, streamName, streamsIn, type Point } from './document/edit';
 import { flowRanks } from './document/flow';
 import { compositionText, MaterialBar } from './matter';
 import { at, type Block, type Endpoint, type Material, type Plant, type Stream } from './document/contract';
@@ -99,7 +99,7 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
       const symbol = symbolOf(b), { anchors } = PROCESS_SYMBOLS[symbol] as { anchors: Record<string, { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' }> };
       nodes.push({
         id: b.id, position, ...size, label: `${kind} ${b.name}`, canEnter: false,
-        ports: equipmentPorts(b.kind).map((p) => ({ id: p.id, direction: p.direction, ...anchors[p.anchor], label: `${p.label} (${p.direction === 'in' ? 'inlet' : 'outlet'}${p.kind === 'material' ? '' : `, ${p.kind}`})`, kind: p.kind })),
+        ports: offeredPorts(plant, b).map((p) => ({ id: p.id, direction: p.direction, ...anchors[p.anchor], label: `${p.label} (${p.direction === 'in' ? 'inlet' : 'outlet'}${p.kind === 'material' ? '' : `, ${p.kind}`})`, kind: p.kind })),
         content: <div className={styles.equipment} data-aside={equipmentPorts(b.kind).some((p) => p.anchor === 'bottom' && plant.streams.some((s) => [s.from, s.to].some((e) => 'port' in e && e.block === b.id && e.port === p.id)))}><ProcessSymbol name={symbol} /><div><strong>{b.name}{mark(b.id)}</strong><small>{reading?.equipment(b.id) ?? kind}</small></div></div>,
       });
       continue;

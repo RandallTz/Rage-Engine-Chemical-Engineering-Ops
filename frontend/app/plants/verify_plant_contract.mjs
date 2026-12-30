@@ -160,4 +160,11 @@ eq(JSON.stringify(built), JSON.stringify(p), 'edits never change their input');
   const unchecked = local('The sum of its composition is not checked, because it mixes units.', 'unchecked'), sum = local('Its composition adds up to 110%, not 100%.', 'wrong'), says = (own, answered) => allFindings(raw.plant, own, [wrong], answered).map((x) => x.message);
   eq(says([unchecked], true), [wrong.message], 'the refusal of the Engine is shown'); eq(says([sum], true), [wrong.message]); eq(says([], true), [wrong.message], 'a negative fraction that adds to one'); eq(says([sum], false), [sum.message], 'the local sum before the answer');
   eq(allFindings(raw.plant, [], [{ ...wrong, code: 'not_connected', message: 'Connect it.' }], true).length, 1, 'a refusal is never without a reason'); }
+// Mixer, splitter, and heat duty or outlet temperature.
+{ const { plantChecks } = load('app/plants/document/checks'), stage = E.addBlock(E.emptyPlant('t', 'T'), null, 'separation', [0, 0]), op = E.addBlock(stage.plant, stage.id, 'mixing', [0, 0]), m = E.addBlock(op.plant, op.id, 'mixer', [0, 0]), x = E.addBlock(m.plant, op.id, 'splitter', [0, 0]);
+  const asks = (p) => plantChecks(p, { units: new Map(), packages: null }).find((f) => f.select === m.id && f.message.startsWith('Not connected'))?.message ?? '', ports = (p, id) => E.offeredPorts(p, E.findBlock(p, id)).map((r) => r.id), join = (p, from, to) => { const r = E.connect(p, op.id, { block: x.id, port: from }, { block: m.id, port: to }); assert.ok(r.plant, JSON.stringify(r)); return r.plant; };
+  ok(asks(x.plant).includes('two inlets')); eq(ports(x.plant, x.id), ['inlet', 'outlet1', 'outlet2'], 'the closed outlet is not offered'); ok(!E.endpoints(x.plant, op.id, 'from').some((r) => r.endpoint.port === 'outlet3'));
+  const one = join(x.plant, 'outlet1', 'inlet3'), two = join(one, 'outlet2', 'inlet2'); ok(asks(one).includes('a second inlet')); ok(!asks(two).includes('inlet'), 'any two inlets are enough');
+  const old = join(x.plant, 'outlet3', 'inlet1'); ok(ports(old, x.id).includes('outlet3'), 'a kept plant shows the outlet that it uses'); eq(readPlant(structuredClone(old)), old);
+  const set = E.updateBlock(two, x.id, { conditions: { split_fraction: { text: '0.5', unit: '1' } } }); eq(readPlant(structuredClone(set)), set); }
 console.log(`plant contract: ${checks} checks passed`);

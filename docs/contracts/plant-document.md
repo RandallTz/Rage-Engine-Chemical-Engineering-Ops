@@ -3,7 +3,7 @@
 The file of one plant in the process simulator (`/plants`): what is processed, how the plant is divided and what is declared. It holds no equation and no result.
 
 - **Code:** `frontend/app/plants/document/`: `contract.ts` (strict reader), `kinds.ts` (vocabularies), `edit.ts` (edits), `checks.ts` (what is missing), `flow.ts` (order along the streams), `materials.ts` (places of a level where substances are shown), `flowsheet.ts` (map of the streams to equipment ports). `frontend/app/plants/engine/usePlantEngine.ts` is the one interface between the screen and the Engine. `backend/plant_document.py` checks a requested document again; `backend/plant_calculation.py`, `backend/plant_materials.py`, `backend/plant_units.py`, `backend/plant_steady.py` (heat duties, recycles and starting values) and `backend/plant_recorded.py` (what a published unit says about its steady state) calculate the plant.
-- **Tests:** `frontend/app/plants/verify_plant_contract.mjs`, `verify_plant_units.mjs` (against `core/unidades`), `verify_plant_catalog.mjs` (English text of the catalog), `verify_plants_screen.mjs` and `verify_plants_recovery.mjs` (browser); `tests/test_plant_calculation.py` and `frontend/app/plants/engine/verify_plant_engine.mjs` (calculation).
+- **Tests:** `frontend/app/plants/verify_plant_contract.mjs`, `verify_plant_units.mjs` (against `core/unidades`), `verify_plant_catalog.mjs` (English text of the catalog), `verify_plants_screen.mjs`, `verify_plants_recovery.mjs` and `verify_plants_recycle.mjs` (browser); `tests/test_plant_calculation.py` and `frontend/app/plants/engine/verify_plant_engine.mjs` (calculation).
 
 ## Contents
 

@@ -87,7 +87,7 @@ try {
   await phase(/Plant/).click(); await said('Not ready to calculate'); assert.deepEqual((await doc()).blocks.map((b) => b.template), Array(6).fill(null)); await page.locator('#plant-missing-toggle').click();
   const tray = page.locator('#plant-tray'); await tray.getByRole('region', { name: 'Units proposed by the Engine' }).waitFor(); await shot('1-proposals');
   await button('Use these 2 units').click(); await tray.getByRole('button', { name: /Give its heat duty/ }).waitFor(); assert.ok((await doc()).blocks.slice(4).every((b) => b.template?.fingerprint), 'accepted'); assert.equal(await button('Calculate').count(), 0);
-  await tray.getByRole('button', { name: /Give its heat duty/ }).click(); const data = page.locator('#plant-data'); await data.getByText('Give its heat duty.').waitFor(); await data.getByText(/^The Engine takes it as/).waitFor(); await shot('2-unit');
+  await tray.getByRole('button', { name: /Give its heat duty/ }).click(); const data = page.locator('#plant-data'); await data.getByText('Give its heat duty or its temperature.').first().waitFor(); await data.getByText(/^The Engine takes it as/).waitFor(); await shot('2-unit');
   await data.getByLabel('Heat duty', { exact: true }).or(data.getByLabel('Duty', { exact: true })).first().fill('200'); await page.keyboard.press('Enter'); await said('Ready to calculate'); await page.waitForTimeout(900); const full = await doc();
 
   // Cancel leaves no result; the next run ends.

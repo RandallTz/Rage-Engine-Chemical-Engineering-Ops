@@ -118,6 +118,8 @@ export function removeSubstance(plant: Plant, id: string): Plant {
       d.kind === 'yield' ? { ...d, product: d.product === id ? null : d.product, reference: d.reference === id ? null : d.reference } : d.kind === 'recovery' && d.substance === id ? { ...d, substance: null } : d))),
   });
 }
+/** The ports that an equipment offers: all but the closed ones that nothing uses. */
+export const offeredPorts = (plant: Plant, block: Block) => equipmentPorts(block.kind).filter((p) => !p.closed || plant.streams.some((s) => [s.from, s.to].some((e) => 'port' in e && e.block === block.id && e.port === p.id)));
 /** Every place where a stream can start (`from`) or end (`to`) in a level, whether it is free or not. */
 export function endpoints(plant: Plant, parent: string | null, side: 'from' | 'to'): { endpoint: Endpoint; label: string; stream: Stream | null }[] {
   const same = (a: Endpoint, b: Endpoint) => JSON.stringify(a) === JSON.stringify(b);
@@ -127,7 +129,7 @@ export function endpoints(plant: Plant, parent: string | null, side: 'from' | 't
   if (parent !== null) for (const s of boundaryStreams(plant, parent)[side === 'from' ? 'entering' : 'leaving']) rows.push({ endpoint: { boundary: s.id }, label: `Stream ${streamName(plant, s)}`, stream: used({ boundary: s.id }) });
   for (const b of childrenOf(plant, parent)) {
     if (b.level !== 'equipment') rows.push({ endpoint: { block: b.id }, label: b.name, stream: null });
-    else for (const p of equipmentPorts(b.kind)) if (p.direction === (side === 'from' ? 'out' : 'in')) rows.push({ endpoint: { block: b.id, port: p.id }, label: `${b.name} · ${p.label}`, stream: used({ block: b.id, port: p.id }) });
+    else for (const p of offeredPorts(plant, b)) if (p.direction === (side === 'from' ? 'out' : 'in')) rows.push({ endpoint: { block: b.id, port: p.id }, label: `${b.name} · ${p.label}`, stream: used({ block: b.id, port: p.id }) });
   }
   return rows;
 }

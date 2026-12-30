@@ -1,5 +1,5 @@
 /** What a plant still needs. Structure and declared data only: no balance, property or feasibility is evaluated. */
-import { CONDITIONS, QUANTITIES, equipmentPorts, type ConditionId, type QuantityId } from './kinds';
+import { CONDITIONS, QUANTITIES, equipmentPorts, LEAST_MIXED, type ConditionId, type QuantityId } from './kinds';
 import { boundaryStreams, childrenOf, streamName, streamsIn } from './edit';
 import { equipmentFlowsheet, FLOWSHEET_INSTANCES } from './flowsheet';
 import type { Plant, Quantity, RawMaterial } from './contract';
@@ -78,6 +78,7 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
     if (b.level === 'equipment') {
       const used = new Set([...entering.map((s) => ('port' in s.to ? s.to.port : '')), ...leaving.map((s) => ('port' in s.from ? s.from.port : ''))]);
       const open = equipmentPorts(b.kind).filter((p) => p.required && !used.has(p.id)).map((p) => p.label.toLowerCase());
+      if (b.kind === 'mixer' && entering.length < LEAST_MIXED) open.unshift(entering.length ? 'a second inlet' : 'two inlets');
       if (open.length) say('missing', `Not connected: ${open.join(', ')}.`);
     } else {
       if (!entering.length) say('missing', 'Nothing enters it.');

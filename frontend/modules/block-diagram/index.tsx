@@ -54,6 +54,8 @@ export type BlockDiagramProps = {
   covered?: number;
   /** Pixels of the top that something of the page covers: the drawing is fitted below it. */
   headroom?: number;
+  /** Height kept free at the bottom when it is fitted, for example for names under the lowest nodes. */
+  footroom?: number;
   /** The ground of the canvas. It moves and scales with the drawing; its colour is `--diagram-grid`. */
   ground?: { pattern: 'dots' | 'lines'; gap: number };
   /** A click on a node, also on one that was already selected. */
@@ -86,9 +88,9 @@ function StreamView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, ta
     {!!data?.note?.length && <EdgeLabelRenderer><div className={styles.note} style={{ transform: `translate(-50%, -100%) translate(${labelX}px, ${labelY - 12}px)` }}>{data.note.map((line) => <span key={line}>{line}</span>)}</div></EdgeLabelRenderer>}</>;
 }
 const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-const fitting = (covered: number, headroom = 0) => ({ padding: { top: headroom ? `${headroom}px` as const : '7%' as const, bottom: '7%', left: '5%', right: covered ? `${covered + 24}px` as const : '5%' as const }, maxZoom: 1 }) as const;
+const fitting = (covered: number, headroom = 0, footroom = 0) => ({ padding: { top: headroom ? `${headroom}px` as const : '7%' as const, bottom: footroom ? `${footroom}px` as const : '7%' as const, left: '5%', right: covered ? `${covered + 24}px` as const : '5%' as const }, maxZoom: 1 }) as const;
 /** While the whole drawing is in view it stays in view, whatever is added or however the window changes. */
-function KeepInView({ nodes, selection, covered, headroom, still }: { headroom: number; nodes: DiagramNode[]; selection: readonly string[]; covered: number; still: boolean }) {
+function KeepInView({ nodes, selection, covered, headroom, footroom, still }: { headroom: number; footroom: number; nodes: DiagramNode[]; selection: readonly string[]; covered: number; still: boolean }) {
   const flow = useReactFlow(), width = useStore((s) => s.width), height = useStore((s) => s.height), last = useRef<{ width: number; height: number; covered: number; nodes: DiagramNode[] } | null>(null);
   useEffect(() => {
     if (!width || !height) return;
@@ -96,8 +98,8 @@ function KeepInView({ nodes, selection, covered, headroom, still }: { headroom: 
     const room = before.width !== width || before.height !== height || before.covered > covered; // A panel that opens does not move the node just clicked.
     if ((!room && before.nodes.length === nodes.length) || !nodes.length) return;
     const { x, y, zoom } = flow.getViewport(), seen = (rows: DiagramNode[], w: number, h: number, edge: number) => rows.every((n) => n.position[0] * zoom + x >= edge && n.position[1] * zoom + y >= edge && (n.position[0] + n.width) * zoom + x <= w - edge && (n.position[1] + n.height) * zoom + y <= h - edge);
-    if (seen(before.nodes, before.width, before.height, 0) && (room || !seen(nodes, width - covered, height, 16))) void flow.fitView({ ...fitting(covered, headroom), duration: calm() ? 0 : 220 });
-  }, [nodes, width, height, covered, headroom, flow]);
+    if (seen(before.nodes, before.width, before.height, 0) && (room || !seen(nodes, width - covered, height, 16))) void flow.fitView({ ...fitting(covered, headroom, footroom), duration: calm() ? 0 : 220 });
+  }, [nodes, width, height, covered, headroom, footroom, flow]);
   const chosen = selection.length === 1 && covered && still ? nodes.find((n) => n.id === selection[0]) : undefined;
   useEffect(() => {
     if (!chosen) return;
@@ -111,20 +113,20 @@ function KeepInView({ nodes, selection, covered, headroom, still }: { headroom: 
 }
 const nodeTypes = { block: BlockView }, edgeTypes = { stream: StreamView };
 
-function Tools({ covered, headroom }: { covered: number; headroom: number }) {
+function Tools({ covered, headroom, footroom }: { covered: number; headroom: number; footroom: number }) {
   const flow = useReactFlow(), zoom = useStore((s) => s.transform[2]);
   return (
     <div className={styles.tools} role="group" aria-label="View">
       <button type="button" onClick={() => void flow.zoomOut()} aria-label="Zoom out">−</button>
       <button type="button" className={styles.zoom} onClick={() => void flow.zoomTo(1)} aria-label={`Zoom ${Math.round(zoom * 100)} percent. Set to 100 percent`}>{Math.round(zoom * 100)}%</button>
       <button type="button" onClick={() => void flow.zoomIn()} aria-label="Zoom in">+</button>
-      <button type="button" onClick={() => void flow.fitView(fitting(covered, headroom))}>Fit</button>
+      <button type="button" onClick={() => void flow.fitView(fitting(covered, headroom, footroom))}>Fit</button>
     </div>
   );
 }
 
 function Level(props: BlockDiagramProps) {
-  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label, covered = 0, headroom = 0, ground = { pattern: 'lines', gap: 24 }, onActivate } = props;
+  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label, covered = 0, headroom = 0, footroom = 0, ground = { pattern: 'lines', gap: 24 }, onActivate } = props;
   const flow = useRef<ReactFlowInstance<BlockNode, LabelledEdge> | null>(null);
   const [dragged, setDragged] = useState<Record<string, [number, number]>>({});
   const [startFitted] = useState(nodes.length > 0);
@@ -176,11 +178,11 @@ function Level(props: BlockDiagramProps) {
       onDragOver={(e) => { if (e.dataTransfer.types.includes(ITEM)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
       onDrop={(e) => { const item = e.dataTransfer.getData(ITEM); if (!item || !flow.current) return; e.preventDefault(); const p = flow.current.screenToFlowPosition({ x: e.clientX, y: e.clientY }); onDropItem?.(item, [Math.round(p.x), Math.round(p.y)]); }}
       nodesConnectable={!!onConnect} nodesDraggable={!!onMove} deleteKeyCode={null} zoomOnDoubleClick={false} connectionRadius={26} connectionLineType={ConnectionLineType.SmoothStep}
-      fitView={startFitted} fitViewOptions={fitting(covered, headroom)} minZoom={0.2} maxZoom={3} multiSelectionKeyCode={['Control', 'Meta', 'Shift']} selectionKeyCode="Shift" elevateNodesOnSelect={false} selectNodesOnDrag={false}
+      fitView={startFitted} fitViewOptions={fitting(covered, headroom, footroom)} minZoom={0.2} maxZoom={3} multiSelectionKeyCode={['Control', 'Meta', 'Shift']} selectionKeyCode="Shift" elevateNodesOnSelect={false} selectNodesOnDrag={false}
     >
       <Background variant={ground.pattern === 'dots' ? BackgroundVariant.Dots : BackgroundVariant.Lines} gap={ground.gap} size={ground.pattern === 'dots' ? 2.6 : undefined} color="var(--diagram-grid, #1b2027)" />
-      <Tools covered={covered} headroom={headroom} />
-      <KeepInView nodes={nodes} selection={selection} covered={covered} headroom={headroom} still={!Object.keys(dragged).length} />
+      <Tools covered={covered} headroom={headroom} footroom={footroom} />
+      <KeepInView nodes={nodes} selection={selection} covered={covered} headroom={headroom} footroom={footroom} still={!Object.keys(dragged).length} />
       {!nodes.length && empty && <div className={styles.empty}>{empty}</div>}
     </ReactFlow>
   );
