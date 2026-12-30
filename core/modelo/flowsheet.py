@@ -10,7 +10,12 @@ A flowsheet is a common-model shell (no volumes, streams, exchanges or
 journals of its own) carrying an optional `flowsheet` record and an optional,
 presentation-only `flowsheetLayout` record. Each instance references one
 embedded, equipment-marked recorded template, keeps its own identity and may
-override declared data values of that template. Connections are explicit
+override declared data values of that template. The additive optional key
+`compositions` of an instance gives the fractions of its exposed feeds
+(`{port: {component: fraction}}`), in the basis and for the species that the
+template declares. A template that carries a published identity
+(`procedencia.publishedTemplate`) must still be that publication, and its
+instances stay inside the published ranges (`published_templates.admit`). Connections are explicit
 endpoint pairs `instance.port -> instance.port`. Python replays every instance
 through the existing template-instance service; it never appends authoring
 operations. Numerical lowering lives in core/compilador/flowsheet_network.py.
@@ -36,6 +41,7 @@ EXPANSION_FORMAT = 'rage.flowsheet-expansion'
 IDENTITY = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,63}')
 NUMBER = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 MAX_INSTANCES = 64
+FRACTION_SUM_TOLERANCE = 1e-10
 HEAT_LAWS = ('from', 'to')
 
 
@@ -134,6 +140,32 @@ def _thermodynamic_identity(template, volume_id):
     return None
 
 
+def _feed(template, port_id):
+    """The declared exterior composition behind a material inlet port, or None."""
+    port = next((p for p in template['template']['ports'] if p['id'] == port_id), None)
+    if port is None or port['kind'] != 'material' or port['direction'] != 'inlet' or port.get('exteriorState') != 'estadoExterior':
+        return None
+    stream = next((s for s in template['corrientes'] if s['id'] == port['boundary']['id']), None)
+    return ((stream or {}).get('estadoExterior') or {}).get('composicion')
+
+
+def _read_compositions(value, source, path):
+    """Fractions of the declared species of each named feed; whether the port is exposed is checked with the topology."""
+    if not isinstance(value, dict):
+        fail('flowsheet_invalid', path, 'Expected an object keyed by feed port.')
+    for port, fractions in value.items():
+        where = path + '.' + str(port)
+        declared = (_feed(source, port) or {}).get('fracciones')
+        if not declared:
+            fail('flowsheet_unknown_feed', where, 'Only a material inlet with a declared exterior composition can be given fractions.')
+        if not isinstance(fractions, dict) or set(fractions) != set(declared):
+            fail('flowsheet_invalid_composition', where, 'Give one fraction for each species that the template declares in this feed.')
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in fractions.values()):
+            fail('flowsheet_invalid_composition', where, 'Fractions are finite numbers that are not negative.')
+        if abs(math.fsum(fractions.values()) - 1) > FRACTION_SUM_TOLERANCE:
+            fail('flowsheet_invalid_composition', where, 'The fractions of a feed add up to 1.')
+
+
 def _effective_template(template, instance, model):
     """The recorded template with this instance's data values and the shared study.
 
@@ -143,6 +175,9 @@ def _effective_template(template, instance, model):
     effective = deepcopy(template)
     for key, declaration in instance['data'].items():
         effective['datos'][key]['declaracion'] = deepcopy(declaration)
+    for port, fractions in instance.get('compositions', {}).items():
+        declared = _feed(effective, port)['fracciones']
+        declared.update({key: fractions[key] for key in declared})   # in the declared order
     study = model['estudio']
     local = effective['estudio']
     horizon = model['datos'][study['tiempoId']]['declaracion']
@@ -195,7 +230,7 @@ def read_flowsheet(model):
     by_id = {}
     for i, row in enumerate(instances):
         path = f'flowsheet.instances[{i}]'
-        _exact(row, path, ['id', 'template', 'data'])
+        _exact(row, path, ['id', 'template', 'data'], ['compositions'])
         _identity(row['id'], path + '.id')
         if row['id'] in by_id:
             fail('flowsheet_duplicate_instance', path + '.id', 'Duplicate instance identity.')
@@ -218,6 +253,8 @@ def read_flowsheet(model):
                 fail('flowsheet_datum_unit', where, 'An instance value keeps the declared unit of its template datum.')
             if key == source['estudio']['tiempoId']:
                 fail('flowsheet_study', where, 'The horizon is the shared flowsheet study, not an instance datum.')
+        if 'compositions' in row:
+            _read_compositions(row['compositions'], source, path + '.compositions')
         by_id[row['id']] = row
     ports = {}
     for row in instances:
@@ -320,6 +357,12 @@ def read_flowsheet(model):
         if key not in used:
             fail('flowsheet_dangling_port', 'flowsheet.instances[' + str(list(by_id).index(key[0])) + ']',
                  f'Port {key[1]} of instance {key[0]} must be connected or explicitly exposed.')
+    outside = {(row['instance'], row['port']) for row in exposed}
+    for i, row in enumerate(instances):
+        for port in row.get('compositions', {}):
+            if (row['id'], port) not in outside:
+                fail('flowsheet_connected_feed', f'flowsheet.instances[{i}].compositions.{port}',
+                     'A connected feed takes its composition from the donor; only an exposed feed can be given fractions.')
     recycles = _list(record['recycles'], 'flowsheet.recycles')
     material = {key for key, _, _ in edges}
     if (any(not isinstance(r, str) for r in recycles) or len(set(recycles)) != len(recycles)
@@ -486,7 +529,9 @@ def expand_flowsheet(model):
     model = leer_modelo_comun(model)
     if 'flowsheet' not in model:
         fail('flowsheet_missing', 'flowsheet', 'A flowsheet record is required.')
+    from .published_templates import admit
     record = model['flowsheet']
+    record = {**record, 'templates': admit(model)}   # a published template is used as installed, once proved unchanged
     stages, plans = [], {}
     for j, row in enumerate(record['instances'], 1):
         effective = _effective_template(record['templates'][row['template']], row, model)

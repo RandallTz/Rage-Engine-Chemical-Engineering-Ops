@@ -6,8 +6,10 @@ revision. Every hit returns independent mutable graph/metadata containers.
 
 The declared data, the study and the numerical selection are the one exception,
 and a proved one. A replay runs on a document that records which of them it
-reads (for example the molar masses of a kinetic declaration). A later document with the same structure and
-the same values at every recorded read would make the same reads in the same
+reads (for example the molar masses of a kinetic declaration). The fractions of
+a declared feed composition are data in the same sense: which species a feed has
+belongs to the structure, their values do not. A later document with the same
+structure and the same values at every recorded read would make the same reads in the same
 order, so it has the same replay; its other data may differ. A strict reader that
 only accepts or rejects numbers (`admit`) records its verdict instead of them, and
 every later document must pass the same reader.
@@ -197,7 +199,31 @@ def observed(model):
     engines = model.get('motores')
     if isinstance(engines,dict) and isinstance(engines.get('derivedExecution'),dict):
         document['motores'] = {**engines,'derivedExecution':_Observed(engines['derivedExecution'],'$selection',log)}
+    if _feeds(model):
+        document['corrientes'] = [_with_fractions(s,_Observed(_fractions(s),'composition:'+s['id'],log)) if _fractions(s) else s
+                                  for s in model['corrientes']]
     return document,log
+
+
+def _fractions(stream):
+    """The declared fractions of an exterior composition, or None."""
+    exterior = stream.get('estadoExterior') if isinstance(stream,dict) else None
+    composition = exterior.get('composicion') if isinstance(exterior,dict) else None
+    fractions = composition.get('fracciones') if isinstance(composition,dict) else None
+    return fractions if isinstance(fractions,dict) and fractions and isinstance(stream.get('id'),str) else None
+
+
+def _feeds(model):
+    """The streams with declared fractions. Repeated stream names would share one record, so then none is a datum."""
+    streams = model.get('corrientes')
+    streams = streams if isinstance(streams,list) else []
+    names = [s.get('id') for s in streams if isinstance(s,dict)]
+    return [s for s in streams if _fractions(s)] if len(set(map(str,names)))==len(names) else []
+
+
+def _with_fractions(stream, fractions):
+    exterior = stream['estadoExterior']
+    return {**stream,'estadoExterior':{**exterior,'composicion':{**exterior['composicion'],'fracciones':fractions}}}
 
 
 def _kinetic_reactions(model):
@@ -233,6 +259,8 @@ def _value(model, name):
         except (ValueError,KeyError,TypeError):
             return 'rejected'
         return 'admitted'
+    if kind=='composition':
+        return next((_text(_fractions(s)) for s in _feeds(model) if s['id']==key),None)
     data = model.get('datos') or {}
     if kind=='datum':
         return _datum(data,key)
@@ -240,11 +268,13 @@ def _value(model, name):
 
 
 def _skeleton(model):
-    """What every replay may read without a record: all of it except data, study and selection."""
+    """What every replay may read without a record: all of it except data, feed fractions, study and selection."""
     plain = {**model,'datos':isinstance(model.get('datos'),dict),'estudio':isinstance(model.get('estudio'),dict)}
     engines = model.get('motores')
     if isinstance(engines,dict):
         plain['motores'] = {k:(isinstance(v,dict) if k=='derivedExecution' else v) for k,v in engines.items()}
+    if _feeds(model):
+        plain['corrientes'] = [_with_fractions(s,sorted(_fractions(s))) if _fractions(s) else s for s in model['corrientes']]
     return plain
 
 

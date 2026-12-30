@@ -1182,26 +1182,26 @@ The target that orders the base work is an Aspen-type simulator: a 2D flowsheet 
 - **Engine (workshop).** Deduces a unit from the fundamental laws, reviews it, tests it against independent references and publishes it as a versioned template.
 - **Simulator (product).** Chooses published templates, binds data, connects ports, solves and reports. It never deduces. Every unit has *Open deduction*, which shows the complete recorded history.
 - **Changed physics.** Changing data, or an option the template publishes, stays in the simulator. Changing a law, premise or relation opens a copy in the Engine as a new variant with its own identity and the status *uncertified*. It carries no certificate until it passes the same review and tests. The original and the flowsheets that use it do not change. Results name every uncertified unit.
-- **Versions.** A saved flowsheet pins template id, version and content fingerprint. A newer version gives a notice with the changes; nothing updates by itself. Updating is explicit, invalidates Transform, Solve and Results, and can be undone. A withdrawn version stays readable and gives a warning. Today a flowsheet embeds the whole template document, which already pins its content, and records `templateId` and `templateVersion`; there is no library, no comparison and no notice.
+- **Versions.** A saved flowsheet pins template id, version and content fingerprint. A newer version gives a notice with the changes; nothing updates by itself. Updating is explicit, invalidates Transform, Solve and Results, and can be undone. A withdrawn version stays readable and gives a warning. Today a flowsheet embeds the whole template document, which already pins its content, and records `templateId` and `templateVersion`; there is a library (below), but no comparison of versions and no notice.
 
 A published template contains:
 
-| Part | Today |
+| Part | Today (first slice, 29 December 2026) |
 |---|---|
-| Link to the full deduction (journals and signed operations) | Yes, embedded and replayed |
-| Typed ports; assumptions; id and version | Yes (`rage.model-template` v1) |
-| Parameters with units | Yes; user-facing names, defaults and allowed ranges are missing |
-| Lowered equations, ready to bind | No. At most four plans, in the memory of one process (`core/compilador/template_lowering.py`, `compile_template`) |
-| Validity range and admitted property packages | Partly: recorded domains and the one package of the document; no declared list of tested packages |
-| Initialization strategy | No; only initial data and steady seeds |
-| Reference tests and certificate (what was tested, against what, tolerance, reviewer, fingerprint) | In the repository tests, not attached to the template |
+| Link to the full deduction (journals and signed operations) | Yes, embedded whole |
+| Typed ports; assumptions; id and version | Yes; the assumptions are read from the journals in their own words |
+| Parameters with names, units, defaults and allowed ranges | Yes; every other declared number is listed as fixed, with its reason |
+| Lowered equations, ready to bind | Yes, stored beside the certified replay |
+| Validity range and admitted property packages | The package and phase policy of the document; one tested package for each unit |
+| Initialization strategy | Initial data as parameters, then damped Newton with continuation; no automatic estimate |
+| Tests and certificate | Yes: loaded against fresh, range ends, fixed data, code and library versions, file digests, review state |
 
 **What cannot be fixed when publishing.** Checked in code and with a replay probe on the recorded column stage (134 operations):
 
 | Choice | Today without a new deduction? | How the library should handle it |
 |---|---|---|
 | Parameter values, heat duty | Yes, instance `data` | As today, with ranges |
-| Feed composition | Not per instance: it is stored on the stream, not in `data`, although the recorded history replays unchanged with another composition | Make it instance data |
+| Feed composition | Yes, instance `compositions` of an exposed feed (29 December 2026); the same species, in the declared basis | As today, with ranges |
 | Which components, same number | The equation history replays unchanged (benzene–toluene to ethanol–water; replay only, not solved). No instance override exists | Bind CAS per flowsheet; check package data and reactions |
 | Number of components | **No.** A third component is rejected ("input equation … changed behind the same ID"). Component rows are recorded one by one | Record component rows once over an index i and expand them when binding, as stages do. Until then, replay the same recipe for each number and publish each result |
 | Property package | Equations replay unchanged, but the Thermodynamics journal must record the new package; changing only its id is rejected | Publish the tested package list; bind through a recorded selection, never an id change |
@@ -1211,6 +1211,28 @@ A published template contains:
 | Steady or dynamic | Yes, from the same rows (zero accumulation) | As today |
 | Active phases | One vapour and one liquid appear and disappear during a run. Liquid-only is a recorded policy. Two liquids stop with `unsupported_phase_set` | Extend the closure adapter to two liquids; publish the admitted phase set |
 | Connections and recycles | Yes, assembled at lowering, never deduced. Limits are listed below | Lower only the connections when a flowsheet changes |
+
+#### Published template library: format and rules (`sim-templates`, first slice)
+
+A publication is one folder, `published-templates/<id>/<version>/`, beside `core`. `core/modelo/published_templates.py` reads it, `tools/templates/publish.py` writes it, and `tools/templates/units.py` says which accepted deductions are published and what their numbers mean.
+
+| File | Content |
+|---|---|
+| `template.json` (`rage.published-template` v1) | The common model with its whole deduction; unit, title, components, ports, parameters, feeds, fixed data, assumptions, packages, phase sets, modes, initialization, limits; the certificate |
+| `replay.json.gz` | The certified replay of the deduction (the same body as a `replay` entry of the compiled-template store) |
+| `equations.json.gz` | The lowered equations: the answer to every symbolic question of the lowering (reconstructions, rates and normal forms). They hold no declared number |
+
+- **Loading** deduces nothing and solves no equation symbolically. The shared compiler still builds the system and repeats its complete numerical admission for every data set, so a data change needs no new preparation. The deduction may read no published parameter; publishing checks it.
+- **Identity.** The document carries `procedencia.publishedTemplate` (id, version, content fingerprint). A flowsheet embeds the document as before; on expansion the pinned document must equal the installed publication, and instance values must lie inside the published ranges. An edited copy is refused until its published identity is removed; it then runs as an ordinary, uncertified template.
+- **A changed file is refused.** `template.json` has one accepted spelling and its fingerprint is in the certificate; the certificate names the digest and size of the other two files, and the replay must also have the signature of the document. Status `changed`.
+- **An outdated certificate is refused.** It names the version of all of `core` and of SymPy, mpmath, NumPy, SciPy, thermo, chemicals and fluids. Any difference gives the status `outdated`. Nothing is repaired or deduced silently: publish again. `python tools/templates/publish.py --check` is the release check.
+- **Publishing** stages the files and tests them in separate processes: exact equality of rows, initial state, rates at three states, Jacobian, steady solution and trajectory with a unit deduced again without stored results; a steady solution at both ends of every range; no influence of the data published as unused. One failure stops the publication. A changed content needs a new version.
+- **Number of components.** Settled for now by running the same recipe for each component set and publishing each result under its own id, grouped by `unit`. The heated tank shows it with two and four components. An indexed form was not found inside the slice: component rows are recorded one by one, so it needs an indexed family in the kernel first.
+- **Routes.** `GET /modelo/published-templates` lists the units with ports, parameters, ranges and state; `GET /modelo/published-templates/{id}/{version}` returns one document (404 unknown, 422 changed or outdated).
+
+**Delivered 29 December 2026, independent review pending.** Four units: `heated-tank-ethanol-water`, `heated-tank-esterification`, `cstr-esterification` and `two-phase-drum-ethanol-water`. In each, the loaded and the freshly deduced unit are identical in every compared value, and 32, 40, 38 and 36 range ends solve. Cold process, reactor, four-component tank and drum in one flowsheet, no compiled-template store: 28.8 s wall (28.0 s CPU) including imports, 34.5 s with the steady form, and 7.2 s after a change of flow rate and feed composition in all three; no replay ran (`tests/benchmark_published_templates.py`). That last time is binding and numerical admission. Tests: `tests/test_published_templates.py`.
+
+Limits: the certificate detects damage and age, not forgery. Any change in `core`, even an unrelated one, makes every certificate outdated, so the units are published again after each merge that touches `core`. Only the ends of each range were solved, one at a time; combinations are left to the numerical admission. The check of the pinned identity covers flowsheets, not index sets. The steady form is still prepared in each process. Kinetic constants are fixed, because the forward and reverse values were calibrated together. The desktop application does not package the folder yet. The liquid units do not monitor boiling. Not in this slice: column stage, third component count, second package, version notice.
 
 So the current approach already covers most choices. Today only the number of components, another constitutive law and a second liquid need new deduction or closure work.
 

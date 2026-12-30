@@ -87,10 +87,18 @@ def _content(source, full):
 
 def load_replay(source, full, definition, revision):
     """Put a stored replay in the in-process cache. Returns True when its certificate matches."""
-    from core.compilador.derived_graph import source_signature
     value = load('replay', _content(source, full), source)
     if value is None:
         return False
+    if install_replay(source, full, definition, revision, value):
+        return True
+    template_store.count('ignored')
+    return False
+
+
+def install_replay(source, full, definition, revision, value):
+    """Keep a stored replay after its reads and its signatures are checked against this document."""
+    from core.compilador.derived_graph import source_signature
     try:
         for history, key in ((full, 'full'), (definition, 'active')):
             reads, result, signature = value[key]
@@ -101,7 +109,6 @@ def load_replay(source, full, definition, revision):
         for history, key in ((full, 'full'), (definition, 'active')):
             preparation_cache.keep_structure(source, history, revision, dict(value[key][0]), value[key][1])
     except (ValueError, TypeError, KeyError, AttributeError):
-        template_store.count('ignored')
         return False
     from .template_instance import mark_certified   # the entry exists only after its cold replay matched (RI-1)
     mark_certified(tuple(preparation_cache.replay_identity(source, history, False, revision) for history in (full, definition)))
@@ -109,13 +116,20 @@ def load_replay(source, full, definition, revision):
 
 
 def save_replay(source, full, definition, revision):
+    value = replay_value(source, full, definition, revision)
+    if value is not None:
+        save('replay', _content(source, full), source, value)
+
+
+def replay_value(source, full, definition, revision):
+    """The kept replays of a document as they are stored, or None when one is no longer in memory."""
     from dataclasses import replace
     from core.compilador.derived_graph import source_signature
     value = {}
     for history, key in ((full, 'full'), (definition, 'active')):
         reads, result = preparation_cache.kept_structure(source, history, revision)
         if result is None:
-            return
+            return None
         # The definition is the document's own; it returns from there.
         value[key] = (reads, replace(result, definition=None), source_signature(source, result))
-    save('replay', _content(source, full), source, value)
+    return value

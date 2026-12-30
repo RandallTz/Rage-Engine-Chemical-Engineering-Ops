@@ -11,7 +11,8 @@ import {leerResultados} from '../resultados/lector';
 import type {ConjuntoResultados} from '../resultados/contrato';
 
 export type FlowsheetEndpoint={instance:string;port:string};
-export type FlowsheetInstance={id:string;template:string;data:Record<string,{texto:string;unidad:string}>};
+/** `compositions` (optional): fractions of the exposed feeds, by port and declared component. */
+export type FlowsheetInstance={id:string;template:string;data:Record<string,{texto:string;unidad:string}>;compositions?:Record<string,Record<string,number>>};
 export type FlowsheetHeatCoupling={law:'from'|'to';exteriorTemperature:string};
 export type FlowsheetWorkCoupling={law:'from'|'to';prescribedPower:string};
 export type FlowsheetConnection={id:string;from:FlowsheetEndpoint;to:FlowsheetEndpoint;heat?:FlowsheetHeatCoupling;work?:FlowsheetWorkCoupling};
@@ -63,6 +64,22 @@ function thermodynamicIdentity(template:ModeloComun,volumeId:string):string|null
 }
 
 /** Mirrors read_flowsheet; readModel is the strict common-model reader. */
+/** Fractions of the declared species of each named feed; whether the port is exposed is checked with the topology. */
+function readCompositions(value:unknown,source:ModeloComun,path:string){
+  if(!isObject(value))fail('flowsheet_invalid',path,'Expected an object keyed by feed port.');
+  for(const [id,fractions] of Object.entries(value as Obj)){
+    const where=path+'.'+id,port=source.template!.ports.find(p=>p.id===id);
+    const inlet=port&&port.kind==='material'&&port.direction==='inlet'&&port.exteriorState==='estadoExterior'?source.corrientes.find(s=>s.id===port.boundary.id):undefined;
+    const declared=(inlet?.estadoExterior as {composicion?:{fracciones?:Record<string,number>}}|undefined)?.composicion?.fracciones;
+    if(!declared||!Object.keys(declared).length)fail('flowsheet_unknown_feed',where,'Only a material inlet with a declared exterior composition can be given fractions.');
+    const keys=Object.keys(declared!);
+    if(!isObject(fractions)||Object.keys(fractions).length!==keys.length||keys.some(k=>!Object.hasOwn(fractions,k)))fail('flowsheet_invalid_composition',where,'Give one fraction for each species that the template declares in this feed.');
+    const values=Object.values(fractions as Obj);
+    if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0))fail('flowsheet_invalid_composition',where,'Fractions are finite numbers that are not negative.');
+    if(Math.abs((values as number[]).reduce((a,b)=>a+b,0)-1)>1e-10)fail('flowsheet_invalid_composition',where,'The fractions of a feed add up to 1.');
+  }
+}
+
 export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>ModeloComun):Flowsheet{
   const r=exact((model as unknown as Obj).flowsheet,'flowsheet',['format','version','id','templates','instances','connections','exposures','recycles']) as unknown as Flowsheet;
   if(r.format!=='rage.flowsheet'||r.version!==1)fail('flowsheet_version','flowsheet.version','Expected rage.flowsheet version 1.');
@@ -89,7 +106,7 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
   if(instances.length<1||instances.length>MAX_INSTANCES)fail('flowsheet_invalid','flowsheet.instances','Version 1 admits one to 64 instances.');
   const byId=new Map<string,FlowsheetInstance>();
   instances.forEach((row,i)=>{
-    const path=`flowsheet.instances[${i}]`;exact(row,path,['id','template','data']);identity(row.id,path+'.id');
+    const path=`flowsheet.instances[${i}]`;exact(row,path,['id','template','data'],['compositions']);identity(row.id,path+'.id');
     if(byId.has(row.id))fail('flowsheet_duplicate_instance',path+'.id','Duplicate instance identity.');
     if(typeof row.template!=='string'||!Object.hasOwn(r.templates,row.template))fail('flowsheet_unknown_template',path+'.template','Unknown template reference.');
     const source=r.templates[row.template];
@@ -102,6 +119,7 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
       if(declaration.unidad!==datum!.declaracion.unidad)fail('flowsheet_datum_unit',where,'An instance value keeps the declared unit of its template datum.');
       if(key===(source.estudio as {tiempoId:string}).tiempoId)fail('flowsheet_study',where,'The horizon is the shared flowsheet study, not an instance datum.');
     }
+    if(Object.hasOwn(row,'compositions'))readCompositions(row.compositions,source,path+'.compositions');
     byId.set(row.id,row);
   });
   const ports=new Map<string,TemplatePort>();
@@ -158,6 +176,9 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
   });
   const order=[...byId.keys()];
   for(const key of ports.keys())if(!used.has(key)){const [instance,port]=JSON.parse(key) as [string,string];fail('flowsheet_dangling_port',`flowsheet.instances[${order.indexOf(instance)}]`,`Port ${port} of instance ${instance} must be connected or explicitly exposed.`);}
+  const outside=new Set((r.exposures as {instance:string;port:string}[]).map(row=>JSON.stringify([row.instance,row.port])));
+  instances.forEach((row,i)=>{for(const port of Object.keys(row.compositions??{}))if(!outside.has(JSON.stringify([row.id,port])))
+    fail('flowsheet_connected_feed',`flowsheet.instances[${i}].compositions.${port}`,'A connected feed takes its composition from the donor; only an exposed feed can be given fractions.');});
   const recycles=list(r.recycles,'flowsheet.recycles'),material=new Set(edges.map(([k])=>k));
   if(new Set(recycles.map(String)).size!==recycles.length||recycles.some(x=>typeof x!=='string'||!material.has(x)))fail('flowsheet_unknown_recycle','flowsheet.recycles','Recycles list distinct existing connection identities.');
   checkCycles(edges,new Set(recycles as string[]),order);

@@ -594,3 +594,21 @@ def lv_branches(body: Any = Body(...)):
     """Binary T-xy/P-xy branch or (T, P) envelope by arc length; every rejection is a response, not a 422."""
     from backend.lv_branch_diagrams import compute
     return compute(body)
+
+
+@router.get("/published-templates")
+def published_templates():
+    """Published units with their ports, parameters, ranges and state. A changed or outdated one shows its reason only."""
+    from core.modelo.published_templates import list_published
+    return list_published()
+
+
+@router.get("/published-templates/{identity}/{version}")
+def published_template(identity: str, version: str):
+    """One certified unit with its complete document, ready to embed in a flowsheet."""
+    from core.modelo.published_templates import PublishedTemplateError, load
+    try:
+        return load(identity, version)
+    except PublishedTemplateError as error:
+        raise HTTPException(404 if error.status == 'unknown' else 422,
+                            {'message': str(error), 'diagnostics': error.diagnostics}) from error

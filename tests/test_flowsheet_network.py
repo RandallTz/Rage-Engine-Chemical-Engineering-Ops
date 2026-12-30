@@ -243,6 +243,12 @@ def _mutations(documents):
         case('list template reference', lambda m: f(m)['instances'][0].update(template=['reactor'])),
         case('list recycle', lambda m: f(m).update(recycles=[['s1']])),
         # A prototype key is not a declared datum on either reader (review F3).
+        case('composition port', lambda m: f(m)['instances'][0].update(compositions={'product': {'1': 1.0}})),
+        case('composition species', lambda m: f(m)['instances'][0].update(compositions={'feed': {'1': .5, '2': .5}})),
+        case('composition value', lambda m: f(m)['instances'][0].update(compositions={'feed': {'1': 1.5, '2': -.5, '3': 0, '4': 0}})),
+        case('composition text', lambda m: f(m)['instances'][0].update(compositions={'feed': {'1': '1', '2': 0, '3': 0, '4': 0}})),
+        case('composition sum', lambda m: f(m)['instances'][0].update(compositions={'feed': {'1': .5, '2': .4, '3': 0, '4': 0}})),
+        case('connected composition', lambda m: f(m)['instances'][2].update(compositions={'feed': {'1': .5, '2': .5, '3': 0, '4': 0}})),
         case('prototype datum', lambda m: f(m)['instances'][2]['data'].update({'constructor': {'texto': '1', 'unidad': 'K'}})),
     ]
     declared = copy.deepcopy(cases[[n for n, _ in cases].index('undeclared cycle')][1])
@@ -268,7 +274,10 @@ def test_rejections_are_located_and_shared_with_the_client(documents):
                 'layout without flowsheet': 'flowsheet_layout_foreign', 'study unit': 'flowsheet_study',
                 'list endpoint instance': 'flowsheet_unknown_instance', 'object exposure instance': 'flowsheet_unknown_instance',
                 'list template reference': 'flowsheet_unknown_template', 'list recycle': 'flowsheet_unknown_recycle',
-                'prototype datum': 'flowsheet_unknown_datum'}
+                'prototype datum': 'flowsheet_unknown_datum', 'composition port': 'flowsheet_unknown_feed',
+                'composition species': 'flowsheet_invalid_composition', 'composition value': 'flowsheet_invalid_composition',
+                'composition text': 'flowsheet_invalid_composition', 'composition sum': 'flowsheet_invalid_composition',
+                'connected composition': 'flowsheet_connected_feed'}
     paths = {'list endpoint instance': 'flowsheet.connections.s1.from.instance',
              'object exposure instance': 'flowsheet.exposures[0].instance',
              'list template reference': 'flowsheet.instances[0].template', 'list recycle': 'flowsheet.recycles',

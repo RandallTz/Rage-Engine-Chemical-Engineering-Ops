@@ -55,9 +55,9 @@ def drum4_source(data=DRUM4):
     model = thermal_source((OWNER,))
     model.update(id='flowsheet-package-drum', nombre='Heated liquid drum, four species (test)')
     model['componentes'] = [{'id': i, 'nombre': name, 'simbolo': 'C%d' % i, 'identidadQuimica': {'cas': cas}}
-                            for i, (name, cas) in enumerate(zip(NAMES, SPECIES), 1)]
+                            for i, (name, cas) in enumerate(zip(data.get('names', NAMES), data.get('species', SPECIES)), 1)]
     volume = model['volumenes'][0]
-    volume['componenteIds'] = [1, 2, 3, 4]
+    components = volume['componenteIds'] = [c['id'] for c in model['componentes']]
     base = model['datos'][OWNER + '.mass']
     ids = {}
     for i, value in enumerate(data['m0'], 1):
@@ -95,7 +95,7 @@ def drum4_source(data=DRUM4):
     model['corrientes'] = []
     for name in ('feed', 'liquid'):
         stream = {'id': name, 'desde': None if name == 'feed' else OWNER, 'hasta': OWNER if name == 'feed' else None,
-                  'componenteIds': [1, 2, 3, 4], 'mecanismo': 'convectivo', 'constante': False,
+                  'componenteIds': list(components), 'mecanismo': 'convectivo', 'constante': False,
                   'materia': {'modo': 'por_componente', 'base': 'masica', 'caudalIds': {}}}
         if name == 'feed':
             stream['estadoExterior'] = {'temperaturaId': 'feed.T', 'presion': {'tipo': 'dato', 'datoId': 'feed.P'},

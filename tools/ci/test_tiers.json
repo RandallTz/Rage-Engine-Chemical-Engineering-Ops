@@ -98,6 +98,7 @@
       "test_workspace_handoffs.py"
     ],
     "group-8": [
+      "test_published_templates.py",
       "test_common_phase_window.py",
       "test_composition_slices.py",
       "test_demo01_reactor.py",
@@ -440,6 +441,7 @@
     "test_jacketed_reactor.py": 3000.0,
     "test_flowsheet_heat.py": 1450.0,
     "test_flowsheet_work.py": 130.0,
+    "test_published_templates.py": 320.0,
     "test_rotor_dynamics.py": 660.0,
     "test_reversing_network.py": 260.0,
     "test_provider_network.py": 60.0,
