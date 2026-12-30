@@ -429,6 +429,12 @@ def bubble_pressure(package, species, n, T):
     return float(sum(xi * g * s.esp[i].Psat(T) for xi, g, i in zip(x, gamma, idx)))
 
 
+def temperature_range(package, species, liquid_only=False):
+    """(lowest, highest) T [K] at which the package gives the state of these species."""
+    lo, hi = _system(package, species, liquid_only).T_rango
+    return float(lo), float(hi)
+
+
 def bubble_temperature(package, species, n, P):
     """T [K] with `bubble_pressure` = P, or None outside the temperature range of the package."""
     s = _system(package, species, True)

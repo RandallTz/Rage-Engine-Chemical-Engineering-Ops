@@ -109,5 +109,29 @@ for u, texto in [("xyz", "no reconocida"), ("", "")]:
         check(f"[{u!r}] rechazada con motivo", bool(texto) and texto in str(e), e)
 check("compatibles: kg/h y g/s sí; kg/h y mol/s no", un.compatibles("kg/h", "g/s") and not un.compatibles("kg/h", "mol/s"))
 
+# 4. Una expresión cuyo cálculo no está acotado se rechaza antes de calcularla (30 December 2026: kg^9^9^9^9 stopped the server)
+import time
+COSTOSAS = ["kg^9^9^9^9", "kg**(9**9)", "kg^(9^9^9)", "(((kg^99)^99)^99)^99", "9^9^9^9*kg", "10^(10^10)*kg", "kg⁹⁹⁹⁹⁹⁹⁹", "kg^9²³⁴", "1e999999*kg",
+            "9" * 40 + "^99", "9" * 150, "kg^99999999999", "2^99999999999", "kg^-9^9^9", "kg^(9*9*9*9*9*9)", "kg^(m^9)", "m2^9^9^9", "9 squared**9**9**9**9",
+            "1+9**9**9**9**9", "kg^9_9_9_9_9", "kg^(1/0)", "(1+1)**(9**9**9)", "[length]**9**9**9", "(" * 2000, "a" * 100000, "kg^inf"]
+for u in COSTOSAS:
+    for f in (un.interpretar, un.exact_conversion):
+        t0 = time.time()
+        try:
+            f(u)
+            motivo = None
+        except un.ErrorUnidad as e:
+            motivo = str(e)
+        check(f"[{u[:24]}] rechazada con motivo y al momento", bool(motivo) and len(motivo) < 400 and time.time() - t0 < 1, motivo)
+for u in ["m^2", "s^-1", "m**0.5", "kg/(m^2*s)", "m^(1/2)", "m^(-3/2)", "(kg*m^2/s^2)^0.5", "(m^2)^3", "Pa^0.5*m^1.5", "kg^1e0", "m^+2", "kg m^-1 s^-2", "L^3/mol^3",
+          "%", "ppm", "Δ°C", "kg per hour", "m^100"]:
+    try:
+        un.interpretar(u)
+        check(f"[{u}] sigue admitida", True)
+    except un.ErrorUnidad as e:
+        check(f"[{u}] sigue admitida", False, e)
+from core.adimensionalizacion.dimensional import interpretar_unidad
+check("la adimensionalización usa la misma cota", interpretar_unidad("kg^9^9^9^9") is None and interpretar_unidad("kg/(m^2*s)") is not None)
+
 print(f"\n{n[0] - len(fallos)} de {n[0]} comprobaciones correctas." if fallos else f"\nServicio de unidades: {n[0]} comprobaciones correctas.")
 sys.exit(1 if fallos else 0)

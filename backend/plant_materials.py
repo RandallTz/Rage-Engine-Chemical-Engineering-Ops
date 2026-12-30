@@ -147,9 +147,11 @@ def calculated_columns(streams, substances):
         for stream in streams:
             parts = {p['substance']: p for p in stream['substances']}
             outside = [s['name'] for k, s in substances.items() if k not in parts]
-            rows.append(_column(stream['id'], 'calculated', 'complete', basis,
-                                [f'The published units of this stream do not include {", ".join(outside)}.'] if outside else [],
+            empty = any(p[fraction] is None for p in parts.values())
+            rows.append(_column(stream['id'], 'calculated', 'incomplete' if empty else 'complete', basis,
+                                (['Nothing flows in this stream, so it has no composition.'] if empty else [])
+                                + ([f'The published units of this stream do not include {", ".join(outside)}.'] if outside else []),
                                 float(desde_SI(stream[flow], unit)), unit, {k: p[fraction] for k, p in parts.items()},
                                 {k: float(desde_SI(p[flow], unit)) for k, p in parts.items()}, substances,
-                                None if any(p[fraction] is None for p in parts.values()) else math.fsum(p[fraction] for p in parts.values())))
+                                None if empty else math.fsum(p[fraction] for p in parts.values())))
     return out

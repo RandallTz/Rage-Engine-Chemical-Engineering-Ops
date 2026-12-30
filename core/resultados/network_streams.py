@@ -30,7 +30,8 @@ def read_network_streams(result):
                     or type(end['stage']) is not int or not 1 <= end['stage'] <= network['count'] or not isinstance(end['port'], str)
                     or not isinstance(end.get('instanceId', ''), str)):
                 raise ValueError('The ends of a stream name an existing stage and its port.')
-        if not all(_number(row[k]) for k in ('massFlow', 'specificEnthalpy', 'pressure')) or row['pressure'] <= 0:
+        if not all(_number(row[k]) for k in ('massFlow', 'pressure')) or row['pressure'] <= 0 or (
+                row['specificEnthalpy'] is not None if row['massFlow'] == 0 else not _number(row['specificEnthalpy'])):
             raise ValueError('The state of a stream is given by finite numbers.')
         parts = row['components']
         if not isinstance(parts, list) or not parts or any(

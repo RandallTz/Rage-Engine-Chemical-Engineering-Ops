@@ -67,7 +67,8 @@ def network_streams(network, evaluate):
         masses, h = [value(j, q) for q in fluxes], value(j, enthalpy)
         if h is None or pressure is None or any(m is None for m in masses):
             return
-        rows.append({'id': identity, 'kind': kind, **ends, 'massFlow': float(sum(masses)), 'specificEnthalpy': h, 'pressure': pressure,
+        total = float(sum(masses))      # an empty stream carries no enthalpy: its specific value is not known
+        rows.append({'id': identity, 'kind': kind, **ends, 'massFlow': total, 'specificEnthalpy': h if total else None, 'pressure': pressure,
                      'components': [{'cas': cas, 'molarMass': float(m), 'massFlow': q} for cas, m, q in zip(closure.species, closure.molar_masses, masses)],
                      **_state(closure, np.array(masses), h, pressure)})
 

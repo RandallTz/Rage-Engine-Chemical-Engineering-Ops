@@ -6,7 +6,7 @@
 - **HTTP:**
   - `GET /unidades/capacidades`: the catalog of quantities;
   - `POST /unidades/interpretar` with `{unidades: [text…]}`, up to 500 units.
-- **Tests:** `tests/validar_unidades.py` (264) and `frontend/verificar_unidades_motor.mjs` (235).
+- **Tests:** `tests/validar_unidades.py` (335) and `frontend/verificar_unidades_motor.mjs` (235).
 
 ## 1. What it publishes
 
@@ -29,6 +29,8 @@ pint does the interpretation. The service only normalizes the project's spelling
 - the superscripts `³` and `²`, and the middle dot `·`;
 - `°C` and `°F`;
 - a dimensionless unit written as `1`, `-`, `adimensional` or empty text.
+
+**Bounds (30 December 2026).** Pint evaluates powers with exact integers, so a text such as `kg^9^9^9^9` never ended and stopped the server. `comprobar_coste` reads the syntax tree that Pint builds, before Pint evaluates it, and `interpretar` refuses with `ErrorUnidad` and the offending part: more than 200 characters, a power inside an exponent, an exponent that is not a number, a sign or a quotient or product of numbers, an exponent above 100 (nested groups multiply), and numbers beyond 1e±300 or 40 digits. The superscripts, `per`, `squared` and `%` of Pint are read as Pint reads them. Nondimensionalization applies the same bounds. The units that were admitted before stay admitted; a numeric factor such as `10^-3*mol` was already refused.
 
 ## 2. No bias toward any operation
 

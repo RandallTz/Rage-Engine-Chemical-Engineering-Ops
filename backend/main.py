@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.origins import OriginGuard, allowed_hosts, allowed_pattern
+from backend.body_limit import BodyLimit
 from backend.api_adimensionalizacion import router as router_adimensionalizacion
 from backend.api_unidades import router as router_unidades
 from backend.api_modelo import router as router_modelo
@@ -37,6 +38,9 @@ app.include_router(router_adimensionalizacion)
 app.include_router(router_unidades)
 app.include_router(router_modelo)
 app.include_router(router_plants)
+
+# A plant is small; its result carries every published series of its units. Inside CORS, so the page can read the refusal.
+app.add_middleware(BodyLimit, limits={'/plants/calculation': 4 * 2 ** 20, '/plants/result': 64 * 2 ** 20})
 
 # Only the application's own pages may call this API (backend/origins.py). The guard is added last, so it runs first.
 app.add_middleware(

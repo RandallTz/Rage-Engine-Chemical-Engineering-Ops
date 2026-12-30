@@ -3,7 +3,7 @@
 import type {ConjuntoResultados} from './contrato';
 
 export type StreamEnd={stage:number;instanceId?:string;port:string};
-export type NetworkStream={id:string;kind:'connection'|'inlet'|'outlet';from:StreamEnd|null;to:StreamEnd|null;massFlow:number;specificEnthalpy:number;pressure:number;
+export type NetworkStream={id:string;kind:'connection'|'inlet'|'outlet';from:StreamEnd|null;to:StreamEnd|null;massFlow:number;specificEnthalpy:number|null;pressure:number;
   components:{cas:string;molarMass:number;massFlow:number}[];temperature:number|null;phase:'liquid'|'vapour'|'mixed'|null;vapourFraction:number|null;reason?:string};
 export type NetworkStreams={version:1;rows:NetworkStream[]};
 const ROW='components,from,id,kind,massFlow,phase,pressure,specificEnthalpy,temperature,to,vapourFraction';
@@ -25,7 +25,7 @@ export function readNetworkStreams(result:ConjuntoResultados,fail:(path:string,r
     seen.add(row.id);
     (['from','to'] as const).forEach((side,i)=>{const end=row[side],present=ENDS[String(row.kind)][i];
       if((end!==null)!==present||present&&(!object(end)||keys(end,'instanceId')!=='port,stage'||!Number.isInteger(end.stage)||(end.stage as number)<1||(end.stage as number)>network.count||typeof end.port!=='string'||Object.hasOwn(end,'instanceId')&&typeof end.instanceId!=='string'))reject('The ends of a stream name an existing stage and its port.');});
-    if(!Number.isFinite(row.massFlow)||!Number.isFinite(row.specificEnthalpy)||!positive(row.pressure))reject('The state of a stream is given by finite numbers.');
+    if(!Number.isFinite(row.massFlow)||(row.massFlow===0?row.specificEnthalpy!==null:!Number.isFinite(row.specificEnthalpy))||!positive(row.pressure))reject('The state of a stream is given by finite numbers.');
     const parts=row.components;
     if(!Array.isArray(parts)||!parts.length||parts.some(p=>!object(p)||keys(p,'')!=='cas,massFlow,molarMass'||!text(p.cas)||!positive(p.molarMass)||!Number.isFinite(p.massFlow))||new Set(parts.map(p=>p.cas)).size!==parts.length)return reject('A stream lists each of its species once, with its molar mass and mass flow.');
     const flows=parts.map(p=>p.massFlow as number),total=row.massFlow as number;

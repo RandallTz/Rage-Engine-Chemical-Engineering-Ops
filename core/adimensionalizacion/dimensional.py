@@ -30,6 +30,8 @@ multiplicativa. Dos unidades equivalentes producen la misma dimension.
 import functools
 from fractions import Fraction
 
+from core.unidades import comprobar_coste
+
 from .racional import SistemaRacional, combinar, escalar, fraccion, limpiar
 
 BASES_SI = {"[length]": "L", "[mass]": "M", "[time]": "T", "[current]": "I",
@@ -51,6 +53,7 @@ def interpretar_unidad(texto):
     """{'dimension': {...}, 'afin': bool, 'factorSI': float} o None."""
     alias = {"adimensional": "dimensionless", "-": "dimensionless", "1": "dimensionless"}
     try:
+        comprobar_coste(alias.get(texto, texto).replace("^", "**"), _registro())
         q = _registro().Quantity(1.0, alias.get(texto, texto))
     except Exception:
         return None
@@ -68,6 +71,7 @@ def interpretar_unidad(texto):
 
 def cantidad_SI(valor, unidad):
     """(magnitud SI, texto de unidad SI) de una cantidad multiplicativa."""
+    comprobar_coste(unidad, _registro())
     q = _registro().Quantity(valor, unidad).to_base_units()
     return float(q.magnitude), f"{q.units:~}" or "1"
 

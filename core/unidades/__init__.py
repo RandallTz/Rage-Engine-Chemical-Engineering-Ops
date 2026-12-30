@@ -13,8 +13,8 @@ tipo de operación o equipo, y cualquier unidad con la dimensión correcta es
 válida (no hay listas cerradas de unidades por magnitud).
 """
 
-from .servicio import (MAGNITUDES, BASES, ErrorUnidad, a_SI, compatibles, desde_SI, dimension_de_magnitud,
+from .servicio import (MAGNITUDES, BASES, ErrorUnidad, a_SI, compatibles, comprobar_coste, desde_SI, dimension_de_magnitud,
                        dimension_texto, interpretar, magnitudes_de, normalizar, unidad_SI, exact_conversion)
 
-__all__ = ["MAGNITUDES", "BASES", "ErrorUnidad", "a_SI", "compatibles", "desde_SI", "dimension_de_magnitud",
+__all__ = ["MAGNITUDES", "BASES", "ErrorUnidad", "a_SI", "compatibles", "comprobar_coste", "desde_SI", "dimension_de_magnitud",
            "dimension_texto", "interpretar", "magnitudes_de", "normalizar", "unidad_SI", "exact_conversion"]

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, HTTPException
 from backend import plant_calculation
 from backend.cancellable import cancellable_post
 from core.modelo import ErrorModelo
+from core.resultados import ErrorResultados
 
 router = APIRouter(prefix='/plants', tags=['plants'])
 
@@ -20,8 +21,8 @@ def _answer(body, fields, call):
             raise plant_calculation.PlantInputError('Expected ' + ' and '.join(fields) + ' only.')
         return call(*(body[key] for key in fields))
     except plant_calculation.PlantInputError as error:
-        raise HTTPException(422, {'message': str(error), 'diagnostics': [{'code': 'plant_invalid', 'path': 'plant', 'message': str(error)}]}) from error
-    except (ErrorModelo, ValueError) as error:
+        raise HTTPException(422, {'message': str(error), 'diagnostics': error.diagnostics}) from error
+    except (ErrorModelo, ErrorResultados, ValueError) as error:
         diagnostics = getattr(error, 'diagnostics', None) or [{'code': 'plant_result_invalid', 'path': 'result', 'message': str(error)}]
         raise HTTPException(422, {'message': str(error), 'diagnostics': diagnostics}) from error
 

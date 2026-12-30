@@ -381,6 +381,141 @@ def test_a_damaged_document_is_not_an_incomplete_plant():
             plants.calculation(edited(change))
 
 
+COSTLY = ('kg^9^9^9^9', 'kg**(9**9)', '9^9^9^9*kg/s', '(((kg^99)^99)^99)^99')
+
+
+@pytest.mark.parametrize('unit', COSTLY)
+def test_a_costly_unit_is_refused_at_once_on_its_field(unit):
+    for change, field in ((lambda p: p['materials'][0].update(amount=q(1, unit)), 'amount'),
+                          (lambda p: p['materials'][0]['composition']['fractions'].update(water=q(1, unit)), 'composition'),
+                          (lambda p: block(p, 'H')['conditions'].update(duty=q(1, unit)), 'conditions.duty')):
+        started = time.time()
+        assert any(row[2] == field and 'cannot be read' in row[3] for row in messages(edited(change)))
+        assert time.time() - started < 5
+
+
+def outlet(identity):
+    """The innermost end of the raw material moved to another port of its equipment."""
+    def change(p):
+        row = next(s for s in p['streams'] if s['to'] == {'block': 'H', 'port': 'inlet'})
+        row['to'] = {'block': 'H', 'port': identity}
+        p['streams'] = [s for s in p['streams'] if s is row or s['from'].get('port') is None or s['from']['port'] != identity]
+    return change
+
+
+DAMAGED = {
+    'raw material on an outlet': (outlet('outlet'), 'plant_direction', 'streams['),
+    'raw material on a heat port': (outlet('heat'), 'plant_port_kind', 'streams['),
+    'unknown port': (outlet('side'), 'plant_unknown_port', 'streams['),
+    'unknown basis': (lambda p: p['materials'][0]['composition'].update(basis='volume'), 'plant_unknown_kind', 'materials[0].composition.basis'),
+    'id is not text': (lambda p: p.update(id=5), 'plant_invalid_identity', 'plant.id'),
+    'substance id is not text': (lambda p: p['substances'][0].update(id=['a']), 'plant_invalid_identity', 'substances[0].id'),
+    'number with a separator': (lambda p: p['materials'][0].update(amount=q('1_800', 'kg/h')), 'plant_invalid_number', 'materials[0].amount.text'),
+    'number too large': (lambda p: p['materials'][0].update(amount=q('1e999', 'kg/h')), 'plant_invalid_number', 'materials[0].amount.text'),
+    'same substance twice': (lambda p: p['substances'].append({'id': 'spirit2', 'name': 'Again', 'cas': CAS['ethanol']}), 'plant_duplicate_substance', 'substances[2].cas'),
+    'too many blocks': (lambda p: p.update(blocks=[None] * 501), 'plant_too_large', 'blocks'),
+    'too many streams': (lambda p: p.update(streams=[None] * 1501), 'plant_too_large', 'streams'),
+}
+
+
+@pytest.mark.parametrize('name', DAMAGED)
+def test_a_damaged_request_is_refused_by_the_route_with_its_place(name):
+    change, code, path = DAMAGED[name]
+    answer = client().post('/plants/calculation', json={'plant': edited(change)})
+    assert answer.status_code == 422
+    [row] = answer.json()['detail']['diagnostics']
+    assert row['code'] == code and row['path'].startswith(path), row
+
+
+@pytest.mark.parametrize('result', [None, {}, [], 'x', 5, {'formato': 'rage.resultados'}])
+def test_a_result_that_is_not_one_is_refused_by_the_route(result):
+    answer = client().post('/plants/result', json={'plant': separation(), 'result': result})
+    assert answer.status_code == 422 and answer.json()['detail']['diagnostics'][0]['path'].startswith('result'), answer.text
+
+
+def test_a_large_request_is_refused_before_it_is_read():
+    def pieces():
+        for _ in range(5):
+            yield b' ' * 2 ** 20
+    for content in (b' ' * (5 * 2 ** 20), pieces()):          # with and without a declared length
+        answer = client().post('/plants/calculation', content=content, headers={'content-type': 'application/json'})
+        assert answer.status_code == 413 and answer.json()['detail']['diagnostics'][0]['code'] == 'request_too_large'
+
+
+def test_more_units_than_the_engine_joins_are_refused_before_they_are_assembled():
+    drawing = Drawing('ethanol', 'water').raw(amount=(1800, 'kg/h'))
+    for i in range(65):
+        drawing.equipment(f'T{i}', 'heater', f'T-{i}', duty=(1, 'W')).stream(f's{i}', (f'T{i - 1}', 'outlet') if i else 'raw', (f'T{i}', 'inlet'))
+    plant = drawing.stream('end', ('T64', 'outlet'), 'hot').units()
+    started = time.time()
+    assert any(row[0] == 'too_many_units' and '65' in row[3] for row in messages(plant)) and time.time() - started < 10
+
+
+def drum(**raw):
+    return Drawing('ethanol', 'water').raw(P=(1.5, 'bar'), **raw).equipment('A', 'flash_drum', 'D-1', duty=(150, 'kW'), pressure=(1.01325, 'bar')).stream('f', 'raw', ('A', 'feed'))
+
+
+@pytest.mark.parametrize('kind, port, reason', [('heater', 'inlet', 'holds liquid only'), ('flash_drum', 'feed', 'No published unit has been solved with a vapour feed')])
+def test_vapour_into_another_unit_is_refused_on_its_stream(kind, port, reason):
+    drawing = drum().equipment('B', kind, 'B-1', duty=(200, 'kW') if kind == 'flash_drum' else (-20, 'kW'), pressure=(1.01325, 'bar')).stream('m', ('A', 'vapour'), ('B', port)).stream('l', ('A', 'liquid'), 'p')
+    drawing.stream('o', ('B', 'liquid' if kind == 'flash_drum' else 'outlet'), 'p2')
+    if kind == 'flash_drum':
+        drawing.stream('v', ('B', 'vapour'), 'p3')
+    made = plants.calculation(drawing.units())
+    [row] = [r for r in made['findings'] if r['code'] == 'vapour_connection']
+    assert not made['ready'] and row['stream'] == 'm' and reason in row['message'] and 'D-1' in row['message']
+
+
+def test_the_liquid_connections_that_are_admitted_solve():
+    """Drum to tank, drum to drum and tank to tank; the reaction plant covers tank to reactor."""
+    to_tank = drum().equipment('B', 'cooker', 'H-2', duty=(-20, 'kW')).stream('m', ('A', 'liquid'), ('B', 'inlet')).stream('v', ('A', 'vapour'), 'p').stream('o', ('B', 'outlet'), 'p2').units()
+    to_drum = (drum().equipment('B', 'flash_drum', 'D-2', duty=(100, 'kW'), pressure=(1.01325, 'bar')).stream('m', ('A', 'liquid'), ('B', 'feed'))
+               .stream('v', ('A', 'vapour'), 'p').stream('v2', ('B', 'vapour'), 'p2').stream('o', ('B', 'liquid'), 'p3').units())
+    tanks = (Drawing('ethanol', 'water').raw().equipment('A', 'heater', 'H-1', duty=(10, 'kW')).equipment('B', 'heater', 'H-2', duty=(10, 'kW'))
+             .stream('f', 'raw', ('A', 'inlet')).stream('m', ('A', 'outlet'), ('B', 'inlet')).stream('o', ('B', 'outlet'), 'p')).units()
+    for name, plant in (('drum-tank', to_tank), ('drum-drum', to_drum), ('tank-tank', tanks)):
+        _, _, seen = solve(name, plant)
+        assert seen['balance']['mass']['relative'] < 1e-9 and seen['balance']['energy']['relative'] < 1e-8
+        phases = {row['block']: row['outletPhase'] for row in seen['equipment']}
+        assert phases['A'] == ('liquid' if name == 'tank-tank' else None)      # a drum has two outlets: each stream says its phase
+
+
+def test_a_drum_without_vapour_says_so_and_leaves_the_unknown_empty():
+    plant = (Drawing('ethanol', 'water').raw(fractions={'ethanol': (10, 'percent'), 'water': (90, 'percent')}, T=(300, 'K'), P=(1.5, 'bar'))
+             .equipment('D', 'flash_drum', 'D-101', duty=(100, 'kW'), pressure=(1, 'bar')).stream('feed', 'raw', ('D', 'feed'))
+             .stream('top', ('D', 'vapour'), 'spirit').stream('bottom', ('D', 'liquid'), 'residue')).units()
+    _, _, seen = solve('no-vapour', plant)
+    top = next(row for row in seen['streams'] if row['id'] == 'top')
+    assert top['massFlow'] == 0 and top['reason'] and [top[k] for k in ('temperature', 'phase', 'vapourFraction', 'specificEnthalpy')] == [None] * 4
+    for basis in ('mass', 'mole'):
+        column = next(c for c in seen['materials'][basis] if c['id'] == 'top')
+        assert column['state'] == 'incomplete' and column['problems'] and column['fraction'] is None and set(shares(column, 'fraction').values()) == {None}
+    assert [(row['stream'], row['block']) for row in seen['notices'] if row['code'] == 'no_flow' and 'no vapour forms' in row['message']] == [('top', 'D')]
+    assert seen['balance']['energy']['relative'] < 1e-9
+
+
+def test_a_heat_duty_that_leaves_the_range_of_the_package_is_refused_with_the_cause():
+    four = {'ethanol': (.499, '1'), 'acid': (.499, '1'), 'ester': (.001, '1'), 'water': (.001, '1')}
+    tank = lambda duty: (Drawing('ethanol', 'acid', 'ester', 'water').raw(fractions=four, T=(300, 'K'), amount=(1.8, 'kg/h')).equipment('H', 'heater', 'H-101', duty=(duty, 'W'))
+                         .stream('feed', 'raw', ('H', 'inlet')).stream('out', ('H', 'outlet'), 'mix')).units()
+    [row] = [r for r in plants.calculation(tank(-60))['findings'] if r['severity'] != 'note']
+    assert row['code'] == 'outside_package_range' and row['block'] == 'H' and row['field'] == 'conditions.duty' and 'range of the property package' in row['message']
+    assert plants.calculation(tank(10))['ready']
+
+
+def test_a_feed_below_the_vessel_pressure_and_another_package_version_are_named():
+    low = plants.calculation(edited(lambda p: p['materials'][0].update(pressure=q(0.95, 'bar'))))
+    assert any(r['code'] == 'feed_below_vessel' and r['severity'] == 'note' and '0.95 bar' in r['message'] and '1.01' in r['message'] for r in low['findings'])
+    other = messages(edited(lambda p: p['propertyPackage'].update(version='2')))
+    assert any('unifac-dortmund-public version 1, not unifac-dortmund-public version 2' in row[3] for row in other)
+
+
+def client():
+    from fastapi.testclient import TestClient
+    from backend.main import app
+    return TestClient(app, base_url='http://localhost', raise_server_exceptions=False)
+
+
 def test_the_routes_answer_with_located_errors(solved):
     from fastapi.testclient import TestClient
     from backend.main import app
@@ -390,7 +525,7 @@ def test_the_routes_answer_with_located_errors(solved):
     made, result, seen = solved['separation']
     assert client.post('/plants/result', json={'plant': separation(), 'result': result}).json() == json.loads(json.dumps(seen))
     refused = client.post('/plants/calculation', json={'plant': {}})
-    assert refused.status_code == 422 and refused.json()['detail']['diagnostics'][0]['code'] == 'plant_invalid'
+    assert refused.status_code == 422 and refused.json()['detail']['diagnostics'][0]['code'] == 'plant_version'
 
 
 def test_the_table_names_ports_and_parameters_that_the_units_publish():

@@ -76,6 +76,8 @@ def normalizar(texto):
     if texto is None:
         raise ErrorUnidad("unidad requerida")
     t = str(texto).strip()
+    if len(t) > MAX_LENGTH:
+        raise ErrorUnidad(f"a unit has {MAX_LENGTH} characters at most: {t[:20]}...")
     if t in ("", "1", "-", "adimensional", "dimensionless"):
         return "dimensionless"
     t = t.replace("·", "*").replace("×", "*").replace("³", "^3").replace("²", "^2").replace("µ", "u")
@@ -83,6 +85,80 @@ def normalizar(texto):
     # potencias compactas: m3 -> m**3, cm2 -> cm**2, s-1 -> s**-1 (un símbolo de letras seguido de un entero)
     t = re.sub(r"(?<![A-Za-z0-9_])([A-Za-z]+)(-?\d+)(?![\w.])", r"\1**\2", t)
     return t.replace("^", "**")
+
+
+# Bounds of a unit expression. Pint evaluates it with exact integers, so a tower such as kg^9^9^9^9 never ends.
+MAX_LENGTH = 200        # characters
+MAX_EXPONENT = 100      # of a unit or number, with the powers around it multiplied
+MAX_DECADES = 300       # of any number, so that it also fits in binary64
+
+
+def _bounded(node):
+    """(largest exponent, decades) of a node of Pint's own syntax tree. ErrorUnidad when a bound is passed."""
+    from tokenize import NUMBER
+    if node.right is None and node.operator is None:
+        text = node.left.string
+        if node.left.type != NUMBER:
+            return 1., 0.
+        if len(text) > 40:
+            raise ErrorUnidad(f"the number {text[:20]}... has too many digits")
+        value = abs(complex(text))
+        decades = abs(math.log10(value)) if 0 < value < math.inf else 0. if value == 0 and not re.search(r"[1-9]", text.lower().partition("e")[0]) else math.inf
+        if decades > MAX_DECADES:
+            raise ErrorUnidad(f"the number {text} is too large or too small")
+        return 0., decades
+    if node.right is None:
+        return _bounded(node.left)
+    a, b = _bounded(node.left), _bounded(node.right)
+    if node.operator is None or node.operator.string != "**":
+        exponent, decades = max(a[0], b[0]), a[1] + b[1] + 1
+    else:
+        value = _exponent(node.right)
+        exponent, decades = a[0] * value, a[1] * value
+        if max(value, exponent) > MAX_EXPONENT:
+            raise ErrorUnidad(f"the exponent in {_escribir(node)} is larger than {MAX_EXPONENT}")
+    if decades > MAX_DECADES:
+        raise ErrorUnidad(f"the numbers in {_escribir(node)} are too large or too small")
+    return exponent, decades
+
+
+def _exponent(node):
+    """Absolute value of an exponent: a number, with a sign or as a quotient. Its size is known before anything is raised to it."""
+    if node.right is None:
+        if node.operator is not None:
+            return _exponent(node.left)
+        try:
+            return abs(float(node.left.string))
+        except ValueError:
+            raise ErrorUnidad(f"the exponent {node.left.string} is not a number") from None
+    operator = node.operator.string if node.operator else "*"
+    if operator not in ("/", "*"):
+        raise ErrorUnidad(f"an exponent cannot be calculated: {_escribir(node)}")
+    a, b = _exponent(node.left), _exponent(node.right)
+    if operator == "/" and b == 0:
+        raise ErrorUnidad(f"the exponent {_escribir(node)} divides by zero")
+    return a / b if operator == "/" else a * b
+
+
+def _escribir(node):
+    text = node.to_string().replace(" ** ", "^").replace(" ", "")
+    return text if len(text) <= 40 else text[:37] + "..."
+
+
+def comprobar_coste(texto, registro=None):
+    """Refuse, before Pint evaluates it, a unit whose evaluation is not bounded. It reads the syntax tree that Pint builds,
+    so both see the same powers. A text that Pint cannot read is left to Pint, which refuses it without calculating."""
+    if len(texto) > MAX_LENGTH:
+        raise ErrorUnidad(f"a unit has {MAX_LENGTH} characters at most: {texto[:20]}...")
+    from pint import pint_eval
+    from pint.util import string_preprocessor
+    for before in (registro or _registro()).preprocessors:
+        texto = before(texto)
+    try:
+        tree = pint_eval.build_eval_tree(pint_eval.tokenizer(string_preprocessor(texto.strip())))
+    except Exception:       # noqa: BLE001 - not an expression: Pint refuses it too
+        return
+    _bounded(tree)
 
 
 def _frac(x):
@@ -95,8 +171,11 @@ def interpretar(unidad):
     norm = normalizar(unidad)
     try:
         u = _registro()
+        comprobar_coste(norm, u)
         q = u.Quantity(1.0, norm)
         q.to_base_units()   # an exponent can take the SI factor out of range
+    except ErrorUnidad as e:
+        raise ErrorUnidad(f"unidad no admitida: {unidad!r}: {e}" if len(str(unidad)) <= MAX_LENGTH else str(e)) from e
     except Exception as e:      # noqa: BLE001 - pint lanza varios tipos
         raise ErrorUnidad(f"unidad no reconocida: {unidad!r}") from e
     dim = {}
