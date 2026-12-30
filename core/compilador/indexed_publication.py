@@ -52,8 +52,11 @@ def steady_result(system):
         failure = _failure(error.code, str(error), getattr(system.dynamic, 'location', 'indexSet'))
         failure.diagnostics = [{'path': failure.diagnostics[0]['path'], **error.diagnostic}]
         raise failure from error
-    return _publish(system.dynamic, [0.], [system.state(root)], 'steady',
-                    evidence={'solver':evidence,'balances':system.verifications})
+    result = _publish(system.dynamic, [0.], [system.state(root)], 'steady',
+                      evidence={'solver':evidence,'balances':system.verifications})
+    if evidence.get('stability',{}).get('verdict') in ('unstable','undecided'):
+        result['procedencia']['mensaje'] = 'Notice: '+evidence['stability']['message']
+    return result
 
 
 def _publish(system, times, samples, mode, *, events=(), status='resuelto', evidence=None, trajectory=None):

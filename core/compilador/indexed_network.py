@@ -263,6 +263,46 @@ def shaft_port(stage, port, path):
     return datum, torque, quantity, datum
 
 
+def recorded_torque(stage, port, path):
+    """Compare the torque of a law end with the torques recorded in its instance, and return the notice of its sign.
+
+    The torque of the port comes from a power, so a traction relation with a wrong factor or sign still gives equal and
+    opposite ends and conserves energy. A recorded torque of the same instance is the only thing to compare it with.
+    """
+    _, torque, quantity, datum = shaft_port(stage, port, path)
+    moving = {_datum_symbol(p['shaft']['speed']) for p in stage.model['template']['ports'] if 'speed' in p.get('shaft', {})}
+    exact = lambda e: sp.cancel(e.xreplace({f: sp.Rational(str(f)) for f in e.atoms(sp.Float)}))
+    torque, factors, ratios = exact(torque), {}, {}
+    if torque == 0:
+        return None
+    for q, unit in sorted(stage.replayed.units.items(), key=lambda item: str(item[0])):
+        # Joules share the dimension of a torque; only a unit written with newtons names one.
+        if (unit is None or 'N' not in unit or not isinstance(q, (sp.Symbol, sp.core.function.AppliedUndef)) or q in stage.parameter_symbols
+                or stage._dim(q) != {'M': 1, 'L': 2, 'T': -2}):
+            continue
+        value = si_magnitude(stage._expand(q))
+        if not _admitted(stage, value) or (value := exact(value)) == 0:
+            continue
+        ratio = sp.cancel(torque/value)
+        if ratio.is_number:
+            factors[str(q)] = float(ratio)
+        elif ratio.free_symbols <= set(stage.parameter_values)-moving:
+            ratios[str(q)] = ratio
+    name = 'The torque on the shaft surface of '+port['volumeId']+', its boundary shear-work rate divided by '+str(quantity)+', '
+    [(found, factor)] = [(q, k) for q, k in factors.items() if abs(abs(k)-1) < 1e-12][:1] or [(None, None)]
+    if found is None and factors:
+        found, factor = next(iter(factors.items()))
+        raise _failure('index_network_shaft_torque_factor', name+f'is {factor:.12g} times the recorded torque {found}. The power of a shaft is its torque times its speed: '
+                       'check the factor of the traction relation. If this shaft really carries another torque, record that torque.', path)
+    if found is None:
+        message = name+'is not a multiple of a recorded torque of this instance, so its factor and its sign are not checked. Record the torque of this shaft to compare them.'
+    elif factor > 0:
+        message = name+f'equals the recorded torque {found}: the volume receives the power of that torque when it has the sign of the speed, as in a pump or a brake. For a motor the sign must be negative.'
+    else:
+        message = name+f'is minus the recorded torque {found}: the volume delivers the power of that torque when it has the sign of the speed, as in a motor or the second face of a clutch. For a pump or a brake the sign must be positive.'
+    return {'code': 'shaft_torque', 'ownerId': port['volumeId'], 'torque': found, 'factor': None if found is None else 1 if factor > 0 else -1, 'message': message}
+
+
 def shaft_coupling(connection, stages, path):
     """Resolve a shaft connection into two replacements: the speed of the law end and the torque of the rotor end."""
     law_side = connection['work']['law']
@@ -286,7 +326,7 @@ def shaft_coupling(connection, stages, path):
     end = lambda side: {'endpoint': side, 'stage': connection[side]['stage'], 'instanceId': connection[side]['instanceId'], 'port': connection[side]['port']}
     port = {side: port_of(stages[connection[side]['stage']-1], connection[side]) for side in resolved}
     return {'rotor': (connection[rotor_side]['stage']-1, *resolved[rotor_side]), 'law': (connection[law_side]['stage']-1, *resolved[law_side]),
-            'factor': resolved[rotor_side][1]/resolved[rotor_side][3], 'record': {
+            'factor': resolved[rotor_side][1]/resolved[rotor_side][3], 'notice': recorded_torque(stages[connection[law_side]['stage']-1], port[law_side], path+'.'+law_side), 'record': {
         'connectionId': connection['id'], 'premise': SHAFT_PREMISE, 'orientation': 'from_to',
         'rotor': dict(end(rotor_side), speed=str(resolved[rotor_side][0].func), torque=str(resolved[rotor_side][2].func), replacedDatum=port[rotor_side]['shaft']['torque']),
         'law': dict(end(law_side), workRate='energy_viscous_rate__'+port[law_side]['volumeId'], replacedDatum=port[law_side]['shaft']['speed'])}}
@@ -513,6 +553,9 @@ class IndexedDerivedSystem:
         if shaft_rows:
             from .rotor_connected import check_connected
             check_connected(self.stages, [s.get('instanceId') or str(s['index']) for s in self.expansion['stages']], shaft_rows, heat_rows, work_rows)
+            for row in shaft_rows:
+                if row['notice']:
+                    self.stages[row['law'][0]].report['derivedExecution'].setdefault('shaftTorques', []).append(row['notice'])
         self.work_powers = [(row['record']['connectionId'], row['power_expression']) for row in work_rows]
         expressions = []
         self.guards = []

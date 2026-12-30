@@ -276,9 +276,12 @@ def _instantiate(source, *, identity_namespace=None):
         return rename_structure(value,replacements)
 
     def equation_id(key):
-        # An owner appears once and before the name of the row: a volume called `rotor` also has a row that ends in `.rotor`.
+        # The owner follows the family; the names of the rows (`rigid.rotor`, `mechanical.power`) may repeat a volume name.
         for old,new in owners.items():
-            key=re.sub(r'(?<=\.)'+re.escape(old)+r'(?=\.|$)',lambda _:new,key,count=1)
+            renamed=re.sub(r'^([^.]+\.)'+re.escape(old)+r'(?=\.|$)',lambda m:m.group(1)+new,key)
+            if renamed!=key:
+                key=renamed
+                break
         if key.startswith('thermodynamics.'):
             for old,new in maps['streams'].items():
                 key=re.sub(r'(?<=-)'+re.escape(old)+r'$',lambda _:new,key)

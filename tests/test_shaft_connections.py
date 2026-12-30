@@ -239,6 +239,76 @@ def test_a_power_that_does_not_vanish_at_rest_is_not_the_work_of_a_shaft():
     assert caught.value.diagnostics[0]['code'] == 'index_network_shaft_power_law', caught.value
 
 
+def quantity(model, name):
+    from core.mathematics.dimensions import catalog
+    replayed = build(leer_modelo_comun(copy.deepcopy(model)))
+    return next(key for key, q in {**catalog(replayed.graph, replayed.units), **replayed.introduced}.items() if str(q) == name)
+
+
+def flow_work(model, side='In'):
+    """The hydraulic power of the pump written with a stream flow: q (P - Pin) v / M = D w (P - Pin)."""
+    q, p, v, m = (quantity(model, name) for name in (f'q__coolant{side}__1(t)', f'P__{PUMP}(t)', f'phase_v__{PUMP}__L(t)', f'phase_M__{PUMP}__L(t)'))
+    return f'{q}*({p}-supplyPressure)*{v}/{m}'
+
+
+WATER_TRACTION = 'Traction continuity and no slip on the moving surface; the fixed walls do no work; positive into the water'
+
+
+@pytest.mark.parametrize('mode', ['dynamic', 'steady'])
+@pytest.mark.parametrize('side, factor', [('In', '1'), ('In', '-3'), ('Out', '1'), ('Out', '-1')])
+def test_a_shaft_power_written_with_the_pump_flow_is_refused(side, factor, mode):
+    """Review finding F-1: only the transport q h keeps its flow unresolved; a power written with q is D w (P - Pin)."""
+    from core.modelo.steady_transform import steady_transform
+    model = authored('single_pump')
+    wrong = changed(model, WATER_TRACTION, lambda right: f'{right}+{factor}*{flow_work(model, side)}')
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(wrong) if mode == 'dynamic' else steady_transform(wrong)
+    assert caught.value.diagnostics[0]['code'] == 'rotor_interface_power', caught.value
+
+
+def test_the_right_shaft_power_may_be_written_with_the_pump_flow(pump_system):
+    model = authored('single_pump')
+    right = lambda m, speed: lambda _: f'{flow_work(m)}+pumpFriction*{quantity(m, speed)}^2'
+    same = DerivedSystem(changed(model, WATER_TRACTION, right(model, f'omega__{ROTOR}(t)')))
+    assert notices(same.report) == notices(DerivedSystem(model).report)
+    pump = authored('pump')
+    connected = FlowsheetDerivedSystem(leer_modelo_comun(with_template(pump_flowsheet(), 'pump', changed(pump, 'Traction', right(pump, 'shaftSpeed(t)')))))
+    assert sp.simplify(connected.shaft_states[0][2] - pump_system.shaft_states[0][2]) == 0
+    assert [n['factor'] for n in connected.stages[1].report['derivedExecution']['shaftTorques']] == [1]
+    # An extra power is an extra load of the rotor, so the two instances agree; the recorded torque does not, and the notice says so.
+    extra = changed(pump, 'Traction', lambda r: f'{r}+{flow_work(pump)}')
+    [notice] = FlowsheetDerivedSystem(leer_modelo_comun(with_template(pump_flowsheet(), 'pump', extra))).stages[1].report['derivedExecution']['shaftTorques']
+    assert notice['factor'] is None and 'not a multiple of a recorded torque' in notice['message']
+
+
+@pytest.mark.parametrize('factor', ['2', '-2', '(1/2)'])
+def test_a_shaft_torque_that_is_a_multiple_of_the_recorded_torque_is_refused(factor):
+    template = changed(authored('pump'), 'Traction', lambda right: f'{factor}*({right})')
+    DerivedSystem(copy.deepcopy(template))
+    with pytest.raises(LoweringError) as caught:
+        FlowsheetDerivedSystem(leer_modelo_comun(with_template(pump_flowsheet(), 'pump', template)))
+    assert (caught.value.diagnostics[0]['code'], caught.value.diagnostics[0]['path']) == ('index_network_shaft_torque_factor', 'flowsheet.connections.shaft.to')
+    assert 'pumpTorque' in str(caught.value)
+
+
+def test_the_sign_of_each_shaft_torque_is_published(pump_system):
+    signs = lambda system: [[(n['torque'], n['factor']) for n in s.report['derivedExecution'].get('shaftTorques', [])] for s in system.stages]
+    assert signs(pump_system) == [[], [('pumpTorque(t)', 1)]]
+    assert signs(FlowsheetDerivedSystem(leer_modelo_comun(brake_flowsheet()))) == [[('motorTorque(t)', -1)], [], [('brakeTorque(t)', 1), ('bearingTorque(t)', 1)]]
+    template = changed(authored('pump'), 'Traction', lambda right: f'-({right})')
+    reversed_pump = FlowsheetDerivedSystem(leer_modelo_comun(with_template(pump_flowsheet(), 'pump', template)))
+    assert signs(reversed_pump) == [[], [('pumpTorque(t)', -1)]]
+
+
+@pytest.mark.parametrize('name', ['mechanical', 'rigid'])
+def test_a_volume_may_carry_the_name_of_a_row(name, monkeypatch):
+    """Review finding F-4: only the owner of a row is renamed, not a row name such as `mechanical.power`."""
+    import shaft_connection_inputs as inputs
+    monkeypatch.setattr(inputs, 'FILM', name)
+    system = FlowsheetDerivedSystem(leer_modelo_comun(with_template(pump_flowsheet(), 'drive', inputs.author_drive())))
+    assert len(system.shaft_states) == 1
+
+
 # ---------------------------------------------------------------- motor and pump
 
 @pytest.fixture(scope='module')
@@ -302,6 +372,53 @@ def test_a_steady_rotor_with_a_wrong_power_is_refused():
     with pytest.raises(LoweringError) as caught:
         steady_transform(model)
     assert caught.value.diagnostics[0]['code'] == 'rotor_interface_power'
+
+
+THREE_ROOTS = 'stallTorque*(0.13947+0.66*X-10*(X-2/15)*(X-1/3)*(X-2/3))'     # the net torque vanishes at 20, 50 and 100 1/s
+
+
+def three_roots(model):
+    speed = quantity(model, f'omega__{ROTOR}(t)')
+    return changed(model, 'Straight-line', lambda _: THREE_ROOTS.replace('X', f'({speed}/noLoadSpeed)'))
+
+
+@pytest.mark.parametrize('start, root', [(5., 20.), (55., 50.), (140., 100.)])
+def test_an_unstable_steady_speed_is_published_as_such(start, root):
+    """Review finding F-3: the growth rate is the slope of the net torque over the inertia when the water responds more slowly."""
+    from core.modelo.steady_transform import steady_transform
+    model = with_template(pump_flowsheet(tf=60., samples=61), 'drive', three_roots(authored('drive')))
+    model['flowsheet']['instances'][0]['data']['rotor.initialSpeed'] = {'texto': repr(start), 'unidad': '1/s'}
+    result = solve(model, 'steady', 'unstable-result.json' if root == 50. else None)
+    r, stability = Series(result), result['procedencia']['networkEvidence']['numerical']['solver']['stability']
+    assert r('omega__', 1)[0] == pytest.approx(root, abs=1e-6)
+    x, d = root / PUMP_DATA['noLoad'], PUMP_DATA
+    X = sp.Symbol('X')
+    net = sp.diff(sp.sympify(THREE_ROOTS.replace('stallTorque', repr(d['stall'])), locals={'X': X}), X).subs(X, x) / d['noLoad'] - d['friction'] - d['bearing']
+    slope = float(net) / d['inertia']                       # no feedback of the water on the rotor: this is one eigenvalue
+    _, _, density = pump_reference(np.array([0., 1.]))
+    thermal = -density * d['displacement'] * root / d['mj0']                   # and the exchange rate of the water is the other
+    assert stability['verdict'] == ('unstable' if root == 50. else 'stable')
+    assert stability['largestGrowthRateSI'] == pytest.approx(max(slope, thermal), rel=1e-6)
+    assert ('unstable' in (result['procedencia'].get('mensaje') or '')) == (root == 50.)
+    if root != 50.:
+        return
+    document = three_roots(authored('single_pump'))
+    document['datos']['rotor.initialSpeed']['declaracion']['texto'] = repr(start)
+    _, system = steady_transform(sign(document))
+    single = system.solve()
+    assert Series(single)('omega__' + ROTOR)[0] == pytest.approx(50., abs=1e-6)
+    assert f'grows at the rate {slope:.4g}'[:26] in single['procedencia']['steadyDiagnostics']['scope']
+
+
+def test_steady_failures_name_the_rotor_and_its_balance():
+    model = pump_flowsheet(tf=60., samples=61)
+    model['flowsheet']['instances'][0]['data']['rotor.initialSpeed'] = {'texto': '0.0', 'unidad': '1/s'}
+    with pytest.raises(LoweringError, match='start from a nonzero speed'):
+        solve(model, 'steady')
+    constant = changed(authored('drive'), 'Straight-line', lambda _: 'stallTorque')
+    constant['datos']['bearing.coefficient']['declaracion']['texto'] = '0'
+    with pytest.raises(LoweringError, match=f'torque balance of the rotor {ROTOR} is a nonzero constant'):
+        solve(with_template(pump_flowsheet(), 'drive', sign(constant)), 'steady')
 
 
 # ---------------------------------------------------------------- motor, rotor and brake

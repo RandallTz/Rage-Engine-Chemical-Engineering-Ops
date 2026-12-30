@@ -17,18 +17,27 @@ function load(file){
   const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
   new Function('module','exports','require',code)(loadedModule,loadedModule.exports,id=>id.startsWith('.')?load(path.resolve(path.dirname(file),id)):require(id));return loadedModule.exports;
 }
-const {leerModeloComun}=load(path.join(here,'motores/modelo/lector')),F=load(path.join(here,'motores/modelo/flowsheet'));
+const {leerModeloComun}=load(path.join(here,'motores/modelo/lector')),F=load(path.join(here,'motores/modelo/flowsheet')),{readCompilationReport}=load(path.join(here,'motores/modelo/compilation'));
 const read=name=>JSON.parse(fs.readFileSync(path.join(root,'.tmp/shaft_connections',name),'utf8'));
-let checks=0,rejections=0,results=0;
+let checks=0,rejections=0,results=0,torques=0;
 for(const model of read('accepted.json')){leerModeloComun(model);checks++;}
 for(const row of read('rejections.json')){
   let error;try{leerModeloComun(row.model);}catch(e){error=e;}
   assert.ok(error instanceof F.FlowsheetError,`shaft ${row.name}: expected FlowsheetError, got ${error}`);
   assert.deepEqual([error.code,error.path],[row.code,row.path],'shaft '+row.name);checks++;rejections++;
 }
-for(const [name,shafts] of [['dynamic-result.json',1],['steady-result.json',1],['brake-result.json',3],['exposed-result.json',0]]){
+for(const [name,shafts] of [['dynamic-result.json',1],['steady-result.json',1],['brake-result.json',3],['exposed-result.json',0],['unstable-result.json',1]]){
   const live=read(name),{compilation}=F.readFlowsheetResult(live.result,live.selection);results++;checks++;
   assert.equal((compilation.shaftCouplings??[]).length,shafts,name);assert.ok(!('workCouplings' in compilation));
+  // Each stage report is a real compilation: the workspace reader admits it with its shaft-torque notices.
+  for(const {dynamicReport,steadyReport} of live.result.procedencia.flowsheetCompilation.stages){
+    readCompilationReport(dynamicReport);if(steadyReport)readCompilationReport(steadyReport);checks++;
+    const rows=dynamicReport.derivedExecution.shaftTorques;if(!rows)continue;torques+=rows.length;
+    for(const mutate of [r=>r.factor=2,r=>r.torque=null,r=>r.code='flow_law_range',r=>delete r.message]){
+      const bad=structuredClone(dynamicReport);mutate(bad.derivedExecution.shaftTorques[0]);
+      assert.throws(()=>readCompilationReport(bad),/derived execution report/,String(mutate));checks++;
+    }
+  }
   if(name==='exposed-result.json'){
     const ports=live.result.indexedNetwork.endPorts.filter(p=>p.kind==='work');
     assert.deepEqual(ports.map(p=>Object.keys(p.variables).sort()),[['power','speed','torque'],['power','speed','torque']]);checks++;
@@ -44,5 +53,5 @@ for(const [name,shafts] of [['dynamic-result.json',1],['steady-result.json',1],[
     assert.throws(()=>F.readFlowsheetCompilation(bad),F.FlowsheetError,String(mutate));checks++;
   }
 }
-assert.ok(rejections&&results===4,'Empty producer file');
+assert.ok(rejections&&results===5&&torques===6,'Empty producer file');
 console.log(JSON.stringify({checks,rejections,results,scope:'flowsheet shaft connections: Python/TS reader parity and actual publications'}));
