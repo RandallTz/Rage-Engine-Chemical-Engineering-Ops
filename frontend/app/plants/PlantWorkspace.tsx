@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { flushSync } from 'react-dom';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { downloadText } from '../../modules/document-store';
 import { useBrowserReady } from '../models/useBrowserReady';
@@ -8,20 +9,21 @@ import { isTextEditing } from '../../modules/unsaved-changes';
 import { isPending, plantChecks, unitsOf } from './document/checks';
 import Deck, { type SheetBelow } from './Deck';
 import { childrenOf, pathTo } from './document/edit';
-import { SubstanceNames } from './matter';
 import PlantCover from './PlantCover';
 import LeaveDialog from './LeaveDialog';
 import { plantFileName, plantStore, unsavedPlants } from './plantStore';
 import PlantPhase, { type PlantView } from './PlantPhase';
 import ResultsPhase from './ResultsPhase';
-import SubstancesPhase from './SubstancesPhase';
+import SetupPhase from './SetupPhase';
+import Environments from './Environments';
+import System from './System';
 import { useEngineCatalog, useUnitReadings } from './useEngine';
 import { usePlantDocument, type OpenedPlant } from './usePlantDocument';
 import styles from './plants.module.css';
 
 const many = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
-export type Phase = 'cover' | 'substances' | 'plant' | 'results';
-const PHASES: { id: Exclude<Phase, 'cover'>; label: string }[] = [{ id: 'substances', label: 'Substances' }, { id: 'plant', label: 'Plant' }, { id: 'results', label: 'Results' }];
+export type Phase = 'cover' | 'setup' | 'plant' | 'results';
+const ORDER: Phase[] = ['cover', 'setup', 'plant', 'results'];
 
 function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const router = useRouter(), [leaving, setLeaving] = useState<string | null>(null);
@@ -31,7 +33,14 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const [phase, setPhase] = useState(initial), [view, setView] = useState<PlantView>({ level: null, selection: [], data: false });
   const packages = useMemo(() => engine.catalog?.paquetes.map((p) => ({ id: p.modelo.id, version: p.modelo.version, admitted: p.especies.filter((e) => e.admitida).map((e) => e.cas) })) ?? null, [engine.catalog]);
   const findings = useMemo(() => plantChecks(plant, { units: readings, packages }), [plant, readings, packages]);
-  const go = (next: Phase) => { setPhase(next); window.history.replaceState(null, '', `/plants/${plant.id}?phase=${next}`); };
+  // Each environment is a sheet that covers the last one; going back takes it away.
+  const go = (next: Phase) => {
+    const turn = () => setPhase(next), root = document.documentElement;
+    window.history.replaceState(null, '', `/plants/${plant.id}?phase=${next}`);
+    if (next === phase || !document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) { turn(); return; }
+    root.dataset.turn = ORDER.indexOf(next) > ORDER.indexOf(phase) ? 'forward' : 'back';
+    const moving = document.startViewTransition(() => flushSync(turn)); moving.ready.catch(() => {}); void moving.finished.finally(() => { delete root.dataset.turn; });
+  };
   const exportCopy = () => downloadText(plantFileName(plant), plantStore.exportText(plant)), exportOther = () => downloadText(`${plant.id}.json`, plantStore.raw(plant.id) ?? '');
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -44,24 +53,21 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [undo, redo, settle, asking]);
-  const count = (p: Phase) => findings.filter((f) => f.phase === p && isPending(f)).length;
+  const count = (p: 'setup' | 'plant') => findings.filter((f) => (f.phase === 'plant') === (p === 'plant') && isPending(f)).length;
   // Undo can remove the level shown.
   const level = plant.blocks.some((b) => b.id === view.level) ? view.level : null, path = pathTo(plant, level);
   const enter = useCallback((id: string) => setView({ level: id, selection: [], data: false }), []);
   const leave = (id: string | null) => setView({ level: id, selection: path.filter((b) => b.parent === id).map((b) => b.id), data: false });
-  const inPlant = phase === 'plant' ? path : [], below: SheetBelow[] = phase === 'cover' || phase === 'substances' ? [] : [
-    { id: 'substances', title: 'Substances', detail: plant.substances.length ? <SubstanceNames plant={plant} most={8} /> : 'None chosen yet', onOpen: () => go('substances') },
-    ...(phase === 'results' ? [{ id: 'plant', title: 'Plant', detail: many(plant.blocks.filter((b) => b.level === 'stage').length, 'stage'), onOpen: () => go('plant') }] : []),
-    ...inPlant.map((b): SheetBelow => ({ id: b.parent ?? 'stages', title: b.parent ? path.find((x) => x.id === b.parent)!.name : 'Stages', detail: many(childrenOf(plant, b.parent).length, b.parent ? 'operation' : 'stage'), onOpen: () => leave(b.parent) }))];
-  const depth = ({ cover: 0, substances: 1, plant: 2, results: 6 } as const)[phase] + inPlant.length, label = phase === 'plant' ? inPlant.at(-1)?.name ?? 'Stages' : { cover: plant.name, substances: 'Substances', results: 'Results' }[phase];
+  const below: SheetBelow[] = phase !== 'plant' ? [] : path.map((b) => ({ id: b.parent ?? 'stages', title: b.parent ? path.find((x) => x.id === b.parent)!.name : 'Stages', detail: many(childrenOf(plant, b.parent).length, b.parent ? 'operation' : 'stage'), onOpen: () => leave(b.parent) }));
+  const label = phase === 'plant' ? path.at(-1)?.name ?? 'Stages' : { cover: plant.name, setup: 'Setup', results: 'Results' }[phase];
   return (
-    <div className={styles.workspace}>
+    <div className={styles.workspace} data-plant-environment={phase === 'cover' ? undefined : phase}>
       <header className={styles.bar}>
         <Link href="/plants" className={styles.back}>All plants</Link>
-        {phase !== 'cover' && <><h1 title={plant.name}><button type="button" onClick={() => go('cover')}>{plant.name}</button></h1>
-          <nav className={styles.phases} aria-label="Phases">{PHASES.map((p) => <button key={p.id} type="button" aria-current={phase === p.id ? 'step' : undefined} onClick={() => go(p.id)}>{p.label}{p.id !== 'results' && count(p.id) > 0 && <em aria-label={`${count(p.id)} to complete`}>{count(p.id)}</em>}</button>)}</nav></>}
+        {phase !== 'cover' && <h1 title={plant.name}><button type="button" onClick={() => go('cover')}>{plant.name}</button></h1>}
         <div className={styles.commands}>
-          <span role="status">{state.status === 'failed' ? 'Not saved' : `Saved in this browser at ${new Date(state.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`}{unchecked > 0 && `, ${unchecked === 1 ? '1 unit' : `${unchecked} units`} not checked yet`}</span>
+          <System role="status" state={state.status === 'failed' ? 'wrong' : 'ok'}>{state.status === 'failed' ? 'Not saved' : `Saved in this browser at ${new Date(state.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`}</System>
+          {unchecked > 0 && <System>{many(unchecked, 'unit')} not checked yet</System>}{phase !== 'cover' && engine.status === 'offline' && <System state="wrong">Engine does not answer</System>}
           <button disabled={!canUndo} onClick={undo} title="Undo (Ctrl+Z)">Undo</button><button disabled={!canRedo} onClick={redo} title="Redo (Ctrl+Y)">Redo</button><button onClick={exportCopy}>Export</button>
         </div>
       </header>
@@ -71,10 +77,11 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
             : state.code === 'invalid' ? <><button className={styles.button} onClick={() => save(true)}>Replace it with this version</button><button className={styles.button} onClick={exportOther}>Export the damaged copy</button></>
               : <button className={styles.button} onClick={() => save()}>Save again</button>}<button className={styles.button} onClick={exportCopy}>Export a copy</button></div>}
       {leaving !== null && <LeaveDialog name={plant.name} reason={state.message} onExport={exportCopy} onStay={() => setLeaving(null)} onLeave={() => { discard(); router.push(leaving); }} />}
-      <Deck below={below} depth={depth} label={label}>
+      {phase !== 'cover' && <Environments plant={plant} current={phase} count={count} onOpen={go} />}
+      <Deck key={phase} below={below} depth={path.length} label={label}>
         {phase === 'cover' && <PlantCover plant={plant} count={count} onOpen={go} />}
-        {phase === 'substances' && <SubstancesPhase plant={plant} edit={edit} engine={engine} onNext={() => go('plant')} />}
-        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={undo} redo={redo} findings={findings} units={readings} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onSubstances={() => go('substances')} onNext={() => go('results')} />}
+        {phase === 'setup' && <SetupPhase plant={plant} edit={edit} engine={engine} findings={findings} onNext={() => go('plant')} />}
+        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={undo} redo={redo} findings={findings} units={readings} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
         {phase === 'results' && <ResultsPhase plant={plant} findings={findings} units={readings} onOpen={go} />}
       </Deck>
     </div>

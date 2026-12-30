@@ -887,3 +887,13 @@ body:has(.presentation-mode) .site-nav, body:has(.presentation-mode) .simulation
 .site-nav.site-nav--compact .site-nav-link, .site-nav.site-nav--compact .connection-state, .site-nav.site-nav--compact .connection-state button { color: #565956; opacity: 1; }
 .site-nav.site-nav--compact .site-nav-link:is(.is-active, :hover) { color: #000; text-decoration-color: #000; }
 .site-nav.site-nav--compact :focus-visible { outline-color: #000; }
+/* Inside a plant its own bar replaces the site's; each environment slides over the last one. */
+body:has([data-plant-environment]) .site-nav--compact { display: none; }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes sheet-out { to { transform: translateY(100%); } }
+@keyframes sheet-under { to { transform: scale(.96); } }
+html[data-turn]::view-transition { background: #fff; pointer-events: none; }
+html[data-turn]::view-transition-old(root), html[data-turn]::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+html[data-turn=forward]::view-transition-old(root) { animation: sheet-under .52s ease-out both; }
+html[data-turn=forward]::view-transition-new(root) { animation: sheet-in .52s cubic-bezier(.2,.8,.2,1) both; box-shadow: 0 -4px #000; }
+html[data-turn=back]::view-transition-old(root) { animation: sheet-out .4s cubic-bezier(.5,0,.8,.3) both; z-index: 1; box-shadow: 0 -4px #000; }

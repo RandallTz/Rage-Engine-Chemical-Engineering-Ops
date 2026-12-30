@@ -68,12 +68,12 @@ export function connect(plant: Plant, parent: string | null, from: Endpoint, to:
   return { plant: finish({ ...plant, streams: [...plant.streams, { id, parent, name: continues ? null : String(n), from, to }] }), id };
 }
 /** Joins a new element to the one it follows when there is only one way to do it; otherwise returns the same plant.
- *  `previous` is a material, a block or a stream that enters this level. Without it, the first block of a level takes the only stream that enters. */
+ *  `previous` is a material, a block or a stream that enters this level. Without it, the first block of a level takes the only stream or raw material that enters. */
 export function follow(plant: Plant, parent: string | null, previous: string | null, added: string): Plant {
   const owner = (e: Endpoint) => ('material' in e ? e.material : 'boundary' in e ? e.boundary : e.block);
   const carriesMaterial = (e: Endpoint) => !('port' in e) || equipmentPorts(findBlock(plant, e.block)!.kind).find((p) => p.id === e.port)!.kind === 'material';
   const material = (side: 'from' | 'to') => endpoints(plant, parent, side).filter((o) => carriesMaterial(o.endpoint));
-  const first = childrenOf(plant, parent).length === 1, from = material('from').filter(({ endpoint: e }) => (previous ? owner(e) === previous : first && 'boundary' in e)), to = material('to').filter((o) => owner(o.endpoint) === added);
+  const first = childrenOf(plant, parent).length === 1, from = material('from').filter(({ endpoint: e }) => (previous ? owner(e) === previous : first && !('block' in e))), to = material('to').filter((o) => owner(o.endpoint) === added);
   // Used ends count too: with one of two outlets free, the person still chooses.
   if (from.length !== 1 || to.length !== 1 || from[0].stream || to[0].stream || previous === added) return plant;
   const starts = [from[0].endpoint], ends = [to[0].endpoint];

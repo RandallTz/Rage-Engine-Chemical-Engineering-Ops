@@ -111,6 +111,67 @@ div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16p
 .dialog p { margin-top: 12px; }
 .dialog > div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
 
+/* What the program says about a state: its own type, and a sign that does not need the colour. */
+.system, .fieldError, .toast > span, .saveError p { font-family: var(--font-geist-mono), ui-monospace, Consolas, monospace; font-size: 12.5px; font-weight: 500; font-stretch: 100%; letter-spacing: -.01em; line-height: 1.45; }
+.system { color: var(--muted); }
+span.system { display: inline-block; }
+.system::before { content: ''; display: inline-block; width: 11px; height: 11px; margin-right: 7px; vertical-align: -1px; background: currentColor; mask: var(--sign) center / contain no-repeat; --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='2'%3E%3Cpath d='M1 6H11'/%3E%3C/svg%3E"); }
+.system[data-state='ok'] { color: #0b6b34; } .system[data-state='wrong'] { color: var(--bad); } .system[data-state='todo'] { color: #000; }
+.system[data-state='ok']::before { --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='2.4'%3E%3Cpath d='M1 6.5L4.5 10L11 2'/%3E%3C/svg%3E"); }
+.system[data-state='todo']::before { --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='2'%3E%3Cpath d='M1 1H11V11H1Z'/%3E%3C/svg%3E"); }
+.system[data-state='wrong']::before { --sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='2.6'%3E%3Cpath d='M1.5 1.5L10.5 10.5M10.5 1.5L1.5 10.5'/%3E%3C/svg%3E"); }
+p.system { margin-top: 8px; padding-left: 18px; text-indent: -18px; max-width: 64ch; }
+
+/* The three environments. The current one is written large and wide; the others are narrow and wait at its sides. */
+.environments { display: flex; flex-shrink: 0; align-items: stretch; border-top: 4px solid #000; }
+.environments button { display: grid; grid-template-columns: auto auto; align-content: end; justify-content: start; gap: 4px 10px; padding: 14px 22px 12px; text-align: left; min-width: 0; }
+.environments button:first-child { padding-left: var(--edge); }
+.environments button + button { border-left: 2px solid #000; }
+.environments button:not([aria-current]):hover { background: #000; color: #fff; }
+.environments button:not([aria-current]):hover .system { color: #fff; }
+.environments button:focus-visible { outline-offset: -6px; }
+.environments b { font-size: 15px; font-weight: 600; line-height: 1; align-self: start; font-variant-numeric: tabular-nums; }
+.environments strong { font-size: 34px; line-height: .86; letter-spacing: -.02em; font-weight: 700; font-stretch: 62%; }
+.environments button > span { grid-column: 2; min-width: 0; white-space: nowrap; overflow: hidden; }
+.environments [aria-current] { flex: 1; cursor: default; }
+.environments [aria-current] strong { font-size: clamp(52px, 9vw, 116px); line-height: .8; letter-spacing: -.05em; font-weight: 800; font-stretch: 125%; padding-bottom: 6px; }
+/* The plant is a place to work: its name steps aside and the drawing takes the window. */
+.environments[data-current='plant'] button { display: flex; align-items: center; gap: 10px; padding-block: 9px; }
+.environments[data-current='plant'] b { align-self: center; font-size: 13px; }
+.environments[data-current='plant'] strong { font-size: 25px; line-height: 1; }
+.environments[data-current='plant'] [aria-current] { flex: 1 0 auto; background: #000; color: #fff; }
+.environments[data-current='plant'] [aria-current] strong { font-size: 25px; letter-spacing: -.03em; padding: 0; }
+.environments[data-current='plant'] [aria-current] .system { color: #fff; }
+.environments .names { flex-wrap: nowrap; font-size: 14px; }
+.environments .system + .names { margin-left: 12px; display: inline-flex; vertical-align: middle; }
+
+/* Setup: its steps down the side, one at a time beside them */
+.setup { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto / clamp(190px, 23vw, 320px) minmax(0, 1fr); }
+.steps { display: flex; flex-direction: column; overflow-y: auto; border-right: 2px solid #000; }
+.steps button { padding: 18px 18px 16px var(--edge); text-align: left; border-bottom: 2px solid #000; }
+.steps strong { display: block; margin-bottom: 6px; font-size: clamp(25px, 2.7vw, 38px); line-height: .92; letter-spacing: -.02em; font-weight: 600; font-stretch: 66%; color: #6b6e6b; }
+.steps button:hover strong, .steps [aria-current] strong { color: #000; }
+.steps [aria-current] { box-shadow: inset 10px 0 #000; }
+.steps button:focus-visible { outline-offset: -6px; }
+.step { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.step > header { padding: 18px var(--edge) 12px 26px; }
+.step h2 { font-size: clamp(30px, 3.4vw, 50px); line-height: .95; letter-spacing: -.04em; font-weight: 700; }
+.step > header p { margin-top: 8px; max-width: 62ch; }
+.step > .canvas { border-top: 0; }
+.step .page { padding-left: 26px; }
+.setup > .foot { grid-column: 1 / -1; }
+.setup > .foot > div { align-items: center; padding-left: var(--edge); }
+.textButton { margin-top: 14px; font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
+.textButton:hover { color: var(--bad); }
+.inout > section { margin-bottom: 40px; }
+.inout > section > header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 4px solid #000; }
+.inout h3 { font-size: 28px; line-height: 1; font-weight: 700; font-stretch: 72%; }
+.inout article { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 0 34px; padding: 14px 0 22px; border-bottom: 2px solid #000; }
+.inout .composition { height: 22px; margin: 16px 2px 8px; width: calc(100% - 4px); }
+.inout :is(.field, .choice) { grid-template-columns: 88px minmax(0, 1fr); }
+.inout .choice label { font-size: 13px; }
+.inout .section { margin: 0; padding: 0; border: 0; }
+
 /* The pile of sheets */
 .deck { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .below { flex-shrink: 0; }
@@ -166,6 +227,7 @@ div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16p
 .tiles li > button:hover { background: #000; color: #fff; }
 .theme .otherTile { border-style: dashed; border-color: #8a8d8a; min-height: 166px; }
 .otherTile::before { display: none; }
+.tiles .otherTile label { padding: 0; }
 .otherTile form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 16px; }
 .otherTile label { grid-column: 1 / -1; padding: 0; font-weight: 600; }
 .otherTile small { grid-column: 1 / -1; color: var(--muted); line-height: 1.3; }
@@ -188,11 +250,12 @@ div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16p
 .design { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .canvas { position: relative; flex: 1; min-height: 120px; display: flex; border-top: 2px solid #000; overflow: hidden; }
 .canvas > [role='group'] { flex: 1; }
-.work { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 2px solid #000; }
+.work { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .work > .canvas { border-top: 0; }
 /* The paper changes with the depth: blank for the stages, dots for the operations, a drawing grid for the equipment. */
-.design[data-depth='operation'] .canvas { --diagram-paper: radial-gradient(circle, #b9bbb8 1px, #fff 1.2px) 0 0 / 22px 22px; }
-.design[data-depth='equipment'] .canvas { --diagram-paper: linear-gradient(#e4e8ec 1px, transparent 1px) 0 0 / 100% 20px, linear-gradient(90deg, #e4e8ec 1px, #fff 1px) 0 0 / 20px 100%; }
+.design { --diagram-paper: transparent; }
+.design[data-depth='operation'] { background: radial-gradient(circle, #b9bbb8 1px, #fff 1.2px) 0 0 / 22px 22px; }
+.design[data-depth='equipment'] { background: linear-gradient(#e4e8ec 1px, transparent 1px) 0 0 / 100% 20px, linear-gradient(90deg, #e4e8ec 1px, #fff 1px) 0 0 / 20px 100%; }
 .start { max-width: 760px; }
 .start strong { display: block; font-size: clamp(30px, 4vw, 60px); line-height: .95; letter-spacing: -.04em; font-weight: 700; }
 .start p { margin-top: 16px; font-size: 18px; }
@@ -242,11 +305,12 @@ div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16p
 .facts div { padding: 4px 0; }
 
 /* Drawer under the drawing, one at a time, and the buttons that open it */
-.tray { flex-shrink: 0; max-height: min(46%, 400px); overflow-y: auto; border-top: 4px solid #000; padding: 14px var(--edge) 18px; }
+.tray { flex-shrink: 0; background: #fff; max-height: min(46%, 400px); overflow-y: auto; border-top: 4px solid #000; padding: 14px var(--edge) 18px; }
 @media (min-width: 1001px) { .work[data-data='true'] > .tray { margin-right: 384px; } }
 .tray:focus-visible { outline-offset: -5px; }
 .tray[data-tray='materials'] { max-height: min(62%, 460px); }
-.foot { display: flex; flex-shrink: 0; align-items: stretch; justify-content: space-between; border-top: 2px solid #000; min-height: 50px; }
+.foot em { font-family: var(--font-geist-mono), monospace; }
+.foot { background: #fff; display: flex; flex-shrink: 0; align-items: stretch; justify-content: space-between; border-top: 2px solid #000; min-height: 50px; }
 .foot > div { display: flex; min-width: 0; padding-left: calc(var(--edge) - 18px); }
 .foot > div button { padding: 0 18px; font-weight: 600; }
 .foot > div button:hover { background: var(--soft); }
@@ -302,7 +366,7 @@ div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16p
 .materials tfoot :is(th, td) { border-top: 3px solid #000; font-weight: 700; }
 .pending { position: relative; display: inline-block; width: 34px; height: 0; border-top: 2px dotted #8a8d8a; vertical-align: middle; }
 .verdict { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 14px 40px; align-items: end; margin: 1vh 0 5vh; }
-.verdict strong { grid-row: span 2; font-size: clamp(30px, 4.4vw, 68px); line-height: .95; letter-spacing: -.045em; font-weight: 700; text-wrap: balance; }
+.verdict h2 { grid-row: span 2; font-size: clamp(30px, 4.4vw, 68px); line-height: .95; letter-spacing: -.045em; font-weight: 700; text-wrap: balance; }
 .verdict button { justify-self: start; }
 
 /* Drawings inside the diagram */
@@ -332,7 +396,22 @@ div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16p
 .mark[data-severity='wrong'] { background: var(--bad); border-color: var(--bad); color: #fff; }
 .equipment .mark { position: static; display: inline-block; min-width: 19px; height: 19px; line-height: 15px; font-size: 12px; padding: 0 4px; margin-left: 6px; }
 
+@media (min-width: 1001px) { /* Three steps up, from the setup to the results. */
+  .cover nav { border-top: 0; align-items: stretch; min-height: clamp(280px, 50vh, 470px); }
+  .cover nav button { border-top: 4px solid #000; }
+  .cover nav button + button strong { margin-left: 0; border-left: 0; }
+  .cover nav button:nth-child(1) { margin-top: 116px; } .cover nav button:nth-child(2) { margin-top: 58px; }
+  .cover h1 { margin-bottom: 0; padding-bottom: 12px; font-size: clamp(54px, min(10vw, 19vh), 170px); }
+}
+@media (max-width: 760px) {
+  .setup { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  .steps { flex-direction: row; border: 0; border-bottom: 2px solid #000; } .steps button { flex: 1; padding: 10px; border: 0; } .steps button + button { border-left: 2px solid #000; } .steps strong { font-size: 20px; } .steps [aria-current] { box-shadow: inset 0 6px #000; }
+  .step > header, .step .page { padding-left: var(--edge); }
+  .environments strong { font-size: 20px; } .environments [aria-current] strong { font-size: 40px; } .environments button { padding: 10px; } .environments button { min-width: auto; } .environments[data-current] button > span { display: none; } .environments[data-current]:not([data-current='plant']) [aria-current] > span { display: block; }
+}
 @media (max-width: 1000px) {
+  .environments[data-current='plant'] button:not([aria-current]) .system { display: none; }
+  .environments[data-current='plant'] button:first-child { flex: 0 1 auto; } .environments[data-current='plant'] .system + .names { margin-left: 0; }
   .theme { --step: 7px; font-size: 14px; }
   .sheetHead p { display: none; }
   .palette[data-level='stage'] ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }

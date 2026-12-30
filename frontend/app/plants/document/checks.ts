@@ -5,7 +5,7 @@ import { equipmentFlowsheet, FLOWSHEET_INSTANCES } from './flowsheet';
 import type { Plant, Quantity, RawMaterial } from './contract';
 
 /** `level` is the block whose contents show the item (null: the whole plant); `select` is what to select there. */
-export type Finding = { id: string; severity: 'missing' | 'wrong' | 'unchecked' | 'unavailable'; phase: 'substances' | 'plant'; level: string | null; select: string | null; subject: string; message: string };
+export type Finding = { id: string; severity: 'missing' | 'wrong' | 'unchecked' | 'unavailable'; phase: 'substances' | 'materials' | 'plant'; level: string | null; select: string | null; subject: string; message: string };
 /** Something to complete or correct. The rest is information. */
 export const isPending = (f: Finding) => f.severity === 'missing' || f.severity === 'wrong';
 /** Answer of the units service for one spelling. */
@@ -58,10 +58,10 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
   }
 
   const raw = plant.materials.filter((m) => m.role === 'raw_material'), plantStreams = streamsIn(plant, null);
-  if (!raw.length) add('missing', 'plant', null, null, 'Raw material', 'Add the raw material that enters the plant.');
+  if (!raw.length) add('missing', 'materials', null, null, 'Raw material', 'Add the raw material that enters the plant.');
   for (const m of plant.materials) {
-    const say = (severity: Finding['severity'], message: string) => add(severity, 'plant', null, m.id, m.name, message);
-    if (!plantStreams.some((s) => ('material' in s.from && s.from.material === m.id) || ('material' in s.to && s.to.material === m.id))) say('missing', m.role === 'product' ? 'No stage delivers this product.' : 'Connect it to the stage that receives it.');
+    const say = (severity: Finding['severity'], message: string) => add(severity, 'materials', null, m.id, m.name, message);
+    if (!plantStreams.some((s) => ('material' in s.from && s.from.material === m.id) || ('material' in s.to && s.to.material === m.id))) add('missing', 'plant', null, m.id, m.name, m.role === 'product' ? 'No stage delivers this product.' : 'Connect it to the stage that receives it.');
     if (m.role === 'product') continue;
     if (!m.state) say('missing', 'Say whether it is solid, liquid, gas or mixed.');
     const absent = ([['temperature', m.temperature], ['pressure', m.pressure], ['amount', m.amount]] as const).filter(([, v]) => !v).map(([name]) => name);
@@ -69,7 +69,7 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
     if (absent.length) say('missing', `Give its ${absent.join(', ').replace(/, ([^,]*)$/, ' and $1')}.`);
     const sum = compositionProblem(m.composition); if (sum) say(sum.severity, sum.message);
   }
-  if (!plant.materials.some((m) => m.role === 'product')) add('missing', 'plant', null, null, 'Product', 'Add the product that leaves the plant.');
+  if (!plant.materials.some((m) => m.role === 'product')) add('missing', 'materials', null, null, 'Product', 'Add the product that leaves the plant.');
   if (!childrenOf(plant, null).length) add('missing', 'plant', null, null, 'Stages', 'Add the first stage of the process.');
 
   for (const b of plant.blocks) {
@@ -102,7 +102,7 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
   }
   for (const row of quantitiesOf(plant)) {
     const reading = evidence.units.get(row.value.unit), accepted: readonly string[] = QUANTITIES[row.quantity].magnitudes;
-    if (reading && !(reading.valid && reading.magnitudes.some((m) => accepted.includes(m)))) add('wrong', 'plant', row.level, row.select, row.subject, `"${row.value.unit}" is not a unit for its ${row.label}.`);
+    if (reading && !(reading.valid && reading.magnitudes.some((m) => accepted.includes(m)))) add('wrong', plant.materials.some((m) => m.id === row.select) ? 'materials' : 'plant', row.level, row.select, row.subject, `"${row.value.unit}" is not a unit for its ${row.label}.`);
   }
   const instances = equipmentFlowsheet(plant).instances.length;
   if (instances > FLOWSHEET_INSTANCES) add('unavailable', 'plant', null, null, 'Equipment', `The Engine solves at most ${FLOWSHEET_INSTANCES} units together; this plant has ${instances}.`);

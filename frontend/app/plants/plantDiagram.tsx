@@ -54,6 +54,12 @@ export function nextPosition(plant: Plant, parent: string | null): Point {
   const level = childrenOf(plant, parent)[0].level;
   return [last[0] + { stage: STAGE.width + GAP, operation: OPERATION.width + GAP, equipment: 160 }[level], last[1]];
 }
+/** Moves the products that a new block would cover to its right. */
+export function clearProducts(plant: Plant, id: string): Record<string, Point> {
+  const [x, y] = plant.layout[id], out: Record<string, Point> = {};
+  for (const m of plant.materials) { const p = at(plant.layout, m.id); if (m.role === 'product' && p && p[0] < x + STAGE.width + GAP && p[0] + FLAG.width > x && p[1] < y + STAGE.height && p[1] + FLAG.height > y) out[m.id] = [x + STAGE.width + GAP, p[1]]; }
+  return out;
+}
 export function nextMaterialPosition(plant: Plant, role: 'raw_material' | 'product'): Point {
   const same = plant.materials.filter((m) => m.role === role).map((m) => at(plant.layout, m.id)).filter((p) => p !== undefined);
   if (same.length) { const low = same.reduce((a, b) => (b[1] > a[1] ? b : a)); return [low[0], low[1] + 100]; }

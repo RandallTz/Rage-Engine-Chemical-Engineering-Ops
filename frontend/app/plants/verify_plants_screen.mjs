@@ -35,16 +35,21 @@ try {
 
   // Substances: the list is the one of the Engine.
   await page.getByLabel('Use Water', { exact: true }).check(); await page.getByLabel('Use Ethanol', { exact: true }).check();
-  await page.getByLabel(/Another material/).fill('Starch'); await button('Add').click(); await page.getByText('No property data').waitFor(); await button('Next: Property package').click(); await page.getByLabel('Use UNIFAC, Dortmund').check(); await page.getByRole('button', { name: /^Choose/ }).click();
+  await page.getByLabel(/Another material/).fill('Starch'); await button('Add').click(); await page.getByText('No property data').waitFor(); await button('Next: Properties').click(); await page.getByLabel('Use UNIFAC, Dortmund').check(); await page.getByRole('navigation', { name: 'Setup steps' }).getByRole('button', { name: /^Substances/ }).click();
   await button('Data of Ethanol').click(); await page.getByText('Vapour pressure').waitFor(); await button('Close data').click(); await plant((p) => p.substances.length === 3 && p.propertyPackage?.id === 'unifac-dortmund-public', 'substances are saved'); await shot('1-substances');
+
+  // Setup is the first environment and says what it still needs, in the type of the system.
+  const phases = page.getByRole('navigation', { name: 'Phases' }); assert.match(await phases.locator('[aria-current=step]').innerText(), /Setup/); assert.match(await phases.innerText(), /Setup[\s\S]*Plant[\s\S]*Results/);
+  const type = (l) => l.evaluate((e) => getComputedStyle(e).fontFamily.split(',')[0]); assert.notEqual(await type(page.getByText(/^Saved in this browser/)), await type(page.getByRole('heading', { level: 2 }).first()), 'the system has its own type');
+  await button('Next: Properties').click(); await button('Next: Feed and product').click(); await page.getByText('No raw material yet.').waitFor(); await button('Enter the plant').waitFor(); assert.equal(await page.getByRole('navigation', { name: 'Main navigation' }).isVisible(), false, 'the plant has its own bar');
 
   // Plant: raw material, two stages by click, one dropped, and a product.
   await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Plant/ }).click();
-  await page.getByText('Start with the raw material').waitFor();
-  await add('raw_material'); await pick('Raw material'); await tray('missing');
+  await page.getByText('Draw the plant').waitFor();
+  await add('raw_material'); await pick('Raw material');
   await page.locator('label', { hasText: 'Solid' }).click(); await fill('Temperature', '20', 'degC'); await fill('Pressure', '1', 'kg'); await fill('Amount', 'ten'); await page.getByText('Write a number, for example 25.5.').waitFor(); await fill('Amount', '500', 'kg/h'); await fill('Piece size', '40', 'mm');
   await fill('Fraction of Water', '0.8'); await fill('Fraction of Starch', '0.1');
-  const missing = page.locator('#plant-tray');
+  const missing = page.locator('#plant-data');
   await missing.getByText('"kg" is not a unit for its pressure.').waitFor(); await missing.getByText('adds up to 0.9, not 1').waitFor();
   await fill('Pressure', '1', 'bar'); await fill('Fraction of Starch', '0.2'); await missing.getByText('adds up to').waitFor({ state: 'detached' });
   for (const item of ['preparation', 'reaction', 'separation', 'finishing', 'product']) await add(item);
@@ -78,7 +83,7 @@ try {
   await pick('E-101'); await page.getByLabel('Hot outlet').selectOption({ label: `Stream ${p.streams[1].name}` }); await pick('CK-101'); await fill('Temperature', '95', 'degC'); p = await plant((x) => x.streams.length === 12 && x.blocks.find((b) => b.id === eq.cooker).conditions.temperature, 'equipment streams and conditions'); await shot('4-plant-equipment');
   await pick('E-101'); await nodeOf('E-101').press('Delete'); await plant((x) => x.blocks.length === 8 && x.streams.length === 10, 'delete with its streams'); await page.keyboard.press('Control+z'); await plant((x) => x.blocks.length === 9 && x.streams.length === 12, 'undo the deletion');
   await page.keyboard.press('Alt+ArrowUp'); await sheet('Preparation'); await page.getByRole('button', { name: /^Back to Stages/ }).click(); await sheet('Stages'); await tray('missing');
-  await missing.getByRole('button', { name: /E-101 ?Not connected/ }).click(); await sheet('Cooking'); await page.getByRole('heading', { name: 'Heat exchanger' }).waitFor();
+  await page.locator('#plant-tray').getByRole('button', { name: /E-101 ?Not connected/ }).click(); await sheet('Cooking'); await page.getByRole('heading', { name: 'Heat exchanger' }).waitFor();
 
   // Results: no number of the process.
   await button('Next: Results').click(); await page.getByText('Nothing has been calculated yet').waitFor(); assert.match(await page.getByRole('row', { name: /^Water/ }).innerText(), /\b400\b/); await shot('5-results');
@@ -93,7 +98,7 @@ try {
   await send('plant.json', text); await until(async () => (await stored()).length === 2, 'a second import is a copy'); assert.notEqual((await stored())[0].id, (await stored())[1].id);
 
   // A full storage and an offline service are said plainly.
-  await page.getByRole('link', { name: 'Trial plant' }).first().click(); const cover = page.getByRole('navigation', { name: 'Phases' }); await cover.getByRole('button', { name: /Plant.*to complete/ }).waitFor(); await shot('0-cover'); await cover.getByRole('button', { name: /Substances/ }).click(); await page.getByLabel('Use Acetone').waitFor();
+  await page.getByRole('link', { name: 'Trial plant' }).first().click(); const cover = page.getByRole('navigation', { name: 'Phases' }); await cover.getByRole('button', { name: /Plant.*to complete/ }).waitFor(); await shot('0-cover'); await cover.getByRole('button', { name: /Setup/ }).click(); await page.getByLabel('Use Acetone').waitFor();
   await page.evaluate(() => { const real = Storage.prototype.setItem; window.__restore = () => { Storage.prototype.setItem = real; }; Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
   await page.getByLabel('Use Acetone').check(); await page.getByRole('alert').filter({ hasText: 'The browser storage is full' }).waitFor(); await page.evaluate(() => window.__restore()); await button('Save again').click(); await page.getByText(/^Saved in this browser/).waitFor();
   // Dropping from the library, and a change made in another window.
@@ -101,7 +106,7 @@ try {
   await tray('add'); await page.locator('[data-item="separation"]').dragTo(diagram, { targetPosition: { x: 420, y: 90 } }); await until(async () => (await mine()).blocks.filter((b) => b.level === 'stage').length === 5, 'a dropped stage');
   await page.evaluate((id) => { const k = `rage.plant.v1.${id}`, v = JSON.parse(localStorage.getItem(k)); v.document.name = 'Changed elsewhere'; localStorage.setItem(k, JSON.stringify(v)); }, openId);
   await add('product'); await page.getByRole('alert').filter({ hasText: 'was changed in another window' }).waitFor(); assert.equal((await mine()).name, 'Changed elsewhere', 'the other version is not overwritten');
-  await button('Open the other version').click(); await page.getByRole('heading', { level: 1, name: 'Changed elsewhere' }).waitFor(); await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Substances/ }).click();
+  await button('Open the other version').click(); await page.getByRole('heading', { level: 1, name: 'Changed elsewhere' }).waitFor(); await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Setup/ }).click();
   assert.deepEqual(noise, [], 'no console errors');
   await page.route('**/motor/catalogo', (r) => r.abort()); await page.reload(); await page.getByText('The calculation service does not answer.').waitFor(); await page.getByRole('button', { name: 'Remove Acetone' }).waitFor(); await shot('6-offline');
   await page.setViewportSize({ width: 1280, height: 720 }); await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Plant/ }).click(); await page.waitForTimeout(500);

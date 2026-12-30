@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import type { UnitReading } from './document/checks';
 import type { Plant } from './document/contract';
 import { materialSteps, type Given } from './document/materials';
+import System from './System';
 import { CompositionBar, Swatch } from './matter';
 import styles from './plants.module.css';
 
@@ -32,7 +33,7 @@ export default function MaterialTable({ plant, level, units, selected = null }: 
         <p>You gave the filled columns. The others wait for the calculation, which is not available yet.</p>
       </div>
       <div className={styles.materialsScroll}><table>
-        <thead><tr><th scope="col">Substance</th>{steps.map((s) => <th key={s.id} scope="col" data-on={s.id === selected}><small>{ORDER[s.kind]}</small><strong>{s.title}</strong><CompositionBar substances={plant.substances} shares={s.given?.shares ?? null} problem={s.given && problemOf(s.given)} />{s.given && problemOf(s.given) && <b data-problem={problemOf(s.given)!.severity}>{problemOf(s.given)!.short}</b>}<small>{s.given ? unit(s.given) : 'not calculated'}</small></th>)}</tr></thead>
+        <thead><tr><th scope="col">Substance</th>{steps.map((s) => <th key={s.id} scope="col" data-on={s.id === selected}><small>{ORDER[s.kind]}</small><strong>{s.title}</strong><CompositionBar substances={plant.substances} shares={s.given?.shares ?? null} problem={s.given && problemOf(s.given)} />{s.given && problemOf(s.given) && <System state={problemOf(s.given)!.severity === 'wrong' ? 'wrong' : 'idle'}>{problemOf(s.given)!.short}</System>}{s.given ? <small>{unit(s.given)}</small> : <System>not calculated</System>}</th>)}</tr></thead>
         <tbody>{plant.substances.map((s, i) => <tr key={s.id}><th scope="row"><Swatch substances={plant.substances} id={s.id} />{s.name}</th>{steps.map((c) => <td key={c.id} data-on={c.id === selected}>{cell(c.given, i)}</td>)}</tr>)}</tbody>
         <tfoot><tr><th scope="row">Total</th>{steps.map((c) => <td key={c.id} data-on={c.id === selected} data-problem={c.given && show !== 'amount' ? problemOf(c.given)?.severity : undefined}>{total(c.given)}</td>)}</tr></tfoot>
       </table></div>

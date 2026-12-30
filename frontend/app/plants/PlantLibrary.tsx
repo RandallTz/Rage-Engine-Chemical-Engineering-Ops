@@ -24,7 +24,7 @@ export default function PlantLibrary() {
   const router = useRouter(), file = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(''), [message, setMessage] = useState<{ text: string; failed: boolean } | null>(null), [asking, setAsking] = useState<string | null>(null);
   const attempt = (action: () => string | void) => { try { const text = action(); setMessage(text ? { text, failed: false } : null); } catch (e) { setMessage({ text: (e as Error).message, failed: true }); } };
-  const create = () => attempt(() => { const plant = newPlant(name); plantStore.save(plant, null); router.push(`/plants/${plant.id}?phase=substances`); });
+  const create = () => attempt(() => { const plant = newPlant(name); plantStore.save(plant, null); router.push(`/plants/${plant.id}?phase=setup`); });
   async function read(input: HTMLInputElement) {
     const chosen = input.files?.[0]; if (!chosen) return;
     const text = await chosen.text(); input.value = '';
