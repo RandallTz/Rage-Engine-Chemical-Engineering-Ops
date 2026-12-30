@@ -3,20 +3,23 @@
 This table and `backend/plant_calculation.py` are the product side of the Engine: they read published templates and add no
 equation. A drawn kind that is not in the table is not calculated, and nothing else is put in its place.
 """
+from copy import deepcopy
+
 SIZE = 'It is a result here: the liquid level follows from the flows and the cross-section.'
-SPECIFICATION = 'A unit that finds the {} for a wanted temperature is not published yet.'
+NO_HEAT = 'It exchanges no heat, so its temperature follows from what enters. Set the temperature in a heater.'
 
 
 def _tank(port_in, port_out, *more):
     return {
         'unit': 'heated-tank', 'calculatedAs': 'a stirred heated tank that holds liquid only',
         'ports': {port_in: 'feed', port_out: 'liquid', 'heat': 'heat'}, 'heat': 'heat',
-        'conditions': {'duty': 'solve.Q', 'pressure': 'drum.pressure', 'cross_section': 'solve.A'}, 'required': ('duty',),
-        'computed': {'temperature': 'The temperature is a result of the heat duty. ' + SPECIFICATION.format('heat duty'),
-                     'pressure_drop': 'The unit works at a given vessel pressure and has no pressure drop to give.',
+        'conditions': {'duty': 'solve.Q', 'pressure': 'drum.pressure', 'cross_section': 'solve.A'}, 'required': (),
+        'wanted': {'temperature': 'duty'},
+        'computed': {'pressure_drop': 'The unit works at a given vessel pressure and has no pressure drop to give.',
                      **{key: SIZE for key in more}}}
 
 
+# `wanted`: a condition that is a result of the unit, and the condition that is found for it. One of the two is given.
 EQUIPMENT = {
     'heater': _tank('inlet', 'outlet'),
     'cooker': _tank('inlet', 'outlet', 'time', 'volume'),
@@ -24,27 +27,49 @@ EQUIPMENT = {
         'unit': 'jacketed-cstr', 'calculatedAs': 'a stirred liquid reactor heated or cooled by a jacket',
         'ports': {'inlet': 'feed', 'outlet': 'product', 'heat': 'jacket'}, 'heat': 'jacket',
         'conditions': {'jacket_temperature': 'jacket.T', 'heat_transfer': 'jacket.UA', 'pressure': 'cell.pressure', 'cross_section': 'solve.A'},
-        'required': ('jacket_temperature', 'heat_transfer'),
-        'computed': {'temperature': 'The temperature is a result of the jacket and the reaction. ' + SPECIFICATION.format('jacket temperature'),
+        'required': ('jacket_temperature', 'heat_transfer'), 'wanted': {},
+        'computed': {'temperature': 'The temperature is a result of the jacket and the reaction. The jacket temperature for a wanted temperature is not calculated yet.',
                      'duty': 'The heat is a result of the jacket temperature and the heat transfer.', 'volume': SIZE}},
     'flash_drum': {
         'unit': 'two-phase-drum', 'calculatedAs': 'a heated drum with vapour and liquid in equilibrium',
         'ports': {'feed': 'feed', 'vapour': 'vapour', 'liquid': 'liquid'}, 'heat': 'heat',
-        'conditions': {'duty': 'solve.Q', 'pressure': 'drum.pressure', 'cross_section': 'solve.A'}, 'required': ('duty', 'pressure'),
-        'computed': {'temperature': 'The temperature is a result of the heat duty and the pressure. ' + SPECIFICATION.format('heat duty')}},
+        'conditions': {'duty': 'solve.Q', 'pressure': 'drum.pressure', 'cross_section': 'solve.A'}, 'required': ('pressure',),
+        'wanted': {'temperature': 'duty'}, 'computed': {}},
+    'mixer': {
+        'unit': 'liquid-mixer', 'calculatedAs': 'a stirred vessel that joins liquid streams without heat exchange',
+        'ports': {'inlet1': 'feed', 'inlet2': 'feed2', 'inlet3': 'feed3', 'outlet': 'liquid'}, 'heat': None,
+        'conditions': {'pressure': 'drum.pressure', 'cross_section': 'solve.A'}, 'required': (), 'wanted': {},
+        'computed': {'temperature': NO_HEAT, 'duty': 'It exchanges no heat. Add a heater after it.', 'volume': SIZE}},
+    'splitter': {
+        'unit': 'liquid-splitter', 'calculatedAs': 'a vessel that divides a liquid stream in two at a given fraction, without heat exchange',
+        'ports': {'inlet': 'feed', 'outlet1': 'liquid', 'outlet2': 'second'}, 'heat': None,
+        'closed': {'outlet3': 'The published splitter has two outlets. Take the third stream from a second splitter after this one.'},
+        'conditions': {'split_fraction': 'solve.split', 'pressure': 'drum.pressure', 'cross_section': 'solve.A'}, 'required': ('split_fraction',), 'wanted': {},
+        'computed': {'temperature': NO_HEAT, 'duty': 'It exchanges no heat. Add a heater before or after it.', 'volume': SIZE}},
 }
-# The data behind the feed port of every unit above: its flow, its state, and the pressure where its liquid is discharged.
+# The data behind the first feed port of every unit above: its flow, its state, and the pressure where its liquid is discharged.
 FEED = {'flow': 'solve.F', 'temperature': 'feed.T', 'pressure': 'feed.P'}
 DISCHARGE = 'solve.Pout'
 OUTFLOW = 'solve.F0'       # the initial value of the state that is the flow of the outlet
-MULTIPLE = {'mixer': 'mixes streams', 'splitter': 'divides a stream'}
+
+
+def feed(port):
+    """The data behind one feed port: `feed`, `feed2` or `feed3`."""
+    number = port[len('feed'):]
+    return {'flow': 'solve.F' + number, 'temperature': f'feed{number}.T', 'pressure': f'feed{number}.P'}
+
+
+def discharge(port):
+    """The datum of the pressure against which a liquid port discharges."""
+    return DISCHARGE + ('2' if port == 'second' else '')
+
+
+def is_feed(port):
+    return port is not None and port.startswith('feed')
 
 
 def unavailable(kind):
-    name = kind.replace('_', ' ')
-    if kind in MULTIPLE:
-        return f'The Engine has no published unit that {MULTIPLE[kind]} yet, so a {name} cannot be calculated.'
-    return f'The Engine has no published unit for this equipment ({name}) yet, so it cannot be calculated.'
+    return f'The Engine has no published unit for this equipment ({kind.replace("_", " ")}) yet, so it cannot be calculated.'
 
 
 def show(value, unit):
@@ -60,3 +85,29 @@ def show(value, unit):
 
 def parameter(unit, key):
     return next(p for p in unit['parameters'] if p['id'] == key)
+
+
+def shell(identity, unit):
+    """A model without equipment and its shared study. A steady calculation uses its tolerances only; the horizon is the published one."""
+    source = unit['model']
+    study = source['estudio']
+    horizon = deepcopy(source['datos'][study['tiempoId']]['declaracion'])
+    return {'formato': 'rage.modelo', 'version': 0, 'id': identity, 'nombre': 'Plant', 'componentes': [], 'termodinamica': {'paquetes': []},
+            'volumenes': [], 'corrientes': [], 'intercambios': [],
+            'datos': {'study.tf': {'magnitud': 'study.tf', 'funcion': 'estudio', 'declaracion': horizon, 'origen': {'propietarioId': 'estudio', 'ruta': 'study.tf'}}},
+            'matematico': None, 'motores': {}, 'procedencia': {'tipo': 'nuevo'},
+            'estudio': {'tipo': 'temporal', 'tiempoId': 'study.tf', 'metodoSolicitado': study['metodoSolicitado'], 'muestras': study['muestras'],
+                        'rtol': study['rtol'], 'atol': deepcopy(study['atol'])}}
+
+
+def instance_data(unit, values):
+    return {key: {'texto': repr(float(value)), 'unidad': parameter(unit, key)['unit']} for key, value in sorted(values.items())}
+
+
+def flowsheet_of(unit, values):
+    """A flowsheet of one unit alone, with every port open."""
+    model = shell('unit-alone', unit)
+    model['flowsheet'] = {'format': 'rage.flowsheet', 'version': 1, 'id': 'plant', 'templates': {unit['id']: unit['model']},
+                          'instances': [{'id': 'U', 'template': unit['id'], 'data': instance_data(unit, values)}], 'connections': [], 'recycles': [],
+                          'exposures': [{'id': 'U-' + p['id'], 'instance': 'U', 'port': p['id']} for p in unit['ports']]}
+    return model

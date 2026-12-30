@@ -6,25 +6,25 @@ and equipment of the plant. Units, conversions between mass and moles and every 
 screen only displays. Nothing is replaced silently: equipment without a published unit, a unit without the substances of the
 plant, or a condition that the unit does not take, is refused with its reason.
 """
-from copy import deepcopy
 import math
 
 from backend import plant_steady
 from backend.plant_document import PlantInputError, check_plant
 from backend.plant_materials import amount, calculated_columns, composition, given_columns, quantity
-from backend.plant_units import DISCHARGE, EQUIPMENT, FEED, unavailable, parameter as _parameter, show as _show
+from backend.plant_units import EQUIPMENT, OUTFLOW, discharge, feed as _feed, instance_data, is_feed, parameter as _parameter, shell, show as _show, unavailable
 from core.modelo import published_templates as library
 from core.modelo.flowsheet import FlowsheetError
 from core.termodinamica import derived_bridge as bridge
 
 FORMAT = 'rage.plant-calculation'
 RESULT = 'rage.plant-result'
+AROUND = 20.         # a unit inside a recycle is offered when the raw materials are within this factor of its range
 MAX_UNITS = 64       # instances of a flowsheet (core/modelo/flowsheet.py)
 STOPS = ('missing', 'wrong', 'unavailable')
 QUANTITY = {'temperature': 'temperatura', 'jacket_temperature': 'temperatura', 'pressure': 'presion', 'duty': 'potencia',
-            'heat_transfer': 'conductancia_termica', 'cross_section': 'area'}
+            'heat_transfer': 'conductancia_termica', 'cross_section': 'area', 'split_fraction': 'adimensional'}
 LABEL = {'temperature': 'temperature', 'jacket_temperature': 'jacket temperature', 'pressure': 'pressure', 'duty': 'heat duty',
-         'heat_transfer': 'heat transfer', 'cross_section': 'vessel cross-section', 'pressure_drop': 'pressure drop'}
+         'heat_transfer': 'heat transfer', 'cross_section': 'vessel cross-section', 'pressure_drop': 'pressure drop', 'split_fraction': 'fraction to outlet 2'}
 STATE = {'solid': 'a solid', 'gas': 'a gas', 'mixed': 'a mixture of solid and liquid or gas'}
 
 
@@ -86,15 +86,18 @@ class _Plant:
         for row in (*self.connections, *self.feeds):
             self.upstream.setdefault(row['to']['block'], []).append(row)
 
-    def loop(self):
-        """A connection that closes a cycle, or None."""
-        state, after = {}, {}
+        self.recycles = self._recycles()
+        self.circulating = self._circulating()
+
+    def _recycles(self):
+        """The connections that close a cycle when the plant is followed from its raw materials. Without them no cycle remains."""
+        state, after, found = {}, {}, []
         for row in self.connections:
             after.setdefault(row['from']['block'], []).append(row)
-        for start in after:
+        for start in dict.fromkeys([*(row['to']['block'] for row in self.feeds), *after]):
             if start in state:
                 continue
-            state[start], stack = 'open', [(start, iter(after[start]))]
+            state[start], stack = 'open', [(start, iter(after.get(start, [])))]
             while stack:
                 node, rows = stack[-1]
                 row = next(rows, None)
@@ -102,11 +105,29 @@ class _Plant:
                     state[node] = 'done'
                     stack.pop()
                 elif state.get(row['to']['block']) == 'open':
-                    return row
+                    found.append(row)
                 elif row['to']['block'] not in state:
                     state[row['to']['block']] = 'open'
                     stack.append((row['to']['block'], iter(after.get(row['to']['block'], []))))
-        return None
+        return found
+
+    def reached(self, starts, rows):
+        """The blocks that the material reaches from `starts` along `rows` of (from, to)."""
+        after, seen, pending = {}, set(starts), list(starts)
+        for a, b in rows:
+            after.setdefault(a, []).append(b)
+        while pending:
+            for b in after.get(pending.pop(), []):
+                if b not in seen:
+                    seen.add(b)
+                    pending.append(b)
+        return seen
+
+    def _circulating(self):
+        """The blocks that are inside a recycle."""
+        rows = [(row['from']['block'], row['to']['block']) for row in self.connections]
+        back = [(b, a) for a, b in rows]
+        return set().union(*(self.reached([r['to']['block']], rows) & self.reached([r['from']['block']], back) for r in self.recycles))
 
 
 class _Findings(list):
@@ -215,7 +236,8 @@ def _cas(unit):
 
 
 def _reaching(plant, block, chosen, raws):
-    """(CAS of the substances that can reach a block, mass flow of the raw materials above it, whether part of it can leave before)."""
+    """(CAS of the substances that can reach a block, mass flow of the raw materials above it, whether part of it can leave before,
+    whether it can go around)."""
     above, pending, feeds = set(), [block], set()
     while pending:
         for row in plant.upstream.get(pending.pop(), []):
@@ -227,7 +249,7 @@ def _reaching(plant, block, chosen, raws):
     species = set().union(*(raws[m]['moles'] or () for m in feeds), *(_cas(chosen[b]) for b in above if b in chosen and plant.blocks[b]['kind'] == 'stirred_reactor'))
     flows = [raws[m]['flow'] for m in feeds]
     leaving = [row['from']['block'] for row in (*plant.connections, *plant.products)]
-    return species, None if None in flows else math.fsum(flows), any(leaving.count(b) > 1 for b in above)
+    return species, None if None in flows else math.fsum(flows), any(leaving.count(b) > 1 for b in above), bool(plant.circulating & {block, *above})
 
 
 def _fit(plant, unit, species):
@@ -246,6 +268,12 @@ def _fit(plant, unit, species):
 
 def _reference(unit):
     return {'id': unit['id'], 'version': unit['templateVersion'], 'fingerprint': unit['certificate']['fingerprint']}
+
+
+def _span(unit):
+    """The total flow that a unit takes, kg/s: (least, most). The inlets of a mixer may be empty, so its least flow is that of its outlet."""
+    rows = [_parameter(unit, _feed(f['port'])['flow']) for f in unit['feeds']]
+    return (rows[0]['minimum'], rows[0]['maximum']) if len(rows) == 1 else (_parameter(unit, OUTFLOW)['minimum'], math.fsum(r['maximum'] for r in rows))
 
 
 def _choose(plant, units, refused, raws, findings):
@@ -270,26 +298,28 @@ def _choose(plant, units, refused, raws, findings):
             continue
         row['calculatedAs'] = drawn['calculatedAs']
         connected = block['id'] in plant.upstream
-        species, flow, divided = _reaching(plant, block['id'], chosen, raws)
+        species, flow, divided, around = _reaching(plant, block['id'], chosen, raws)
         if not connected or not species:
             species = {s['cas'] for s in plant.substances.values() if s['cas']} if not connected else set()
         options = []
         for key, unit in units.items():
             if unit['unit'] != drawn['unit']:
                 continue
-            reasons, span = _fit(plant, unit, species), _parameter(unit, FEED['flow'])
+            reasons, (least, most) = _fit(plant, unit, species), _span(unit)
             covered = not reasons
-            size = flow is None or not connected or span['minimum'] <= flow * (1 + 1e-9) and (divided or flow <= span['maximum'] * (1 + 1e-9))
+            size = flow is None or not connected or least <= flow * (1 + 1e-9) and (divided or flow <= most * (1 + 1e-9))
+            if around and not size:         # the flow is a result there; `plant_steady` compares it with the range
+                size = least <= flow * AROUND and flow <= most * AROUND
             if covered and not size:
-                reasons.append(f'It takes {_show(span["minimum"], span["unit"])} to {_show(span["maximum"], span["unit"])}; the plant feeds {_show(flow, "kg/s")}.')
+                reasons.append(f'It takes {_show(least, "kg/s")} to {_show(most, "kg/s")}; the plant feeds {_show(flow, "kg/s")}.')
             options.append({'reference': _reference(unit), 'title': unit['title'], 'summary': unit['summary'], 'limits': list(unit['limits']),
                             'substances': [{'name': c['name'], 'cas': c['cas']} for c in unit['components']],
-                            'flow': {'minimum': span['minimum'], 'maximum': span['maximum'], 'unit': span['unit']},
+                            'flow': {'minimum': least, 'maximum': most, 'unit': 'kg/s'},
                             'fits': not reasons, 'covers': covered, 'reasons': reasons, 'extra': len(_cas(unit) - species)})
         row['options'] = options
         best = [o for o in options if o['fits']]
         best = [o for o in best if o['extra'] == min(p['extra'] for p in best)]
-        if divided and flow is not None:        # only a part arrives and its size is a result: prefer the unit that also takes all of it
+        if (divided or around) and flow is not None:        # the size of what arrives is a result: prefer the unit that also takes all of the feed
             best = [o for o in best if o['flow']['minimum'] <= flow <= o['flow']['maximum']] or best
         row['proposed'] = best[0]['reference'] if len(best) == 1 else None
         for option in options:
@@ -324,14 +354,19 @@ def _choose(plant, units, refused, raws, findings):
 # --- the flowsheet ---------------------------------------------------------------------------------------
 
 def _block_data(plant, block, unit, findings):
-    """{datum: SI value} of the declared conditions, each compared with the published range."""
-    drawn, data = EQUIPMENT[block['kind']], {}
+    """({datum: SI value} of the declared conditions, each compared with the published range, and the wanted temperature or None)."""
+    drawn, data, wanted = EQUIPMENT[block['kind']], {}, None
+    for key, found in drawn['wanted'].items():
+        if key in block['conditions'] and found in block['conditions']:
+            findings.of_block(block, 'wrong', 'given_twice', 'conditions.' + key, f'Give its {LABEL[key]} or its {LABEL[found]}, not both: one is the result of the other.')
+        elif key not in block['conditions'] and found not in block['conditions']:
+            findings.of_block(block, 'missing', 'condition', 'conditions.' + found, f'Give its {LABEL[found]} or its {LABEL[key]}.')
     for key in drawn['required']:
         if key not in block['conditions']:
             findings.of_block(block, 'missing', 'condition', 'conditions.' + key, f'Give its {LABEL[key]}.')
     for key, written in block['conditions'].items():
         field, label = 'conditions.' + key, LABEL.get(key, key.replace('_', ' '))
-        if key not in drawn['conditions']:
+        if key not in drawn['conditions'] and key not in drawn['wanted']:
             findings.of_block(block, 'wrong', 'condition_not_taken', field,
                               f'Remove its {label}. ' + drawn['computed'].get(key, 'The published unit does not take it.'))
             continue
@@ -340,12 +375,19 @@ def _block_data(plant, block, unit, findings):
         except ValueError as error:
             findings.of_block(block, 'wrong', 'condition', field, f'Its {label}: {error}')
             continue
+        if key in drawn['wanted']:
+            lo, hi = bridge.temperature_range(unit['packages'][0]['id'], tuple(c['cas'] for c in unit['components']), unit['unit'] != 'two-phase-drum')
+            if lo <= value <= hi:
+                wanted = value if drawn['wanted'][key] not in block['conditions'] else None
+            else:
+                findings.of_block(block, 'wrong', 'out_of_range', field, f'Its {label} is {_show(value, "K")}. The property package covers {_show(lo, "K")} to {_show(hi, "K")}.')
+            continue
         row = _parameter(unit, drawn['conditions'][key])
         if _inside(row, value):
             data[row['id']] = _clamp(row, value)
         else:
             findings.of_block(block, 'wrong', 'out_of_range', field, f'Its {label} is {_show(value, row["unit"])}. {_range(row)}')
-    return data
+    return data, wanted
 
 
 def _inside(row, value):
@@ -364,7 +406,7 @@ def _range(row):
 def _feed_data(plant, material, raw, unit, port, findings):
     """Data and composition of the feed port that a raw material reaches."""
     data, compositions = {}, {}
-    for field, key in FEED.items():
+    for field, key in _feed(port).items():
         value, row = raw[field], _parameter(unit, key)
         if value is None:
             continue
@@ -392,19 +434,6 @@ def _feed_data(plant, material, raw, unit, port, findings):
     return data, compositions
 
 
-def _shell(plant, unit):
-    """The shared study. A steady calculation uses its tolerances only; the horizon is the published one."""
-    source = unit['model']
-    study = source['estudio']
-    horizon = deepcopy(source['datos'][study['tiempoId']]['declaracion'])
-    return {'formato': 'rage.modelo', 'version': 0, 'id': plant.id, 'nombre': 'Plant', 'componentes': [], 'termodinamica': {'paquetes': []},
-            'volumenes': [], 'corrientes': [], 'intercambios': [],
-            'datos': {'study.tf': {'magnitud': 'study.tf', 'funcion': 'estudio', 'declaracion': horizon, 'origen': {'propietarioId': 'estudio', 'ruta': 'study.tf'}}},
-            'matematico': None, 'motores': {}, 'procedencia': {'tipo': 'nuevo'},
-            'estudio': {'tipo': 'temporal', 'tiempoId': 'study.tf', 'metodoSolicitado': study['metodoSolicitado'], 'muestras': study['muestras'],
-                        'rtol': study['rtol'], 'atol': deepcopy(study['atol'])}}
-
-
 def _topology(plant, chosen, findings):
     for row in plant.open:
         stream = plant.streams[row['id']]
@@ -424,9 +453,16 @@ def _topology(plant, chosen, findings):
         drawn = EQUIPMENT.get(block['kind'])
         if drawn is None:
             continue
+        inlets = [port for port, own in drawn['ports'].items() if is_feed(own)]
+        joined = [port for port in inlets if (block['id'], port) in plant.used]
+        if len(inlets) > 1 and len(joined) < 2:
+            findings.of_block(block, 'missing', 'open_port', 'connections', 'Connect at least two of its inlets.')
         for port in drawn['ports']:
-            if port != 'heat' and (block['id'], port) not in plant.used:
+            if port != 'heat' and (block['id'], port) not in plant.used and (len(inlets) == 1 or port not in inlets):
                 findings.of_block(block, 'missing', 'open_port', 'connections', f'Connect its {port}.')
+        for port, text in drawn.get('closed', {}).items():
+            if (block['id'], port) in plant.used:
+                findings.of_block(block, 'unavailable', 'closed_port', 'connections', text)
     for row in plant.connections:
         a, b = (plant.blocks[row[side]['block']] for side in ('from', 'to'))
         name = f'Stream {plant.streams[row["id"]]["name"]}'
@@ -441,10 +477,15 @@ def _topology(plant, chosen, findings):
         elif a['id'] in chosen and b['id'] in chosen and _cas(chosen[a['id']]) != _cas(chosen[b['id']]):
             text = lambda block: f'{block["name"]} works with {_names(c["name"] for c in chosen[block["id"]]["components"])}'
             findings.add('wrong', 'other_substances', f'The two units must work with the same substances: {text(a)}, and {text(b)}.', stream=row['id'], subject=name)
-    loop = plant.loop()
-    if loop:
-        findings.add('unavailable', 'recycle', 'It closes a recycle. Each published unit has one feed, so a recycle needs a mixer to join the fresh feed, and no mixer is published yet.',
-                     stream=loop['id'], subject=f'Stream {plant.streams[loop["id"]]["name"]}')
+    rows = [(row['from']['block'], row['to']['block']) for row in plant.connections]
+    fed = plant.reached([row['to']['block'] for row in plant.feeds], rows)
+    empties = plant.reached([row['from']['block'] for row in plant.products], [(b, a) for a, b in rows])
+    for row in plant.recycles:
+        name, at = f'Recycle {plant.streams[row["id"]]["name"]}', row['to']['block']
+        if at not in fed:
+            findings.add('wrong', 'recycle', 'Nothing enters this recycle. Join it with a raw material in a mixer.', stream=row['id'], subject=name)
+        elif at not in empties:
+            findings.add('wrong', 'recycle', 'Nothing leaves this recycle, so it would fill up. Take a part of it to a product, for example with a splitter.', stream=row['id'], subject=name)
 
 
 def calculation(document):
@@ -478,7 +519,7 @@ def calculation(document):
 
 
 def _flowsheet(plant, chosen, raws, findings):
-    values, compositions, defaults = {}, {}, {}
+    values, compositions, wanted = {}, {}, {}
     listed = set()
     for block in plant.equipment:
         unit = chosen.get(block['id'])
@@ -489,7 +530,13 @@ def _flowsheet(plant, chosen, raws, findings):
                 listed.add(component['cas'])
                 findings.add('missing', 'substances', f'Add {component["name"]} ({component["cas"]}) to the substances of the plant: {unit["title"]} works with it.',
                              subject='Substances', field='substances')
-        values[block['id']] = _block_data(plant, block, unit, findings)
+        values[block['id']], temperature = _block_data(plant, block, unit, findings)
+        if temperature is not None:
+            wanted[block['id']] = temperature
+        joined = {EQUIPMENT[block['kind']]['ports'].get(row['to']['port']) for row in plant.upstream.get(block['id'], [])}
+        for inlet in unit['feeds'] if len(unit['feeds']) > 1 else ():
+            if inlet['port'] not in joined:         # an inlet of a mixer that is not connected brings nothing
+                values[block['id']][_feed(inlet['port'])['flow']] = 0.
         for row in plant.upstream.get(block['id'], []):
             if 'material' in row['from'] and row['to']['port'] in EQUIPMENT[block['kind']]['ports']:
                 port = EQUIPMENT[block['kind']]['ports'][row['to']['port']]
@@ -500,45 +547,50 @@ def _flowsheet(plant, chosen, raws, findings):
                 if raw['pressure'] and raw['pressure'] < inside * (1 - 1e-9):
                     findings.of_material(plant.materials[row['from']['material']], 'note', 'feed_below_vessel', 'pressure',
                                          f'It arrives at {_show(raw["pressure"], "Pa")}, below the {_show(inside, "Pa")} of {block["name"]}. A real plant needs a pump, and its work is not in this calculation.')
-                compositions[block['id']] = parts
+                compositions.setdefault(block['id'], {}).update(parts)
     for row in plant.connections:
         # The liquid leaves the unit above against the pressure of the vessel that receives it.
         a, b = (plant.blocks[row[side]['block']] for side in ('from', 'to'))
-        if a['id'] not in chosen or b['id'] not in chosen or row['from']['port'] == 'vapour':
+        port = EQUIPMENT[a['kind']]['ports'].get(row['from']['port']) if a['id'] in chosen and b['id'] in chosen else None
+        if port in (None, 'vapour'):
             continue
         pressure = _parameter(chosen[b['id']], EQUIPMENT[b['kind']]['conditions']['pressure'])
         value = values[b['id']].get(pressure['id'], pressure['default'])
-        limit = _parameter(chosen[a['id']], DISCHARGE)
+        limit = _parameter(chosen[a['id']], discharge(port))
         if _inside(limit, value):
-            values[a['id']][DISCHARGE] = _clamp(limit, value)
+            values[a['id']][limit['id']] = _clamp(limit, value)
         else:
             findings.of_block(b, 'wrong', 'out_of_range', 'conditions.pressure', f'It receives liquid from {a["name"]} at {_show(value, "Pa")}. {a["name"]} can discharge '
                               f'at {_show(limit["minimum"], "Pa")} to {_show(limit["maximum"], "Pa")}.')
-    plant_steady.check(plant, chosen, values, raws, findings)
+    plant_steady.check(plant, chosen, values, wanted, raws, plant.recycles, findings)
     for block in plant.equipment:
         if block['id'] in chosen:
-            fed = {FEED[k] for k in FEED}      # a feed value that is still absent has its own finding, or comes through a connection
+            fed = {key for f in chosen[block['id']]['feeds'] for key in _feed(f['port']).values()}      # a feed value that is still absent has its own finding, or comes through a connection
             assumed = [p for p in chosen[block['id']]['parameters'] if p['group'] != 'initial' and p['id'] not in values[block['id']] and p['id'] not in fed
-                       and p['id'] not in [EQUIPMENT[block['kind']]['conditions'][k] for k in EQUIPMENT[block['kind']]['required']]]
+                       and p['id'] not in [EQUIPMENT[block['kind']]['conditions'][k] for k in (*EQUIPMENT[block['kind']]['required'], *EQUIPMENT[block['kind']]['wanted'].values())]]
             if assumed:
                 findings.of_block(block, 'note', 'unit_values', 'conditions', 'Values of the published unit in use: ' + '; '.join(
                     f'{p["name"].lower()} {_show(p["default"], p["unit"])}' for p in assumed) + '.')
     if findings.stop:
         return None
-    model = _shell(plant, next(iter(chosen.values())))
+    model = shell(plant.id, next(iter(chosen.values())))
     taken = {row['id'] for row in (*plant.connections, *plant.feeds, *plant.products)}
     exposures = [{'id': row['id'], 'instance': end['block'], 'port': EQUIPMENT[plant.blocks[end['block']]['kind']]['ports'][end['port']]}
                  for rows, side in ((plant.feeds, 'to'), (plant.products, 'from')) for row in rows for end in (row[side],)]
     for block in plant.equipment:
-        exposures.append({'id': _heat_id(block['id'], taken), 'instance': block['id'], 'port': EQUIPMENT[block['kind']]['heat']})
+        drawn = EQUIPMENT[block['kind']]
+        if drawn['heat']:
+            exposures.append({'id': _own_id(block['id'], 'heat', taken), 'instance': block['id'], 'port': drawn['heat']})
+        exposures += [{'id': _own_id(block['id'], own, taken), 'instance': block['id'], 'port': own} for port, own in drawn['ports'].items()
+                      if is_feed(own) and (block['id'], port) not in plant.used]
     point = lambda end: {'instance': end['block'], 'port': EQUIPMENT[plant.blocks[end['block']]['kind']]['ports'][end['port']]}
     model['flowsheet'] = {
         'format': 'rage.flowsheet', 'version': 1, 'id': 'plant', 'templates': {unit['id']: unit['model'] for unit in chosen.values()},
         'instances': [{'id': block['id'], 'template': chosen[block['id']]['id'],
-                       'data': {key: {'texto': repr(float(value)), 'unidad': _parameter(chosen[block['id']], key)['unit']} for key, value in sorted(values[block['id']].items())},
+                       'data': instance_data(chosen[block['id']], values[block['id']]),
                        **({'compositions': compositions[block['id']]} if compositions.get(block['id']) else {})} for block in plant.equipment],
         'connections': [{'id': row['id'], 'from': point(row['from']), 'to': point(row['to'])} for row in plant.connections],
-        'recycles': [], 'exposures': exposures}
+        'recycles': [row['id'] for row in plant.recycles], 'exposures': exposures}
     from core.modelo.flowsheet import read_flowsheet
     try:
         library.admit(model)
@@ -549,8 +601,9 @@ def _flowsheet(plant, chosen, raws, findings):
     return model
 
 
-def _heat_id(block, taken):
-    identity = block[:59] + '-heat'
+def _own_id(block, port, taken):
+    """An identity for a port that the drawing does not show as a stream."""
+    identity = block[:63 - len(port)] + '-' + port
     while identity in taken:
         identity = identity[:62] + '_h' if len(identity) < 63 else identity[:-2] + 'x_'
     taken.add(identity)
@@ -594,6 +647,11 @@ def _relative(row, scale):
     return {**row, 'relative': abs(row['difference']) / scale if scale > 0 else 0.}
 
 
+def _saturated(row):
+    """The liquid of a drum is at its boiling point, where rounding decides on which side it falls: it does not boil in the next vessel."""
+    return row['code'] == 'liquid_above_bubble_point' and 'bubbleTemperature' in row and row['temperature'] - row['bubbleTemperature'] < 0.01
+
+
 def _message(plant, row):
     """A notice in the names of the drawing."""
     text = row['message']
@@ -605,6 +663,20 @@ def _message(plant, row):
                     + (f', above its boiling point of {_show(row["bubbleTemperature"], "K")}' if 'bubbleTemperature' in row else '')
                     + f' at {_show(row["limit"], "Pa")}. This unit holds liquid only, so its result is not physical.')
     return text
+
+
+def _missed(plant, equipment):
+    """A notice for each unit whose wanted temperature is not the one that the Engine calculated with the heat duty found for it."""
+    out = []
+    for row in equipment:
+        block = plant.blocks[row['block']]
+        if 'temperature' in block['conditions'] and EQUIPMENT[block['kind']]['wanted']:
+            wanted, _ = quantity(block['conditions']['temperature'], QUANTITY['temperature'])
+            if row['temperature'] is None or abs(row['temperature'] - wanted) > 0.01:
+                reached = 'an unknown temperature' if row['temperature'] is None else _show(row['temperature'], 'K')
+                out.append({'code': 'temperature_not_reached', 'block': block['id'], 'stream': None,
+                            'message': f'{block["name"]}: the heat duty found for {_show(wanted, "K")} gives {reached}. Give its heat duty instead.'})
+    return out
 
 
 def _empty(plant, rows):
@@ -633,9 +705,10 @@ def summary(document, result):
         raise FlowsheetError('plant_result_invalid', 'result', 'Expected a published result of the Engine.') from error
     plant = _Plant(document)
     provenance = result['procedencia']
-    rows = provenance.get('networkStreams', {}).get('rows', [])
-    streams = [_stream(plant, row, plant.by_cas) for row in rows]
     expected = {row['id'] for row in (*plant.connections, *plant.feeds, *plant.products)}
+    hidden = {row['id'] for row in made['model']['flowsheet']['exposures']} - expected        # the empty inlets of a mixer
+    rows = [row for row in provenance.get('networkStreams', {}).get('rows', []) if row['id'] not in hidden]
+    streams = [_stream(plant, row, plant.by_cas) for row in rows]
     if result['estado'] != 'resuelto' or {row['id'] for row in streams} != expected:
         raise FlowsheetError('plant_result_incomplete', 'result', 'The Engine did not publish a complete steady result.')
     series = {row['id']: row for row in result['series']}
@@ -651,7 +724,7 @@ def summary(document, result):
         value = lambda label: float(own[label]['valores']) if label in own and own[label]['valores'] is not None else None
         leaving = [row['phase'] for row in rows if row['from'] and row['from']['instanceId'] == block['id']]
         equipment.append({'block': block['id'], 'unit': chosen[block['id']]['chosen'], 'calculatedAs': chosen[block['id']]['calculatedAs'],
-                          'heat': float(powers[exposed[block['id']]]['valores']), 'work': None, 'temperature': value('Temperature'), 'liquidVolume': value('Liquid volume'),
+                          'heat': float(powers[exposed[block['id']]]['valores']) if block['id'] in exposed else 0., 'work': None, 'temperature': value('Temperature'), 'liquidVolume': value('Liquid volume'),
                           'outletPhase': leaving[0] if len(leaving) == 1 else None})       # several outlets: each stream says its own
     entering, products = ([row for row in rows if row['kind'] == kind] for kind in ('inlet', 'outlet'))
     flows = lambda side, cas=None: [math.fsum(p['massFlow'] for p in row['components'] if cas is None or p['cas'] == cas) for row in side]
@@ -668,7 +741,7 @@ def summary(document, result):
                         'substances': [{'substance': plant.by_cas[cas]['id'], 'entering': math.fsum(flows(entering, cas)), 'leaving': math.fsum(flows(products, cas)),
                                         'formed': math.fsum((*flows(products, cas), *(-v for v in flows(entering, cas))))} for cas in species]},
             'notices': [{'code': row['code'], 'block': row.get('instanceId'), 'stream': row.get('connectionId'), 'message': _message(plant, row)}
-                        for row in provenance.get('notices', {}).get('rows', [])]
-                       + _empty(plant, rows)
+                        for row in provenance.get('notices', {}).get('rows', []) if not _saturated(row)]
+                       + _empty(plant, rows) + _missed(plant, equipment)
                        + ([{'code': 'engine', 'block': None, 'stream': None, 'message': provenance['mensaje']}] if provenance.get('mensaje') else []),
             'limits': [{'block': row['block'], 'texts': next((o['limits'] for o in row['options'] if o['reference'] == row['chosen']), [])} for row in made['availability']]}

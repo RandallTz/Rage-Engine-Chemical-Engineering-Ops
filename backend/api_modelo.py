@@ -106,7 +106,23 @@ def _flowsheet_request(body, *, solve):
         selected = validate_selection(model, body['flowsheetExecution'])
         return resolve(model, selected) if solve else prepare(model, selected['mode'])[1]
     except (ErrorModelo, ValueError, KeyError, TypeError, NoSoportado) as error:
-        raise _flowsheet_failure(error) from error
+        failure = _flowsheet_failure(error)
+        if solve and body['modelo']['flowsheet'].get('recycles') and _not_converged(error):
+            failure.detail['message'] = ('The recycle did not converge: no steady state of the connected units was found. Send back a smaller fraction, '
+                                         'or change the conditions of the units inside the recycle. The solver says: ' + failure.detail['message'])
+        raise failure from error
+
+
+def _not_converged(error):
+    """Whether the iteration of the solver failed, and not the admission of the model."""
+    from core.solvers.nonlinear import NonlinearError
+    seen = []
+    while error is not None and error not in seen:
+        if isinstance(error, NonlinearError):
+            return True
+        seen.append(error)
+        error = error.__cause__
+    return False
 
 
 def _is_flowsheet(body, key):

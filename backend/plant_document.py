@@ -7,7 +7,7 @@ come first. An incomplete plant is a valid document: what is missing is a findin
 import math
 import re
 
-from backend.plant_units import EQUIPMENT
+from backend.plant_units import EQUIPMENT, is_feed
 
 LIMITS = {'substances': 60, 'materials': 60, 'blocks': 500, 'streams': 1500}
 IDENTITY = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,63}')
@@ -176,9 +176,9 @@ def _streams(rows, identities, roles, blocks):
         if 'port' not in value:
             return 'material', block['id']
         port, drawn = value['port'], EQUIPMENT.get(block['kind'])
-        if drawn and port not in drawn['ports'] and port not in ENERGY:
+        if drawn and port not in drawn['ports'] and port not in drawn.get('closed', ()) and port not in ENERGY:
             _fail('plant_unknown_port', path + '.port', f'This equipment has no connection point {port[:64]}.')
-        if drawn and port not in ENERGY and (drawn['ports'][port] == 'feed') != (side == 'to'):
+        if drawn and port not in ENERGY and is_feed(drawn['ports'].get(port)) != (side == 'to'):
             _fail('plant_direction', path + '.port', f'Expected an {"outlet" if side == "from" else "inlet"}.')
         take(('port', block['id'], port), path, row['id'])
         return port if port in ENERGY else 'material', block['id']
