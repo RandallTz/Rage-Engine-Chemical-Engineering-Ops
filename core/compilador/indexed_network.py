@@ -217,6 +217,81 @@ def work_coupling(connection, stages, path):
         'prescribed': dict(end(other, power_end, power_end['volumeId']), replacedDatum=coupling['prescribedPower'])}}
 
 
+SHAFT_PREMISE = ('One rigid, massless, loss-free shaft: both ends turn at the speed of the rotor, and the torque that acts on one end is '
+                 'opposite to the torque that acts on the other; the shaft stores no kinetic energy and does not twist or slip.')
+
+
+def port_of(stage, end):
+    return next(p for p in stage.model['template']['ports'] if p['id'] == end['portId'])
+
+
+def shaft_port(stage, port, path):
+    """(speed, torque, bound quantity, its datum symbol) of a shaft port, in SI on the variables of its own stage.
+
+    The torque is positive when it acts on the volume of the port. At a rotor it is the bound contact torque with its
+    sign. At a law end the surface that turns at the speed w receives the power w M, so M is the retained boundary
+    shear-work rate divided by the speed; the rate must be such a product, finite at rest.
+    """
+    volume, [(role, data_id)] = port['volumeId'], port['shaft'].items()
+    datum = _datum_symbol(data_id)
+    bound = [q for q, symbol in stage.parameter_symbols.items() if symbol == datum]
+    if len(bound) != 1:
+        raise _failure('index_network_shared_boundary_datum',
+            f'The {role} datum {data_id} of a shaft port must be bound to exactly one quantity; it is bound to '
+            + (', '.join(sorted(map(str, bound))) or 'none') + '.', path)
+    [quantity] = bound
+    if role == 'torque':
+        from .rotor_admission import TORQUES
+        name = port['boundary']['id']
+        speed = sp.Function('omega__'+volume)(stage.time)
+        if quantity != sp.Function(name+'__'+volume)(stage.time) or speed not in stage.states:
+            raise _failure('index_network_shaft_two_laws',
+                f'The rotor end must integrate its speed and receive its {name} as the datum {data_id}, bound to that torque itself and not to a recorded torque law.', path)
+        return speed, TORQUES[name]*datum, quantity, datum
+    if not isinstance(quantity, sp.core.function.AppliedUndef):
+        raise _failure('index_network_shaft_constant_speed',
+            f'The speed {quantity} is declared as a constant, but the connected speed changes in time. Declare it as a function of time.', path)
+    rate = si_magnitude(stage._expand(sp.Function('energy_viscous_rate__'+volume)(stage.time)))
+    if not _admitted(stage, rate):
+        raise _failure('index_network_shaft_unresolved',
+            'The torque-law end must resolve its retained boundary shear-work rate through recorded relations of its speed, its own states and bound data.', path)
+    torque = sp.cancel(rate/datum)
+    rest = torque.subs(datum, 0)
+    if rest.has(sp.nan, sp.zoo, sp.oo, -sp.oo):
+        raise _failure('index_network_shaft_power_law',
+            'The boundary shear-work rate must be the speed times a torque that is finite at rest. A power that does not vanish with the speed is not the work of a shaft.', path)
+    return datum, torque, quantity, datum
+
+
+def shaft_coupling(connection, stages, path):
+    """Resolve a shaft connection into two replacements: the speed of the law end and the torque of the rotor end."""
+    law_side = connection['work']['law']
+    rotor_side = 'from' if law_side == 'to' else 'to'
+    resolved = {}
+    for side in (rotor_side, law_side):
+        end, where = connection[side], path+'.'+side
+        stage = stages[end['stage']-1]
+        resolved[side] = speed, torque, quantity, datum = shaft_port(stage, port_of(stage, end), where)
+        # A datum is a constant in its own instance; connected, it moves. Nothing may have used that constancy.
+        if any(e.has(datum) for closure in stage.closures for e in closure.input_expressions):
+            raise _failure('index_network_shared_boundary_datum', f'{quantity} also enters a package closure of its instance, which this connection cannot replace.', where)
+        kept = {q: value for q, value in stage.replacements.items() if q != quantity}
+        rows = [*stage.selection['states'], *stage.selection['reconstructions'], *stage.selection['checks']]
+        for key in dict.fromkeys(row['equationId'] for row in rows):
+            equation = stage._equation(key).equation
+            if stage._expand(equation.lhs-equation.rhs, kept).doit().has(sp.Derivative(quantity, stage.time)):
+                raise _failure('index_network_shaft_rate', f'The equation {key} needs the time derivative of {quantity}, which a shaft connection does not supply.', where)
+        if any(stage._equation(key).equation.has(quantity) for key in stage.selection['initialEquations']):
+            raise _failure('index_network_shared_boundary_datum', f'{quantity} also sets an initial value of its instance, which this connection cannot replace.', where)
+    end = lambda side: {'endpoint': side, 'stage': connection[side]['stage'], 'instanceId': connection[side]['instanceId'], 'port': connection[side]['port']}
+    port = {side: port_of(stages[connection[side]['stage']-1], connection[side]) for side in resolved}
+    return {'rotor': (connection[rotor_side]['stage']-1, *resolved[rotor_side]), 'law': (connection[law_side]['stage']-1, *resolved[law_side]),
+            'factor': resolved[rotor_side][1]/resolved[rotor_side][3], 'record': {
+        'connectionId': connection['id'], 'premise': SHAFT_PREMISE, 'orientation': 'from_to',
+        'rotor': dict(end(rotor_side), speed=str(resolved[rotor_side][0].func), torque=str(resolved[rotor_side][2].func), replacedDatum=port[rotor_side]['shaft']['torque']),
+        'law': dict(end(law_side), workRate='energy_viscous_rate__'+port[law_side]['volumeId'], replacedDatum=port[law_side]['shaft']['speed'])}}
+
+
 class IndexedDerivedSystem:
     """Stage-local namespaces composed into one explicit RHS and sparse Jacobian."""
     def __init__(self, model, *, linear_solver='auto'):
@@ -283,6 +358,8 @@ class IndexedDerivedSystem:
         self.heat_couplings = []
         work_rows = []
         self.work_couplings = []
+        shaft_rows = []
+        self.shaft_couplings = []
         for connection in self.expansion['connections']:
             if connection.get('kind') == 'heat':
                 row = heat_coupling(connection, self.stages, where+'.connections.'+connection['id'])
@@ -293,6 +370,21 @@ class IndexedDerivedSystem:
                 row['placeholders'] = (sp.Dummy('connected_temperature'), sp.Dummy('connected_duty'))
                 self.bindings[l][temperature], self.bindings[d][duty] = row['placeholders']
                 heat_rows.append(row)
+                continue
+            if connection.get('kind') == 'work' and 'shaft' in port_of(self.stages[connection['from']['stage']-1], connection['from']):
+                path = where+'.connections.'+connection['id']
+                row = shaft_coupling(connection, self.stages, path)
+                (r, omega, _, _, torque), (l, _, _, _, speed) = row['rotor'], row['law']
+                if torque in self.bindings[r]:
+                    raise _failure('index_network_shared_boundary_datum', 'Each shaft connection replaces its own contact torque.', path)
+                row['placeholders'] = sp.Dummy('connected_speed'), sp.Dummy('connected_torque')
+                for other in shaft_rows:   # several volumes of one instance may turn at one received speed
+                    if (other['law'][0], other['law'][4]) == (l, speed):
+                        if (other['rotor'][0], other['rotor'][1]) != (r, omega):
+                            raise _failure('index_network_shaft_two_rotors', 'One received speed cannot follow two rotors.', path)
+                        row['placeholders'] = other['placeholders'][0], row['placeholders'][1]
+                self.bindings[l][speed], self.bindings[r][torque] = row['placeholders']
+                shaft_rows.append(row)
                 continue
             if connection.get('kind') == 'work':
                 row = work_coupling(connection, self.stages, where+'.connections.'+connection['id'])
@@ -365,6 +457,12 @@ class IndexedDerivedSystem:
         for row in work_rows:
             (l, law_rate), (_, _, _, factor) = row['law'], row['power']
             substitutions[row['placeholder']] = -scope(l, law_rate)/factor
+        # Shaft connection: the law end turns at the speed of the rotor, and the rotor receives the opposite of the law's torque.
+        for row in shaft_rows:
+            (r, omega, *_), (l, _, torque, _, _) = row['rotor'], row['law']
+            speed, acting = row['placeholders']
+            substitutions[speed] = scope(r, omega)
+            substitutions[acting] = -scope(l, torque)/row['factor']
         boundary_symbols = set(substitutions)
         def connect(expression):
             for _ in range(len(substitutions)+1):
@@ -395,6 +493,26 @@ class IndexedDerivedSystem:
             # Power from the `from` volume into the `to` volume, in SI, on the connected state.
             row['power_expression'] = into_law if row['record']['law']['endpoint'] == 'to' else into_other
             self.work_couplings.append(dict(row['record'], identity='equal_and_opposite', powerSI=sp.srepr(row['power_expression'])))
+        for row in shaft_rows:
+            path = where+'.connections.'+row['record']['connectionId']
+            sides = {}
+            for role in ('rotor', 'law'):
+                j, speed, torque, _, _ = row[role]
+                sides[row['record'][role]['endpoint']] = connect(scope(j, speed)), connect(scope(j, torque))
+            l = row['law'][0]
+            work = connect(scope(l, si_magnitude(self.stages[l]._expand(sp.Function(row['record']['law']['workRate'])(self.stages[l].time)))))
+            speed, received = sides[row['record']['law']['endpoint']]
+            zero = lambda e: sp.cancel(sp.together(e)) == 0 or sp.simplify(e) == 0
+            if not (zero(sides['from'][0]-sides['to'][0]) and zero(sides['from'][1]+sides['to'][1]) and zero(work-speed*received)):
+                raise _failure('index_network_shaft_imbalance', 'The connected ends do not have equal speeds, opposite torques and opposite powers.', path)
+            speed, torque = sides['to']     # the torque that acts on the `to` volume; the power flows from `from` to `to`
+            row['expressions'] = speed, torque, connect(speed*torque)
+            self.shaft_couplings.append(dict(row['record'], identity='equal_speed_opposite_torque',
+                **{key: sp.srepr(e) for key, e in zip(('speedSI', 'torqueSI', 'powerSI'), row['expressions'])}))
+        self.shaft_states = [(row['record']['connectionId'], *row['expressions']) for row in shaft_rows]
+        if shaft_rows:
+            from .rotor_connected import check_connected
+            check_connected(self.stages, [s.get('instanceId') or str(s['index']) for s in self.expansion['stages']], shaft_rows, heat_rows, work_rows)
         self.work_powers = [(row['record']['connectionId'], row['power_expression']) for row in work_rows]
         expressions = []
         self.guards = []

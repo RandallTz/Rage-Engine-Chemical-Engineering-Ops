@@ -276,6 +276,8 @@ class SteadySystem(DerivedGraph):
                 self.invariant_records.append({'quantityId': qid, 'equationId': key, 'dataId': data, 'value': float(value), 'unit': self._unit(q)})
             elif remainder == 0:
                 self.fail('steady_unbound_invariant', 'Bind this individual invariant explicitly; temporal initial values and seeds are not constraints.', key)
+        from .rotor_admission import check_steady
+        self.flow_notices += ''.join(' Notice: '+row['message'] for row in check_steady(self))
         self.rows = []; self.identities = []
         for row in [*self.selection['states'], *self.selection['algebraic']]:
             key = row['equationId']; equation = self._equation(key).equation

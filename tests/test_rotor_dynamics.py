@@ -659,8 +659,8 @@ def test_a_dry_clutch_written_as_two_motor_torques():
     assert contact_powers(run.result['procedencia']['compilation']) == {}
 
 
-def test_a_steady_run_of_a_rotor_is_refused_by_name(clutch):
-    """Q-4: it ended in an AttributeError at 0291508."""
+def test_a_steady_run_without_a_torque_balance_has_no_solution(clutch):
+    """Q-4: a constant motor torque that nothing opposes. It ended in an AttributeError at 0291508; steady rotors run since the shaft connections."""
     from core.compilador.steady import SteadySystem
     model = copy.deepcopy(clutch[0])
     old = model['motores']['derivedExecution']
@@ -675,9 +675,8 @@ def test_a_steady_run_of_a_rotor_is_refused_by_name(clutch):
             'residualScales': {r['equationId']: data(f'r{i}', 1., 'N*m' if unit[r['quantityId']] == '1/s' else 'W') for i, r in enumerate(old['states'])},
             'residualTolerance': 1e-9, 'stepTolerance': 1e-9, 'maxIterations': 20, 'maxBacktracks': 20}}
     model['estudio'] = {'tipo': 'steady', 'version': 1, 'metodoSolicitado': 'damped_newton'}
-    with pytest.raises(LoweringError, match='steady run of the rigid rotor') as caught:
+    with pytest.raises(LoweringError, match='no common solution'):
         SteadySystem(model)
-    assert code(caught) == 'rotor_steady_unsupported'
 
 
 def solved(clutch, power):

@@ -32,6 +32,11 @@ A power that an algebraic row does not determine in closed form is refused, what
 The run must also integrate the rows that were summed: the rate of each energy inventory and of each speed is
 compared with its first law or rotor equation, so two relations for one quantity cannot hide from the proof.
 
+A material stream carries its enthalpy at any flow, so its component flows stay unresolved in the sum: a displacement
+pump may set its flow by its speed. The enthalpy per kilogram is resolved, so a power hidden in it is still seen.
+
+The proof reads a dynamic document, a steady one or the connected instances of a flowsheet (rotor_connected).
+
 The check proves how much power of the contact torques crosses the outer boundary. It does not judge the torque
 laws (a reversed one breaks the second law), which volume receives the power, or heat that no torque causes.
 """
@@ -58,14 +63,31 @@ def refuse(message, key=None, code='rotor_interface_power'):
 
 
 def check(system, owner, state):
-    if getattr(system, 'algebraic_quantities', None) is None or getattr(system, 'rates', None) is None:
-        refuse('A steady run of the rigid rotor ' + owner + ' is not supported: its power check needs the integrated speed. Use derived time integration.',
-               'momentum.' + owner + '.rigid.rotor', 'rotor_steady_unsupported')
     for code, message in energy_findings(system.model, owner, state):
         refuse(message, 'momentum.' + owner + '.rigid.rotor', code)
-    rotors = [v['id'] for v in system.model['volumenes'] if v['balances']['momento'] and 'momentum.' + v['id'] + '.rigid.contact-torques' in system.graph.nodes]
+    if getattr(system, 'rates', None) is None:
+        return      # a steady system resolves its rates after this admission; `check_steady` follows
+    rotors = rigid_rotors(system)
     if owner != rotors[-1]:
         return      # the sum over the volumes needs every rotor; it is formed once, with the last one
+    system.contact_powers = prove(system, rotors)
+
+
+def check_steady(system):
+    """The proof for the zero-rate specialization: the notices of its rotors, if any."""
+    rotors = rigid_rotors(system)
+    if not rotors:
+        return []
+    from .rotor_connected import SteadyView
+    return prove(SteadyView(system), rotors)
+
+
+def rigid_rotors(system):
+    return [v['id'] for v in system.model['volumenes'] if v['balances']['momento'] and 'momentum.' + v['id'] + '.rigid.contact-torques' in system.graph.nodes]
+
+
+def prove(system, rotors):
+    """The notices of the contact powers of these rotors, once every power of the first laws is proved."""
     proof = Proof(system, rotors)
     volumes = [v['id'] for v in system.model['volumenes'] if v['balances']['energia']]
     rows = {v: _first_law(system, v) for v in volumes}
@@ -74,10 +96,10 @@ def check(system, owner, state):
         _rotor_row(proof, rotor, rows[rotor])
     for volume, (key, equation) in rows.items():
         _executed(proof, volume, equation, key)
-    key = rows[owner][0]
+    key = rows[rotors[-1]][0]
     total = sp.Add(*(equation.rhs for _, equation in rows.values()))
     proof.shares(total, rates, 'work', key)
-    system.contact_powers = proof.notices(proof.shares(total, set(), 'work, heat and sources', key))
+    return proof.notices(proof.shares(total, set(), 'work, heat and sources', key))
 
 
 def _first_law(system, volume):
@@ -123,6 +145,7 @@ class Proof:
         self.speeds = {r: self.quantity('omega', r) for r in rotors}
         self.torques = {(r, name): self.quantity(name, r) for r in rotors for name in TORQUES}
         self.kept = {*self.speeds.values(), *self.torques.values()}
+        self.flows = {self.quantity('q__' + s['id'], str(i)) for s in system.model.get('corrientes', []) for i in s['componenteIds']}
         self.dummies, self.originals, self.opaque, self.absolute = {}, {}, {}, {}
         self.signs, self.links = {}, {}
         self.windings, self.supplied, self.chosen, self.unsigned, self.leftover, self.joule = None, {}, {}, None, sp.S.Zero, {}
@@ -327,7 +350,7 @@ class Proof:
     def shares(self, total, rates, kind, key):
         """{(rotor, torque): share} proved for the sum of the first laws; `rates` stay unresolved (first the work alone)."""
         self.supplied = {}
-        opened = self.canonical(self.resolve(total, self.kept | rates))
+        opened = self.canonical(self.resolve(total, self.kept | rates | self.flows))
         actors = {self.dummy(q) for q in self.kept}
         shares, rest, free = dict.fromkeys(self.torques, sp.S.Zero), sp.S.Zero, sp.S.Zero
         for term in sp.Add.make_args(opened):
@@ -376,7 +399,7 @@ class Proof:
         """The terms without a visible speed or torque: each quantity must be known, and known to hold none."""
         for symbol in sorted(self._symbols(free) - set(self.opaque), key=str):
             q = self.originals[symbol]
-            if q in rates or isinstance(q, sp.Symbol) or q in self.freed and q in {self.quantity('U', r) for r in self.rotors}:
+            if q in rates or q in self.flows or isinstance(q, sp.Symbol) or q in self.freed and q in {self.quantity('U', r) for r in self.rotors}:
                 continue
             if isinstance(q, sp.Derivative) or q not in {*self.system.states, *self.system.algebraic_quantities, *self.system.closure_quantities}:
                 refuse('The ' + kind + ' of the first laws keep ' + str(q) + ' without a recorded relation, so its power cannot be compared with the rotors.' + ASK, key)

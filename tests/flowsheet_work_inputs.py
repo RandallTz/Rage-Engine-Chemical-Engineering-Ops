@@ -89,14 +89,19 @@ def template(identity, owner, direction):
     return value
 
 
-def _through_flow(author, j):
-    """Matter and stream enthalpies of a filled rigid single-liquid volume; returns the rows and the open energy row."""
+def _through_flow(author, j, flow=None):
+    """Matter and stream enthalpies of a filled rigid single-liquid volume; returns the rows and the open energy row.
+
+    `flow` is (expression, reason) of a flow that the equipment sets; by default the flow is the datum throughFlow.
+    """
     add, q = author.append, author.quantity
     f = lambda name: sp.Function(name)(T)
     qin, qout = f(f'q__{COOLANT_IN}__1'), f(f'q__{COOLANT_OUT}__1')
-    add('declare_symbol', name='throughFlow', unit='kg/s')
-    supply = author.relation(q(qin), 'throughFlow', 'Prescribed supply: the external pump sets the entering mass flow', kind='constitutive')
-    returned = author.relation(q(qout), 'throughFlow', 'Filled rigid volume of one liquid whose molar volume the package takes as constant: '
+    if flow is None:
+        add('declare_symbol', name='throughFlow', unit='kg/s')
+    rate, reason = flow or ('throughFlow', 'Prescribed supply: the external pump sets the entering mass flow')
+    supply = author.relation(q(qin), rate, reason, kind='constitutive')
+    returned = author.relation(q(qout), rate, 'Filled rigid volume of one liquid whose molar volume the package takes as constant: '
                                'the outlet carries the supply rate', kind='constitutive')
     mass = author.substitute(_balance(author, 'matter', j, f(f'm__{j}__1')), supply, qin)
     out = {'mass': author.substitute(mass, returned, qout), 'return': returned}
