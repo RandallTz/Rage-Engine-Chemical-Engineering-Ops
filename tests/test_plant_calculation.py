@@ -503,11 +503,84 @@ def test_a_heat_duty_that_leaves_the_range_of_the_package_is_refused_with_the_ca
     assert plants.calculation(tank(10))['ready']
 
 
+CHEMICALS = {'ethanol': (33, 'percent'), 'acid': (33, 'percent'), 'ester': (17, 'percent'), 'water': (17, 'percent')}
+
+
+def vessel(kind, amount, pressure=None, substances=None, **conditions):
+    at = {'pressure': (pressure, 'bar')} if pressure else {}
+    ports = ('feed', 'liquid') if kind == 'flash_drum' else ('inlet', 'outlet')
+    drawing = (Drawing(*(substances or ('ethanol', 'water'))).raw(fractions=substances, amount=(amount, 'kg/h'), P=(3, 'bar'))
+               .equipment('H', kind, 'H-101', **conditions, **at).stream('feed', 'raw', ('H', ports[0])).stream('out', ('H', ports[1]), 'mix'))
+    return (drawing.stream('top', ('H', 'vapour'), 'spirit') if kind == 'flash_drum' else drawing).units()
+
+
+# The highest vessel pressure with a liquid level, bar. Without this check the solver gives a state below it and none above it
+# (bisected for each case); in the small vessels it already fails up to 0.001 bar below it, where the level is a few millimetres.
+LEVELS = {'process tank': (1.0376, ('heater', 1300), {'duty': (10, 'kW')}), 'small tank': (1.0247, ('heater', 1.8), {'duty': (10, 'W')}),
+          'drum': (1.0208, ('flash_drum', 1800), {'duty': (400, 'kW')}), 'tank of four': (1.0242, ('heater', 1.8, CHEMICALS), {'duty': (10, 'W')}),
+          'reactor': (1.0268, ('stirred_reactor', 2., CHEMICALS), {'jacket_temperature': (330, 'K'), 'heat_transfer': (10, 'W/K')})}
+
+
+def level_case(name, pressure):
+    _, (kind, amount, *substances), conditions = LEVELS[name]
+    return vessel(kind, amount, pressure, *substances, **conditions)
+
+
+@pytest.mark.parametrize('name', LEVELS)
+def test_a_pressure_that_would_empty_a_vessel_is_refused_and_one_below_it_is_not(name):
+    edge = LEVELS[name][0]
+    def found(pressure):
+        return [(r['severity'], r['code'], r['field']) for r in plants.calculation(level_case(name, pressure))['findings'] if 'liquid_level' in r['code']]
+    refused = [('wrong', 'no_liquid_level', 'conditions.pressure')]
+    assert found(edge + .0002) == refused and found(1.029) == (refused if edge < 1.029 else [])
+    assert found(edge - .0002) == [('note', 'thin_liquid_level', 'conditions.pressure')]
+    assert found(edge - .0025) == [] and plants.calculation(level_case(name, edge - .0025))['ready']
+
+
+def test_the_advice_of_a_refused_pressure_works(published):
+    [row] = [r for r in plants.calculation(level_case('process tank', 1.05))['findings'] if r['severity'] != 'note']
+    assert row['block'] == 'H' and 'Lower its pressure to 1.035 bar or less or feed more.' in row['message']
+    solve('low-level', level_case('process tank', 1.035))
+    assert plants.calculation(vessel('heater', 2400, 1.05, duty=(10, 'kW')))['ready']
+
+
+def test_the_level_of_a_vessel_counts_the_pressure_and_the_liquid_of_its_neighbours():
+    def chain(first, second, duty=(400, 'kW'), kind='flash_drum'):
+        ports = ('feed', 'liquid') if kind == 'flash_drum' else ('inlet', 'outlet')
+        drawing = (Drawing('ethanol', 'water').raw(P=(3, 'bar')).equipment('A', kind, 'A-1', duty=duty, pressure=(first, 'bar')).equipment('B', 'heater', 'B-1', duty=(1, 'kW'), pressure=(second, 'bar'))
+                   .stream('feed', 'raw', ('A', ports[0])).stream('mid', ('A', ports[1]), ('B', 'inlet')).stream('out', ('B', 'outlet'), 'mix'))
+        return [(r['block'], r['message']) for r in plants.calculation((drawing.stream('top', ('A', 'vapour'), 'spirit') if kind == 'flash_drum' else drawing).units())['findings'] if r['code'] == 'no_liquid_level']
+    [(block, message)] = chain(1.03, 1.0)
+    assert block == 'A' and 'at the discharge into B-1' in message and 'raise the pressure of B-1' in message
+    assert chain(1.03, 1.025) == [('B', chain(1.03, 1.025)[0][1])]        # the second one receives less: the drum made vapour
+    assert chain(1.03, 1.025, (1, 'kW'), 'heater') == []                  # and here it receives everything
+
+
 def test_a_feed_below_the_vessel_pressure_and_another_package_version_are_named():
     low = plants.calculation(edited(lambda p: p['materials'][0].update(pressure=q(0.95, 'bar'))))
     assert any(r['code'] == 'feed_below_vessel' and r['severity'] == 'note' and '0.95 bar' in r['message'] and '1.01' in r['message'] for r in low['findings'])
     other = messages(edited(lambda p: p['propertyPackage'].update(version='2')))
     assert any('unifac-dortmund-public version 1, not unifac-dortmund-public version 2' in row[3] for row in other)
+
+
+def test_an_oversized_body_is_read_to_its_end_before_it_is_refused():
+    import asyncio
+    from backend import body_limit
+    def ask(parts, declared, limit=10):
+        sent, left = [], list(parts)
+        async def receive():
+            return {'type': 'http.request', 'body': left.pop(0), 'more_body': bool(left)}
+        async def send(message):
+            sent.append((message, len(left)))
+        async def app(scope, receive, send):
+            await send({'type': 'http.response.start', 'status': 200, 'body': (await receive())['body']})
+        headers = [(b'content-length', str(declared).encode())] if declared is not None else []
+        asyncio.run(body_limit.BodyLimit(app, {'/x': limit})({'type': 'http', 'path': '/x', 'headers': headers}, receive, send))
+        return sent[0][0]['status'], sent[0][1]
+    parts = [b'12345678'] * 5
+    assert ask(parts, 40) == ask(parts, None) == ask(parts, 3) == (413, 0)      # nothing is left for the client to send
+    assert ask([b'1234'], 4) == (200, 0)
+    assert ask(parts, body_limit.DISCARD + 1) == ask(parts, 10 ** 30) == (413, 5)
 
 
 def client():

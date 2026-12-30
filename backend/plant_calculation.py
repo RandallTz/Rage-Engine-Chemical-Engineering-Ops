@@ -9,9 +9,10 @@ plant, or a condition that the unit does not take, is refused with its reason.
 from copy import deepcopy
 import math
 
+from backend import plant_steady
 from backend.plant_document import PlantInputError, check_plant
 from backend.plant_materials import amount, calculated_columns, composition, given_columns, quantity
-from backend.plant_units import DISCHARGE, EQUIPMENT, FEED, unavailable
+from backend.plant_units import DISCHARGE, EQUIPMENT, FEED, unavailable, parameter as _parameter, show as _show
 from core.modelo import published_templates as library
 from core.modelo.flowsheet import FlowsheetError
 from core.termodinamica import derived_bridge as bridge
@@ -25,17 +26,6 @@ QUANTITY = {'temperature': 'temperatura', 'jacket_temperature': 'temperatura', '
 LABEL = {'temperature': 'temperature', 'jacket_temperature': 'jacket temperature', 'pressure': 'pressure', 'duty': 'heat duty',
          'heat_transfer': 'heat transfer', 'cross_section': 'vessel cross-section', 'pressure_drop': 'pressure drop'}
 STATE = {'solid': 'a solid', 'gas': 'a gas', 'mixed': 'a mixture of solid and liquid or gas'}
-
-
-def _show(value, unit):
-    """A value in SI as a person reads it."""
-    if unit == 'K':
-        return f'{value - 273.15:.4g} °C'
-    if unit == 'Pa':
-        return f'{value / 1e5:.4g} bar'
-    if unit == 'W' and abs(value) >= 1e3:
-        return f'{value / 1e3:.4g} kW'
-    return f'{value:.4g}' + ('' if unit == '1' else ' ' + unit.replace('m2', 'm²').replace('m^2', 'm²'))
 
 
 def _names(values):
@@ -218,10 +208,6 @@ def _library():
         else:
             refused[key] = row['message']
     return units, refused
-
-
-def _parameter(unit, key):
-    return next(p for p in unit['parameters'] if p['id'] == key)
 
 
 def _cas(unit):
@@ -491,56 +477,6 @@ def calculation(document):
             'model': model, 'selection': selection_for(model, 'steady') if model else None}
 
 
-def _tank_temperatures(plant, chosen, values, raws, findings):
-    """Refuse a heat duty that takes a liquid tank out of the temperature range of its package.
-
-    In steady state the liquid of a tank leaves with the enthalpy of its feed plus the heat, Q/m, so its temperature is
-    known before the run when only tanks are above it. Without this the solver fails and cannot say why."""
-    known = {}
-
-    def leaving(identity):
-        """(mass flow, molar flows, enthalpy flow) of the liquid that leaves a tank, or None."""
-        if identity in known:
-            return known[identity]
-        known[identity] = None                  # also for a loop, which has its own finding
-        block, unit = plant.blocks[identity], chosen.get(identity)
-        sources = plant.upstream.get(identity, [])
-        data = values.get(identity, {})
-        if unit is None or unit['unit'] != 'heated-tank' or len(sources) != 1 or 'solve.Q' not in data:
-            return None
-        end, package = sources[0]['from'], unit['packages'][0]['id']
-        species = tuple(c['cas'] for c in unit['components'])
-        vessel = _parameter(unit, EQUIPMENT[block['kind']]['conditions']['pressure'])
-        pressure = data.get(vessel['id'], vessel['default'])
-        enthalpy = None
-        try:
-            if 'block' in end:
-                above = leaving(end['block'])
-                if above is None:
-                    return None
-                flow, moles, enthalpy = above
-            else:
-                raw = raws[end['material']]
-                if None in (raw['moles'], raw['flow'], raw['temperature'], raw['pressure'], raw.get('molarMass')) or set(raw['moles']) - set(species):
-                    return None
-                flow, total = raw['flow'], raw['flow'] / raw['molarMass']
-                moles = [total * raw['moles'].get(cas, 0.) for cas in species]
-                enthalpy = bridge.phase_caloric(package, species, raw['temperature'], raw['pressure'], moles, liquid_only=True)['H']
-            enthalpy += data['solve.Q']
-            bridge.phase_temperature(package, species, moles, pressure, enthalpy, quantity='H', liquid_only=True, check_stability=False)
-        except bridge.DerivedThermoError as error:
-            if error.code == 'OUT_OF_DOMAIN' and enthalpy is not None:
-                lo, hi = bridge.temperature_range(package, species, True)
-                findings.of_block(block, 'wrong', 'outside_package_range', 'conditions.duty',
-                                  f'With a heat duty of {_show(data["solve.Q"], "W")} its liquid would leave the range of the property package, '
-                                  f'{_show(lo, "K")} to {_show(hi, "K")}, so its temperature cannot be calculated. Change the heat duty or the flow.')
-            return None
-        known[identity] = flow, moles, enthalpy
-        return known[identity]
-    for identity in chosen:
-        leaving(identity)
-
-
 def _flowsheet(plant, chosen, raws, findings):
     values, compositions, defaults = {}, {}, {}
     listed = set()
@@ -578,7 +514,7 @@ def _flowsheet(plant, chosen, raws, findings):
         else:
             findings.of_block(b, 'wrong', 'out_of_range', 'conditions.pressure', f'It receives liquid from {a["name"]} at {_show(value, "Pa")}. {a["name"]} can discharge '
                               f'at {_show(limit["minimum"], "Pa")} to {_show(limit["maximum"], "Pa")}.')
-    _tank_temperatures(plant, chosen, values, raws, findings)
+    plant_steady.check(plant, chosen, values, raws, findings)
     for block in plant.equipment:
         if block['id'] in chosen:
             fed = {FEED[k] for k in FEED}      # a feed value that is still absent has its own finding, or comes through a connection

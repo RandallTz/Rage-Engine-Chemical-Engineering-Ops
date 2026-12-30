@@ -36,6 +36,7 @@ EQUIPMENT = {
 # The data behind the feed port of every unit above: its flow, its state, and the pressure where its liquid is discharged.
 FEED = {'flow': 'solve.F', 'temperature': 'feed.T', 'pressure': 'feed.P'}
 DISCHARGE = 'solve.Pout'
+OUTFLOW = 'solve.F0'       # the initial value of the state that is the flow of the outlet
 MULTIPLE = {'mixer': 'mixes streams', 'splitter': 'divides a stream'}
 
 
@@ -44,3 +45,18 @@ def unavailable(kind):
     if kind in MULTIPLE:
         return f'The Engine has no published unit that {MULTIPLE[kind]} yet, so a {name} cannot be calculated.'
     return f'The Engine has no published unit for this equipment ({name}) yet, so it cannot be calculated.'
+
+
+def show(value, unit):
+    """A value in SI as a person reads it."""
+    if unit == 'K':
+        return f'{value - 273.15:.4g} °C'
+    if unit == 'Pa':
+        return f'{value / 1e5:.4g} bar'
+    if unit == 'W' and abs(value) >= 1e3:
+        return f'{value / 1e3:.4g} kW'
+    return f'{value:.4g}' + ('' if unit == '1' else ' ' + unit.replace('m2', 'm²').replace('m^2', 'm²'))
+
+
+def parameter(unit, key):
+    return next(p for p in unit['parameters'] if p['id'] == key)

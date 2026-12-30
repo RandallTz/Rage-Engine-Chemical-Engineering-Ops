@@ -2,8 +2,13 @@
 
 `BodyLimit(app, {'/prefix/': bytes})` reads the body of a matching request up to its limit and answers 413 beyond it,
 also when the client declares no length or a false one. The admitted body is then given to the application as it came.
+An oversized body is read and thrown away before the answer, because a client that is still sending when the server
+closes sees a broken connection and not the 413. Beyond `DISCARD` bytes it is not read, and the client can see that.
 """
 from starlette.responses import JSONResponse
+
+
+DISCARD = 512 * 2 ** 20
 
 
 class BodyLimit:
@@ -15,12 +20,13 @@ class BodyLimit:
         if most is None:
             return await self.app(scope, receive, send)
         declared = next((v for k, v in scope['headers'] if k == b'content-length'), b'')
-        held, size, excess = [], 0, declared.isdigit() and (len(declared) > 15 or int(declared) > most)
-        while not excess:
+        expected = (int(declared) if len(declared) < 16 else DISCARD + 1) if declared.isdigit() else 0
+        held, size, excess = [], 0, expected > most
+        while max(size, expected) <= DISCARD:
             message = await receive()
-            held.append(message)
             size += len(message.get('body', b''))
-            excess = size > most
+            excess = excess or size > most
+            held = [] if excess else [*held, message]
             if message['type'] != 'http.request' or not message.get('more_body'):
                 break
         if excess:
