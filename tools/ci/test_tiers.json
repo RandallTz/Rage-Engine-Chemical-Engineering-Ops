@@ -63,7 +63,9 @@
     ],
     "group-4": [
       "test_demo01_flash.py",
-      "test_f5_open_region.py"
+      "test_f5_open_region.py",
+      "test_gas_outlet.py",
+      "test_vented_pot.py"
     ],
     "group-5": [
       "test_demo02_cstr.py"
@@ -111,6 +113,7 @@
       "test_material_derivation.py",
       "test_mathematical_kernel.py",
       "test_physical_equation_graphs.py",
+      "test_permanent_gases.py",
       "test_volume_substitution.py",
       "test_source_document.py",
       "test_reaction_relations.py",
@@ -381,6 +384,9 @@
     "test_operator_expansion.py": 27.53,
     "test_phase_discovery.py": 60.13,
     "test_physical_equation_graphs.py": 13.92,
+    "test_permanent_gases.py": 5,
+    "test_gas_outlet.py": 90,
+    "test_vented_pot.py": 105,
     "test_preparation_cache.py": 30.67,
     "test_psrk_mixture.py": 413.59,
     "test_cubic_uv_window_speed.py": 317.81,
