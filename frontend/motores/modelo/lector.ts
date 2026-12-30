@@ -1,7 +1,7 @@
 import {readEquilibriumReactions} from './equilibriumReactions';
 import {readIndexSet} from './indexSetContract';
 import {readFlowsheet, readFlowsheetLayout} from './flowsheet';
-import {sha256Hex} from './steadyContract';
+import {recordedRelations, timeQuantityIdentity, strip} from './recordedRelations';
 import {readKineticReactions} from '../../app/models/kineticReactions';
 import {readReverseRates} from '../../app/models/reverseRates';
 import {readEquationWorkbench} from '../../app/models/equationWorkbench';
@@ -25,9 +25,6 @@ const CLAVES = ["formato", "version", "id", "nombre", "componentes", "termodinam
 export class ErrorModelo extends Error {
   constructor(public ruta: string, public motivo: string) { super(`${ruta}: ${motivo}`); }
 }
-// Python str.strip: U+001C-U+001F and U+0085 are whitespace, U+FEFF is not.
-const EDGE = "[\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+";
-const strip = (v: string): string => v.replace(new RegExp(`^${EDGE}`), "").replace(new RegExp(`${EDGE}$`), "");
 /** True for empty or whitespace-only text as Python `str.strip` sees it. */
 const blank = (v: string): boolean => !strip(v);
 const fallo = (ruta: string, motivo: string): never => { throw new ErrorModelo(ruta, motivo); };
@@ -239,17 +236,6 @@ function readMomentumPremise(model:ModeloComun){
   if(model.volumenes.some(v=>(v.balances as unknown as Obj)?.momento===true))fallo('template.momentumPremise','A prescribed-flow premise replaces the momentum balance; no volume may balance momentum');
   checkPrescribedFlows(model);
 }
-/** Mirrors recorded_relations: workbench identities that an active operation declares a relation for or isolates. */
-export function recordedRelations(model:ModeloComun):Set<string>{
-  const workbench=(model.motores as Obj).equationWorkbench,w=workbench&&typeof workbench==='object'&&!Array.isArray(workbench)?workbench as Obj:{};
-  const active=Array.isArray(w.operations)&&Number.isSafeInteger(w.cursor)&&(w.cursor as number)>=0?w.operations.slice(0,w.cursor as number):[];
-  const given=new Set<string>();
-  for(const operation of active)if(operation&&typeof operation==='object'){
-    const o=operation as Obj,target=o.kind==='declare_relation'?o.left:o.kind==='isolate'?o.symbol:undefined;
-    if(typeof target==='string')given.add(strip(target));
-  }
-  return given;
-}
 /** Mirrors _check_prescribed_flows: every stream crossing the template has declared flow data or a recorded relation. */
 function checkPrescribedFlows(model:ModeloComun){
   const given=recordedRelations(model);
@@ -263,17 +249,6 @@ function checkPrescribedFlows(model:ModeloComun){
   });
 }
 const flowIdentity=(stream:string,component:unknown)=>timeQuantityIdentity(`q__${stream}__${String(component)}`);
-/** Workbench identity of <name>(t), as Python's catalog computes it (the name in Python repr form).
- *  Recorded operations hold only this hash, so the name cannot be compared directly. Limit: a code point assigned
- *  in only one of the two Unicode tables (Python, JavaScript engine) may be escaped by one reader and not the other. */
-export function timeQuantityIdentity(name:string){
-  const quote=name.includes("'")&&!name.includes('"')?'"':"'";
-  const text=name.replace(/\\/g,'\\\\').replace(quote==="'"?/'/g:/$^/g,"\\'").replace(/[\p{C}\p{Z}]/gu,c=>{
-    const named={'\n':'\\n','\r':'\\r','\t':'\\t',' ':' '}[c],code=c.codePointAt(0)!,hex=code.toString(16);
-    return named??(code<0x100?'\\x'+hex.padStart(2,'0'):code<0x10000?'\\u'+hex.padStart(4,'0'):'\\U'+hex.padStart(8,'0'));
-  });
-  return 'x'+sha256Hex(`Function(${quote}${text}${quote})(Symbol('t', real=True))`).slice(0,10);
-}
 
 const CONTACT_TORQUES=['motor_torque','fluid_torque','bearing_torque','other_torque'];
 /** Mirrors rigid_rotor: the recorded momentum journal deduces the rotor equation of this volume. */

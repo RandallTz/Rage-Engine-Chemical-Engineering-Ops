@@ -53,5 +53,45 @@ for(const [name,shafts] of [['dynamic-result.json',1],['steady-result.json',1],[
     assert.throws(()=>F.readFlowsheetCompilation(bad),F.FlowsheetError,String(mutate));checks++;
   }
 }
+// The pages of the product, rendered from the published results. Only the list of stored models is replaced.
+globalThis.localStorage={getItem:()=>null,setItem(){}};globalThis.window={dispatchEvent:()=>true};
+const stored={models:[]},hook=path.join(here,'app/motor/useHojasMotor.ts');cache.set(hook,{exports:{useHojasMotor:()=>stored.models}});
+const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
+const {nuevaHoja}=load(path.join(here,'app/motor/hojasMotor')),{firmaHoja}=load(path.join(here,'app/motor/modeloHojaMotor')),life=load(path.join(here,'app/models/flowsheetLifecycle'));
+const Results=load(path.join(here,'app/motor/ResultadosHoja')).default,Panel=load(path.join(here,'app/models/CompilationPanel')).default,{SteadyRoot}=load(path.join(here,'app/motor/PublishedNotice'));
+const text=element=>renderToStaticMarkup(element).replaceAll('&#x27;',"'").replaceAll('&quot;','"').replaceAll('&gt;','>').replaceAll('&lt;','<').replaceAll('&amp;','&');
+const FIXED='global uniqueness and dynamic stability are not proved',pages={};
+for(const name of ['steady-result.json','unstable-result.json','brake-result.json']){
+  const live=read(name),sheet={...nuevaHoja(live.model.nombre),id:live.model.id,commonModel:live.model};
+  const model=life.applyFlowsheet(sheet,live.result.procedencia.flowsheetCompilation),signature=firmaHoja(model);
+  stored.models=[{...model,resultado:life.flowsheetResult(model,live.result,signature),resultadoRef:undefined}];
+  const page=text(React.createElement(Results,{id:model.id})),panel=text(React.createElement(Panel,{id:model.id}));pages[name]=page;
+  let notices=0;
+  for(const {instanceId,dynamicReport:{derivedExecution:d}} of live.result.procedencia.flowsheetCompilation.stages)for(const row of [...d.contactPowers??[],...d.shaftTorques??[],...d.flowLaws??[]]){
+    for(const html of [page,panel])assert.ok(html.includes(`<strong>Notice for ${instanceId}</strong> · ${row.message}`),`${name}: ${row.message}`);
+    notices++;checks++;
+  }
+  assert.ok(notices,name);
+  // A selection saved without its notices says so; a damaged one is refused.
+  const old=structuredClone(model);delete old.flowsheetSelection.notices;stored.models=[old];
+  assert.ok(text(React.createElement(Panel,{id:model.id})).includes('prepared before its notices were stored'));
+  old.flowsheetSelection.notices=[{instanceId:'M'}];assert.throws(()=>life.currentFlowsheet(old),/Invalid saved flowsheet selection/);checks+=2;
+}
+const drive=read('brake-result.json').result.procedencia.flowsheetCompilation.stages.find(stage=>stage.dynamicReport.derivedExecution.shaftTorques?.[0].factor===-1);
+assert.ok(drive&&pages['brake-result.json'].includes(`Notice for ${drive.instanceId}</strong> · ${drive.dynamicReport.derivedExecution.shaftTorques[0].message}`));checks++;
+const stable=pages['steady-result.json'],unstable=pages['unstable-result.json'];
+assert.match(stable,/role="note"><span><strong>Linearly stable steady point<\/strong> · Instance P, [^·]+ · Largest growth rate: -0\.155/);
+assert.match(unstable,/role="alert"><span><strong>Unstable steady point<\/strong> · Instance M, Omega · Largest growth rate: 0\.111/);
+assert.ok(unstable.includes('mainly of Omega in M, grows at the rate 0.111111 1/s'));
+for(const page of [stable,unstable])assert.ok(!page.includes(FIXED)&&page.includes('global uniqueness is not proved'));
+assert.ok(!pages['brake-result.json'].includes('steady root'));checks+=5;
+// One document publishes only the sentence; without any verdict the fixed text stays.
+const single=read('unstable-document-result.json').result,rendered=result=>text(React.createElement(SteadyRoot,{result}));
+assert.match(rendered(single),/role="alert"><span><strong>Unstable steady point<\/strong> · This steady point is unstable: .* 1\/s, so a dynamic run leaves it\. Another initial speed can lead to a stable steady point\.<\/span>/);
+const scoped=scope=>{const copy=structuredClone(single);copy.procedencia.steadyDiagnostics.scope=scope;return rendered(copy);};
+assert.ok(scoped('x. This steady point is linearly stable: the slowest. Other steady points are not excluded. No physical certificate.').includes('role="note"><span><strong>Linearly stable'));
+assert.ok(scoped('x. The linear stability of this steady point is not decided: the largest. No physical certificate.').includes('role="alert"><span><strong>Stability not decided'));
+assert.ok(scoped('x. No dynamic stability or physical certificate.').includes(FIXED));
+const without=read('steady-result.json').result;delete without.procedencia.networkEvidence.numerical.solver.stability;assert.ok(rendered(without).includes(FIXED));checks+=5;
 assert.ok(rejections&&results===5&&torques===6,'Empty producer file');
-console.log(JSON.stringify({checks,rejections,results,scope:'flowsheet shaft connections: Python/TS reader parity and actual publications'}));
+console.log(JSON.stringify({checks,rejections,results,scope:'flowsheet shaft connections: Python/TS reader parity, actual publications and rendered pages'}));

@@ -42,7 +42,7 @@ def solve(model, mode, name=None):
     result = resolve(model, selection)
     assert result['estado'] == 'resuelto', result['procedencia'].get('mensaje')
     if name:
-        write(name, {'result': result, 'selection': selection})
+        write(name, {'result': result, 'selection': selection, 'model': model})
     return result
 
 
@@ -406,6 +406,7 @@ def test_an_unstable_steady_speed_is_published_as_such(start, root):
     document['datos']['rotor.initialSpeed']['declaracion']['texto'] = repr(start)
     _, system = steady_transform(sign(document))
     single = system.solve()
+    write('unstable-document-result.json', {'result': single, 'model': system.model})
     assert Series(single)('omega__' + ROTOR)[0] == pytest.approx(50., abs=1e-6)
     assert f'grows at the rate {slope:.4g}'[:26] in single['procedencia']['steadyDiagnostics']['scope']
 
