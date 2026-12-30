@@ -34,7 +34,8 @@ DISCHARGE = {'kind': 'empirical correlation',
              'validRange': 'Short opening with a rounded entry and a Reynolds number above about 20000, where the coefficient changes slowly. '
                            'Below it the coefficient is smaller. The value 0.95 is a declared datum, not a value of the paper'}
 POT = {'V': 3.0e-3, 'water': 2.0, 'T0': 283.15, 'P0': 101335.0, 'Pext': 101325.0, 'Q': 2000.0, 'area': 5.0e-6, 'Cd': 0.95,
-       'kappa': 1.33, 'tf': 600.0, 'samples': 61, 'method': 'bdf', 'rtol': 1e-8}
+       'kappa': 1.33,      # ideal-gas cp/(cp - R) of steam, Poling cp record: 1.331 at 283 K, 1.317 at 423 K; dry air 1.40
+       'tf': 600.0, 'samples': 61, 'method': 'bdf', 'rtol': 1e-8}
 
 
 def package():
@@ -66,7 +67,7 @@ def _initial_data(model, data):
         model['datos'][OWNER + name]['declaracion']['texto'] = repr(float(value))
 
 
-def pot_source(data=POT, *, outlet=True, name='Heated vessel (test)'):
+def pot_source(data=POT, *, outlet=True, drain=False, name='Heated vessel (test)'):
     model = thermal_source((OWNER,))
     model.update(id='heated-vessel', nombre=name)
     model['componentes'] = [{'id': i, 'nombre': label, 'simbolo': symbol, 'identidadQuimica': {'cas': cas}}
@@ -104,6 +105,8 @@ def pot_source(data=POT, *, outlet=True, name='Heated vessel (test)'):
     if outlet:
         model['corrientes'].append({'id': 'outlet', 'desde': OWNER, 'hasta': None, 'componenteIds': list(COMPONENTS), 'mecanismo': 'convectivo',
                                     'constante': False, 'materia': {'modo': 'por_componente', 'base': 'masica', 'caudalIds': {}}})
+        if drain:
+            model['corrientes'].append({**copy.deepcopy(model['corrientes'][0]), 'id': 'drain'})
         volume['balances']['momento'] = True
         mj = momentum.edit_journal({'format': momentum.FORMAT, 'version': 1, 'volumes': {}}, OWNER, {'kind': 'start'})
         for flag in ('pressureStress', 'massContinuity', 'negligibleViscousStress', 'negligibleBodyForce', 'zeroVelocityY', 'zeroVelocityZ',
@@ -113,10 +116,13 @@ def pot_source(data=POT, *, outlet=True, name='Heated vessel (test)'):
     return leer_modelo_comun(model)
 
 
-def author_pot(data=POT, *, outlet=True, prescribed=()):
+def author_pot(data=POT, *, outlet=True, prescribed=(), drain=False, wrong=None):
     """`prescribed` names the families ('matter', 'energy') whose balances take a declared flow instead of the deduced one.
-    Such a model is wrong on purpose: the admission must refuse it."""
-    author = SharedAuthor(pot_source(data, outlet=outlet))
+    Such a model is wrong on purpose: the admission must refuse it. `wrong` changes one recorded law (see `law`), also to
+    write a correct law in another form. `drain` adds a liquid outlet with a declared flow."""
+    wrong = wrong or {}
+    law = lambda name, text: wrong.get(name, '{}').replace('{}', text)  # noqa: E731
+    author = SharedAuthor(pot_source(data, outlet=outlet, drain=drain))
     add, q, o = author.append, author.quantity, OWNER
     f = lambda name: sp.Function(name)(T)  # noqa: E731
     names = {}
@@ -124,16 +130,20 @@ def author_pot(data=POT, *, outlet=True, prescribed=()):
         add('declare_symbol', name=name, unit=unit)
     out = {'data': data, 'outlet': outlet}
     if outlet:
-        molar = {k: q(f(f'phase_{k}__{o}__V')) for k in ('h', 'v', 'M', 'amount')}
+        gas = wrong.get('phase', 'V')
+        of = lambda label: {k: q(f(f'phase_{k}__{o}__{label}')) for k in ('h', 'v', 'M', 'amount')}  # noqa: E731
+        molar = of(gas)
+        mean = '+'.join(q(f(f'phase_x_{i}__{o}__V')) + '*' + q(sp.Symbol(f'molar_mass_{i}__{o}', real=True)) for i in COMPONENTS)
+        wrong = {k: v.replace('<sum x M>', '(' + mean + ')').replace('<v>', molar['v']) for k, v in wrong.items()}
         for symbol, right, reason, kind in [
-                (f(f'p_r__{o}'), q(f(f'P__{o}')), 'The stagnant interior has the uniform pressure of the volume', 'constitutive'),
-                (f(f'rho_r__{o}'), f"{molar['M']}/{molar['v']}", 'The stream is drawn from the gas phase of the volume', 'constitutive'),
+                (f(f'p_r__{o}'), law('p_r', q(f(f'P__{o}'))), 'The stagnant interior has the uniform pressure of the volume', 'constitutive'),
+                (f(f'rho_r__{o}'), law('rho_r', f"{molar['M']}/{molar['v']}"), 'The stream is drawn from the gas phase of the volume', 'constitutive'),
                 (f(f'p_exterior__{o}'), 'exteriorPressure', 'Prescribed pressure outside the volume', 'constitutive')]:
             relation = author.relation(q(symbol), right, reason, 'momentum', kind)
             out.setdefault('interior', []).append((symbol, relation))
         add('declare_function', name='outletMassFlow', unit='kg/s', dependencies=[q(T)])
         G = f(f'G_outlet__{o}')
-        out['flow'] = add('declare_relation', 'momentum', left='outletMassFlow', right=f'dischargeCoefficient*outletArea*{q(G)}', relationKind='constitutive',
+        out['flow'] = add('declare_relation', 'momentum', left='outletMassFlow', right=law('W', f'dischargeCoefficient*outletArea*{q(G)}'), relationKind='constitutive',
                         reason='The real stream carries a declared fraction of the ideal mass flow of the smallest section', source=DISCHARGE)
         add('declare_domain', 'momentum', sources=[out['flow']], symbol='dischargeCoefficient', domain='interval', lower='0.8', upper='1',
             lowerOpen=False, upperOpen=False, reason='Range of the discharge coefficient of a rounded opening')
@@ -141,22 +151,27 @@ def author_pot(data=POT, *, outlet=True, prescribed=()):
         add('declare_function', name='gasVolume', unit='m3', dependencies=[q(T)])
         out['gasVolume'] = author.relation('gasVolume', f"{molar['amount']}*{molar['v']}", 'Volume of the gas phase', kind='definition')
         add('declare_domain', sources=[out['gasVolume']], symbol='gasVolume', domain='positive', reason='The drawn gas phase is present')
-    if prescribed:
+    if prescribed or drain:
         add('declare_symbol', name='declaredFlow', unit='kg/s')
 
     def stream_law(i, family):
         key, rate, reason = (f'outlet.{i}', 'outletMassFlow', 'The outgoing stream has the composition of the gas phase of the volume')
         if family in prescribed:
-            key, rate, reason = (f'declared.{i}', 'declaredFlow', 'Declared flow of the outgoing stream')
+            key, rate, reason = (f'declared.{i}', law('declared', 'declaredFlow'), 'Declared flow of the outgoing stream')
         if key not in out:
             M = q(sp.Symbol(f'molar_mass_{i}__{o}', real=True))
-            out[key] = author.relation(q(f(f'q__outlet__{i}')), f"{rate}*{q(f(f'phase_x_{i}__{o}__V'))}*{M}/{molar['M']}", reason, kind='constitutive')
+            out[key] = author.relation(q(f(f'q__outlet__{i}')), f"{rate}*{law('x', q(f(f'phase_x_{i}__{o}__{gas}')))}*{M}/{molar['M']}", reason, kind='constitutive')
         return out[key]
     for i in COMPONENTS:
         mass = f(f'm__{o}__{i}')
         current = next(k for k in author.selected if k.startswith(f'matter.{o}.') and author.source.nodes[k].equation.lhs == sp.diff(mass, T))
         if outlet:
             current = author.substitute(current, stream_law(i, 'matter'), f(f'q__outlet__{i}'))
+        if drain:
+            liquid = of('L')
+            out[f'drain.{i}'] = author.relation(q(f(f'q__drain__{i}')), f"declaredFlow*{q(f(f'phase_x_{i}__{o}__L'))}*"
+                f"{q(sp.Symbol(f'molar_mass_{i}__{o}', real=True))}/{liquid['M']}", 'Declared flow of liquid from the volume', kind='constitutive')
+            current = author.substitute(current, out[f'drain.{i}'], f(f'q__drain__{i}'))
         out[f'mass.{i}'] = current
     U = f('U__' + o)
     current = next(k for k in author.selected if k.startswith(f'energy.{o}.') and author.source.nodes[k].equation.lhs == sp.diff(U, T))
@@ -164,10 +179,16 @@ def author_pot(data=POT, *, outlet=True, prescribed=()):
         for i in COMPONENTS:
             current = author.substitute(current, stream_law(i, 'energy'), f(f'q__outlet__{i}'), 'energy')
         average = f('energy_average_0__outlet')
-        out['enthalpy'] = author.relation(q(average), f"{molar['h']}/{molar['M']}",
+        out['enthalpy'] = author.relation(q(average), law('h', f"{molar['h']}/{molar['M']}"),
             'The outgoing stream has the enthalpy of the gas phase; with a stagnant interior this is also its total enthalpy at the outlet', 'energy', 'constitutive')
         current = author.substitute(current, out['enthalpy'], average, 'energy')
-    heat = author.relation(q(f('energy_heat_rate__' + o)), 'heatDuty', 'Prescribed heat duty', 'energy')
+        if drain:
+            for i in COMPONENTS:
+                current = author.substitute(current, out[f'drain.{i}'], f(f'q__drain__{i}'), 'energy')
+            average = f('energy_average_0__drain')
+            enthalpy = author.relation(q(average), f"{liquid['h']}/{liquid['M']}", 'The drained liquid has the enthalpy of the liquid phase', 'energy', 'constitutive')
+            current = author.substitute(current, enthalpy, average, 'energy')
+    heat = author.relation(q(f('energy_heat_rate__' + o)), law('heat', 'heatDuty'), 'Prescribed heat duty', 'energy')
     out['energy'] = author.substitute(current, heat, f('energy_heat_rate__' + o), 'energy')
     return author, out
 
@@ -201,7 +222,7 @@ def select_pot(author, out):
         rows += [('dischargeCoefficient', 'solve.Cd', data['Cd'], '1'), ('outletArea', 'solve.A', data['area'], 'm2'),
                  ('exteriorPressure', 'solve.Pext', data['Pext'], 'Pa'), (f'kappa__{o}', 'solve.kappa', data['kappa'], '1')]
     if any(str(v) == 'declaredFlow' for v in quantities.values()):
-        rows.append(('declaredFlow', 'solve.W', 1e-5, 'kg/s'))
+        rows.append(('declaredFlow', 'solve.W', data.get('W', 1e-5), 'kg/s'))
     for name, key, value, unit in rows:
         sel['parameters'][named(name)] = key if value is None else _datum(model, key, value, unit)
     sel['checks'] = [{'equationId': f'matter.{o}.total', 'scaleDataId': _datum(model, 'scale.mass', 1, 'kg')}]

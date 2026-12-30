@@ -127,8 +127,44 @@ class GasOutlet(unittest.TestCase):
     def test_matter_and_energy_cannot_leave_with_different_flows(self):
         for family in ('matter', 'energy'):
             with self.subTest(prescribed=family):
-                # The second code is the one of the stream-relation check (claude/stream-relation-risks-2), which runs first.
-                self.assertIn(self.refused(select_pot(*author_pot(prescribed=(family,))))['code'], ('uncovered_balance', 'stream_law_conflict'))
+                self.assertEqual(self.refused(select_pot(*author_pot(prescribed=(family,))))['code'], 'stream_law_conflict')
+
+    def test_laws_that_do_not_describe_this_vessel_are_refused(self):
+        both = ('matter', 'energy')
+        cases = {
+            'interior pressure of another state': (dict(wrong={'p_r': '1.2*{}'}), 'p_r__drum'),
+            'twice the vapour density': (dict(wrong={'rho_r': '2*{}'}), 'rho_r__drum'),
+            'negative discharge coefficient': (dict(wrong={'W': '-{}'}), 'opposite'),
+            'liquid through the gas outlet': (dict(wrong={'phase': 'L'}), 'rho_r__drum'),
+            'flux only in a heat law': (dict(prescribed=both, wrong={'heat': 'heatDuty+outletMassFlow*heatDuty/declaredFlow/1000000000'}), 'No stream'),
+            'declared flow plus a trace of the flux': (dict(prescribed=both, wrong={'declared': '(declaredFlow+outletMassFlow/1000000000)'}), 'another flow'),
+        }
+        for name, (options, text) in cases.items():
+            with self.subTest(case=name):
+                found = self.refused(select_pot(*author_pot(**options)))
+                self.assertEqual(found['code'], 'unsupported_momentum_regime', found)
+                self.assertIn(text, found['message'])
+
+    def test_a_wrong_enthalpy_or_composition_is_refused(self):
+        for changes, code in (({'h': '3*{}/2'}, 'stream_enthalpy_mismatch'), ({'h': '0*{}'}, 'stream_enthalpy_mismatch'),
+                              ({'x': '{}*{}'}, 'stream_composition_mismatch')):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.refused(select_pot(*author_pot(wrong=changes)))['code'], code)
+
+    def test_a_correct_law_in_another_form_is_admitted(self):
+        for changes in ({'rho_r': '<sum x M>/<v>'}, {'W': '({})/2+({})/2'}, {'h': '2*{}/2'}):
+            with self.subTest(changes=changes):
+                DerivedSystem(select_pot(*author_pot(wrong=changes)))
+
+    def test_a_liquid_drain_beside_the_gas_outlet_closes_the_mass(self):
+        data = dict(POT, T0=368., W=1e-3, tf=20., samples=321)
+        result = resolve_system(DerivedSystem(select_pot(*author_pot(data, drain=True))))
+        self.assertEqual(result['estado'], 'resuelto')
+        mass, W, t = sum(series(result, f'm__drum__{i}') for i in (1, 2, 3)), series(result, 'outletMassFlow'), np.linspace(0, 20, 321)
+        self.assertGreater(W[-1], W[0])
+        # The trapezoidal sum of the published flow differs by 2.2e-6 kg with 41 samples and 8.6e-8 kg with 321.
+        gas = np.sum((W[1:] + W[:-1]) / 2 * np.diff(t))
+        self.assertAlmostEqual(mass[0] - mass[-1], gas + data['W'] * 20, delta=1e-4 * gas)
 
     def test_a_saved_journal_without_the_outlet_assumption_still_runs(self):
         from derived_momentum_inputs import author_outlet, select_outlet

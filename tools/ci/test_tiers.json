@@ -387,7 +387,7 @@
     "test_phase_discovery.py": 60.13,
     "test_physical_equation_graphs.py": 13.92,
     "test_permanent_gases.py": 5,
-    "test_gas_outlet.py": 90,
+    "test_gas_outlet.py": 170,
     "test_vented_pot.py": 105,
     "test_preparation_cache.py": 30.67,
     "test_psrk_mixture.py": 413.59,
