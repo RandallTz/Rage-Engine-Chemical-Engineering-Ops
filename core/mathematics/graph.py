@@ -63,22 +63,35 @@ def _large_explicit(equation,unknown):
 
 
 def _vanishes(expression):
-    """True when the expression is zero to 30 digits at every one of three generic points: a denominator that simplification
-    would have cancelled to zero. One nonzero value proves that it is not identically zero."""
+    """True when the expression is zero to 30 digits at every generic point where it is real: a denominator that simplification
+    would have cancelled to zero. One nonzero value proves that it is not identically zero. Quantities without a positive
+    assumption take both signs, and each factor is compared by itself, because a product has no terms to measure a zero against."""
     expression=si_magnitude(expression)
     atoms=sorted((a for a in expression.atoms(sp.Symbol,sp.core.function.AppliedUndef,sp.Derivative,sp.Integral)),key=sp.srepr)
-    names={a:sp.Dummy('v',positive=True) for a in atoms}
+    names={a:sp.Dummy('v',positive=True) if a.is_positive else sp.Dummy('v',real=True) for a in atoms}
     replaced=expression.xreplace(names)
-    decided=False
-    for shift in (2,5,11):
-        point={v:sp.Rational(7*i+shift+13,3*i+shift+4) for i,v in enumerate(names.values())}
-        terms=[sp.N(term.xreplace(point),60) for term in sp.Add.make_args(replaced)]
-        if not all(term.is_number and term.is_finite for term in terms):
-            continue
-        if abs(sp.Add(*terms))>sp.Float('1e-30')*max(abs(term) for term in terms):
+    signs=((1,1),(-1,-1),(1,-1),(-1,1))
+    points=[{v:sp.Rational(7*i+shift+13,3*i+shift+4)*(1 if v.is_positive else pair[i%2]) for i,v in enumerate(names.values())}
+            for shift,pair in zip((2,5,11,17),signs)]
+    def zero(part):
+        if part.is_number:
+            return part.is_zero is True or not part.is_Atom and _small([sp.N(term,60) for term in sp.Add.make_args(part)]) is True
+        if part.is_Mul:
+            return any(zero(factor) for factor in part.args)
+        if part.is_Pow and part.exp.is_number:
+            return part.exp.is_positive is True and zero(part.base)
+        if isinstance(part,sp.exp):
             return False
-        decided=True
-    return decided
+        verdicts=[_small([sp.N(term.xreplace(point),60) for term in sp.Add.make_args(part)]) for point in points]
+        return False not in verdicts and True in verdicts
+    return zero(replaced)
+
+
+def _small(terms):
+    """Whether the sum is zero to 30 digits of its largest term (or below 1e-40 for a single term); None without a real value."""
+    if not all(term.is_number and term.is_finite and term.is_real for term in terms):
+        return None
+    return bool(abs(sp.Add(*terms))<=(sp.Float('1e-30')*max(abs(term) for term in terms) if len(terms)>1 else sp.Float('1e-40')))
 
 
 def _explicit_domain(expression):

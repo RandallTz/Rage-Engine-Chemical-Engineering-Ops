@@ -52,6 +52,26 @@ def _stability_text(stability):
     return 'minimum tm %.3g' % tm + (', trial phase ' + str(phase) if phase else '')
 
 
+def introduced_definitions(system, known):
+    """{name: right-hand side}: the first relation declared for each quantity that the author introduced (`declare_function`)
+    in terms of `known` quantities and of other such names, each after those it uses.
+
+    The relation only gives a meaning to a new name, so nothing is proved about it; it is expanded where the name is used."""
+    applied = sp.core.function.AppliedUndef
+    introduced = {q.func for q in system.replayed.introduced.values() if isinstance(q, applied)}
+    found, pending = {}, [node.equation for key, node in system.graph.nodes.items() if node.rule == 'declared_relation' and key.startswith('operation.')
+                          and isinstance(node.equation, sp.Equality) and isinstance(node.equation.lhs, applied)
+                          and node.equation.lhs.func in introduced and node.equation.lhs not in known]
+    changed = True
+    while changed:
+        changed = False
+        for equation in pending:
+            if equation.lhs not in found and not equation.rhs.has(sp.Derivative) and equation.rhs.atoms(applied) <= {*known, *found}:
+                found[equation.lhs] = equation.rhs
+                changed = True
+    return found
+
+
 class PackageClosure:
     """One volume's recorded package closure, lowered for derived execution."""
 
@@ -499,6 +519,12 @@ class RigidVapourClosure(PackageClosure):
         self.outputs = [quantity for quantity, _ in self.output_map]
         self.pressure_relation = self._deduced_pressure()
 
+    def phase_state(self, N, H, U, V, amounts):
+        """{closure output: value} of the per-phase quantities of a single phase."""
+        M = sum(x * sp.Rational(float(m)) for x, m in zip(amounts, self.molar_masses)) / N
+        values = {'amount': N, 'h': H / N, 'u': U / N, 'v': V / N, 'M': M, 'present': sp.S.One, 'liquid_volume': V if self.phases == ('L',) else sp.S.Zero}
+        return {quantity: amounts[key[2]] / N if key[0] == 'x' else values[key[0]] for quantity, key in self.output_map if key[0] == 'x' or key[0] in values}
+
     def check_package_rows(self, keys, potentials):
         """Prove each recorded row on the ideal-gas state that the recorded chemical potentials define.
 
@@ -524,6 +550,10 @@ class RigidVapourClosure(PackageClosure):
         V, S = total * R * T / P, -sp.diff(G, T)
         state.update({self.V: V, q('G'): G, q('S'): S, q('H'): G + T * S, q('U'): G + T * S - P * V,
                       sp.Function('G_package__' + self.owner)(T, P, *n): G})
+        state.update(self.phase_state(total, state[q('H')], state[q('U')], V, n))
+        data.update({s: sp.Rational(float(v)) for s, v in self.constants.items()})
+        for name, body in introduced_definitions(system, {*state, *local}).items():
+            state[name.xreplace(local)] = exact(body).xreplace(state).doit()
         points = [{T: sp.Integer(353), P: sp.Integer(70123), **{x: sp.Rational(i + 2, 7) for i, x in enumerate(n)}},
                   {T: sp.Integer(431), P: sp.Integer(260417), **{x: sp.Rational(11, 3 * i + 5) for i, x in enumerate(n)}}]
         for key in keys:
