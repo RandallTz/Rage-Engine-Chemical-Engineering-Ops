@@ -50,3 +50,4 @@ verify_three_liquid_diagrams.mjs       # ~90 s; spawns Python for actual route p
 verificar_source_edit.mjs :: ../tests/test_source_edit.py   # ~25 s; a missing publication fails
 verificar_source_range.mjs :: ../tests/test_source_range.py   # ~6 s; a missing publication fails
 verificar_domain_margins.mjs :: ../tests/test_domain_margins.py   # ~22 s; a missing publication fails
+app/plants/verify_plant_units.mjs     # 1; units offered by the plant forms against core/unidades

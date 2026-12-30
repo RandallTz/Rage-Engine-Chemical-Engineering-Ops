@@ -1314,6 +1314,20 @@ L1-A needs a reaction whose species all have vapour data. The esterification of 
 
 Without a new decision, the existing panels can take recycle, heat and work connections, all data of an instance, the stream table and *Open deduction*. A full-width process canvas, or a product screen that hides Transform, needs a user decision, because `ModelWorksheet` owns the Model layout and only the four workspaces are authorized.
 
+#### Simulator screen: first slice (29 December 2026, `sim-shell`)
+
+`/plants` lists plants and opens one in three phases. It has its own layout; the four workspaces are unchanged.
+
+| Phase | Works now | Limit |
+|---|---|---|
+| Substances | Lists the substances, data and property packages that the Engine publishes, and shows which packages admit the choice. A material outside the catalog can be named, without data | The catalog has eight substances. No property is evaluated or plotted |
+| Plant | Stages by purpose, their operations and their equipment on a diagram with levels; streams with inherited boundaries; raw material with state, composition and condition; assumed blocks with declared data and source; a list of what is missing; undo and redo | Equipment is drawn and connected, never calculated: no template is published. Heat and work connect only inside one operation. A recycle is drawn like any stream and not yet declared by the user |
+| Results | States that nothing has been calculated | No result exists |
+
+Plants are saved in the browser, with a size limit, a message when the storage is full and a warning when another window changed the plant; they can be exported and imported. The contract is in [plant-document.md](../contracts/plant-document.md). The generic pieces are in `frontend/modules` (`block-diagram`, `edit-history`, `document-store`, `process-symbols`); `frontend/modules/verify_modules.mjs` fails when one imports from outside. No second project uses them yet.
+
+Checks: contract, modules and units in the CI verifier lists; the browser walkthrough `verify_plants_screen.mjs` runs by hand. Not yet reviewed independently. Next: read published templates (`sim-templates`), check their ports against the drawing, and offer them in the library.
+
 #### Ordered base work
 
 | # | Work (owning phase) | Depends on | Acceptance | Unlocks |

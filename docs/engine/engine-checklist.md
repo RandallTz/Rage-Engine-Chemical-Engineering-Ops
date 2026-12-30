@@ -1,6 +1,6 @@
 # Engine capabilities
 
-Reviewed: 2026-11-07. Scope inventory, not an individual-run certificate.
+Reviewed: 2026-12-29. Scope inventory, not an individual-run certificate.
 
 Source: frontend/app/checklist/datos.ts. The live page and download use this same registry.
 
@@ -60,6 +60,8 @@ Workspace: Model → Transform → Solve → Results
 - [x] U1 acceptance for fixed M1-A/B/C: tenfold RK45/BDF tolerance refinement against analytic/matrix references, scaled conservation checks, explicit located diagnostics, versioned product selection and storage invalidation, and an isolated coupled-model browser cycle through Model → Transform → Solve → Results. This certifies only the admitted fixed suite.
 - [x] The multiphysics battery records solved cases, intentional diagnostics and unsupported spatial cases separately.
 - [x] Density-volume forms in Python (27 December 2026; independently reviewed, accepted and merged 28 December 2026): the balance engine derives fixed V, V(t), prescribed or constant density, the volume state and uniform local densities from the recorded material deduction; Model, compilation and assessment send assumptions instead of browser equations; Solve runs all of them on the server, with no browser fallback; Transform and scaled execution take their equations from Python. Fourteen cases agree with the old browser solver and with analytic solutions, including zero initial volume, depletion, V(t) reaching zero and BDF, and 12 source documents are structurally equal.
+- [x] Process simulator screen, first slice (product, measured apart from the Engine; 29 December 2026; not yet independently reviewed): /plants saves plants made of stages, operations and equipment with inherited streams, raw material with state and condition, declared data with source and a list of what is missing. Substances and packages come from the Engine catalog. Nothing is calculated.
+- [ ] Process simulator: run a plant from published equipment templates and show its results; no equipment template is available in /plants yet.
 - [ ] Independent review of the flowsheet workspace repairs and browser acceptance; model-file import for the seeded fixture was not tested. Phase-compatible vapour connections, executed recycles and the column stage remain pending.
 - [ ] Hierarchical multiphysics model instances with pinned revisions, independent state and typed physical interfaces; the current flat-region assembly is not this capability.
 - [ ] Complete auxiliary wall and unused storage/passage provenance bridges beyond the verified workbench path; the M1 wall remains an explicit constitutive premise with no fundamental-law projection claimed.

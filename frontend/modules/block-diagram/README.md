@@ -1,0 +1,26 @@
+# block-diagram
+
+One level of a hierarchical diagram: blocks with connection points, orthogonal lines and a level path. It draws and reports gestures; the page owns the document. Needs React 19 and `@xyflow/react` 12 (MIT).
+
+```tsx
+<BlockDiagram label="Factory" nodes={nodes} edges={edges} path={[{ id: null, label: 'Factory' }, { id: 'line1', label: 'Line 1' }]}
+  selection={ids} onSelect={setIds} onMove={save} onConnect={join} connectionProblem={(from, to) => null}
+  onDelete={remove} onEnter={open} onLeave={open} onUndo={undo} onRedo={redo} onDropItem={add} />
+```
+
+- A node gives its size, its drawing (`content`) and its ports in pixels. `canEnter` allows opening it.
+- `setDiagramItem(event, text)` starts a drag from a list; `onDropItem` receives that text and the position.
+- Undo and redo are callbacks: pair the diagram with `edit-history`.
+- Each level opens fitted to the window.
+
+| Action | Mouse | Keyboard |
+|---|---|---|
+| Select | Click; Ctrl or Shift adds; Shift and drag for an area | Tab, then Enter; Ctrl+A for all |
+| Move | Drag | Arrow keys |
+| Connect | Drag, or click one port and then another | Provided by the page |
+| Open, leave a level | Double click; click the path | Enter on a selected block; Alt+Up |
+| Delete, undo, redo | – | Delete; Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z |
+
+Colours: optional `--diagram-*` CSS variables, listed in `blockDiagram.module.css`.
+
+Check: `node modules/block-diagram/verify_block_diagram.mjs` from `frontend/`.
