@@ -16,6 +16,7 @@ from scipy.optimize import brentq
 
 import equilibrium_reaction_liquid_inputs as L
 import rigid_eos_inputs as E
+from equilibrium_reaction_inputs import author as isothermal_gas
 import test_f5_rigid_region as RIGID_IDEAL
 from core.compilador.derived import DerivedSystem, resolve_system
 from core.compilador.derived_graph import LoweringError, source_signature
@@ -260,22 +261,77 @@ def test_a_name_of_the_author_is_expanded_in_the_proof(case, names, left, right,
 
 
 # --- the same proof at fixed H and P -------------------------------------------------------------------------
-@pytest.fixture(scope='module', params=['gas', 'liquid'])
-def isobaric(request):
+def _isobaric(kind, **options):
     """The two adiabatic isobaric regions of tests/test_equilibrium_reaction_thermal.py."""
-    if request.param == 'gas':
+    if kind == 'gas':
         species, nu, feed, P = L.VAPOUR, L.VAPOUR_NU, L.VAPOUR_REFERENCE, 2e4
         H = float(L.gas_enthalpy(species, feed, 360.))
         xi, T = L.coupled_gas_reference(species, nu, feed, H, P, (.99, 400))
         model = L.thermal_author('gas', species, nu, feed, 'unifac-original', 'vapor', 'gas', P, H, (370, 430), (float(xi) - 5e-4, float(xi) + 4e-4),
-                                 float(xi), state_width=1e-6, step_tolerance=1e-15)
+                                 float(xi), state_width=1e-6, step_tolerance=1e-15, **options)
     else:
         species, nu, feed, P = L.SPECIES, L.NU, (1, 1, 0, 0), 101325.
         H = float(L.liquid_enthalpy(species, feed, 340., P, 'original'))
         xi, T = L.coupled_liquid_reference(species, nu, feed, H, P, 'original', (.63, 350))
         model = L.thermal_author('liquid', species, nu, feed, 'unifac-original', 'liquid', 'liquid', P, H, (330, 370), (float(xi) - .02, float(xi) + .02),
-                                 float(xi) + .005)
-    return {'model': model, 'owner': request.param, 'P': P, 'H': H, 'xi': float(xi), 'T': float(T)}
+                                 float(xi) + .005, **options)
+    return {'model': model, 'owner': kind, 'P': P, 'H': H, 'xi': float(xi), 'T': float(T)}
+
+
+@pytest.fixture(scope='module', params=['gas', 'liquid'])
+def isobaric(request):
+    return _isobaric(request.param)
+
+
+def _peng_robinson(kind):
+    species, nu, feed, phase, volume, temperature, T_box, xi_box, seed, _ = CASES[kind]
+    return E.author(species, nu, feed, phase, volume, _energy(species, feed, volume, temperature), T_box, xi_box, seed)[0]
+
+
+REGIONS = {      # model builder, volume
+    'isobaric vapour': (lambda: _isobaric('gas')['model'], 'gas'), 'isobaric liquid': (lambda: _isobaric('liquid')['model'], 'liquid'),
+    'isobaric vapour with a heat law': (lambda: _isobaric('gas', heat=2., energy_width=20.)['model'], 'gas'),
+    'ideal rigid vapour': (RIGID_IDEAL._author, 'gas'), 'ideal gas at T and P': (isothermal_gas, 'gas'), 'liquid at T and P': (L.esterification, 'liquid'),
+    'Peng-Robinson vapour': (lambda: _peng_robinson('vapor'), 'region'), 'Peng-Robinson liquid': (lambda: _peng_robinson('liquido'), 'region'),
+}
+
+
+@pytest.mark.parametrize('order', ['before', 'before, selected', 'before, energy family', 'after', 'after, the same relation'])
+@pytest.mark.parametrize('region', REGIONS)
+def test_a_second_relation_of_a_reacting_potential_is_refused(monkeypatch, region, order):
+    """mu_1 = 3 R T recorded before the true relation was the one that the run read and published. With the heat law the
+    heater also reads it: Q = W mu_1/(3 R T)."""
+    build, owner = REGIONS[region]
+    if 'heat' in region and not order.startswith('before'):
+        pytest.skip('The heat law reads the first relation.')
+    record, t, false, true = L._SharedAuthor.relation, sp.Symbol('t', real=True), [], []
+
+    def relation(self, left, right, reason, *rest, **options):
+        q = self.quantity
+        mu, wrong = q(sp.Function('mu_1__' + owner)(t)), '3*gasConstant*' + q(sp.Function('T__' + owner)(t))
+        add = lambda body: record(self, mu, body, 'A second relation', 'energy' if 'energy' in order else 'thermodynamics', 'constitutive')
+        if order.startswith('before') and not false and (left == mu or reason == 'Constant heater power'):
+            false.append(add(wrong))
+        if 'heat' in region and reason == 'Constant heater power':
+            right = f'heaterPower*{mu}/({wrong})'
+        key = record(self, left, right, reason, *rest, **options)
+        if left == mu and not true:
+            true.append(key)
+            if order.startswith('after'):
+                false.append(add(right if 'same' in order else wrong))
+        return key
+    monkeypatch.setattr(L._SharedAuthor, 'relation', relation)
+    model = copy.deepcopy(build())
+    monkeypatch.undo()
+    if 'selected' in order:
+        a = L._SharedAuthor(model); a.definition = copy.deepcopy(model['motores']['equationWorkbench']); a.refresh()
+        model['motores']['derivedExecution']['reconstructions'].append({'quantityId': a.quantity(sp.Function('mu_1__' + owner)(t)), 'equationId': false[0]})
+        model['motores']['derivedExecution']['sourceSignature'] = source_signature(model)
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(model)
+    row = caught.value.diagnostics[0]
+    assert row['code'] == 'reaction_chemical_potential_ambiguous'
+    assert false[0] in row['message'] and true[0] in row['message']
 
 
 @pytest.mark.parametrize('name', [n for n in FALSE if n != 'entropy per mole'])
@@ -381,8 +437,11 @@ def test_a_hidden_zero_is_found_in_a_product_and_never_from_one_sign_only():
     _, conditions = solve_unique(sp.Eq(u, large + 1 / (sp.Abs(x) - x), evaluate=False), u)      # nonzero for x < 0
     assert sp.Ne(sp.Abs(x) - x, 0, evaluate=False) in conditions
     p = sp.Symbol('p', positive=True)
-    _, conditions = solve_unique(sp.Eq(u, large + 1 / (sp.Rational(1, 10 ** 50) * p + 0), evaluate=False), u)      # small, not zero
-    assert conditions
+    for small in (p / 10 ** 50, sp.exp(-500) * p, sp.exp(-500) * sp.log(p), sp.sin(sp.Rational(1, 10 ** 50)) * p):      # small, not zero
+        solve_unique(sp.Eq(u, large + 1 / small, evaluate=False), u)
+    zero = sp.sqrt(2) + sp.sqrt(3) - sp.sqrt(5 + 2 * sp.sqrt(6))
+    with pytest.raises(MathematicsError, match='zero for every state'):
+        solve_unique(sp.Eq(u, large + 1 / (zero * p), evaluate=False), u)
 
 
 def test_premises_are_discharged_only_when_they_follow_from_the_domain(case):

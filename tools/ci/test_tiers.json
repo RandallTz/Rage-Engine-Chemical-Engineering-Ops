@@ -341,7 +341,7 @@
     "test_f5_newton_resolution_componentwise.py": 5.09,
     "test_f5_newton_roundoff.py": 25.84,
     "test_f5_open_region.py": 520,
-    "test_f5_rigid_eos.py": 460,
+    "test_f5_rigid_eos.py": 700,
     "test_f5_rigid_region.py": 1322,
     "test_f5_second_law_execution.py": 300,
     "test_f5_standard_potential.py": 717.51,
