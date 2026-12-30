@@ -188,17 +188,22 @@ TRUE = {
 }
 
 
-def _recorded(model, owner, left, right, family='thermodynamics', kind='constitutive'):
-    """The model with one more recorded relation."""
+def _recorded(model, owner, left, right, family='thermodynamics', kind='constitutive', names=()):
+    """The model with one more recorded relation; names: (name, unit, right-hand side) of quantities introduced before it."""
     model, t = copy.deepcopy(model), sp.Symbol('t', real=True)
     a = L._SharedAuthor(model); a.definition = copy.deepcopy(model['motores']['equationWorkbench']); a.refresh()
     if 'muRef' in right:
         a.append('declare_symbol', name='muRef', unit='J/mol')
         model['motores']['derivedExecution']['parameters']['muRef'] = _datum(model, 'muRef', -12345., 'J/mol')
-    names = {n: a.quantity(sp.Function(n + '__' + owner)(t)) for n in ('T', 'V', 'P', 'U', 'S', 'H', 'G', *(q + str(i) for q in ('n_', 'mu_') for i in range(1, 5)))}
-    names.update({n: a.quantity(sp.Function(n)(t)) for n in ('standardPotential1', 'standardPotential2')})
-    names['N'] = '(' + '+'.join(names['n_' + str(i)] for i in range(1, 5)) + ')'
-    a.relation(left.format(**names), right.format(**names), 'One more relation', family, kind)
+    ids = {n: a.quantity(sp.Function(n + '__' + owner)(t)) for n in ('T', 'V', 'P', 'U', 'S', 'H', 'G', *(q + str(i) for q in ('n_', 'mu_') for i in range(1, 5)))}
+    known = {str(q.func): q for q in a.result.introduced.values() if isinstance(q, sp.core.function.AppliedUndef)}
+    ids.update({n: a.quantity(known[n]) for n in ('standardPotential1', 'standardPotential2', 'standardPotential3', 'activityCoefficient1') if n in known})
+    ids.update({'standardPotential' + str(i): a.quantity(known['pureLiquidPotential' + str(i)]) for i in (1, 2) if 'pureLiquidPotential1' in known})
+    ids['N'] = '(' + '+'.join(ids['n_' + str(i)] for i in range(1, 5)) + ')'
+    for name, unit, body in names:
+        a.append('declare_function', family='thermodynamics', name=name, unit=unit, dependencies=[a.quantity(t)])
+        a.relation(name, body.format(**ids), 'A name for a combination of the state', 'thermodynamics', 'definition')
+    a.relation(left.format(**ids), right.format(**ids), 'One more relation', family, kind)
     model['motores']['equationWorkbench'] = a.definition
     model['motores']['derivedExecution']['sourceSignature'] = source_signature(model)
     return leer_modelo_comun(model)
@@ -234,6 +239,105 @@ def test_a_true_relation_for_a_state_function_is_admitted_in_another_form(case, 
         assert key in DerivedSystem(altered).algebraic_block.virtual_rows
 
 
+FLOW, MOLAR = ('flowWork', 'J', '{P}*{V}'), ('molarEntropy', 'J/(mol*K)', '({U}+{P}*{V}-{G})/({T}*{N})')
+
+
+@pytest.mark.parametrize('names, left, right, true', [
+    ([FLOW], '{H}', '{U}+flowWork', True), ([MOLAR], '{S}', '{N}*molarEntropy', True),
+    ([('flowWork', 'J', '2*{P}*{V}')], '{H}', '{U}+flowWork', False), ([('molarEntropy', 'J/(mol*K)', '3*gasConstant')], '{S}', '{N}*molarEntropy', False),
+    ([('part', 'J', '{N}*gasConstant*{T}'), ('rest', 'J', '2*part')], '{H}', 'part+rest', False),
+])
+def test_a_name_of_the_author_is_expanded_in_the_proof(case, names, left, right, true):
+    for model, owner in _rigid_models(case):
+        altered = _recorded(model, owner, left, right, names=names)
+        if true:
+            DerivedSystem(altered)
+            continue
+        with pytest.raises(LoweringError) as caught:
+            DerivedSystem(altered)
+        row = caught.value.diagnostics[0]
+        assert (row['code'], row['equationId']) == ('package_relation_mismatch', 'operation.' + str(altered['motores']['equationWorkbench']['cursor']))
+
+
+# --- the same proof at fixed H and P -------------------------------------------------------------------------
+@pytest.fixture(scope='module', params=['gas', 'liquid'])
+def isobaric(request):
+    """The two adiabatic isobaric regions of tests/test_equilibrium_reaction_thermal.py."""
+    if request.param == 'gas':
+        species, nu, feed, P = L.VAPOUR, L.VAPOUR_NU, L.VAPOUR_REFERENCE, 2e4
+        H = float(L.gas_enthalpy(species, feed, 360.))
+        xi, T = L.coupled_gas_reference(species, nu, feed, H, P, (.99, 400))
+        model = L.thermal_author('gas', species, nu, feed, 'unifac-original', 'vapor', 'gas', P, H, (370, 430), (float(xi) - 5e-4, float(xi) + 4e-4),
+                                 float(xi), state_width=1e-6, step_tolerance=1e-15)
+    else:
+        species, nu, feed, P = L.SPECIES, L.NU, (1, 1, 0, 0), 101325.
+        H = float(L.liquid_enthalpy(species, feed, 340., P, 'original'))
+        xi, T = L.coupled_liquid_reference(species, nu, feed, H, P, 'original', (.63, 350))
+        model = L.thermal_author('liquid', species, nu, feed, 'unifac-original', 'liquid', 'liquid', P, H, (330, 370), (float(xi) - .02, float(xi) + .02),
+                                 float(xi) + .005)
+    return {'model': model, 'owner': request.param, 'P': P, 'H': H, 'xi': float(xi), 'T': float(T)}
+
+
+@pytest.mark.parametrize('name', [n for n in FALSE if n != 'entropy per mole'])
+def test_a_false_relation_is_refused_in_an_isobaric_region(isobaric, name):
+    left, right, options = FALSE[name]
+    if name == 'equal standard potentials' and isobaric['owner'] == 'gas':
+        right = '{standardPotential3}'      # species 2 is inert there and has no recorded standard potential
+    altered = _recorded(isobaric['model'], isobaric['owner'], left, right, **options)
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(altered)
+    row = caught.value.diagnostics[0]
+    assert (row['code'], row['equationId']) == ('package_relation_mismatch', 'operation.' + str(altered['motores']['equationWorkbench']['cursor']))
+
+
+def test_a_false_activity_coefficient_and_a_false_name_are_refused_in_an_isobaric_region(isobaric):
+    rows = [('{H}', '{U}+flowWork', [('flowWork', 'J', '2*{P}*{V}')])] + ([('{activityCoefficient1}', '1', [])] if isobaric['owner'] == 'liquid' else [])
+    for left, right, names in rows:
+        with pytest.raises(LoweringError) as caught:
+            DerivedSystem(_recorded(isobaric['model'], isobaric['owner'], left, right, names=names))
+        assert caught.value.diagnostics[0]['code'] == 'package_relation_mismatch'
+
+
+def test_an_unprovable_relation_is_refused_with_its_cause(isobaric):
+    """`undefinedHeat` has no relation, so nothing in the region can compare U with it."""
+    model = copy.deepcopy(isobaric['model'])
+    a = L._SharedAuthor(model); a.definition = copy.deepcopy(model['motores']['equationWorkbench']); a.refresh()
+    a.append('declare_function', family='thermodynamics', name='undefinedHeat', unit='J', dependencies=[a.quantity(sp.Symbol('t', real=True))])
+    model['motores']['equationWorkbench'] = a.definition
+    with pytest.raises(LoweringError) as caught:
+        DerivedSystem(_recorded(model, isobaric['owner'], '{U}', 'undefinedHeat'))
+    assert caught.value.diagnostics[0]['code'] == 'package_relation_unsupported'
+
+
+@pytest.mark.parametrize('name', TRUE)
+def test_a_true_relation_is_admitted_in_an_isobaric_region(isobaric, name):
+    left, right, options = TRUE[name]
+    DerivedSystem(_recorded(isobaric['model'], isobaric['owner'], left, right, **options))
+    if name == 'H':
+        DerivedSystem(_recorded(isobaric['model'], isobaric['owner'], left, '{U}+flowWork', names=[FLOW]))
+
+
+def test_a_published_internal_energy_is_that_of_the_phase(isobaric):
+    """U = H - P V selected as a reconstruction: the run publishes the proved value; a false row never reaches the run."""
+    owner, t = isobaric['owner'], sp.Symbol('t', real=True)
+    def published(right):
+        model = _recorded(isobaric['model'], owner, '{U}', right)
+        a = L._SharedAuthor(copy.deepcopy(model)); a.definition = copy.deepcopy(model['motores']['equationWorkbench']); a.refresh()
+        model['motores']['derivedExecution']['reconstructions'].append(
+            {'quantityId': a.quantity(sp.Function('U__' + owner)(t)), 'equationId': 'operation.' + str(a.definition['cursor'])})
+        model['motores']['derivedExecution']['sourceSignature'] = source_signature(model)
+        return resolve_system(DerivedSystem(model))
+    result = published('{H}-{P}*{V}')
+    assert result['estado'] == 'resuelto'
+    n = [float(a) + c * _series(result, 'extent(t)')[-1] for a, c in zip(*((L.VAPOUR_REFERENCE, L.VAPOUR_NU) if owner == 'gas' else ((1, 1, 0, 0), L.NU)))]
+    T = _series(result, f'T__{owner}(t)')[-1]
+    exact = bridge.phase_caloric('unifac-original', L.VAPOUR if owner == 'gas' else L.SPECIES, T, isobaric['P'], n,
+                                 phase='vapor' if owner == 'gas' else 'liquid', anchor='gas' if owner == 'gas' else 'liquid', liquid_only=owner == 'liquid')['U']
+    assert abs(_series(result, f'U__{owner}(t)')[-1] / exact - 1) < 1e-9
+    with pytest.raises(LoweringError, match='is false for the executed'):
+        published('3*{N}*gasConstant*{T}')
+
+
 def test_a_large_explicit_row_keeps_its_conditions_and_refuses_a_hidden_zero_denominator(case):
     """From 200 operations a substituted relation is not simplified; its denominators must still be checked."""
     if case['kind'] != 'vapor':
@@ -266,6 +370,19 @@ def test_the_unsimplified_solution_refuses_a_hidden_zero_and_returns_its_domain(
     assert solution == large and {sp.Ne(x - y + k, 0, evaluate=False) for k in range(1, 40)} <= set(conditions)
     with pytest.raises(MathematicsError, match='zero for every state'):
         solve_unique(sp.Eq(u, large + 1 / ((x + y) ** 2 - x ** 2 - 2 * x * y - y ** 2), evaluate=False), u)
+
+
+def test_a_hidden_zero_is_found_in_a_product_and_never_from_one_sign_only():
+    x, y, u = sp.symbols('x y u', real=True)
+    large = sum(sp.log(x + k) / (x - y + k) for k in range(1, 40))
+    hidden = (sp.sqrt(x) + y) ** 2 - x - 2 * y * sp.sqrt(x) - y ** 2
+    with pytest.raises(MathematicsError, match='zero for every state'):
+        solve_unique(sp.Eq(u, large + 1 / sp.sqrt(y * hidden, evaluate=False), evaluate=False), u)
+    _, conditions = solve_unique(sp.Eq(u, large + 1 / (sp.Abs(x) - x), evaluate=False), u)      # nonzero for x < 0
+    assert sp.Ne(sp.Abs(x) - x, 0, evaluate=False) in conditions
+    p = sp.Symbol('p', positive=True)
+    _, conditions = solve_unique(sp.Eq(u, large + 1 / (sp.Rational(1, 10 ** 50) * p + 0), evaluate=False), u)      # small, not zero
+    assert conditions
 
 
 def test_premises_are_discharged_only_when_they_follow_from_the_domain(case):

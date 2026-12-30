@@ -28,6 +28,7 @@ from core.reactions import chemical_equilibrium as chemistry
 from core.reactions import helmholtz_bounds as helmholtz
 from core.termodinamica import cubic_eos
 from core.termodinamica.eos_package import P_BOUNDS
+from .derived_closure import introduced_definitions
 from .derived_graph import LoweringError
 from .reaction_extent import add, divide, multiply, nonsingular, pair, reject, scalar, square
 
@@ -72,6 +73,9 @@ class RecordedPhase:
         self.rows, derived = [], {}
         self._define(coordinates, region)
         self._standard_potentials()
+        # Names that the author gives to combinations of the package quantities, for example flowWork = P V.
+        known = {*self.local, *region, *self.functions.values(), *self.standard, *self.system.closures[0].outputs, *self.definitions}
+        self.definitions.update(introduced_definitions(self.system, known))
         owned = {*self.functions.values(), *self.standard}
         for key, node in self.system.graph.nodes.items():
             if not isinstance(node.equation, sp.Equality) or self._kind(key) is None:
@@ -163,6 +167,9 @@ class RecordedPhase:
         values = {'U': total + T * S, 'H': total + T * S + P * V, 'S': S, 'G': total + P * V}
         self.state.update({self.functions[name]: value for name, value in values.items()})
         self.state[self.potential(T, self.P, *n)] = values['G']
+        N, closure = sum(n), self.system.closures[0]
+        self.state.update({q: v for q, v in closure.phase_state(N, values['H'], values['U'], V, n).items() if q not in self.local})
+        self.data.update({s: sp.Rational(float(v)) for s, v in closure.constants.items()})
         self.bodies = {}
         for lhs, body in self.definitions.items():
             self.bodies[lhs.xreplace(self.local)] = self._explicit(body)
