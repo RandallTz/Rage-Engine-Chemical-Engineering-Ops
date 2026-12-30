@@ -16,9 +16,9 @@ const noise = [], shot = async (page, name) => { if (shots) { fs.mkdirSync(shots
 async function open(id, phase, ids, viewport = { width: 1440, height: 900 }) {
   const context = await browser.newContext({ viewport, acceptDownloads: true }), page = await context.newPage(); page.setDefaultTimeout(8000);
   page.on('pageerror', (e) => noise.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') noise.push(m.text()); });
-  page.setDefaultTimeout(40000); await page.goto(`${base}/plants`); // Every case opens its page at the same moment.
+  await page.goto(`${base}/plants`);
   await page.evaluate(([k, v]) => localStorage.setItem(k, v), [KEY + id, JSON.stringify({ savedAt: new Date().toISOString(), document: plantOf(id, ids) })]);
-  await page.reload(); await page.getByRole('link', { name: 'Trial' }).click(); await page.getByRole('heading', { level: 1, name: 'Trial' }).waitFor(); page.setDefaultTimeout(8000);
+  await page.reload(); await page.getByRole('link', { name: 'Trial' }).click(); await page.getByRole('heading', { level: 1, name: 'Trial' }).waitFor();
   if (phase === 'substances') await phaseButton(page, /Setup/).click();
   if (phase === 'plant') { await phaseButton(page, /Plant/).click(); await page.locator('.react-flow__node').first().waitFor(); }
   return { context, page };
@@ -141,7 +141,9 @@ const { context, page } = await open('p7', 'plant', undefined, { width: 1280, he
   },
 };
 const failed = [];
-await Promise.all(Object.entries(cases).map(([name, run]) => run().then(() => console.log(`ok: ${name}`), (e) => { failed.push(name); console.error(`FAILED: ${name}\n${e.stack}`); })));
+// Three at a time: ten pages at once wait for each other, and not for what they check.
+const waiting = Object.entries(cases), worker = async () => { for (let next; (next = waiting.shift());) await next[1]().then(() => console.log(`ok: ${next[0]}`), (e) => { failed.push(next[0]); console.error(`FAILED: ${next[0]}\n${e.stack}`); }); };
+await Promise.all([worker(), worker(), worker()]);
 await browser.close();
 assert.deepEqual(failed, []); assert.deepEqual(noise, [], 'no console errors');
 console.log(`plants recovery: ${Object.keys(cases).length} cases passed`);
