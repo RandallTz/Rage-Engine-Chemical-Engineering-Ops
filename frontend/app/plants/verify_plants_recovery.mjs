@@ -28,6 +28,8 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
 const stored = (page, id) => page.evaluate((k) => { const v = localStorage.getItem(k); try { return v && JSON.parse(v).document; } catch { return v; } }, KEY + id);
 const until = async (f, text) => { const end = Date.now() + 6000; do { const v = await f(); if (v) return v; await new Promise((r) => setTimeout(r, 60)); } while (Date.now() < end); assert.fail(text); };
 const breakStorage = (page) => page.evaluate(() => { const real = Storage.prototype.setItem; window.__restore = () => { Storage.prototype.setItem = real; }; Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); }; });
+// The end of the entry animation, however long the machine takes to draw it.
+const settled = (page, selector) => page.locator(selector).evaluate((e) => Promise.all(e.getAnimations().map((a) => a.finished.catch(() => {}))));
 const toggleOf = (page, id) => page.locator(`#plant-${id}-toggle`);
 const add = async (page, item) => { if (await toggleOf(page, 'add').getAttribute('aria-expanded') !== 'true') await toggleOf(page, 'add').click(); await page.locator(`[data-item="${item}"]`).click(); };
 const pick = async (page, name) => { const close = button(page, 'Close data'); if (await close.count()) await close.click(); await page.locator('.react-flow__node', { hasText: name }).click(); await close.waitFor(); await page.waitForTimeout(550); };
@@ -130,7 +132,7 @@ const cases = {
         await toggle.click(); await until(() => inside('plant-tray'), 'the focus enters again'); assert.equal(await page.locator('#plant-tray').count(), 1, 'one drawer at a time'); await toggle.click(); await until(async () => await focused() === `plant-${id}-toggle`, 'the button keeps the focus');
       }
       await add(page, 'separation'); await until(async () => (await stored(page, 'p6')).blocks.length === 2, 'added from the drawer'); await page.keyboard.press('Escape');
-      await page.locator('.react-flow__node', { hasText: 'Separation' }).click(); await page.getByRole('heading', { name: 'Separation', exact: true }).waitFor(); await page.waitForTimeout(550); const data = await page.getByRole('complementary', { name: 'Data' }).boundingBox(); assert.ok(data.x >= 0 && data.x + data.width <= width + 1, 'the data are inside the window'); await fits('Data'); await shot(page, `narrow-${width}-data`);
+      await page.locator('.react-flow__node', { hasText: 'Separation' }).click(); await page.getByRole('heading', { name: 'Separation', exact: true }).waitFor(); await settled(page, '#plant-data'); const data = await page.getByRole('complementary', { name: 'Data' }).boundingBox(); assert.ok(data.x >= 0 && data.x + data.width <= width + 1, 'the data are inside the window'); await fits('Data'); await shot(page, `narrow-${width}-data`);
       await page.keyboard.press('Escape'); await page.getByRole('complementary', { name: 'Data' }).waitFor({ state: 'detached' });
       await phaseButton(page, /Setup/).click(); await page.getByLabel('Use Water').waitFor(); await fits('Substances'); await shot(page, `narrow-${width}-substances`);
       await phaseButton(page, /Results/).click(); await page.getByText('Nothing has been calculated yet').waitFor(); await fits('Results'); await page.goto(`${base}/plants`); await page.getByRole('link', { name: 'Trial' }).waitFor(); await fits('The list'); await shot(page, `narrow-${width}-list`); await context.close();
