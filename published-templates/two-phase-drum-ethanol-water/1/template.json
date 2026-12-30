@@ -411,7 +411,7 @@
   "deductionSignature": "8a2b41f3d54dd5fb10ee452a0be35734ed57d4b27ce6b6a2c46734df7f2e24c0",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "d049e202daed03150c0d8a0f2f0f570121a05a970b1d328d64c961799ae8e1a8",
+   "codeVersion": "e411696173b579f5aa0202392a7cb865ed38e09d8800662f1b2e0e5b68759f1f",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -432,9 +432,9 @@
   "fingerprint": "898fe239bec85b1f75e653e8b7f1376fd78b33849ca9be33320ec23e57132f44",
   "review": {
    "deduction": "The deduction was accepted as the flash drum of Demo 0.2.",
-   "publication": "deduction and library accepted by independent review at commit 7512929 (30 December 2026); published again with the same content after the states of the streams were added to core"
+   "publication": "deduction and library accepted by independent review at commit 7512929 (30 December 2026); its balances checked again by the review of 15d5851, which found no wrong value; published again with the same content after the repairs of that review and the merge of 1b38fa8"
   },
-  "signature": "ba1424fde9c697e3d9f1b799e0b194796ad6fccf3f384210c9a5fd4a306edc15",
+  "signature": "7b6e6a1b5849a1dd30e54440c1846eb26fc8c0e80075e3c99cd3c7220b3967df",
   "tests": [
    {
     "compared": [

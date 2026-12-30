@@ -401,7 +401,7 @@
   "deductionSignature": "14489794749990ff8acaac3e16eeae4c3f3f5d0e747096da2bce64c15a095dea",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "d049e202daed03150c0d8a0f2f0f570121a05a970b1d328d64c961799ae8e1a8",
+   "codeVersion": "e411696173b579f5aa0202392a7cb865ed38e09d8800662f1b2e0e5b68759f1f",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -422,9 +422,9 @@
   "fingerprint": "728f036771f6d0ce30de7e581a664b819012601a2e990d5fb3b1125b358ce888",
   "review": {
    "deduction": "The same recipe was accepted for four species inside the reactor, drum and reactor flowsheet (F3).",
-   "publication": "deduction and library accepted by independent review at commit 7512929 (30 December 2026); since then only a sentence was added to its limits, and core gained the states of the streams"
+   "publication": "deduction and library accepted by independent review at commit 7512929 (30 December 2026); its balances checked again by the review of 15d5851, which found no wrong value; published again with the same content after the repairs of that review and the merge of 1b38fa8"
   },
-  "signature": "2c7f53443d4a1154e5ab85b48f38dd684efe4771d01b52a87b93d2916ca2226e",
+  "signature": "915cc8d23be162010bd10a688aadcd41922d8b629269b637853f7b0ce8320850",
   "tests": [
    {
     "compared": [

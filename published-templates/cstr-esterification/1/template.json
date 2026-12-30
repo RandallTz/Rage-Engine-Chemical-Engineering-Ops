@@ -421,7 +421,7 @@
   "deductionSignature": "1619fb0850965264bf0f838c0c4cf220cbc400d7154e06e4d3d84814bbed6e1b",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "d049e202daed03150c0d8a0f2f0f570121a05a970b1d328d64c961799ae8e1a8",
+   "codeVersion": "e411696173b579f5aa0202392a7cb865ed38e09d8800662f1b2e0e5b68759f1f",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -431,8 +431,8 @@
   },
   "files": {
    "equations.json.gz": {
-    "bytes": 6096,
-    "sha256": "c40b27888564da73a41ab88be3ed49d5471e70d10b940cd71aacbfec032c6e6e"
+    "bytes": 6097,
+    "sha256": "657d2d1b81d96cb302ddee890c9f3d395892d6b32b4c2f7e7611cbe0dd7c4c33"
    },
    "replay.json.gz": {
     "bytes": 96286,
@@ -442,9 +442,9 @@
   "fingerprint": "1739a1c568bceb9dd9a3831d68dce0bdaf2d5e9a576f535d3c7c22b51c127712",
   "review": {
    "deduction": "The deduction was accepted as the continuous reactor of Demo 0.2.",
-   "publication": "deduction and library accepted by independent review at commit 7512929 (30 December 2026); published again with the same content after the states of the streams were added to core"
+   "publication": "deduction and library accepted by independent review at commit 7512929 (30 December 2026); its balances checked again by the review of 15d5851, which found no wrong value; published again with the same content after the repairs of that review and the merge of 1b38fa8"
   },
-  "signature": "35d743f6a970da598f843a1fc9a56bd1de0b59854c433e94027564bc4dfdfc6a",
+  "signature": "d007038556e5707b86cfd63c2ca24d806f6a3fbfe5b6480ecc0e82bb92b23fe7",
   "tests": [
    {
     "compared": [

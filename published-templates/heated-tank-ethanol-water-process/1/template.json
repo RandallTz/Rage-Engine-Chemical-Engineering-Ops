@@ -396,7 +396,7 @@
   "deductionSignature": "14489794749990ff8acaac3e16eeae4c3f3f5d0e747096da2bce64c15a095dea",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "d049e202daed03150c0d8a0f2f0f570121a05a970b1d328d64c961799ae8e1a8",
+   "codeVersion": "e411696173b579f5aa0202392a7cb865ed38e09d8800662f1b2e0e5b68759f1f",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -417,9 +417,9 @@
   "fingerprint": "6e3be80584cb5787de50bd664288efe2c98c4ec2c316428955eb45699b15f1b5",
   "review": {
    "deduction": "The same recipe was accepted for four species inside the reactor, drum and reactor flowsheet (F3).",
-   "publication": "pending"
+   "publication": "balances checked by the independent review of 15d5851 (30 December 2026), which found no wrong value; published again with the same content after the repairs of that review and the merge of 1b38fa8"
   },
-  "signature": "1f70bebe6e8f197affa021611d814428fd7f390a6f689b5beeda48bdd726a43b",
+  "signature": "d234e57641a95ac58b0a6eae9f758e8df221b660aa0369cdef746bf52ad62c3f",
   "tests": [
    {
     "compared": [
