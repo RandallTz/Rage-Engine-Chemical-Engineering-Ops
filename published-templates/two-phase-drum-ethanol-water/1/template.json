@@ -407,11 +407,11 @@
   }
  ],
  "certificate": {
-  "date": "2026-12-29",
+  "date": "2026-12-30",
   "deductionSignature": "8a2b41f3d54dd5fb10ee452a0be35734ed57d4b27ce6b6a2c46734df7f2e24c0",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "536d9535b97ce564fc47a413a863afebd0c2ede50b461957a74c367bce464f89",
+   "codeVersion": "716309be563847d092d2ba7234e8c594f2d6b1f7292acb3d6b564787e6e36e13",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -429,12 +429,12 @@
     "sha256": "721d35edb1e12e1fd2f12be79684911349d20428a4b36cef4f0561bfee9e8a2d"
    }
   },
-  "fingerprint": "5e4efc7f765d75116bd4cee2e5eebdd7903c621e764dc19417c8664725077cb7",
+  "fingerprint": "898fe239bec85b1f75e653e8b7f1376fd78b33849ca9be33320ec23e57132f44",
   "review": {
    "deduction": "The deduction was accepted as the flash drum of Demo 0.2.",
    "publication": "pending"
   },
-  "signature": "0a8cba041bde8496e9639ee7365cb84a17c4605cf00101791bb80d5b4caab621",
+  "signature": "ae8f177e3cb39179945254429d6761058eefd7a5a6af907d3ec822b301f13d05",
   "tests": [
    {
     "compared": [
@@ -454,6 +454,26 @@
     "description": "Steady solution at each end of each parameter and feed-fraction range, the others at their defaults; each one changes the initial state, the rates or the steady solution.",
     "id": "range_ends",
     "result": "solved"
+   },
+   {
+    "count": 36,
+    "description": "Dynamic run at each of the same ends over the horizon of the document. At the ends listed in `stopped` the run ends early, at a recorded limit of the model.",
+    "id": "range_ends_dynamic",
+    "result": "stops_recorded",
+    "stopped": [
+     {
+      "code": "derived_validity",
+      "end": "drum.pressure minimum",
+      "reason": "Instance U1: Recorded domain limit reached at t = 0.57340614336 s: \\frac{M_{1} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{1}(t)}{M^{L}(t)} + \\frac{M_{2} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{2}(t)}{M^{L}(t)} \\neq 0 (equation operation.116). \\frac{M_{1} \\operatorname{liquid",
+      "time": 0.5734061433597768
+     },
+     {
+      "code": "derived_validity",
+      "end": "solve.Pout maximum",
+      "reason": "Instance U1: Recorded domain limit reached at t = 0.535323937799 s: \\frac{M_{1} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{1}(t)}{M^{L}(t)} + \\frac{M_{2} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{2}(t)}{M^{L}(t)} \\neq 0 (equation operation.116). \\frac{M_{1} \\operatorname{liqui",
+      "time": 0.5353239377987085
+     }
+    ]
    },
    {
     "description": "The data published as unused or numerical change neither the initial state, nor the rates, nor the steady solution (numerical data: to a relative 1e-9, because they change the rounding).",
@@ -580,7 +600,8 @@
  },
  "limits": [
   "The vapour leaves through a proportional withdrawal at the given drum pressure; there is no valve or pressure control.",
-  "Each end of each range was solved with the other values at their defaults. Combinations were not tested; every data set still passes the complete numerical admission, which may refuse it."
+  "Each end of each range has a tested steady solution with the other values at their defaults. Combinations were not tested; every data set still passes the complete numerical admission, which may refuse it.",
+  "A dynamic run that starts from the default initial masses stops in its first second with the lowest drum pressure or the highest discharge pressure: the level is too low to drive the liquid out against that pressure, and the unit does not represent reverse flow. The steady state exists."
  ],
  "model": {
   "componentes": [
@@ -2893,7 +2914,7 @@
   "nombre": "Two-phase drum: ethanol and water",
   "procedencia": {
    "publishedTemplate": {
-    "fingerprint": "5e4efc7f765d75116bd4cee2e5eebdd7903c621e764dc19417c8664725077cb7",
+    "fingerprint": "898fe239bec85b1f75e653e8b7f1376fd78b33849ca9be33320ec23e57132f44",
     "id": "two-phase-drum-ethanol-water",
     "version": "1"
    },

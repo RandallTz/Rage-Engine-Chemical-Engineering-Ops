@@ -24,6 +24,8 @@ export type ConjuntoResultados = {
     runTimeline?: import('./runTimeline').RunTimeline;
     /** Smallest distance to each recorded limit; absent in results stored before 28 December 2026. */
     domainMargins?: import('./domainMargins').DomainMargins;
+    /** Where a finished run left the published ranges or its liquid-only premise; absent without any. */
+    notices?: import('./notices').ResultNotices;
     physicalCertification?: import('../../app/motor/contratoEnsamblajeV2').CertificacionV2 | null;
     equilibrium?: NonNullable<import('../../app/motor/contratoEnsamblajeV2').RespuestaResolucionV2['resultados']>;
     diagnostics?: {codigo:string; estado:string; mensaje:string; variableIds:string[]; origen:{propietarioId:string; ruta:string}}[] };

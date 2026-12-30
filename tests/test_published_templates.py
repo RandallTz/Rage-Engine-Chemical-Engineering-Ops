@@ -10,6 +10,7 @@ import gzip
 import json
 from pathlib import Path
 import sys
+import zlib
 
 import numpy as np
 import pytest
@@ -159,6 +160,27 @@ def test_a_stored_result_of_another_deduction_is_refused(folder):
         refused(lambda: library.install(UNIT, '1'), 'published_template_changed')
 
 
+def test_every_decoding_failure_of_a_stored_result_is_refused(folder, monkeypatch):
+    """The certificate can agree with bytes that no longer decompress or unpack: another machine wrote both."""
+    value = library.load(UNIT, '1')
+    parts = {name: (folder / file).read_bytes() for name, file in library.PARTS.items()}
+    broken = bytearray(parts['replay'])
+    broken[12:40] = b'\xff' * 28
+    with pytest.raises(zlib.error):
+        gzip.decompress(bytes(broken))
+    core = {k: v for k, v in value.items() if k in library.CONTENT}
+    write(folder, library.seal(core, {**parts, 'replay': bytes(broken)}, date='2026-12-29', tests=[], review={})[1])
+    new_process()
+    refused(lambda: library.install(UNIT, '1'), 'published_template_changed')
+    write(folder, library.seal(core, parts, date='2026-12-29', tests=[], review={})[1])
+    for error in (ZeroDivisionError, OverflowError, NotImplementedError):
+        def fail(data):
+            raise error('damaged')
+        monkeypatch.setattr(library, '_body', fail)
+        new_process()
+        refused(lambda: library.install(UNIT, '1'), 'published_template_changed')
+
+
 def test_a_flowsheet_uses_only_the_publication_it_names(folder):
     value = library.load(UNIT, '1')
     assert digest(json.loads(json.dumps(value['model']))) == digest(value['model'])
@@ -227,6 +249,10 @@ def test_the_repository_library_is_complete_and_intact():
     for row in rows:
         assert row['status'] in ('certified', 'outdated'), row
         value, _ = library._read(row['id'], row['templateVersion'])
-        assert {t['id']: t['result'] for t in value['certificate']['tests']} == {
-            'loaded_equals_fresh': 'equal', 'range_ends': 'solved', 'fixed_data_inactive': 'inactive'}
+        stops = UNITS[row['id']]['dynamicStops']
+        tests = {t['id']: t for t in value['certificate']['tests']}
+        assert {key: t['result'] for key, t in tests.items()} == {
+            'loaded_equals_fresh': 'equal', 'range_ends': 'solved', 'fixed_data_inactive': 'inactive',
+            'range_ends_dynamic': 'stops_recorded' if stops else 'solved'}
+        assert {t['end'] for t in tests['range_ends_dynamic']['stopped']} == set(stops)
         assert value['assumptions'] and value['limits']

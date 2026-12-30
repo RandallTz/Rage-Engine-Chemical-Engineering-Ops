@@ -11,7 +11,8 @@ A publication is one folder, `published-templates/<id>/<version>/`, with three f
 
 Loading runs no deduction and solves no equation symbolically. It is strict: a file that differs by
 one byte from what the certificate names is `changed`; a certificate made by another version of
-`core`, SymPy, mpmath or a numerical or property library is `outdated`. Both are refused, never
+`core`, SymPy, mpmath or a numerical or property library is `outdated`, and so is one made by another
+minor version of Python, because the version of `core` is a digest of its compiled code. Both are refused, never
 repaired here: `tools/templates/publish.py` publishes again. A certificate detects damage and
 staleness, not forgery: whoever can write the folder can also write a certificate.
 
@@ -19,6 +20,9 @@ A flowsheet embeds the document, as before. The pin `procedencia.publishedTempla
 fingerprint) says that it is a published one; `admit` then checks that it still is, that every value
 is inside its published range, and puts the stored results where the compiler looks for them. The
 compiler itself is the shared one, and its complete numerical admission runs for every data set.
+`admit` sees declared values only. A value that arrives through a connection is compared with the
+published range after the solve, and a notice is put beside the result (`core/compilador/result_notices.py`).
+Only a flowsheet is checked: a document opened as a single model keeps its pin unchecked, edited or not.
 """
 from copy import deepcopy
 import gzip
@@ -29,6 +33,7 @@ import json
 from pathlib import Path
 import re
 from threading import RLock
+import zlib
 
 from core.mathematics.expression_codec import unpack
 from core.mathematics.preparation import reuse_allowed, symbolic_context
@@ -264,7 +269,8 @@ def install(identity, version):
                 raise ValueError('The stored deduction is not the one of the document.')
         if not recalled(mark):
             recall(_body(parts['equations']), mark)
-    except (OSError, EOFError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError) as error:
+    except (OSError, EOFError, zlib.error, ValueError, ArithmeticError, NotImplementedError, KeyError, TypeError, IndexError,
+            AttributeError, RecursionError) as error:
         raise PublishedTemplateError('changed', f'{identity}/{version}', f'{identity} version {version}: a stored result is unusable. {error}') from error
     return deepcopy(value)
 
@@ -296,6 +302,12 @@ def admit(model):
             if row['template'] == key:
                 check_data(value, row, f'flowsheet.instances[{i}]')
     return templates
+
+
+def publications(model):
+    """{template key: publication} of the pinned templates of a flowsheet that `admit` accepted."""
+    pins = {key: (source.get('procedencia') or {}).get('publishedTemplate') for key, source in model['flowsheet']['templates'].items()}
+    return {key: _read(pin['id'], pin['version'])[0] for key, pin in pins.items() if pin}
 
 
 def check_data(value, instance, path):

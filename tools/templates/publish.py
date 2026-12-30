@@ -8,8 +8,9 @@
 Publishing replays the recorded deduction, lowers it, stores both results and then tests the stored
 files in separate processes: the loaded unit must have exactly the rows, right-hand sides, Jacobian,
 steady solution and trajectory of a unit deduced again with no stored result; every parameter and
-feed fraction must solve at both ends of its range and must act on the unit; a datum published as
-unused must not act on it. Only then are the files put in `published-templates/`. Each unit takes some
+feed fraction must have a steady solution at both ends of its range and must act on the unit; the
+dynamic form also runs at each end, and may stop only at the ends that units.py expects, which the
+certificate records; a datum published as unused must not act on the unit. Only then are the files put in `published-templates/`. Each unit takes some
 minutes; `--jobs` and `--workers` set how many processes run side by side.
 
 Any change of `core`, SymPy, mpmath or a numerical or property library makes every certificate
@@ -124,7 +125,7 @@ def ranges(value, part, count):
     """Solve every end of every range, and see which published values act on the unit."""
     from core.compilador.flowsheet_network import prepare, resolve, selection_for
     import numpy as np
-    report = {'solved': [], 'refused': [], 'inactive': [], 'active': []}
+    report = {'solved': [], 'refused': [], 'inactive': [], 'active': [], 'stopped': []}
 
     def solved(unit, change):
         model = plant(unit, [{'id': 'U1', 'template': 'unit', 'data': {}, **change}])
@@ -154,6 +155,17 @@ def ranges(value, part, count):
             print(report['refused'][-1], flush=True)
             continue
         report['solved'].append(name)
+        try:
+            model = plant(value, [{'id': 'U1', 'template': 'unit', 'data': {}, **change}])
+            run = resolve(model, selection_for(model, 'dynamic'))
+        except Exception as error:
+            report['refused'].append(f'{name}, dynamic: {type(error).__name__}: {error}'[:400])
+            continue
+        if run['estado'] != 'resuelto':
+            row = {'end': name, 'time': run['ejes'][0]['valores'][-1], 'code': (run['procedencia'].get('stop') or {}).get('code', 'stopped'),
+                   'reason': run['procedencia'].get('mensaje', '')[:300]}
+            report['stopped'].append(row)
+            print(json.dumps(row), flush=True)
         if same(other, base, y):
             report['inactive'].append(name)
     if part == 0:
@@ -251,16 +263,22 @@ def publish(identity, version, target, workers):
             reports = dict(pool.map(run, ('fresh', 'loaded', *(f'{i}/{RANGE_PARTS}' for i in range(RANGE_PARTS)))))
     loaded, fresh = reports.pop('loaded'), reports.pop('fresh')
     different = [key for key in fresh['report'] if fresh['report'][key] != loaded['report'].get(key)]
-    joined = {key: [v for r in reports.values() for v in r['report'][key]] for key in ('solved', 'refused', 'inactive', 'active')}
+    joined = {key: [v for r in reports.values() for v in r['report'][key]] for key in ('solved', 'refused', 'inactive', 'active', 'stopped')}
     print(json.dumps({'unit': identity, 'different': different, 'cpuLoaded': round(loaded['cpu'], 1), 'cpuFresh': round(fresh['cpu'], 1),
-                      'solved': len(joined['solved']), **{k: joined[k] for k in ('refused', 'inactive', 'active')}}, indent=1), flush=True)
-    if different or joined['refused'] or joined['inactive'] or joined['active']:
+                      'solved': len(joined['solved']), **{k: joined[k] for k in ('refused', 'inactive', 'active', 'stopped')}}, indent=1), flush=True)
+    unexpected = {row['end'] for row in joined['stopped']} ^ set(UNITS[identity]['dynamicStops'])
+    if unexpected:
+        print(f'{identity}: the dynamic form stops at other ends than units.py expects: {sorted(unexpected)}')
+    if unexpected or different or joined['refused'] or joined['inactive'] or joined['active']:
         raise SystemExit(f'{identity}: not published; see the report above.')
     tests = [
         {'id': 'loaded_equals_fresh', 'result': 'equal', 'compared': sorted(fresh['report']),
          'description': 'The loaded unit and the same unit deduced again without any stored result have identical rows, initial state, rates at three states, Jacobian, steady solution and trajectory.'},
         {'id': 'range_ends', 'result': 'solved', 'count': len(joined['solved']),
          'description': 'Steady solution at each end of each parameter and feed-fraction range, the others at their defaults; each one changes the initial state, the rates or the steady solution.'},
+        {'id': 'range_ends_dynamic', 'result': 'stops_recorded' if joined['stopped'] else 'solved',
+         'count': len(joined['solved']), 'stopped': sorted(joined['stopped'], key=lambda row: row['end']),
+         'description': 'Dynamic run at each of the same ends over the horizon of the document. At the ends listed in `stopped` the run ends early, at a recorded limit of the model.'},
         {'id': 'fixed_data_inactive', 'result': 'inactive',
          'description': 'The data published as unused or numerical change neither the initial state, nor the rates, nor the steady solution (numerical data: to a relative 1e-9, because they change the rounding).'}]
     _, files = library.seal(value, parts, date=date, tests=tests, review=review)

@@ -163,6 +163,12 @@ def leer_resultados(dato):
             read_domain_margins(dato)
         except (ValueError, TypeError, KeyError) as error:
             _fallo('procedencia.domainMargins', str(error))
+    if 'notices' in proc:
+        from .notices import read_notices
+        try:
+            read_notices(dato)
+        except (ValueError, TypeError, KeyError) as error:
+            _fallo('procedencia.notices', str(error))
     if 'runTimeline' in proc:
         from .run_timeline import read_run_timeline
         try:

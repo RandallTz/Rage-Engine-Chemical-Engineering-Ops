@@ -2018,6 +2018,8 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
         partial = partial or document['termination']['reason'] != 'completed'
     from .premise_margins import dynamic_margins
     margins = dynamic_margins(system, physical_times, values, runtime, trajectory, time_scale)  # last: it evaluates the guards again
+    from .result_notices import boiling, document
+    notices = document(boiling(getattr(system, 'closures', None), physical_times, values))
     return conjunto(system.model['id'], system.model['nombre'], 'fallido' if not values else 'parcial' if partial else 'resuelto',
         {'motor': 'rage.compilador.derived', 'metodo': system.method, 'firma': signature,
          'compilation': system.report, 'pasos': trajectory.pasos, 'rechazos': trajectory.rechazos,
@@ -2032,7 +2034,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
              'reactionEquilibrium': getattr(system, 'reaction_limits', [])} if getattr(system, 'closures', None) else {}),
          **({'regimes': system.regime_publication()} if getattr(system, 'regimes', None) else {}),
          **({'stop': stop} if stop is not None else {}),
-         **margins,
+         **margins, **notices,
          **({'mensaje': str(trajectory.detenida)} if trajectory.detenida else
             {'mensaje': 'The operator stopped the run.'} if partial else {})},
         [eje('t', 'Physical time', 'tiempo', 's', physical_times)], series, events, verifications, modeloId=system.model['id'])

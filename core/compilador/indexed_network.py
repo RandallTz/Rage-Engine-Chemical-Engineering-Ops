@@ -277,6 +277,7 @@ class IndexedDerivedSystem:
             self.maps.append(mapping); self.outputs.extend(outputs)
         substitutions = {}
         donor_rows = []
+        self.material_inlets = []   # what each material connection puts in place of the receiver's exterior data
         pressure_rows = []
         self.pressure_couplings = []
         heat_rows = []
@@ -336,6 +337,8 @@ class IndexedDerivedSystem:
             if set(boundary) & self.bindings[b].keys():
                 raise _failure('index_network_shared_boundary_datum', 'Connected inlet bindings must be independent.', where+'.connections.'+connection['id'])
             self.bindings[b].update(boundary)
+            self.material_inlets.append({'connectionId': connection['id'], 'donor': a, 'receiver': b, 'stream': target,
+                                         'fluxes': fluxes, 'enthalpy': enthalpy, 'closure': closure, 'flow': flow})
             donor_rows.append((a,b,components,fluxes,enthalpy,closure,target,flow,boundary))
         # Local constants and authored symbols remain scoped to their stage.
         def scope(j, expression):

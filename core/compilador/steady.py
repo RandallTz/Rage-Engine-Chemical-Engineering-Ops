@@ -866,9 +866,11 @@ class SteadySystem(DerivedGraph):
                         self.reaction_limits.append(detail)
             checks.append({'id': 'steady.scaled_residual', 'valor': max(abs(v)/s for v, s in zip(residuals, self.residual_scales)),
                            'tolerancia': self.config['residualTolerance'], 'descripcion': 'Maximum original scaled residual'})
+            from .result_notices import boiling, document
+            notices = document(boiling(self.closures.closures if self.closures else (), [0.], [root], dynamic=False))
             result = conjunto(self.model['id'], self.model['nombre'], 'resuelto',
                 {'motor': 'rage.compilador.steady', 'metodo': 'damped_newton', 'firma': None,
-                 'compilation': run_report, 'steadyDiagnostics': evidence, **steady_margins(self, substitutions)}, [], output, verificaciones=checks, modeloId=self.model['id'])
+                 'compilation': run_report, 'steadyDiagnostics': evidence, **steady_margins(self, substitutions), **notices}, [], output, verificaciones=checks, modeloId=self.model['id'])
             result['procedencia']['steadyDiagnostics']['resultSignature'] = steady_result_signature(result)
             return result
         except nonlinear.NonlinearError as error:

@@ -34,6 +34,8 @@ class FlowsheetDerivedSystem(IndexedDerivedSystem):
         from core.mathematics.preparation import enabled
         from .template_lowering import bind_stage, compile_template
         self.expansion, plans = expand_flowsheet(model)
+        from core.modelo.published_templates import publications
+        self.published = publications(model)   # their ranges, for the notices beside the result
         record = model['flowsheet']
         templates = {key: compile_template(source) for key, source in plans.items()}
         # Locate a missing recorded transport law before assembling the graph.

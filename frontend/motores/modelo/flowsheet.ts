@@ -63,7 +63,6 @@ function thermodynamicIdentity(template:ModeloComun,volumeId:string):string|null
   return null;
 }
 
-/** Mirrors read_flowsheet; readModel is the strict common-model reader. */
 /** Fractions of the declared species of each named feed; whether the port is exposed is checked with the topology. */
 function readCompositions(value:unknown,source:ModeloComun,path:string){
   if(!isObject(value))fail('flowsheet_invalid',path,'Expected an object keyed by feed port.');
@@ -80,6 +79,7 @@ function readCompositions(value:unknown,source:ModeloComun,path:string){
   }
 }
 
+/** Mirrors read_flowsheet; readModel is the strict common-model reader. */
 export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>ModeloComun):Flowsheet{
   const r=exact((model as unknown as Obj).flowsheet,'flowsheet',['format','version','id','templates','instances','connections','exposures','recycles']) as unknown as Flowsheet;
   if(r.format!=='rage.flowsheet'||r.version!==1)fail('flowsheet_version','flowsheet.version','Expected rage.flowsheet version 1.');

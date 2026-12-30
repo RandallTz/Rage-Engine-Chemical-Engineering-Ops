@@ -20,7 +20,7 @@ def parameter(key, name, minimum, maximum, group, description=''):
     return {'id': key, 'name': name, 'minimum': minimum, 'maximum': maximum, 'group': group, 'description': description}
 
 
-LIQUID_TEMPERATURE = 'The deduction assumes that the volume holds only liquid and does not monitor boiling: keep it below the bubble temperature.'
+LIQUID_TEMPERATURE = 'The deduction assumes that the volume holds only liquid: keep it below the bubble temperature.'
 
 
 def liquid_vessel(owner, species, initial_mass, feed_T, initial_T, largest_section):
@@ -52,11 +52,19 @@ def unused(owner, *more):
         'capacity', 'referenceEnergy', 'referenceTemperature', 'minimumTemperature', 'maximumTemperature', 'volume')), 'path.volume', *more)}
 
 
-LIQUID_LIMITS = ['The unit holds liquid only. Boiling is not monitored: a result above the bubble temperature is not physical.',
+LIQUID_LIMITS = ['The unit holds liquid only and forms no vapour. A notice beside the result says when the liquid is above its bubble point; the result is not physical there.',
                  'Constant pure-component liquid volumes with ideal mixing.',
                  'Friction of the outlet wall is neglected; at the ends of the published ranges it reaches a few percent of the local loss.']
-RANGE_LIMIT = ('Each end of each range was solved with the other values at their defaults. Combinations were not tested; '
+RANGE_LIMIT = ('Each end of each range has a tested steady solution with the other values at their defaults. Combinations were not tested; '
                'every data set still passes the complete numerical admission, which may refuse it.')
+
+
+
+
+def dynamic_stop(ends):
+    """The liquid level of the default initial state cannot drive the outlet at these ends."""
+    return ('A dynamic run that starts from the default initial masses stops in its first second with ' + ends + ': the level is too low '
+            'to drive the liquid out against that pressure, and the unit does not represent reverse flow. The steady state exists.')
 
 
 def heated_tank(names, cas, masses, feed, feed_T=335., initial_T=335.):
@@ -75,7 +83,8 @@ def tank(title, names, cas, masses, feed, minimum, maximum):
                        parameter('solve.Q', 'Heat duty', -60., 30., 'operation', 'Positive heats the liquid; negative cools it.')],
         'feeds': {'feed': (minimum, maximum)},
         'fixed': {**COMMON, **unused('drum', 'solve.kV')},
-        'limits': [*LIQUID_LIMITS, RANGE_LIMIT],
+        'limits': [*LIQUID_LIMITS, RANGE_LIMIT, dynamic_stop('the lowest vessel pressure or the highest discharge pressure')],
+        'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
         'review': 'The same recipe was accepted for four species inside the reactor, drum and reactor flowsheet (F3).'}
 
 
@@ -109,7 +118,9 @@ UNITS = {
         'fixed': {**COMMON, **unused('cell', 'solve.kV', 'solve.Q', 'reactingVolume', 'initial1', 'initial2', 'initial3', 'initial4'),
                   **{'molarMass%d' % i: ('constant', 'Molar mass of the species, read by the recorded reaction.') for i in (1, 2, 3, 4)},
                   **{k: ('kinetics', KINETICS) for k in ('forwardRate', 'reverseRate', 'activation', 'reverseActivation', 'rateTemperature')}},
-        'limits': [*LIQUID_LIMITS, 'The rate constants are a demonstration calibration, not measured kinetics.', RANGE_LIMIT],
+        'limits': [*LIQUID_LIMITS, 'The rate constants are a demonstration calibration, not measured kinetics.', RANGE_LIMIT,
+                   dynamic_stop('the lowest vessel pressure or the highest discharge pressure')],
+        'dynamicStops': ('cell.pressure minimum', 'solve.Pout maximum'),
         'review': 'The deduction was accepted as the continuous reactor of Demo 0.2.'},
     'two-phase-drum-ethanol-water': {
         'unit': 'two-phase-drum', 'title': 'Two-phase drum: ethanol and water', 'build': flash,
@@ -134,7 +145,9 @@ UNITS = {
             parameter('solve.F0', 'Initial liquid outlet flow rate', 0.05, 1., 'initial')],
         'feeds': {'feed': ({'1': 0.02, '2': 0.4}, {'1': 0.6, '2': 0.98})},
         'fixed': {**COMMON, **unused('drum')},
-        'limits': ['The vapour leaves through a proportional withdrawal at the given drum pressure; there is no valve or pressure control.', RANGE_LIMIT],
+        'limits': ['The vapour leaves through a proportional withdrawal at the given drum pressure; there is no valve or pressure control.', RANGE_LIMIT,
+                   dynamic_stop('the lowest drum pressure or the highest discharge pressure')],
+        'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
         'review': 'The deduction was accepted as the flash drum of Demo 0.2.'},
 }
 

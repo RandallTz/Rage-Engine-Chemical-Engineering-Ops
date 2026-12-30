@@ -401,7 +401,7 @@
   "deductionSignature": "14489794749990ff8acaac3e16eeae4c3f3f5d0e747096da2bce64c15a095dea",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "536d9535b97ce564fc47a413a863afebd0c2ede50b461957a74c367bce464f89",
+   "codeVersion": "716309be563847d092d2ba7234e8c594f2d6b1f7292acb3d6b564787e6e36e13",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -419,12 +419,12 @@
     "sha256": "469ac2cb5a80f3088bb00c314da6d3ffd9e6f17053d6b8c9a5269443e6da5101"
    }
   },
-  "fingerprint": "3dc0d3136cce02302fe85d037ae9c15bb14ff50cb00543078c97d4bb4f33eacf",
+  "fingerprint": "5b9d3931bc88a098c2ed2b3096f059302471d42507c4fa7f348a81a490463d97",
   "review": {
    "deduction": "The same recipe was accepted for four species inside the reactor, drum and reactor flowsheet (F3).",
    "publication": "pending"
   },
-  "signature": "72e3355fac8775aa07eecf9d22e274a86eba6f00ae6711e86203a2d76d3c2e3a",
+  "signature": "189cfbe3bd849892810dce1753975252eacb4394e81ae9e3d4ad58eb9c734835",
   "tests": [
    {
     "compared": [
@@ -444,6 +444,26 @@
     "description": "Steady solution at each end of each parameter and feed-fraction range, the others at their defaults; each one changes the initial state, the rates or the steady solution.",
     "id": "range_ends",
     "result": "solved"
+   },
+   {
+    "count": 32,
+    "description": "Dynamic run at each of the same ends over the horizon of the document. At the ends listed in `stopped` the run ends early, at a recorded limit of the model.",
+    "id": "range_ends_dynamic",
+    "result": "stops_recorded",
+    "stopped": [
+     {
+      "code": "derived_validity",
+      "end": "drum.pressure minimum",
+      "reason": "Instance U1: Recorded domain limit reached at t = 0.0103841506271 s: \\frac{M_{1} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{1}(t)}{M^{L}(t)} + \\frac{M_{2} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{2}(t)}{M^{L}(t)} \\neq 0 (equation operation.96). \\frac{M_{1} \\operatorname{liqui",
+      "time": 0.010384150627103638
+     },
+     {
+      "code": "derived_validity",
+      "end": "solve.Pout maximum",
+      "reason": "Instance U1: Recorded domain limit reached at t = 0.00922096515053 s: \\frac{M_{1} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{1}(t)}{M^{L}(t)} + \\frac{M_{2} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{2}(t)}{M^{L}(t)} \\neq 0 (equation operation.96). \\frac{M_{1} \\operatorname{liqu",
+      "time": 0.009220965150534777
+     }
+    ]
    },
    {
     "description": "The data published as unused or numerical change neither the initial state, nor the rates, nor the steady solution (numerical data: to a relative 1e-9, because they change the rounding).",
@@ -576,10 +596,11 @@
   "steady": "Damped Newton with continuation from that initial state, on the same equations with their accumulation set to zero."
  },
  "limits": [
-  "The unit holds liquid only. Boiling is not monitored: a result above the bubble temperature is not physical.",
+  "The unit holds liquid only and forms no vapour. A notice beside the result says when the liquid is above its bubble point; the result is not physical there.",
   "Constant pure-component liquid volumes with ideal mixing.",
   "Friction of the outlet wall is neglected; at the ends of the published ranges it reaches a few percent of the local loss.",
-  "Each end of each range was solved with the other values at their defaults. Combinations were not tested; every data set still passes the complete numerical admission, which may refuse it."
+  "Each end of each range has a tested steady solution with the other values at their defaults. Combinations were not tested; every data set still passes the complete numerical admission, which may refuse it.",
+  "A dynamic run that starts from the default initial masses stops in its first second with the lowest vessel pressure or the highest discharge pressure: the level is too low to drive the liquid out against that pressure, and the unit does not represent reverse flow. The steady state exists."
  ],
  "model": {
   "componentes": [
@@ -2660,7 +2681,7 @@
   "nombre": "Heated tank: ethanol and water",
   "procedencia": {
    "publishedTemplate": {
-    "fingerprint": "3dc0d3136cce02302fe85d037ae9c15bb14ff50cb00543078c97d4bb4f33eacf",
+    "fingerprint": "5b9d3931bc88a098c2ed2b3096f059302471d42507c4fa7f348a81a490463d97",
     "id": "heated-tank-ethanol-water",
     "version": "1"
    },
@@ -2977,7 +2998,7 @@
   },
   {
    "default": 335.0,
-   "description": "The deduction assumes that the volume holds only liquid and does not monitor boiling: keep it below the bubble temperature.",
+   "description": "The deduction assumes that the volume holds only liquid: keep it below the bubble temperature.",
    "group": "operation",
    "id": "feed.T",
    "maximum": 340.0,
@@ -3077,7 +3098,7 @@
   },
   {
    "default": 335.0,
-   "description": "The deduction assumes that the volume holds only liquid and does not monitor boiling: keep it below the bubble temperature.",
+   "description": "The deduction assumes that the volume holds only liquid: keep it below the bubble temperature.",
    "group": "initial",
    "id": "drum.temperature",
    "maximum": 340.0,

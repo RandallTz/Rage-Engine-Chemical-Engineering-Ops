@@ -417,6 +417,26 @@ def phase_temperature(package, species, n, P, target, *, quantity="U", phase="li
     return out
 
 
+def bubble_pressure(package, species, n, T):
+    """sum x_i gamma_i(T, x) Psat_i(T) [Pa] of a liquid holding n: above the pressure, the liquid would boil. The vapour is
+    taken as ideal and the Poynting factor as one. It is defined for a liquid-only system too, because it evaluates no
+    vapour potential; there it is an estimate, since an acid that associates in the vapour is not an ideal gas."""
+    s = _system(package, species, True)
+    n = _amounts(s, n)
+    idx = [i for i in range(len(n)) if n[i] > 0]
+    x = n[idx] / n[idx].sum()
+    gamma = np.exp(np.asarray(_native(lambda: s._lngamma(T, x, idx)), dtype=float))
+    return float(sum(xi * g * s.esp[i].Psat(T) for xi, g, i in zip(x, gamma, idx)))
+
+
+def bubble_temperature(package, species, n, P):
+    """T [K] with `bubble_pressure` = P, or None outside the temperature range of the package."""
+    s = _system(package, species, True)
+    lo, hi = s.T_rango
+    f = lambda T: math.log(bubble_pressure(package, species, n, T) / P)
+    return None if f(lo) > 0 or f(hi) < 0 else float(brentq(f, lo, hi, xtol=1e-9))
+
+
 def vapour_at_volume(package, species, n, V, target, *, anchor=None, formation_source=None, check_stability=True):
     """T and P of one ideal-gas vapour with U(T, n) = target [J] in the fixed volume V [m3] (F5 item 4).
 
