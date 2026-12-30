@@ -14,4 +14,8 @@ assert.deepEqual(step(series, null, 1), { series: 0, index: 0 }); assert.deepEqu
 const html = renderToStaticMarkup(createElement(Chart, { label: 'Test', x: { label: 'x' }, y: { label: 'y' }, series: [...series, { id: 'c', label: 'Empty', points: [] }], marks: [{ x: 1, y: 1, label: 'Here' }] }));
 assert.match(html, /aria-label="Test"/); assert.match(html, />Here</); assert.doesNotMatch(html, /NaN|Infinity/);
 assert.doesNotMatch(renderToStaticMarkup(createElement(Chart, { label: 'None', x: { label: 'x' }, y: { label: 'y' }, series: [] })), /NaN|Infinity/);
+// A value that is not finite is a gap everywhere: limits, line, marks, pointer and keys.
+const broken = [{ id: 'a', label: 'A', marks: true, points: [[NaN, 1], [0, 0], [1, Infinity], [2, 2], [900, NaN]] }]; assert.equal(path(broken[0].points, same), 'M0.00 0.00M2.00 2.00'); assert.deepEqual(values(broken, [{ x: 700, y: NaN, label: 'm' }], 0), [0, 2]);
+assert.deepEqual(nearest(broken, same, [900, 1]), { series: 0, index: 3 }); assert.deepEqual(step(broken, null, 1), { series: 0, index: 1 }); assert.deepEqual(step(broken, { series: 0, index: 1 }, 1), { series: 0, index: 3 }); assert.deepEqual(step(broken, { series: 0, index: 3 }, 1), { series: 0, index: 3 });
+const drawn = renderToStaticMarkup(createElement(Chart, { label: 'Broken', x: { label: 'x' }, y: { label: 'y' }, series: broken, marks: [{ x: NaN, y: 1, label: 'Nowhere' }] })); assert.doesNotMatch(drawn, /NaN|Infinity|Nowhere/); assert.equal(drawn.match(/<circle/g).length, 2);
 console.log('line-chart: ticks, gaps, reading and drawing');

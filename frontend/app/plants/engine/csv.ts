@@ -1,16 +1,18 @@
-/** The calculated streams and equipment as a text table (CSV) for a spreadsheet, in the units shown and with every digit. */
+/** The calculated streams and equipment as a text table (CSV) for a spreadsheet, in the units shown and with every digit.
+ *  A spreadsheet reads it with the settings of its computer: where decimals have a comma, columns are separated by semicolons. */
 import type { Plant } from '../document/contract';
 import type { PlantResult } from './contract';
 import type { DisplayUnits, Measure } from './displayUnits';
 
+export type Decimal = '.' | ',';
 /** A name that starts like a formula would be run by a spreadsheet, so it gets an apostrophe. */
-export const cell = (value: string | number | null): string => {
+export const cell = (value: string | number | null, decimal: Decimal = '.'): string => {
   if (value === null) return '';
-  if (typeof value === 'number') return String(value);
+  if (typeof value === 'number') return String(value).replace('.', decimal);
   const text = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  return /[",;\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
-export function resultCsv(plant: Plant, result: PlantResult, units: DisplayUnits): string {
+export function resultCsv(plant: Plant, result: PlantResult, units: DisplayUnits, decimal: Decimal = '.'): string {
   const block = (id: string | null) => plant.blocks.find((b) => b.id === id)?.name, material = (id: string | null) => plant.materials.find((m) => m.id === id)?.name, name = (label: string, m: Measure) => `${label}${units.unit(m) && ` (${units.unit(m)})`}`;
   const show = (m: Measure, v: number | null) => (v === null ? null : units.show(m, v)), end = (e: PlantResult['streams'][number]['from']) => block(e.block) ?? material(e.material) ?? 'outside';
   const rows: (string | number | null)[][] = [
@@ -22,5 +24,5 @@ export function resultCsv(plant: Plant, result: PlantResult, units: DisplayUnits
     ...result.equipment.map((e) => [block(e.block) ?? e.block, e.calculatedAs, show('heat', e.heat), show('temperature', e.temperature), show('volume', e.liquidVolume)]),
   ];
   // The mark at the start tells spreadsheets that the text is UTF-8.
-  return `\uFEFF${rows.map((r) => r.map(cell).join(',')).join('\r\n')}\r\n`;
+  return `\uFEFF${rows.map((r) => r.map((v) => cell(v, decimal)).join(decimal === ',' ? ';' : ',')).join('\r\n')}\r\n`;
 }

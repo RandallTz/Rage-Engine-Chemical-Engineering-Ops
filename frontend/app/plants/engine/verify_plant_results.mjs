@@ -7,7 +7,7 @@ const memory = () => { const m = new Map(); return { get length() { return m.siz
 globalThis.window = { localStorage: memory(), addEventListener() {}, removeEventListener() {} };
 const { keepLast, keepVersion, forgetVersion, forgetKept, readKept, readKeptResults, MOST_VERSIONS } = load('app/plants/engine/keptResults'), { displayUnits, readFactors } = load('app/plants/engine/displayUnits');
 const { variables, withValue, spaced, rangeProblem, outputs, readOutput, runStudy, studyRevision, MOST } = load('app/plants/engine/study'), { cell, resultCsv } = load('app/plants/engine/csv'), { mixtureRequest, readMixture } = load('app/plants/engine/mixture');
-const { readPlant } = load('app/plants/document/contract'), { numericRevision } = load('app/plants/engine/revision'), { createCalculationRun, isOutdated } = load('app/plants/engine/calculationRun');
+const { readPlant } = load('app/plants/document/contract'), { numericRevision } = load('app/plants/engine/revision'), { createCalculationRun, isOutdated } = load('app/plants/engine/calculationRun'), { differences, resultRows } = load('app/plants/engine/compare');
 
 const q = (text, unit) => ({ text, unit }), block = (id, level, parent, kind, conditions = {}, template = null) => ({ id, level, parent, kind, name: id.toUpperCase(), basis: { type: 'calculated' }, conditions, template });
 const plant = readPlant({ format: 'rage.plant', version: 1, id: 'p', name: 'Test', propertyPackage: null, substances: [{ id: 'sub1', name: '=Ethanol', cas: '64-17-5' }], layout: {},
@@ -29,6 +29,7 @@ window.localStorage.setItem('rage.plant-results.v1.p', '{"damaged"'); ok(readKep
 const whole = { format: 'rage.plant-results', version: 1, plant: 'p', last: kept, versions: [] }; eq(readKeptResults(whole), whole);
 for (const bad of [{ ...whole, plant: 'other' }, { ...whole, extra: 1 }, { ...whole, version: 2 }, { ...whole, last: { ...kept, finishedAt: null } }, { ...whole, versions: [{ ...kept, id: 'a', name: ' ', plant }] }, { ...whole, versions: [1, 1].map(() => ({ ...kept, id: 'a', name: 'n', plant })) }]) refused(() => readKeptResults(bad));
 const run = createCalculationRun(); run.adopt(result, revision, 5); eq([run.current().status, run.current().finishedAt, isOutdated(run.current(), revision), isOutdated(run.current(), 'x')], ['done', 5, false, true]);
+await run.start('x', async () => { throw new Error('no'); }); eq([run.current().status, run.current().resultAt], ['failed', 5], 'a failed run does not change the date of the result it keeps');
 
 // Units: the factors come from the service. Without them everything is in SI and the unit says so.
 const factors = readFactors({ resultados: [['degC', 1, 273.15], ['bar', 1e5, 0], ['kg/h', 1 / 3600, 0], ['kmol/h', 1 / 3.6, 0], ['kW', 1000, 0], ['L', 1e-3, 0]].map(([unidad, factor, desplazamiento]) => ({ unidad, valida: true, factor, desplazamiento })) });
@@ -50,9 +51,20 @@ eq(asked, ['1', '2', '3']); eq([seen.at(-1).status, seen.at(-1).points.map((p) =
 seen = await study(async () => { throw Object.assign(new Error('Down.'), { code: 'offline' }); }); eq([seen.at(-1).status, seen.at(-1).problem, seen.at(-1).points.length], ['stopped', 'Down.', 0]);
 const stop = new AbortController(); asked = []; seen = await study(async () => { asked.push(1); if (asked.length === 2) stop.abort(); return result; }, stop.signal); eq([seen.at(-1).status, seen.at(-1).points.length, asked.length], ['stopped', 1, 2], 'nothing is calculated after it stops');
 
+// Versions: every datum that differs is named, and the same product stays in one row when its stream or a substance was made again.
+const one = { plant, result }; eq(differences([one, one]), []); const say = (p, r = result) => differences([one, { plant: readPlant(p), result: r }]).map((d) => [d.label, ...d.cells]);
+eq(say(more), [['EQ, heat duty', '5 kW', '9 kW']]); eq(say(withValue(plant, 'block:eq:duty', '5.0')), [], 'the same number'); eq(say({ ...plant, name: 'Other', layout: { eq: [1, 1] } }), []);
+const feed = (change) => ({ ...plant, materials: plant.materials.map((m) => (m.id === 'raw' ? { ...m, ...change } : m)) }); eq(say(feed({ composition: { basis: 'mole', fractions: { sub1: q('90', 'percent') } } })), [['Feed, fractions in', 'mass', 'moles'], ['Feed, fraction of =Ethanol', '1', '90 %']]);
+eq(say({ ...plant, propertyPackage: { id: 'x', version: '2' } }), [['Property method', null, 'x, version 2']]); const unit = (fingerprint, version) => ({ ...plant, blocks: plant.blocks.map((b) => (b.id === 'eq' ? { ...b, template: { id: 't', version, fingerprint } } : b)) });
+eq(say(unit('f', '2')), [['EQ, calculated as', 'a tank, version 1', 'a tank, version 2']]); eq(say(unit('g', '1')), [['EQ, calculated as', 'a tank, version 1 (f)', 'a tank, version 1 (g)']], 'published again with the same version');
+const again = { ...plant, substances: [{ ...plant.substances[0], id: 'sub9' }], materials: feed({ composition: { basis: 'mass', fractions: { sub9: q('1', '1') } } }).materials, streams: plant.streams.map((s) => (s.id === 's2' ? { ...s, id: 's9' } : s)) }, redrawn = { ...result, streams: result.streams.map((s) => ({ ...s, id: s.id === 's2' ? 's9' : s.id, substances: s.substances.map((x) => ({ ...x, substance: 'sub9' })) })) };
+eq(say(again, redrawn), [], 'made again as it was'); const together = resultRows([one, { plant: readPlant(again), result: redrawn }]); eq(together.filter((r) => r.place.startsWith('Product')).map((r) => r.cells), [[0.5, 0.5], [null, null], [0, 0], [1, 1]]); eq(together.length, 7);
+eq(say({ ...plant, streams: plant.streams.slice(0, 1) }), [['Equipment and connections', 'Drawing 1', 'Drawing 2']]);
+
 // A spreadsheet gets every digit, no unknown value as zero, and no name that it would run as a formula.
 eq([cell('=1+1'), cell('a,b'), cell('say "x"'), cell(null), cell(0), cell(-3.5)], ["'=1+1", '"a,b"', '"say ""x"""', '', '0', '-3.5']); const csv = resultCsv(plant, result, units).split('\r\n');
 eq(csv[2], "Stream,From,To,Mass flow (kg/h),Molar flow (kmol/h),Temperature (°C),Pressure (bar),Phase,Vapour fraction,\"=Ethanol, mass fraction\",\"=Ethanol, mole fraction\"".replaceAll('"=', "\"'=")); eq(csv[4].split(',').length, csv[2].split(',').length - 1, 'the comma of the product is inside its quotes'); ok(csv[4].startsWith('2,EQ,"Product, ""pure""",1800,36,,2,liquid,0,1,1'));
+const comma = resultCsv(plant, result, si, ',').split('\r\n'); ok(comma[3].startsWith('1;Feed;EQ;0,5;10;298,15;200000;liquid;0;1;1')); eq([cell('a;b'), cell(1e-7, ','), cell('1.5', ',')], ['"a;b"', '1e-7', '1.5'], 'only numbers change');
 
 // The diagram of the Engine: pieces that it did not join stay apart, and Spanish notices get English words.
 const sample = (name) => JSON.parse(fs.readFileSync(`../docs/ejemplos/motor-diagramas/motor-diagramas-${name}-respuesta.json`, 'utf8')), ethanol = readMixture(sample('txy-etanol-agua-nrtl'), 'Txy');

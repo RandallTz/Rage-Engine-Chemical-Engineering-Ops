@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { extent, nearest, path, step, ticks, values, type Hit, type Mark, type Point, type Series } from './scale';
+import { drawable, extent, nearest, path, step, ticks, values, type Hit, type Mark, type Point, type Series } from './scale';
 import styles from './lineChart.module.css';
 
 export type { Mark, Series } from './scale';
@@ -22,7 +22,7 @@ export default function LineChart({ label, x, y, series, marks = [], height = 34
   const left = 14 + Math.max(...ys.map((v) => tick(v).length)) * 7.6, right = 16, top = 30, bottom = 46, w = width - left - right, h = height - top - bottom;
   const at = ([a, b]: Point): Point => [left + ((a - xs[0]) / (xs.at(-1)! - xs[0])) * w, top + (1 - (b - ys[0]) / (ys.at(-1)! - ys[0])) * h];
   // New data can have fewer points than the one that was read.
-  const read = hit && series[hit.series]?.points[hit.index], [hx, hy] = read ? at(read) : [0, 0];
+  const held = hit && series[hit.series]?.points[hit.index], read = drawable(held) ? held : null, [hx, hy] = read ? at(read) : [0, 0];
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') { setHit(null); return; }
     const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : null, turn = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : null;
@@ -42,14 +42,14 @@ export default function LineChart({ label, x, y, series, marks = [], height = 34
           {xs.map((v) => <text key={v} x={at([v, ys[0]])[0]} y={top + h + 18} textAnchor="middle">{tick(v)}</text>)}
           <path d={`M${left} ${top + h}H${left + w}`} className={styles.axis} /><text x={left + w} y={height - 6} textAnchor="end" className={styles.title}>{x.label}</text>
           {series.map((s) => <g key={s.id} style={{ color: s.color }}>{s.line !== 'none' && <path d={path(s.points, at)} className={styles.line} style={{ stroke: s.color }} strokeDasharray={DASH[s.line ?? 'solid']} />}
-            {s.marks && s.points.map((p, i) => { if (!p) return null; const [cx, cy] = at(p); return <circle key={i} cx={cx} cy={cy} r="4" className={styles.dot} style={{ fill: s.color }} />; })}</g>)}
-          {marks.map((m) => { const [cx, cy] = at([m.x, m.y]), end = cx > left + w / 2; return <g key={`${m.label}:${m.x}`}><circle cx={cx} cy={cy} r="6" className={styles.mark} /><text x={cx + (end ? -11 : 11)} y={cy + (cy < top + 24 ? 22 : -10)} textAnchor={end ? 'end' : 'start'} className={styles.name}>{m.label}</text></g>; })}
+            {s.marks && s.points.map((p, i) => { if (!drawable(p)) return null; const [cx, cy] = at(p); return <circle key={i} cx={cx} cy={cy} r="4" className={styles.dot} style={{ fill: s.color }} />; })}</g>)}
+          {marks.filter((m) => drawable([m.x, m.y])).map((m) => { const [cx, cy] = at([m.x, m.y]), end = cx > left + w / 2; return <g key={`${m.label}:${m.x}`}><circle cx={cx} cy={cy} r="6" className={styles.mark} /><text x={cx + (end ? -11 : 11)} y={cy + (cy < top + 24 ? 22 : -10)} textAnchor={end ? 'end' : 'start'} className={styles.name}>{m.label}</text></g>; })}
           {read && <g className={styles.cross}><path d={`M${hx} ${top}V${top + h}M${left} ${hy}H${left + w}`} /><circle cx={hx} cy={hy} r="5" /></g>}
         </svg>
-        {read && <div className={styles.tip} style={{ top: Math.max(0, hy - 66), ...(hx > width / 2 ? { right: width - hx + 12 } : { left: hx + 12 }) }}><strong>{series[hit.series].label}</strong><span>{x.label}: {format(read[0])}</span><span>{y.label}: {format(read[1])}</span></div>}
+        {hit && read && <div className={styles.tip} style={{ top: Math.max(0, hy - 66), ...(hx > width / 2 ? { right: width - hx + 12 } : { left: hx + 12 }) }}><strong>{series[hit.series].label}</strong><span>{x.label}: {format(read[0])}</span><span>{y.label}: {format(read[1])}</span></div>}
       </div>
       <p id={help} className={styles.hidden}>Use the left and right arrow keys to read the points, and the up and down keys to change the line.</p>
-      <p role="status" className={styles.hidden}>{read ? `${series[hit.series].label}. ${x.label}: ${format(read[0])}. ${y.label}: ${format(read[1])}.` : ''}</p>
+      <p role="status" className={styles.hidden}>{hit && read ? `${series[hit.series].label}. ${x.label}: ${format(read[0])}. ${y.label}: ${format(read[1])}.` : ''}</p>
     </figure>
   );
 }

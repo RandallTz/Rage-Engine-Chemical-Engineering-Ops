@@ -24,6 +24,10 @@
  *    engine.outdated            the plant changed after this result: show it as outdated or hide it, never as current.
  *                               A new name or position does not outdate it; undoing the edit makes it current again.
  *
+ *    engine.finishedAt          when it was calculated; engine.earlier: that was before this plant was opened, so the Engine
+ *                               may have changed since. No answer of the Engine says its version
+ *    engine.notKept             why the last result could not be kept in this browser, or null; engine.keepAgain() tries again
+ *
  *  THE SUBSTANCES (given raw materials and calculated streams, in one form)
  *    engine.materials(level, 'mass' | 'mole')   the columns of a level in order: total, amount, percent and fraction of each
  *                               substance, the state and the reasons in words; null is "not known". See materials.ts
@@ -38,7 +42,7 @@ import { calculatePlant, answerFor, describeError, requestCalculation, type Engi
 import { createCalculationRun, idleRun, isOutdated, type RunState } from './calculationRun';
 import type { Availability, EngineFinding, MaterialValues, PlantCalculation, PlantResult } from './contract';
 import { materialTable, type Basis, type MaterialColumn } from './materials';
-import { keepLast, readKept } from './keptResults';
+import { keepLast, readKept, type Kept } from './keptResults';
 import { describedRevision, numericRevision } from './revision';
 
 export { withProposedUnits, withUnit } from './revision';
@@ -51,7 +55,7 @@ export type PlantEngine = {
   calculation: PlantCalculation | null; availability: (block: string) => Availability | null; findings: EngineFinding[]; ready: boolean;
   run: () => void; cancel: () => void; adopt: (result: PlantResult, revision: string, finishedAt: number) => void; status: RunState<PlantResult>['status']; phase: RunPhase | null; startedAt: number | null; finishedAt: number | null; error: EngineError | null;
   failed: boolean; cancelled: boolean;
-  result: PlantResult | null; outdated: boolean;
+  result: PlantResult | null; outdated: boolean; earlier: boolean; notKept: string | null; keepAgain: () => void;
   materials: (level: string | null, basis: Basis) => MaterialColumn[]; material: (id: string, basis: Basis) => MaterialValues | null;
 };
 type Checked = { revision: string; calculation: PlantCalculation | null; error: EngineError | null };
@@ -73,6 +77,8 @@ export function usePlantEngine(plant: Plant, delay = 400): PlantEngine {
   }, [described, delay, turn]);
   useEffect(() => { window.addEventListener(RECONNECTED, recheck); return () => window.removeEventListener(RECONNECTED, recheck); }, [recheck]);
 
+  const [openedAt] = useState(() => Date.now()), [unkept, setUnkept] = useState<{ plant: string; why: string | null } | null>(null);
+  const keep = useCallback((last: Kept) => setUnkept({ plant: plant.id, why: keepLast(plant.id, last) }), [plant.id]);
   const [calculation] = useState(() => createCalculationRun<PlantResult, RunPhase>());
   const state = useSyncExternalStore(calculation.subscribe, calculation.current, () => IDLE);
   useEffect(() => () => calculation.cancel(), [calculation]);
@@ -82,20 +88,22 @@ export function usePlantEngine(plant: Plant, delay = 400): PlantEngine {
     if (last) calculation.adopt(last.result, last.revision, last.finishedAt);
     return () => calculation.clear();
   }, [calculation, plant.id]);
-  const adopt = useCallback((next: PlantResult, revision: string, finishedAt: number) => { calculation.adopt(next, revision, finishedAt); keepLast(plant.id, { result: next, revision, finishedAt }); }, [calculation, plant.id]);
+  const adopt = useCallback((next: PlantResult, revision: string, finishedAt: number) => { calculation.adopt(next, revision, finishedAt); keep({ result: next, revision, finishedAt }); }, [calculation, keep]);
 
   const current = checked?.revision === described ? checked : null, known = answerFor(checked?.calculation, plant), last = answerFor(state.result, plant);
   // The plant can be again one that was kept with its result, for example after an undo.
   const version = last && !isOutdated(state, numeric) ? null : readKept(plant.id).kept?.versions.find((v) => v.revision === numeric) ?? null, result = version?.result ?? last, outdated = !!result && !version && isOutdated(state, numeric);
+  const finishedAt = version?.finishedAt ?? state.resultAt;
   return {
     check: !current ? 'loading' : current.calculation ? 'ready' : current.error?.code === 'offline' ? 'offline' : 'failed', checkMessage: current?.error?.message ?? null, recheck,
     calculation: known, availability: (block) => known?.availability.find((row) => row.block === block) ?? null,
     findings: known?.findings ?? [], ready: !!current?.calculation?.ready,
-    run: () => { void calculation.start(numeric, async (signal, report) => { const found = await calculatePlant(plant, signal, report); if (!signal.aborted) keepLast(plant.id, { result: found, revision: numeric, finishedAt: Date.now() }); return found; }); },
+    run: () => { void calculation.start(numeric, async (signal, report) => { const found = await calculatePlant(plant, signal, report); if (!signal.aborted) keep({ result: found, revision: numeric, finishedAt: Date.now() }); return found; }); },
     cancel: calculation.cancel, adopt,
-    status: state.status, phase: state.phase, startedAt: state.startedAt, finishedAt: version?.finishedAt ?? state.finishedAt, error: state.status === 'failed' ? describeError(state.error, plant) : null,
+    status: state.status, phase: state.phase, startedAt: state.startedAt, finishedAt, error: state.status === 'failed' ? describeError(state.error, plant) : null,
     failed: state.status === 'failed' && state.attempt === numeric, cancelled: state.status === 'cancelled' && state.attempt === numeric,
-    result, outdated,
+    result, outdated, earlier: !!result && finishedAt !== null && finishedAt < openedAt, notKept: unkept?.plant === plant.id ? unkept.why : null,
+    keepAgain: () => { if (state.result && state.revision !== null) keep({ result: state.result, revision: state.revision, finishedAt: state.resultAt ?? Date.now() }); },
     materials: (level, basis) => materialTable(plant, level, basis, { calculation: known, calculationIsCurrent: !!current, calculationFailed: !!current && !current.calculation, result, resultIsCurrent: !!result && !outdated }),
     material: (id, basis) => known?.materials[basis].find((c) => c.id === id) ?? null,
   };
