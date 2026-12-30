@@ -113,7 +113,9 @@ def pot_source(data=POT, *, outlet=True, name='Heated vessel (test)'):
     return leer_modelo_comun(model)
 
 
-def author_pot(data=POT, *, outlet=True):
+def author_pot(data=POT, *, outlet=True, prescribed=()):
+    """`prescribed` names the families ('matter', 'energy') whose balances take a declared flow instead of the deduced one.
+    Such a model is wrong on purpose: the admission must refuse it."""
     author = SharedAuthor(pot_source(data, outlet=outlet))
     add, q, o = author.append, author.quantity, OWNER
     f = lambda name: sp.Function(name)(T)  # noqa: E731
@@ -139,20 +141,28 @@ def author_pot(data=POT, *, outlet=True):
         add('declare_function', name='gasVolume', unit='m3', dependencies=[q(T)])
         out['gasVolume'] = author.relation('gasVolume', f"{molar['amount']}*{molar['v']}", 'Volume of the gas phase', kind='definition')
         add('declare_domain', sources=[out['gasVolume']], symbol='gasVolume', domain='positive', reason='The drawn gas phase is present')
+    if prescribed:
+        add('declare_symbol', name='declaredFlow', unit='kg/s')
+
+    def stream_law(i, family):
+        key, rate, reason = (f'outlet.{i}', 'outletMassFlow', 'The outgoing stream has the composition of the gas phase of the volume')
+        if family in prescribed:
+            key, rate, reason = (f'declared.{i}', 'declaredFlow', 'Declared flow of the outgoing stream')
+        if key not in out:
+            M = q(sp.Symbol(f'molar_mass_{i}__{o}', real=True))
+            out[key] = author.relation(q(f(f'q__outlet__{i}')), f"{rate}*{q(f(f'phase_x_{i}__{o}__V'))}*{M}/{molar['M']}", reason, kind='constitutive')
+        return out[key]
     for i in COMPONENTS:
         mass = f(f'm__{o}__{i}')
         current = next(k for k in author.selected if k.startswith(f'matter.{o}.') and author.source.nodes[k].equation.lhs == sp.diff(mass, T))
         if outlet:
-            M = q(sp.Symbol(f'molar_mass_{i}__{o}', real=True))
-            out[f'outlet.{i}'] = author.relation(q(f(f'q__outlet__{i}')), f"outletMassFlow*{q(f(f'phase_x_{i}__{o}__V'))}*{M}/{molar['M']}",
-                'The outgoing stream has the composition of the gas phase of the volume', kind='constitutive')
-            current = author.substitute(current, out[f'outlet.{i}'], f(f'q__outlet__{i}'))
+            current = author.substitute(current, stream_law(i, 'matter'), f(f'q__outlet__{i}'))
         out[f'mass.{i}'] = current
     U = f('U__' + o)
     current = next(k for k in author.selected if k.startswith(f'energy.{o}.') and author.source.nodes[k].equation.lhs == sp.diff(U, T))
     if outlet:
         for i in COMPONENTS:
-            current = author.substitute(current, out[f'outlet.{i}'], f(f'q__outlet__{i}'), 'energy')
+            current = author.substitute(current, stream_law(i, 'energy'), f(f'q__outlet__{i}'), 'energy')
         average = f('energy_average_0__outlet')
         out['enthalpy'] = author.relation(q(average), f"{molar['h']}/{molar['M']}",
             'The outgoing stream has the enthalpy of the gas phase; with a stagnant interior this is also its total enthalpy at the outlet', 'energy', 'constitutive')
@@ -190,6 +200,8 @@ def select_pot(author, out):
                                    *({'quantityId': named(str(symbol)), 'equationId': key} for symbol, key in out['interior'])]
         rows += [('dischargeCoefficient', 'solve.Cd', data['Cd'], '1'), ('outletArea', 'solve.A', data['area'], 'm2'),
                  ('exteriorPressure', 'solve.Pext', data['Pext'], 'Pa'), (f'kappa__{o}', 'solve.kappa', data['kappa'], '1')]
+    if any(str(v) == 'declaredFlow' for v in quantities.values()):
+        rows.append(('declaredFlow', 'solve.W', 1e-5, 'kg/s'))
     for name, key, value, unit in rows:
         sel['parameters'][named(name)] = key if value is None else _datum(model, key, value, unit)
     sel['checks'] = [{'equationId': f'matter.{o}.total', 'scaleDataId': _datum(model, 'scale.mass', 1, 'kg')}]

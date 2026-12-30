@@ -3,6 +3,7 @@
 The flow is compared with quadrature of the axial balance and with the Saint-Venant-Wantzel nozzle formula, both
 written here. The run limits are compared with the critical pressure ratio of a perfect gas.
 """
+import json
 import math
 import unittest
 
@@ -118,6 +119,22 @@ class GasOutlet(unittest.TestCase):
         selection['parameters'][flux['quantityId']] = _datum(model, 'solve.G', 1., 'kg/(m2*s)')
         found = self.refused(model)
         self.assertEqual((found['code'], found['equationId']), ('unsupported_momentum_regime', FLUX))
+
+    def test_a_published_flux_beside_a_prescribed_flow_is_refused(self):
+        found = self.refused(select_pot(*author_pot(prescribed=('matter', 'energy'))))
+        self.assertEqual((found['code'], found['equationId']), ('unsupported_momentum_regime', FLUX))
+
+    def test_matter_and_energy_cannot_leave_with_different_flows(self):
+        for family in ('matter', 'energy'):
+            with self.subTest(prescribed=family):
+                self.assertEqual(self.refused(select_pot(*author_pot(prescribed=(family,))))['code'], 'uncovered_balance')
+
+    def test_a_saved_journal_without_the_outlet_assumption_still_runs(self):
+        from derived_momentum_inputs import author_outlet, select_outlet
+        model = select_outlet(*author_outlet())
+        self.assertNotIn('subsonicOutlet', json.dumps(model['motores']['momentumDerivation']))
+        model['datos'][model['estudio']['tiempoId']]['declaracion']['texto'] = '0.01'
+        self.assertEqual(resolve_system(DerivedSystem(model))['estado'], 'resuelto')
 
     def test_the_coefficient_keeps_its_range(self):
         found = self.refused(select_pot(self.author, dict(self.out, data=dict(POT, Cd=.6))))
