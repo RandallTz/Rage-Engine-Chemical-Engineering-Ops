@@ -52,3 +52,4 @@ verificar_source_edit.mjs :: ../tests/test_source_edit.py   # ~25 s; a missing p
 verificar_source_range.mjs :: ../tests/test_source_range.py   # ~6 s; a missing publication fails
 verificar_domain_margins.mjs :: ../tests/test_domain_margins.py   # ~22 s; a missing publication fails
 verificar_result_notices.mjs :: ../tests/test_result_notices.py   # ~215 s; a missing publication fails
+app/plants/verify_plant_units.mjs     # 1; units offered by the plant forms against core/unidades

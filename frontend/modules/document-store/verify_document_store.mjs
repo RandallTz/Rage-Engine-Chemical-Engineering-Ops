@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { load } from '../load-module.mjs';
+const { createDocumentStore, DocumentStoreError } = load('modules/document-store');
+const data = new Map(); let failure = null;
+const storage = { get length() { return data.size; }, key: (i) => [...data.keys()][i] ?? null, getItem: (k) => data.get(k) ?? null, setItem(k, v) { if (failure) throw failure; data.set(k, v); }, removeItem: (k) => data.delete(k) };
+const read = (v) => { if (!v || typeof v.id !== 'string' || typeof v.title !== 'string') throw new Error('Expected a note.'); return v; };
+const store = createDocumentStore({ storage: () => storage, prefix: 'app.note.', noun: 'note', read, id: (n) => n.id, name: (n) => n.title, limit: 2000 });
+const code = (f) => { try { f(); } catch (e) { assert.ok(e instanceof DocumentStoreError, String(e)); return e.code; } assert.fail('expected an error'); };
+data.set('another.app', 'untouched');
+let calls = 0; const stop = store.subscribe(() => calls++);
+const first = store.save({ id: 'n1', title: 'First' }, null); assert.deepEqual(store.load('n1').document, { id: 'n1', title: 'First' }); assert.equal(calls, 1);
+const second = store.save({ id: 'n1', title: 'Second' }, first.stamp); assert.equal(store.list().length, 1); assert.equal(store.list(), store.list(), 'a stable list for useSyncExternalStore');
+assert.equal(code(() => store.save({ id: 'n1', title: 'Old window' }, first.stamp)), 'conflict'); assert.equal(store.load('n1').document.title, 'Second');
+assert.equal(code(() => store.save({ id: 'n1', title: 'New copy' }, null)), 'conflict');
+assert.equal(store.save({ id: 'n1', title: 'Forced' }, first.stamp, true).document.title, 'Forced');
+assert.equal(code(() => store.save({ id: 'big', title: 'x'.repeat(3000) }, null)), 'too_large'); assert.equal(store.raw('big'), null);
+failure = Object.assign(new Error('quota'), { name: 'QuotaExceededError' }); const before = store.raw('n1');
+assert.throws(() => store.save({ id: 'n1', title: 'Lost?' }, before), (e) => e.code === 'full' && /browser storage is full.*"Lost\?".*Export/.test(e.message) && e.cause === failure); assert.equal(store.raw('n1'), before, 'the previous copy is untouched');
+failure = new Error('disk on fire'); assert.throws(() => store.save({ id: 'n1', title: 'x' }, before), /disk on fire/); failure = null;
+data.set('app.note.bad', '{'); data.set('app.note.odd', JSON.stringify({ savedAt: '', document: { id: 1 } }));
+assert.equal(store.list().filter((e) => e.error).length, 2); assert.equal(store.raw('bad'), '{'); assert.equal(code(() => store.load('bad')), 'invalid'); assert.equal(code(() => store.load('none')), 'missing');
+assert.deepEqual(store.importText(store.exportText(second.document)), second.document); assert.equal(code(() => store.importText('no')), 'invalid'); assert.equal(code(() => store.importText('{}')), 'invalid');
+{ // Deleted or damaged in another window: each case has its own code, nothing is overwritten, and `force` writes.
+  const mine = store.save({ id: 'n9', title: 'Mine' }, null); data.delete('app.note.n9'); assert.equal(code(() => store.save(mine.document, mine.stamp)), 'missing'); assert.equal(store.raw('n9'), null);
+  data.set('app.note.n9', '{'); assert.equal(code(() => store.save(mine.document, mine.stamp)), 'invalid'); assert.equal(store.raw('n9'), '{'); assert.equal(store.save(mine.document, mine.stamp, true).document, mine.document); store.remove('n9'); }
+assert.throws(() => store.save({ id: 'n2' }, null), /Expected a note/);
+store.remove('bad'); assert.equal(store.raw('bad'), null); assert.equal(data.get('another.app'), 'untouched');
+stop(); const seen = calls; store.remove('odd'); assert.equal(calls, seen);
+const blocked = createDocumentStore({ storage: () => { throw new Error('denied'); }, prefix: 'p', noun: 'note', read, id: (n) => n.id, name: (n) => n.title }); assert.equal(code(() => blocked.list()), 'unavailable');
+console.log('document-store: all checks passed');

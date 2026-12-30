@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import { load } from '../load-module.mjs';
+const { createHistory, record, undo, redo } = load('modules/edit-history');
+let h = createHistory('a');
+assert.equal(undo(h), h); assert.equal(redo(h), h); assert.equal(record(h, 'a'), h, 'the same value is not a step');
+h = record(record(h, 'b'), 'c'); assert.equal(undo(h).present, 'b'); assert.equal(undo(undo(h)).present, 'a'); assert.equal(redo(undo(h)).present, 'c');
+assert.equal(redo(record(undo(h), 'd')).present, 'd', 'a new edit discards what was undone');
+let g = record(record(record(createHistory(0), 1, 'move'), 2, 'move'), 3, 'move'); assert.equal(undo(g).present, 0, 'one group is one step');
+g = record(record(createHistory(0), 1, 'move'), 2, 'other'); assert.equal(undo(g).present, 1);
+g = record(undo(record(createHistory(0), 1, 'move')), 5, 'move'); assert.equal(undo(g).present, 0, 'undo closes a group');
+let long = createHistory(0); for (let i = 1; i <= 50; i++) long = record(long, i, null, 10); assert.equal(long.past.length, 10); assert.equal(long.past[0], 40);
+console.log('edit-history: all checks passed');

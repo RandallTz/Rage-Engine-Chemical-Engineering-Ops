@@ -43,3 +43,11 @@ verificar_entrega_n_componentes.mjs
 verificar_solver_motor.mjs
 verificar_cuota_almacenamiento.mjs
 verificar_firma_hoja_compacta.mjs
+modules/verify_modules.mjs   # reusable modules import nothing from outside frontend/modules
+modules/block-diagram/verify_block_diagram.mjs
+modules/document-store/verify_document_store.mjs
+modules/edit-history/verify_edit_history.mjs
+modules/process-symbols/verify_process_symbols.mjs
+app/plants/verify_plant_contract.mjs
+app/plants/verify_plant_catalog.mjs
+modules/unsaved-changes/verify_unsaved_changes.mjs

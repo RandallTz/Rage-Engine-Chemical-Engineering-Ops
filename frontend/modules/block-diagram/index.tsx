@@ -1,0 +1,209 @@
+'use client';
+
+/** One level of a hierarchical block diagram. The owner keeps the document; every gesture is a callback. */
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  Background, BackgroundVariant, BaseEdge, ConnectionLineType, Handle, MarkerType, Position, ReactFlow,
+  getSmoothStepPath, useReactFlow, useStore,
+  type Connection, type Edge, type EdgeChange, type EdgeProps, type Node, type NodeChange, type NodeProps, type ReactFlowInstance,
+} from '@xyflow/react';
+import '@xyflow/react/dist/base.css';
+import styles from './blockDiagram.module.css';
+
+export type DiagramSide = 'left' | 'right' | 'top' | 'bottom';
+export type DiagramPort = {
+  id: string; direction: 'in' | 'out'; side: DiagramSide;
+  /** Position of the connection point inside the node, in pixels. */
+  x: number; y: number;
+  label: string;
+  /** Free text used only for the colour: `data-kind` on the port. */
+  kind?: string;
+};
+export type DiagramNode = {
+  id: string; position: [number, number]; width: number; height: number; ports: DiagramPort[];
+  /** Spoken name, also used by the keyboard focus. */
+  label: string;
+  /** The drawing. It fills the node; the module adds ports, focus and selection. */
+  content: ReactNode;
+  canEnter?: boolean; fixed?: boolean;
+};
+export type DiagramEnd = { node: string; port: string };
+export type DiagramEdge = { id: string; from: DiagramEnd; to: DiagramEnd; label?: string; spoken?: string; kind?: string };
+export type DiagramCrumb = { id: string | null; label: string };
+export type BlockDiagramProps = {
+  nodes: DiagramNode[]; edges: DiagramEdge[];
+  /** From the outermost level to the current one. The last crumb is the level shown. */
+  path: DiagramCrumb[];
+  selection: readonly string[]; onSelect: (ids: string[]) => void;
+  onMove?: (positions: Record<string, [number, number]>) => void;
+  onConnect?: (from: DiagramEnd, to: DiagramEnd) => void;
+  /** Null when the connection is admitted, otherwise the reason. */
+  connectionProblem?: (from: DiagramEnd, to: DiagramEnd) => string | null;
+  onRejected?: (reason: string) => void;
+  onDelete?: (ids: string[]) => void;
+  onEnter?: (id: string) => void; onLeave?: (id: string | null) => void;
+  onUndo?: () => void; onRedo?: () => void;
+  /** Receives what `setDiagramItem` stored in a drag, and where it was dropped. */
+  onDropItem?: (item: string, position: [number, number]) => void;
+  empty?: ReactNode; label: string;
+  /** The page shows the path itself. */
+  hidePath?: boolean;
+  /** Pixels of the right side that a panel of the page covers: the selected node moves out from under it. */
+  covered?: number;
+  /** A click on a node, also on one that was already selected. */
+  onActivate?: (id: string) => void;
+};
+
+const ITEM = 'application/x-block-diagram-item';
+export function setDiagramItem(event: DragEvent, item: string) { event.dataTransfer.setData(ITEM, item); event.dataTransfer.effectAllowed = 'copy'; }
+
+const POSITIONS: Record<DiagramSide, Position> = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
+const PORT = 9;
+type BlockNode = Node<{ block: DiagramNode }, 'block'>;
+type LabelledEdge = Edge<{ kind?: string }, 'stream'>;
+
+function BlockView({ data }: NodeProps<BlockNode>) {
+  const { block } = data;
+  return (
+    <>
+      <div className={styles.content}>{block.content}</div>
+      {block.ports.map((p) => (
+        <Handle key={p.id} id={p.id} type={p.direction === 'out' ? 'source' : 'target'} position={POSITIONS[p.side]} title={p.label}
+          className={styles.port} data-kind={p.kind} data-port={`${block.id}:${p.id}`} style={{ left: p.x, top: p.y, right: 'auto', bottom: 'auto', transform: 'translate(-50%, -50%)' }} />
+      ))}
+    </>
+  );
+}
+function StreamView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, label, markerEnd }: EdgeProps<LabelledEdge>) {
+  const [path, labelX, labelY] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 3, offset: 22 });
+  return <BaseEdge id={id} path={path} markerEnd={markerEnd} label={label} labelX={labelX} labelY={labelY} labelShowBg labelBgPadding={[6, 3]} labelBgBorderRadius={2} interactionWidth={18} />;
+}
+const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const fitting = (covered: number) => ({ padding: { top: '7%', bottom: '7%', left: '5%', right: covered ? `${covered + 24}px` as const : '5%' as const }, maxZoom: 1 }) as const;
+/** While the whole drawing is in view it stays in view, whatever is added or however the window changes. */
+function KeepInView({ nodes, selection, covered, still }: { nodes: DiagramNode[]; selection: readonly string[]; covered: number; still: boolean }) {
+  const flow = useReactFlow(), width = useStore((s) => s.width), height = useStore((s) => s.height), last = useRef<{ width: number; height: number; covered: number; nodes: DiagramNode[] } | null>(null);
+  useEffect(() => {
+    if (!width || !height) return;
+    const before = last.current; last.current = { width, height, covered, nodes }; if (!before) return;
+    const room = before.width !== width || before.height !== height || before.covered > covered; // A panel that opens does not move the node just clicked.
+    if ((!room && before.nodes.length === nodes.length) || !nodes.length) return;
+    const { x, y, zoom } = flow.getViewport(), seen = (rows: DiagramNode[], w: number, h: number, edge: number) => rows.every((n) => n.position[0] * zoom + x >= edge && n.position[1] * zoom + y >= edge && (n.position[0] + n.width) * zoom + x <= w - edge && (n.position[1] + n.height) * zoom + y <= h - edge);
+    if (seen(before.nodes, before.width, before.height, 0) && (room || !seen(nodes, width - covered, height, 16))) void flow.fitView({ ...fitting(covered), duration: calm() ? 0 : 220 });
+  }, [nodes, width, height, covered, flow]);
+  const chosen = selection.length === 1 && covered && still ? nodes.find((n) => n.id === selection[0]) : undefined;
+  useEffect(() => {
+    if (!chosen) return;
+    const timer = setTimeout(() => { // After a possible second click, which opens the node.
+      const { x, y, zoom } = flow.getViewport(), hidden = (chosen.position[0] + chosen.width) * zoom + x - (width - covered - 32);
+      if (hidden > 0 && width - covered > chosen.width * zoom) void flow.setViewport({ x: x - hidden, y, zoom }, { duration: calm() ? 0 : 200 });
+    }, 420);
+    return () => clearTimeout(timer);
+  }, [chosen, covered, width, flow]);
+  return null;
+}
+const nodeTypes = { block: BlockView }, edgeTypes = { stream: StreamView };
+
+function Tools({ covered }: { covered: number }) {
+  const flow = useReactFlow(), zoom = useStore((s) => s.transform[2]);
+  return (
+    <div className={styles.tools} role="group" aria-label="View">
+      <button type="button" onClick={() => void flow.zoomOut()} aria-label="Zoom out">−</button>
+      <button type="button" className={styles.zoom} onClick={() => void flow.zoomTo(1)} aria-label={`Zoom ${Math.round(zoom * 100)} percent. Set to 100 percent`}>{Math.round(zoom * 100)}%</button>
+      <button type="button" onClick={() => void flow.zoomIn()} aria-label="Zoom in">+</button>
+      <button type="button" onClick={() => void flow.fitView(fitting(covered))}>Fit</button>
+    </div>
+  );
+}
+
+function Level(props: BlockDiagramProps) {
+  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label, covered = 0, onActivate } = props;
+  const flow = useRef<ReactFlowInstance<BlockNode, LabelledEdge> | null>(null);
+  const [dragged, setDragged] = useState<Record<string, [number, number]>>({});
+  const [startFitted] = useState(nodes.length > 0);
+  const chosen = useMemo(() => new Set(selection), [selection]);
+
+  const shown = useMemo<BlockNode[]>(() => nodes.map((block) => {
+    const [x, y] = Object.hasOwn(dragged, block.id) ? dragged[block.id] : block.position;
+    return {
+      id: block.id, type: 'block', position: { x, y }, data: { block }, width: block.width, height: block.height,
+      measured: { width: block.width, height: block.height }, selected: chosen.has(block.id), draggable: !block.fixed, ariaLabel: block.label,
+      handles: block.ports.map((p) => ({ id: p.id, type: p.direction === 'out' ? 'source' as const : 'target' as const, position: POSITIONS[p.side], x: p.x - PORT / 2, y: p.y - PORT / 2, width: PORT, height: PORT })),
+    };
+  }), [nodes, dragged, chosen]);
+  const drawn = useMemo<LabelledEdge[]>(() => edges.map((e) => ({
+    id: e.id, type: 'stream', source: e.from.node, sourceHandle: e.from.port, target: e.to.node, targetHandle: e.to.port, label: e.label, data: { kind: e.kind },
+    selected: chosen.has(e.id), ariaLabel: e.spoken ?? e.label, className: `${styles.edge} ${e.kind ? `kind-${e.kind}` : ''}`,
+    markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: chosen.has(e.id) ? 'var(--diagram-accent, #6ee7b7)' : 'var(--diagram-line, #9aa7b4)' },
+  })), [edges, chosen]);
+
+  // Nodes and edges report their selection separately within one gesture; the ref joins both reports.
+  const pending = useRef<Set<string> | null>(null);
+  const select = useCallback((changes: { id: string; selected: boolean }[]) => {
+    if (!changes.length) return;
+    const first = pending.current === null, next = pending.current ?? new Set(selection);
+    for (const c of changes) if (c.selected) next.add(c.id); else next.delete(c.id);
+    pending.current = next;
+    if (first) queueMicrotask(() => { pending.current = null; onSelect([...next]); });
+  }, [selection, onSelect]);
+  const onNodesChange = useCallback((changes: NodeChange<BlockNode>[]) => {
+    select(changes.filter((c) => c.type === 'select'));
+    const moves = changes.filter((c) => c.type === 'position').filter((c) => c.position);
+    if (!moves.length) return;
+    const positions = Object.fromEntries(moves.map((c) => [c.id, [Math.round(c.position!.x), Math.round(c.position!.y)] as [number, number]]));
+    if (moves.some((c) => c.dragging)) { setDragged(positions); return; }
+    setDragged({});
+    const before = new Map(nodes.map((n) => [n.id, n.position]));
+    if (Object.entries(positions).some(([id, [x, y]]) => before.get(id)?.[0] !== x || before.get(id)?.[1] !== y)) onMove?.(positions);
+  }, [select, nodes, onMove]);
+  const onEdgesChange = useCallback((changes: EdgeChange<LabelledEdge>[]) => select(changes.filter((c) => c.type === 'select')), [select]);
+  const ends = (c: Connection | LabelledEdge): [DiagramEnd, DiagramEnd] => [{ node: c.source, port: c.sourceHandle ?? '' }, { node: c.target, port: c.targetHandle ?? '' }];
+
+  return (
+    <ReactFlow<BlockNode, LabelledEdge>
+      nodes={shown} edges={drawn} nodeTypes={nodeTypes} edgeTypes={edgeTypes} aria-label={label}
+      onInit={(instance) => { flow.current = instance; }} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+      onConnect={(c) => { const [a, b] = ends(c); const problem = connectionProblem?.(a, b); if (problem) onRejected?.(problem); else onConnect?.(a, b); }}
+      onNodeClick={(_, node) => onActivate?.(node.id)}
+      onNodeDoubleClick={(_, node) => { if (node.data.block.canEnter) props.onEnter?.(node.id); }}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes(ITEM)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+      onDrop={(e) => { const item = e.dataTransfer.getData(ITEM); if (!item || !flow.current) return; e.preventDefault(); const p = flow.current.screenToFlowPosition({ x: e.clientX, y: e.clientY }); onDropItem?.(item, [Math.round(p.x), Math.round(p.y)]); }}
+      nodesConnectable={!!onConnect} nodesDraggable={!!onMove} deleteKeyCode={null} zoomOnDoubleClick={false} connectionRadius={26} connectionLineType={ConnectionLineType.SmoothStep}
+      fitView={startFitted} fitViewOptions={fitting(covered)} minZoom={0.2} maxZoom={3} multiSelectionKeyCode={['Control', 'Meta', 'Shift']} selectionKeyCode="Shift" elevateNodesOnSelect={false} selectNodesOnDrag={false}
+    >
+      <Background variant={BackgroundVariant.Lines} gap={24} color="var(--diagram-grid, #1b2027)" />
+      <Tools covered={covered} />
+      <KeepInView nodes={nodes} selection={selection} covered={covered} still={!Object.keys(dragged).length} />
+      {!nodes.length && empty && <div className={styles.empty}>{empty}</div>}
+    </ReactFlow>
+  );
+}
+
+export function BlockDiagram(props: BlockDiagramProps) {
+  const { path, selection, nodes, edges, onSelect, onDelete, onEnter, onLeave, onUndo, onRedo, label } = props;
+  const frame = useRef<HTMLDivElement>(null), level = path.map((c) => c.id ?? '').join('/'), previous = useRef(level);
+  useEffect(() => { if (previous.current !== level) { previous.current = level; frame.current?.focus({ preventScroll: true }); } }, [level]);
+  function onKeyDown(e: KeyboardEvent) {
+    if ((e.target as HTMLElement).closest('input, textarea, select, button')) return;
+    const command = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+    const run = (action?: () => void) => { if (action) { e.preventDefault(); e.stopPropagation(); action(); } };
+    if (command && key === 'z') run(e.shiftKey ? onRedo : onUndo);
+    else if (command && key === 'y') run(onRedo);
+    else if (command && key === 'a') run(() => onSelect([...nodes, ...edges].map((row) => row.id)));
+    else if (e.key === 'Delete' || e.key === 'Backspace') { if (selection.length) run(onDelete && (() => { onDelete([...selection]); frame.current?.focus({ preventScroll: true }); })); }
+    else if (e.key === 'Enter' && selection.length === 1 && nodes.find((n) => n.id === selection[0])?.canEnter) run(onEnter && (() => onEnter(selection[0])));
+    else if (e.altKey && e.key === 'ArrowUp' && path.length > 1) run(onLeave && (() => onLeave(path[path.length - 2].id)));
+  }
+  return (
+    <div className={styles.frame} ref={frame} tabIndex={-1} onKeyDownCapture={onKeyDown} role="group" aria-label={label}>
+      {!props.hidePath && <nav className={styles.path} aria-label="Level">
+        {path.map((c, i) => i === path.length - 1
+          ? <span key={c.id ?? ''} aria-current="location">{c.label}</span>
+          : <button key={c.id ?? ''} type="button" onClick={() => onLeave?.(c.id)}>{c.label}</button>)}
+      </nav>}
+      <div className={styles.canvas} style={{ '--port': `${PORT}px` } as CSSProperties}>
+        <Level key={level} {...props} />
+      </div>
+    </div>
+  );
+}

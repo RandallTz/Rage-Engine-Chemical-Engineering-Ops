@@ -1,0 +1,38 @@
+/* Colours come from optional --diagram-* variables of the page. */
+.frame { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; color: var(--diagram-text, #e7e9ed); outline: none; }
+.path { display: flex; align-items: center; height: 32px; flex-shrink: 0; padding: 0 12px; font-size: 12px; background: var(--diagram-bar, #181c22); border-bottom: 1px solid var(--diagram-border, #292f38); overflow: hidden; white-space: nowrap; }
+.path > * + *::before { content: '›'; display: inline-block; padding: 0 9px; color: var(--diagram-muted, #97a1ad); text-decoration: none; }
+.path button { color: var(--diagram-muted, #97a1ad); font: inherit; }
+.path button:hover { color: var(--diagram-text, #e7e9ed); }
+.path span { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.canvas { position: relative; flex: 1; min-height: 0; background: var(--diagram-paper, #13161b); }
+.canvas :global(.react-flow__node) { border-radius: 3px; cursor: default; }
+.canvas :global(.react-flow__node.selected) > .content { outline: 1.5px solid var(--diagram-accent, #6ee7b7); outline-offset: 5px; border-radius: 2px; box-shadow: none; }
+.canvas :global(.react-flow__node:focus-visible) { outline: 2px dashed var(--diagram-accent, #6ee7b7); outline-offset: 9px; }
+.canvas :global(.react-flow__nodesselection-rect), .canvas :global(.react-flow__selection) { background: rgb(110 231 183 / 7%); border: 1px dashed var(--diagram-accent, #6ee7b7); }
+.content { width: 100%; height: 100%; background: none; }
+.canvas .port { width: var(--port); height: var(--port); min-width: 0; min-height: 0; border: 1.5px solid var(--diagram-line, #9aa7b4); background: var(--diagram-paper, #13161b); border-radius: 50%; }
+.canvas .port::after { content: ''; position: absolute; inset: -8px; border-radius: 50%; }
+.canvas .port:hover, .canvas .port:global(.connectingfrom), .canvas .port:global(.valid) { border-color: var(--diagram-accent, #6ee7b7); background: var(--diagram-accent, #6ee7b7); }
+.canvas .port[data-kind='heat'] { border-color: var(--diagram-heat, #e59a6f); border-radius: 1px; }
+.canvas .port[data-kind='work'] { border-color: var(--diagram-work, #b9a3e3); border-radius: 1px; }
+.canvas .edge :global(.react-flow__edge-path) { stroke: var(--diagram-line, #9aa7b4); stroke-width: 1.6; }
+.canvas .edge:global(.kind-heat) :global(.react-flow__edge-path) { stroke: var(--diagram-heat, #e59a6f); stroke-dasharray: 6 4; }
+.canvas .edge:global(.kind-work) :global(.react-flow__edge-path) { stroke: var(--diagram-work, #b9a3e3); stroke-dasharray: 2 4; }
+.canvas .edge:hover :global(.react-flow__edge-path) { stroke: var(--diagram-text, #e7e9ed); }
+.canvas .edge:global(.selected) :global(.react-flow__edge-path), .canvas .edge:focus-visible :global(.react-flow__edge-path) { stroke: var(--diagram-accent, #6ee7b7); stroke-width: 2.2; }
+.canvas .edge:focus-visible { outline: none; }
+.canvas .edge :global(.react-flow__edge-text) { fill: var(--diagram-text, #e7e9ed); font-size: 11px; font-variant-numeric: tabular-nums; }
+.canvas .edge :global(.react-flow__edge-textbg) { fill: var(--diagram-bar, #181c22); stroke: var(--diagram-border-strong, #414a57); }
+.canvas .edge:global(.selected) :global(.react-flow__edge-textbg) { stroke: var(--diagram-accent, #6ee7b7); }
+.canvas :global(.react-flow__connection-path) { stroke: var(--diagram-accent, #6ee7b7); stroke-width: 1.6; }
+.canvas :global(.react-flow__attribution) { background: none; font-size: 9px; }
+.canvas :global(.react-flow__attribution a) { color: var(--diagram-muted, #97a1ad); }
+.tools { position: absolute; left: 12px; bottom: 12px; z-index: 5; display: flex; background: var(--diagram-bar, #181c22); border: 1px solid var(--diagram-border-strong, #414a57); border-radius: 3px; }
+.tools button { min-width: 28px; height: 26px; padding: 0 8px; font-size: 12px; color: var(--diagram-text, #e7e9ed); }
+.tools button + button { border-left: 1px solid var(--diagram-border, #292f38); }
+.tools button:hover { background: var(--diagram-raised, #20262e); }
+.tools .zoom { min-width: 50px; font-variant-numeric: tabular-nums; }
+.empty { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; pointer-events: none; padding: 32px; text-align: center; }
+/* A page may outline every child of a selected node; only the drawing is outlined here. */
+.canvas :global(.react-flow__node.selected) > .port { outline: none; }
