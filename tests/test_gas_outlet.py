@@ -138,6 +138,9 @@ class GasOutlet(unittest.TestCase):
             'liquid through the gas outlet': (dict(wrong={'phase': 'L'}), 'rho_r__drum'),
             'flux only in a heat law': (dict(prescribed=both, wrong={'heat': 'heatDuty+outletMassFlow*heatDuty/declaredFlow/1000000000'}), 'No stream'),
             'declared flow plus a trace of the flux': (dict(prescribed=both, wrong={'declared': '(declaredFlow+outletMassFlow/1000000000)'}), 'another flow'),
+            'exterior pressure from the masses of the vessel': (dict(wrong={'p_exterior': '{}*<m1>/<m>'}), 'exterior pressure'),
+            'exterior pressure from the energy of the vessel': (dict(wrong={'p_exterior': '<U>/<V>'}), 'exterior pressure'),
+            'factor with a threshold outside the sampled states': (dict(wrong={'W': '{}*min(100000000*<x3>,1)'}), 'its factor depends on phase_x'),
         }
         for name, (options, text) in cases.items():
             with self.subTest(case=name):
@@ -152,9 +155,15 @@ class GasOutlet(unittest.TestCase):
                 self.assertEqual(self.refused(select_pot(*author_pot(wrong=changes)))['code'], code)
 
     def test_a_correct_law_in_another_form_is_admitted(self):
-        for changes in ({'rho_r': '<sum x M>/<v>'}, {'W': '({})/2+({})/2'}, {'h': '2*{}/2'}):
+        for changes in ({'rho_r': '<sum x M>/<v>'}, {'W': '({})/2+({})/2'}, {'W': '{}*<G>/<G>'},
+                        {'W': '{}*heatDuty/abs(heatDuty)'}, {'h': '2*{}/2'}):
             with self.subTest(changes=changes):
                 DerivedSystem(select_pot(*author_pot(wrong=changes)))
+
+    def test_the_flux_substituted_in_the_balances_is_the_same_law(self):
+        DerivedSystem(select_pot(*author_pot(substituted=True)))
+        found = self.refused(select_pot(*author_pot(substituted=True, wrong={'W': '{}*min(100000000*<x3>,1)'})))
+        self.assertEqual((found['code'], 'its factor depends on' in found['message']), ('unsupported_momentum_regime', True), found)
 
     def test_a_liquid_drain_beside_the_gas_outlet_closes_the_mass(self):
         data = dict(POT, T0=368., W=1e-3, tf=20., samples=321)

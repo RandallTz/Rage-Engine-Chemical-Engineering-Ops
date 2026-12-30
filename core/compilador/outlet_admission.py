@@ -9,6 +9,9 @@ to the volume, and each is compared here with the package quantities before anyt
 The comparison is the numerical identity test of `stream_relations`: the same expressions at several package states. The
 data keep one value while the state changes, first generic values and then the bound ones, so a factor that depends on
 the state, on a time input or on a second flow is found. A correct law in another algebraic form has the same values.
+
+A threshold outside the sampled states is not found by numbers. The factor sum_i q_i / G is therefore also reduced
+symbolically: after cancellation it may contain data only.
 """
 import sympy as sp
 
@@ -80,8 +83,9 @@ def check(system, owner, used):
         for probe in states:
             if not streams.close(probe(laws[name][1]), expected(probe)):
                 _refuse('The interior quantity ' + str(interior[name]) + ' of the gas outlet of ' + owner + ' is not ' + meaning + '.', laws[name][0] or key)
-    own = {*closure.amounts, *output.values()}
-    if system._expand(laws['p_exterior'][1], states[0].replacements).atoms(*{type(q) for q in own}) & own:
+    own = {*closure.amounts, *output.values(), closure.U, closure.H, closure.V,
+           *(q for q in system.states if ('__' + q.func.__name__ + '__').find('__' + owner + '__') >= 0)} - set(system.parameter_symbols)
+    if system._expand(laws['p_exterior'][1], states[0].replacements).atoms(sp.Symbol, streams.AppliedUndef) & own:
         _refuse('The exterior pressure of the gas outlet of ' + owner + ' depends on the state of the same volume.', laws['p_exterior'][0] or key)
     for probe in states:      # a law that was substituted in the rows has no reconstruction of its own
         for name, quantity in interior.items():
@@ -92,6 +96,10 @@ def check(system, owner, used):
                 'the deduced mass flux. A declared flow or a factor that depends on the state is not admitted.', key)
     for stream in carrying:
         _vapour(system, owner, closure, stream, states)
+        left = _left_in_factor(system, closure, stream, flux, states[0])
+        if left:
+            _refuse('The flow of stream ' + str(stream['id']) + ' is not a constant times the deduced mass flux of ' + owner + ': its factor '
+                    'depends on ' + ', '.join(left) + '.', key)
 
 
 def _flows(system, stream, probe):
@@ -115,6 +123,57 @@ def _carries(system, owner, stream, flux, lists):
         _refuse('With the bound data, stream ' + str(stream['id']) + ' has a flow opposite to the deduced mass flux of ' + owner + ', or none. '
                 'The discharge coefficient and the area must be positive.', 'momentum.' + owner + '.expansion.mass-flux')
     return True
+
+
+def _left_in_factor(system, closure, stream, flux, probe):
+    """Names of the states, package quantities or time that stay in (total flow)/G after cancellation."""
+    output, G = {k: q for q, k in closure.output_map}, sp.Dummy('G', positive=True)      # the outlet is valid for G > 0 only
+    masses = list(closure.constants)
+    fractions = [output['x', 'V', i] for i in range(len(masses))]
+    if closure.single:      # one phase: x_i = n_i / sum(n)
+        amounts = [system._expand(q, probe.replacements) for q in closure.amounts]
+        values = [n / sum(amounts) for n in amounts]
+    else:
+        values = [*fractions[:-1], 1 - sum(fractions[:-1])]
+    package = {**dict(zip(fractions, values)), output['M', 'V']: sum(x * m for x, m in zip(values, masses))}
+    others = {q: value for q, value in probe.replacements.items() if q != flux.lhs}
+    laws = [probe.laws(sp.Function(f"q__{stream['id']}__{c}")(system.time))[0][1] for c in stream['componenteIds']]
+    flows = [system._expand(law, others) for law in laws]
+    if any(flow.has(flux.lhs) for flow in flows):
+        factor = sp.cancel(sp.together(sum((flow.xreplace({flux.lhs: G}) / G).xreplace(package) for flow in flows)))
+    else:      # the flux itself was substituted in the balances
+        factor = _squared_factor(system, closure.owner, flows, system._expand(flux.rhs, others), package, others)
+    allowed = {*system.parameter_symbols, *system.parameter_symbols.values(), *masses}
+    left = {a for a in factor.atoms(streams.AppliedUndef, sp.Derivative, sp.Dummy) if a not in allowed}
+    if not left and system.time in factor.xreplace({a: sp.Dummy() for a in allowed}).free_symbols:
+        left = {system.time}
+    return sorted(str(a) for a in left)
+
+
+def _squared_factor(system, owner, flows, flux, package, others):
+    """((sum of the flows)/flux)^2 when the flows contain the expanded flux: a root and powers of the pressure ratio r.
+
+    The square removes the root. With kappa = 1 + k and r = s^kappa every power of r is a product of s and s^k, so equal
+    forms cancel exactly."""
+    first = next(flow for flow in flows if flow != 0)
+    share = sp.cancel(sp.together(sum((flow / first).xreplace(package) for flow in flows)))
+    squared = (first / flux) ** 2
+    s, k = sp.Dummy('pressure ratio', positive=True), sp.Dummy('kappa - 1', positive=True)
+    inner, outer = (system._expand(sp.Function(name + '__' + owner)(system.time), others) for name in ('p_r', 'p_exterior'))
+    linear = next((a for a in sorted(outer.atoms(sp.Symbol, streams.AppliedUndef) - {system.time}, key=sp.srepr)
+                   if not inner.has(a) and outer.diff(a) != 0 and not outer.diff(a).has(a)), None)
+    if linear is not None:
+        slope = outer.diff(linear)
+        exterior = (inner * s ** (1 + k) - outer.xreplace({linear: sp.S.Zero})) / slope
+        squared = squared.xreplace({linear: exterior}).xreplace({sp.Symbol('kappa__' + owner, real=True): 1 + k})
+        squared = squared.replace(lambda e: isinstance(e, sp.log), lambda e: sp.expand_log(sp.log(sp.cancel(e.args[0]))))
+
+        def power(e):      # exp(c log(s) + d) = s^c exp(d)
+            exponent = sp.expand(e.args[0])
+            c = exponent.coeff(sp.log(s))
+            return s ** sp.cancel(c) * sp.exp(exponent - sp.expand(c * sp.log(s)))
+        squared = sp.expand_power_exp(squared.replace(lambda e: isinstance(e, sp.exp), power))
+    return sp.cancel(sp.together((squared * share ** 2).xreplace(package)))
 
 
 def _vapour(system, owner, closure, stream, states):
