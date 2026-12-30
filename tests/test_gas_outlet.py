@@ -127,7 +127,8 @@ class GasOutlet(unittest.TestCase):
     def test_matter_and_energy_cannot_leave_with_different_flows(self):
         for family in ('matter', 'energy'):
             with self.subTest(prescribed=family):
-                self.assertEqual(self.refused(select_pot(*author_pot(prescribed=(family,))))['code'], 'uncovered_balance')
+                # The second code is the one of the stream-relation check (claude/stream-relation-risks-2), which runs first.
+                self.assertIn(self.refused(select_pot(*author_pot(prescribed=(family,))))['code'], ('uncovered_balance', 'stream_law_conflict'))
 
     def test_a_saved_journal_without_the_outlet_assumption_still_runs(self):
         from derived_momentum_inputs import author_outlet, select_outlet

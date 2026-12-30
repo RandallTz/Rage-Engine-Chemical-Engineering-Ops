@@ -2,7 +2,7 @@
 
 The deduced mass flux must carry the balances of its volume. Publishing it beside another, prescribed flow would be
 silently wrong, so a reconstruction alone is not enough: a selected balance has to depend on it. A flow that differs
-between the matter and the energy balance is refused before, by the check of every active balance (`uncovered_balance`).
+between the matter and the energy balance is refused by other checks of the active balances and streams.
 """
 from .derived_graph import LoweringError
 
