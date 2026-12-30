@@ -70,7 +70,7 @@ def liquid_drum_source():
     return leer_modelo_comun(model)
 
 
-def author_liquid_drum():
+def author_liquid_drum(discharge='dischargeCoefficient'):
     author = SharedAuthor(liquid_drum_source())
     add, q = author.append, author.quantity
     o = OWNER
@@ -86,7 +86,7 @@ def author_liquid_drum():
     add('declare_function', name='level', unit='m', dependencies=[q(T)])
     out['level'] = author.relation('level', f'{q(V)}/drumArea', 'Vertical cylindrical drum: liquid volume = area * level', kind='definition')
     add('declare_function', name='liquidOutflow', unit='kg/s', dependencies=[q(T)])
-    out['orifice'] = author.relation('liquidOutflow', f'{q(rho)}*dischargeCoefficient*orificeArea*sqrt(2*gravity*level)',
+    out['orifice'] = author.relation('liquidOutflow', f'{q(rho)}*{discharge}*orificeArea*sqrt(2*gravity*level)',
                                      'Quasi-steady Torricelli orifice discharge at the floor', kind='constitutive')
     for i, mass in enumerate(m, 1):
         current = next(k for k in author.selected if k.startswith(f'matter.{o}.') and author.source.nodes[k].equation.lhs == sp.diff(mass, T))
@@ -181,6 +181,44 @@ class ParseFunctions(unittest.TestCase):
             parse_expression('log(0)', {}, [], {})
 
 
+class BoundedNumbers(unittest.TestCase):
+    """A number of a document whose exact form is not bounded is refused at once, with its place (30 December 2026)."""
+
+    def test_towers_and_large_powers_are_refused_before_they_are_formed(self):
+        x = {'x': sp.Symbol('x', positive=True)}
+        for text, part in (('9^9^9^9', '9^(9^9)'), ('(9^9)^(9^9)', '(9^9)^(9^9)'), ('9^(9*99999999)', '9^(9*99999999)'), ('1.5^99999999', '1.5^99999999'),
+                           ('2^-1e300', '2^-1e+300'), ('((9^99)^99)^99', '(9^99)^99'), ('pi^1e12', '^1000000000000'), ('exp(exp(exp(9)))', 'exp(exp(9))'),
+                           ('1.0123456^1.123456789012', '1.0123456^1.123456789012'), ('1e308*1e308', '1e+308*1e+308'), ('9^(1e300+1e9-1e300)', '9^('),
+                           ('max(9^9^9,1)', '9^(9^9)'), ('x+9^9^9', '9^(9^9)'), ('(9*x)^99999999', '(9*x)^99999999'), ('(x^99)^99', '(x^99)^99'),
+                           ('exp(x+9999999999*log(3))', '9999999999*log(3)'), ('exp(99999999*log(3*x))', 'log((3*x))')):
+            with self.subTest(text=text), self.assertRaises(MathematicsError) as caught:
+                parse_expression(text, x)
+            self.assertIn('cannot be calculated', str(caught.exception))
+            self.assertIn(part, str(caught.exception))
+
+    def test_ordinary_numbers_keep_their_exact_value(self):
+        x = {'x': sp.Symbol('x', positive=True)}
+        for text, value in (('2^10', 1024), ('9^(1/2)', 3), ('1.5e-12', sp.Rational('1.5e-12')), ('1.05^60', sp.Rational('1.05')**60), ('0^2', 0),
+                            ('exp(3*log(2))', 8), ('2^(3^2)', 512), ('6.02214076e23*1.380649e-23', sp.Rational('6.02214076e23')*sp.Rational('1.380649e-23')),
+                            ('x^0.123456789012345', x['x']**sp.Rational('0.123456789012345')), ('(3*x)^2', 9*x['x']**2)):
+            with self.subTest(text=text):
+                self.assertEqual(parse_expression(text, x), value)
+        self.assertAlmostEqual(float(parse_expression('101325.7^0.287', {})), 101325.7**0.287, places=10)
+
+    def test_kinetic_data_and_dimensionless_powers(self):
+        from fractions import Fraction
+        from core.adimensionalizacion import algebra
+        from core.modelo.reaction_definition import datum
+        for text in ('1e999999999', '1e-999999999'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'kinetic datum k: the number'):
+                datum({'datos': {'k': {'declaracion': {'texto': text, 'unidad': 'm3'}}}}, 'k', 'm3')
+        root = algebra.potencia(algebra.numero(Fraction(2)), Fraction(1, 2), None)
+        for base, power in ((algebra.numero(Fraction(3, 2)), 10**9), (root, 10**9+1)):
+            with self.assertRaises(algebra.ErrorAlgebraico):
+                algebra.potencia(base, power, None)
+        self.assertEqual(algebra.potencia(algebra.numero(Fraction(3, 2)), 10, None).constante_numerica(), Fraction(3, 2)**10)
+
+
 class LiquidDrum(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -202,6 +240,24 @@ class LiquidDrum(unittest.TestCase):
                 self.assertLess(np.max(abs(values['campo.' + ids[2]] - sol.y[2])) / np.max(abs(sol.y[2])), 1e-8)
         conditions = [row['latex'] for row in system.report['derivedExecution']['runtimeConditions']]
         self.assertTrue(any('geq 0' in latex or r'\geq 0' in latex for latex in conditions), conditions)
+
+    def test_an_unbounded_datum_names_its_key(self):
+        model = select(self.author, self.out)
+        model['datos']['solve.Cd']['declaracion']['texto'] = '9^9^9^9'
+        with self.assertRaises(LoweringError) as caught:
+            DerivedSystem(model)
+        self.assertEqual(caught.exception.diagnostics[0]['code'], 'invalid_data')
+        self.assertIn('solve.Cd: The expression 9^(9^9)', str(caught.exception))
+
+    def test_a_datum_in_a_power_with_many_decimals_names_the_equation(self):
+        author, out = author_liquid_drum('dischargeCoefficient^1.123456789012')
+        model = select(author, out)
+        self.assertGreater(len(DerivedSystem(model).states), 0)        # 0.6: a short exact root
+        model['datos']['solve.Cd']['declaracion']['texto'] = '1.0123456'
+        with self.assertRaises(LoweringError) as caught:
+            DerivedSystem(model)
+        self.assertEqual(caught.exception.diagnostics[0]['equationId'], out['orifice'])
+        self.assertIn('fewer decimals', str(caught.exception))
 
     def test_unsolvable_chain_still_reports_missing_initialisation(self):
         model = select(self.author, self.out)

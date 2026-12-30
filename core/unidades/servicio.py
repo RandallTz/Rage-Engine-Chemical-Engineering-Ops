@@ -17,6 +17,8 @@ import math
 import re
 from fractions import Fraction
 
+from core.numeric_bounds import MAX_DECADES, MAX_EXPONENT, NumberBoundError, literal_decades
+
 BASES = {"[mass]": "M", "[length]": "L", "[time]": "T", "[substance]": "N", "[temperature]": "Theta",
          "[current]": "I", "[luminosity]": "J"}
 ORDEN = ["M", "L", "T", "N", "Theta", "I", "J"]
@@ -88,25 +90,15 @@ def normalizar(texto):
 
 
 # Bounds of a unit expression. Pint evaluates it with exact integers, so a tower such as kg^9^9^9^9 never ends.
+# The limits of its numbers and exponents are those of every number of a document (core/numeric_bounds.py).
 MAX_LENGTH = 200        # characters
-MAX_EXPONENT = 100      # of a unit or number, with the powers around it multiplied
-MAX_DECADES = 300       # of any number, so that it also fits in binary64
 
 
 def _bounded(node):
     """(largest exponent, decades) of a node of Pint's own syntax tree. ErrorUnidad when a bound is passed."""
     from tokenize import NUMBER
     if node.right is None and node.operator is None:
-        text = node.left.string
-        if node.left.type != NUMBER:
-            return 1., 0.
-        if len(text) > 40:
-            raise ErrorUnidad(f"the number {text[:20]}... has too many digits")
-        value = abs(complex(text))
-        decades = abs(math.log10(value)) if 0 < value < math.inf else 0. if value == 0 and not re.search(r"[1-9]", text.lower().partition("e")[0]) else math.inf
-        if decades > MAX_DECADES:
-            raise ErrorUnidad(f"the number {text} is too large or too small")
-        return 0., decades
+        return (0., literal_decades(node.left.string)) if node.left.type == NUMBER else (1., 0.)
     if node.right is None:
         return _bounded(node.left)
     a, b = _bounded(node.left), _bounded(node.right)
@@ -158,7 +150,10 @@ def comprobar_coste(texto, registro=None):
         tree = pint_eval.build_eval_tree(pint_eval.tokenizer(string_preprocessor(texto.strip())))
     except Exception:       # noqa: BLE001 - not an expression: Pint refuses it too
         return
-    _bounded(tree)
+    try:
+        _bounded(tree)
+    except NumberBoundError as error:
+        raise ErrorUnidad(str(error)) from error
 
 
 def _frac(x):

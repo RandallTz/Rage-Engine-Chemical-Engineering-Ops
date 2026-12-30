@@ -4,8 +4,10 @@ import json
 import sympy as sp
 from core import unidades as units
 from core.mathematics import numeric_lowering
+from core.mathematics.constants import si_magnitude
 from core.mathematics.dimensions import dimension, parse_expression
 from core.mathematics.proofs import structure
+from core.numeric_bounds import NumberBoundError, admit_power
 from core.modelo.equation_workbench import build, _known_unit, SOURCE_REVISION
 from .compilador import NoSoportado
 
@@ -106,6 +108,18 @@ class DerivedGraph:
                     + math_latex(premise.expression, self.graph.names) + '.', key)
                 error.diagnostics[0]['equationIds'] = [key]
                 raise error
+
+    def _admit_powers(self):
+        """Refuse a recorded power whose exact value, with the data in its base, is not bounded: 1.0123456^1.123456789012
+        never ends. Only fractions other than a square root can be that long. A base with a state stays unevaluated."""
+        data = getattr(self, 'parameter_values', {})
+        for key, node in self.graph.nodes.items():
+            for power in node.equation.atoms(sp.Pow):
+                if power.exp.is_Rational and power.exp.q > 2 and not power.base.is_number:
+                    try:
+                        admit_power(si_magnitude(self._expand(power.base)).xreplace(data), power.exp)
+                    except NumberBoundError as error:
+                        raise LoweringError('invalid_data', f'The power {power} cannot be calculated with its data: {error}.', key) from error
 
     def _expand(self, expression, replacements=None):
         replacements = self.replacements if replacements is None else replacements

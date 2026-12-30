@@ -228,6 +228,7 @@ class DerivedSystem(DerivedGraph):
                 continue   # the closure executes this quantity and the reaction block proves the recorded relation
             if isinstance(target, (sp.Symbol, sp.core.function.AppliedUndef)) and target not in self.states and target not in self.replacements and target not in self.algebraic_quantities:
                 self.replacements[target] = equation.rhs
+        self._admit_powers()
         self._kinetic_declarations()
         if self.closures and not self.thermal_reaction:      # the equilibrium block compares its own regions
             from .stream_relations import check_package_streams

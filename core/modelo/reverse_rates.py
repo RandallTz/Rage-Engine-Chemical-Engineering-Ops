@@ -11,6 +11,7 @@ import re
 
 import sympy as sp
 
+from core.numeric_bounds import NumberBoundError, literal_decades
 from core.balances.reverse_rate_equations import ReverseRateError, deduce, evaluate
 from core.mathematics.contract import keys
 from core.unidades import exact_conversion
@@ -88,6 +89,8 @@ def read_definition(value, model=None):
                     number = op[moment][role]['texto'].strip()
                     if not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?', number) or not math.isfinite(float(number)):
                         raise ValueError('A recorded rate datum is a finite real constant.')
+                    try: literal_decades(number)
+                    except NumberBoundError as error: raise ValueError(f'Invalid recorded {role} of {moment}: {error}.') from error
             if any(op['before'][r][field] != op['after'][r][field] for r in ROLES for field in ('dataId', 'unidad')):
                 raise ValueError('An operation writes the same two data, in the same units, before and after.')
     return value

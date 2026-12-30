@@ -2,6 +2,7 @@
 import re
 import sympy as sp
 from core.mathematics.contract import keys
+from core.numeric_bounds import NumberBoundError, rational
 from core.unidades import exact_conversion, ErrorUnidad
 
 FORMAT = 'rage.kinetic-reactions'
@@ -31,7 +32,10 @@ def datum(model, key, unit):
     text = declaration['texto']
     if not isinstance(text, str) or not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?', text.strip()):
         raise ValueError('A kinetic datum must be a finite real constant: '+key)
-    return sp.Rational(text.strip()) * sp.Rational(conversion['factor'])
+    try:value = rational(text)
+    except NumberBoundError as error:
+        raise ValueError('Invalid kinetic datum '+str(key)+': '+str(error)+'.') from error
+    return value * sp.Rational(conversion['factor'])
 
 
 def read_definition(value, model):

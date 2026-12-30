@@ -10,13 +10,12 @@ import re
 from fractions import Fraction
 
 from core.expresiones_motor import ErrorExpresion, analizar
+from core.numeric_bounds import MAX_DIGITS, MAX_EXPONENT
 
 from .dimensions import JournalError
 
-MAX_EXPONENT = 100
 MAX_TERMS = 600          # terms of the expanded numerator or denominator
 MAX_EXP_TERMS = 20       # terms of an exp argument: each one becomes a factor of the exponential
-MAX_DIGITS = 3000        # digits of an exact constant; Python prints no integer above 4300
 _CEILING = 10**6         # an estimate above this is only "too large"
 _LITERAL = re.compile(r'(?<![A-Za-z0-9_.])((?:\d+(?:\.\d*)?|\.\d+))(?:[eE][+-]?\d+)?')
 

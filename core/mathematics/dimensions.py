@@ -2,7 +2,7 @@
 import hashlib
 import re
 import sympy as sp
-from core import expresiones_motor as expressions
+from core import expresiones_motor as expressions, numeric_bounds as bounds
 from core.unidades import interpretar
 from .errors import MathematicsError as JournalError
 from .proofs import by_object, structure
@@ -128,6 +128,22 @@ def _syntax_tree(text,quantities):
     except RecursionError as error:raise JournalError('The expression is nested too deeply.') from error
 
 
+def _written(node):
+    if node[0]!='op':return f'{node[1]:.15g}' if node[0]=='num' else node[1]
+    name,parts=node[1],[_written(n) for n in node[2]]
+    if name in ('+','-','*','/','^'):return '('+parts[0]+name+parts[1]+')'
+    return '-'+parts[0] if name=='neg' else name+'('+','.join(parts)+')'
+
+
+def _bounded(check,node,*values):
+    """Refuse, before SymPy forms it, a number without a bounded exact form; the message names the part of the text."""
+    try:check(*values)
+    except bounds.NumberBoundError as error:
+        text=_written(node)
+        if text.startswith('(') and text.endswith(')'):text=text[1:-1]
+        raise JournalError('The expression '+(text if len(text)<=60 else text[:57]+'...')+' cannot be calculated: '+str(error)+'.') from error
+
+
 def parse_expression(text,quantities,conditions=None,units=None,unit_resolver=known_unit):
     def infer(value,local_units):return dimension(value,local_units,unit_resolver)
     tree=_syntax_tree(text,quantities)
@@ -156,6 +172,7 @@ def parse_expression(text,quantities,conditions=None,units=None,unit_resolver=kn
             # the power, for example (sqrt(x))^2 -> x.
             if conditions is not None and args[1].is_Rational and args[1].q%2==0 and args[0].is_nonnegative is not True:
                 conditions.append(sp.Ge(args[0],0,evaluate=False))
+            _bounded(bounds.admit_power,node,args[0],args[1])
             return args[0]**args[1]
         if name=='neg':return -args[0]
         if name in ('sqrt','exp','log'):
@@ -167,11 +184,13 @@ def parse_expression(text,quantities,conditions=None,units=None,unit_resolver=kn
             if name=='sqrt':
                 if value.is_negative is True:raise JournalError('sqrt of a negative quantity is not real.')
                 if conditions is not None and value.is_nonnegative is not True:conditions.append(sp.Ge(value,0,evaluate=False))
+                _bounded(bounds.admit_power,node,value,sp.S.Half)
                 return sp.sqrt(value)
             if name=='log':
                 if value.is_positive is not True and value.is_nonpositive is True:raise JournalError('log requires a positive argument.')
                 if conditions is not None and value.is_positive is not True:conditions.append(sp.Gt(value,0,evaluate=False))
                 return sp.log(value)
+            _bounded(bounds.admit_exponential,node,value)
             return sp.exp(value)
         if name in ('min','max'):
             # Saturating functions (Demo 0.3 C1). The arguments are compared,
@@ -191,5 +210,6 @@ def parse_expression(text,quantities,conditions=None,units=None,unit_resolver=kn
     result=convert(tree)
     from .validity import finite
     finite(result)
+    _bounded(bounds.admit_number,tree,result)
     return result
 

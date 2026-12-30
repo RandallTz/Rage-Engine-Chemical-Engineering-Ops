@@ -43,6 +43,8 @@ import functools
 import itertools
 from fractions import Fraction
 
+from core.numeric_bounds import NumberBoundError, admit_rational_power
+
 from .racional import factorizar, fraccion, numero_json, raiz_exacta
 
 INDEPENDIENTES = ("tiempo", "coordenada")
@@ -182,6 +184,15 @@ def numero(q):
     return Poli({(): fraccion(q)})
 
 
+def _potencia_exacta(c, n):
+    """c**n, refused before it is formed when its digits are not bounded."""
+    try:
+        admit_rational_power(c.numerator, c.denominator, n)
+    except NumberBoundError as e:
+        raise ErrorAlgebraico("complejidad", f"a power of {float(c):.6g} cannot be calculated: {e}") from e
+    return c ** n
+
+
 def _normalizar(exps):
     """Monomio canonico desde {atomo: exponente}; los factores primos con
     exponente entero pasan al coeficiente. Devuelve (coef, monomio)."""
@@ -192,7 +203,7 @@ def _normalizar(exps):
             continue
         if a[0] == "n":
             entero = e.numerator // e.denominator
-            coef *= Fraction(a[1]) ** entero
+            coef *= _potencia_exacta(Fraction(a[1]), entero)
             e = e - entero
             if e == 0:
                 continue
@@ -286,7 +297,7 @@ def _potencia_numerica(c, q):
     como producto de primos con exponente fraccionario."""
     raiz = raiz_exacta(c, q.denominator)
     if raiz is not None:
-        return numero(raiz ** q.numerator)
+        return numero(_potencia_exacta(raiz, q.numerator))
     fn, fd = factorizar(c.numerator), factorizar(c.denominator)
     if fn is None or fd is None:
         return atomo(("b", numero(c)), q)
@@ -312,7 +323,7 @@ def potencia(p, q, ctx):
     if unico:
         c, m = unico
         if q.denominator == 1:
-            return monomio(c ** q.numerator, {a: e * q for a, e in m})
+            return monomio(_potencia_exacta(c, q.numerator), {a: e * q for a, e in m})
         positivos = {a: e for a, e in m if atomo_positivo(a, ctx)}
         resto = {a: e for a, e in m if not atomo_positivo(a, ctx)}
         r = monomio(1, {a: e * q for a, e in positivos.items()})

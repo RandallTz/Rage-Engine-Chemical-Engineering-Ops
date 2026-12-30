@@ -249,6 +249,7 @@ class SteadySystem(DerivedGraph):
                     self.replacements[target] = equation.rhs
         from .derived import DerivedSystem
         self.algebraic_quantities = [self._quantity(row['quantityId']) for row in self.selection['algebraic']]
+        self._admit_powers()
         DerivedSystem._kinetic_declarations(self)
         if self.closures:
             from .stream_relations import check_package_streams
