@@ -55,7 +55,8 @@ FIELD_FLAGS = ("expandCartesian", "invariantX", "invariantY", "invariantZ", "vel
                "zeroLocalAccumulation", "negligibleConvection", "negligibleViscousStress", "negligibleBodyForce")
 from .momentum_reductions import WALL_FLAGS,STORAGE_FLAGS
 from .rotor_reductions import RIGID_FLAGS,RIGID_LABELS,energy_findings,check as check_rigid_rotation,journal_rows as rigid_rows,rigid_nodes
-FLAGS = BASE_FLAGS + FIELD_FLAGS + ("zeroTotalAccumulation", "laminarCircular") + WALL_FLAGS + STORAGE_FLAGS + RIGID_FLAGS
+from .expansion_reductions import EXPANSION_FLAGS,EXPANSION_LABELS,check as check_expansion,journal_rows as expansion_rows,expansion_nodes
+FLAGS = BASE_FLAGS + FIELD_FLAGS + ("zeroTotalAccumulation", "laminarCircular") + WALL_FLAGS + STORAGE_FLAGS + RIGID_FLAGS + EXPANSION_FLAGS
 
 
 def fundamental():
@@ -134,6 +135,7 @@ def normalize(value):
     if state["losslessPassage"]:
         require(euler_compatible(state) and state["rotorActuator"] and state["referenceDensity"] and state["adiabaticPassage"] and state["zeroPassageEnergyAccumulation"], "The pressure-rise reduction requires Euler passage compatibility, rotor work, reference density, adiabatic passage and explicit zero passage energy accumulation.")
     check_rigid_rotation(state, require)
+    check_expansion(state, require)
     return state
 
 
@@ -257,6 +259,7 @@ CONTROL_LABELS = {
     "radialOutlet": ("Geometry and energy closures", "Full-annulus radial outlet"),
     "idealBladeGuidance": ("Geometry and energy closures", "Ideal blade guidance without slip"),
     **RIGID_LABELS,
+    **EXPANSION_LABELS,
     "adiabaticPassage": ("Geometry and energy closures", "Adiabatic passage"),
     "zeroPassageEnergyAccumulation": ("Geometry and energy closures", "No passage energy accumulation"),
     "losslessPassage": ("Geometry and energy closures", "Lossless mechanical-head approximation"),
@@ -492,6 +495,8 @@ def describe_volume(journal, owner, model=None):
         for item in rigid_rows(previous, state):
             if item['family']=='momentum':steps.append({**item,'id':id_+'.'+item['id']})
             else:rigid_coupling[item['id']]={**item,'id':id_+'.'+item['id']}
+        for item in expansion_rows(previous, state):
+            steps.append({**item, 'id': id_ + '.' + item['id']})
         row(steps, id_, operation["title"], equation(state))
         wall,_,storage,_=reduction_graphs(state)
         graphs=([canonical_path_graph()] if state['form']=='hydraulic' else [])+[wall,storage]
@@ -535,6 +540,8 @@ def describe_volume(journal, owner, model=None):
     if state['angularMomentum']:
         row(final_steps, 'final.angular', 'Retained angular momentum balance', r'\frac{dL_f}{dt}=\tau_f+\tau_{\mathrm{other}}+\dot m_1r_1c_{\theta1}-\dot m_2r_2c_{\theta2}')
     final_steps.extend({**{k: v for k, v in item.items() if k != 'final'}, 'id': 'final.' + key} for key, item in rigid_nodes(state).items() if item['final'] and item['family'] == 'momentum')
+    if state['isentropicExpansion']:
+        final_steps.append({**list(expansion_nodes(state).values())[-1], 'id': 'final.outlet'})
     if state['zeroAngularAccumulation']:
         row(final_steps, 'final.angular-constraint', 'Fixed passage angular momentum', r'\frac{dL_f}{dt}=0')
     if state['shaftDynamics']:
@@ -574,6 +581,8 @@ def describe_volume(journal, owner, model=None):
         requirement('legacy_wall_shortcut','The old laminar shortcut is readable but not executable. Remove it and record circular section, developed profile, auxiliary profile acceleration, axis regularity and wall boundary assumptions explicitly.')
     if all(state[k] for k in WALL_FLAGS):
         requirement('laminar_wall_validity', 'Check Reynolds number and a slowly varying developed wall profile. This lumped quasi-steady resistance plus retained inertia is not the exact transient radial Navier–Stokes solution; entrance effects, turbulence and frequency-dependent wall friction require other closures.')
+    if state['isentropicExpansion']:
+        requirement('gas_outlet_validity', 'Declare the isentropic exponent with its range. The outlet law holds for a gas that does not condense in the opening, leaves the volume and stays below the speed of sound; the run stops at the first state outside these conditions. A discharge coefficient is a separate constitutive relation.')
     if state["angularMomentum"]:
         requirement("rotating_regime", "Declare geometry, torque/loss closures and admissible flow/rotation domains. The ideal blade law is not validated for cavitation, reverse flow, multiphase passages or real slip.")
     if model is not None:

@@ -214,24 +214,28 @@ def _rk(sistema, t0, y0, tf, rtol, atol, max_step, metodo="RK45", first_step=Non
             result = np.empty((len(y), len(y)))
             for k in range(len(y)):
                 step = np.sqrt(np.finfo(float).eps) * max(abs(y[k]), 1.)
-                violated = 0
+                violated, stop = None, None
                 for _ in range(20):
                     for sign in (1., -1.):
                         trial = y.copy()
                         trial[k] += sign * step
-                        outside = _fuera(sistema, t, trial)
-                        if outside:
-                            violated = outside[0]
-                        if trial[k] == y[k] or outside:
+                        if trial[k] == y[k]:
                             continue
-                        result[:, k] = (rhs(t, trial) - base) / (trial[k] - y[k])
+                        try:
+                            result[:, k] = (rhs(t, trial) - base) / (trial[k] - y[k])
+                        except DomainViolation as error:
+                            violated = error.index
+                            continue
+                        except Detencion as error:      # the system has no state at this trial point (e.g. an amount below zero)
+                            stop = error
+                            continue
                         break
                     else:
                         step *= .1
                         continue
                     break
                 else:
-                    raise DomainViolation(sistema, violated, t)
+                    raise stop if stop is not None and violated is None else DomainViolation(sistema, violated or 0, t)
             return result
         extra['jac'] = domain_jacobian
     try:

@@ -25,6 +25,28 @@ def solve_unique(equation,unknown,names=None):
     return _solve_unique(equation,unknown)
 
 
+def _solve_exponent(residual,target):
+    """The one real solution of k exp(c u + b) + d = 0, or None for another form.
+
+    The real exponential is one-to-one, so there is no branch to select. The
+    solution exists only for a positive ratio -d/k, which stays as a condition.
+    """
+    exponentials=[e for e in residual.atoms(sp.exp) if e.has(target)]
+    if len(exponentials)!=1:return None
+    marker=sp.Dummy('exponential')
+    linear=residual.xreplace({exponentials[0]:marker})
+    if linear.has(target):return None
+    try:outer,inner=sp.Poly(linear,marker),sp.Poly(exponentials[0].exp,target)
+    except sp.PolynomialError:return None
+    if outer.degree()!=1 or inner.degree()!=1:return None
+    (k,d),(c,b)=outer.all_coeffs(),inner.all_coeffs()
+    if any(q.is_real is False for q in (k,d,c,b)):return None
+    ratio=sp.cancel(-d/k)
+    conditions=[sp.Ne(-q if q.could_extract_minus_sign() else q,0,evaluate=False) for q in (k,c) if q.is_nonzero is not True]
+    if ratio.is_positive is not True:conditions.append(sp.Gt(ratio,0,evaluate=False))
+    return sp.factor((sp.log(ratio)-b)/c),tuple(dict.fromkeys(conditions))
+
+
 @pure(4096, expressions=True)
 def _solve_unique(equation,unknown):
     target=sp.Dummy('isolated')
@@ -46,6 +68,8 @@ def _solve_unique(equation,unknown):
             if coefficient.is_nonzero is not True:
                 conditions.append(sp.Ne(coefficient,0,evaluate=False))
     except sp.PolynomialError as error:
+        exponential=_solve_exponent(residual,target)
+        if exponential is not None:return exponential
         raise JournalError('Nonpolynomial isolation requires explicit domain and branch support; this inversion is not yet admitted.') from error
     solutions=sp.solve(changed,target)
     if len(solutions)!=1:

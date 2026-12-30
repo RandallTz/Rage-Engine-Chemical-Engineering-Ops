@@ -58,10 +58,16 @@ class MathematicalKernelTests(unittest.TestCase):
 
     def test_nonpolynomial_inverse_is_not_certified_by_one_sympy_solution(self):
         x,a=sp.symbols('x a',real=True)
-        self.root('exponential',sp.exp(x),a)
+        self.root('two-branches',x*sp.exp(x),a)      # SymPy returns only the principal branch
         with self.assertRaisesRegex(MathematicsError,'domain and branch'):
-            self.graph.isolate('inverse','exponential',x,'Unsupported inverse')
+            self.graph.isolate('inverse','two-branches',x,'Unsupported inverse')
         self.assertNotIn('inverse',self.graph.nodes)
+
+    def test_one_real_exponential_is_inverted_on_its_domain(self):
+        x,a=sp.symbols('x a',real=True)
+        self.root('exponential',sp.exp(x),a)
+        self.assertEqual(self.graph.isolate('inverse','exponential',x,'Inverse of a one-to-one function').rhs,sp.log(a))
+        self.assertIn(sp.Gt(a,0),self.graph.nodes['inverse'].predicates)
 
     def test_calculus_rejects_constrained_scalars_without_a_dependent_quantity(self):
         F,k,x=sp.symbols('F k x',real=True)

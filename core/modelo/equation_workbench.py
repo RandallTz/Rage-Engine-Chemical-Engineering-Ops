@@ -188,6 +188,8 @@ def _build_source_graph(model,*,unbound=False):
         if storage_result:
             local_current.extend(key for key in ('storage.port-pressure','storage.pressure')
                                  if key in local.nodes and (key!='storage.pressure' or 'storage.port-pressure' not in local.nodes))
+        from core.balances.expansion_reductions import extend_expansion
+        local_current.extend(extend_expansion(local,state))
         parts=[local]
         if state['form']=='hydraulic':parts.append(canonical_path_graph())
         if state['form']=='hydraulic' and state['darcyWeisbach']:
@@ -256,6 +258,10 @@ def _build_source_graph(model,*,unbound=False):
 
 
 UNIT_NAMES={'rho':'kg/m3','mu':'Pa*s','L':'m','A':'m2','D':'m','f':'1','K':'1','g':'m/s2','z1':'m','z2':'m','massFlow':'kg/s','massFlowRate':'kg/s2','p1':'Pa','p2':'Pa','drive':'Pa','loss':'Pa','r':'m','R':'m','z':'m','z_r':'m','z_0':'m','z_surface':'m','z_floor':'m','h':'m','A_v':'m2','m_v':'kg','p_r':'Pa','p_surface':'Pa','Q':'m3/s','t':'s','v':'m/s','v_b':'m/s'}
+
+
+from core.balances.expansion_reductions import UNITS as _EXPANSION_UNITS
+UNIT_NAMES.update(_EXPANSION_UNITS)
 
 
 def _known_unit(expression,units):
