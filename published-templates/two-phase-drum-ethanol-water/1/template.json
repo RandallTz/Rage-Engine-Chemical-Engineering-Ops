@@ -432,9 +432,9 @@
   "fingerprint": "898fe239bec85b1f75e653e8b7f1376fd78b33849ca9be33320ec23e57132f44",
   "review": {
    "deduction": "The deduction was accepted as the flash drum of Demo 0.2.",
-   "publication": "pending"
+   "publication": "deduction and library accepted by independent review at commit 7512929 (30 December 2026); its balances checked again by the review of 15d5851, which found no wrong value; published again with the same content after the repairs of that review, the merges of 1b38fa8 and 36237fe and the shared bounds of numbers; certified again at dab6b17 with the same content"
   },
-  "signature": "8d71d4a161becad2a7fe0db9b9656bfa2199d975fb6085f5a002d418fc866681",
+  "signature": "4006c239db99da80211c5ca3f395efa106a82318a9e57ad728411571c14039dc",
   "tests": [
    {
     "compared": [

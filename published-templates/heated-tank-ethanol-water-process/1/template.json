@@ -417,9 +417,9 @@
   "fingerprint": "6e3be80584cb5787de50bd664288efe2c98c4ec2c316428955eb45699b15f1b5",
   "review": {
    "deduction": "The same recipe was accepted for four species inside the reactor, drum and reactor flowsheet (F3).",
-   "publication": "pending"
+   "publication": "balances checked by the independent review of 15d5851 (30 December 2026), which found no wrong value; published again with the same content after the repairs of that review, the merges of 1b38fa8 and 36237fe and the shared bounds of numbers; certified again at dab6b17 with the same content"
   },
-  "signature": "80b3bd600152d571bcc9a592fc1909d23589f9a6021e8453d32573eb73a44c61",
+  "signature": "2c670b0c511a87a173a56ef5d1ce58ab956f85890a1f04adeeb056f973604fe8",
   "tests": [
    {
     "compared": [

@@ -442,9 +442,9 @@
   "fingerprint": "1739a1c568bceb9dd9a3831d68dce0bdaf2d5e9a576f535d3c7c22b51c127712",
   "review": {
    "deduction": "The deduction was accepted as the continuous reactor of Demo 0.2.",
-   "publication": "pending"
+   "publication": "deduction and library accepted by independent review at commit 7512929 (30 December 2026); its balances checked again by the review of 15d5851, which found no wrong value; published again with the same content after the repairs of that review, the merges of 1b38fa8 and 36237fe and the shared bounds of numbers; certified again at dab6b17 with the same content"
   },
-  "signature": "b4be88c53352d44c5741c029f8f0024156dbab7535803d9fc0e8acf587c4ad03",
+  "signature": "50322a5e64b5192cc9ec0e497469a31872828a17e589ea43f2112047a8958516",
   "tests": [
    {
     "compared": [
