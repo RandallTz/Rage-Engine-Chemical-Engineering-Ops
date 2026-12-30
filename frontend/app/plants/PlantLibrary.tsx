@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useRef, useState, useSyncExternalStore } from 'react';
 import { downloadText, type StoredEntry } from '../../modules/document-store';
-import { importPlant, newPlant, plantFileName, plantStore } from './plantStore';
+import { importPlant, newPlant, plantFileName, plantStore, unsavedPlants } from './plantStore';
 import styles from './plants.module.css';
 
 const NONE: StoredEntry[] = [];
@@ -13,6 +13,7 @@ const when = (iso: string) => (iso ? new Date(iso).toLocaleString('en-GB', { dat
 
 export default function PlantLibrary() {
   const rows = useSyncExternalStore(plantStore.subscribe, entries, () => null);
+  const unsaved = useSyncExternalStore(unsavedPlants.subscribe, unsavedPlants.list, unsavedPlants.list);
   const router = useRouter(), file = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(''), [message, setMessage] = useState<{ text: string; failed: boolean } | null>(null), [asking, setAsking] = useState<string | null>(null);
   const attempt = (action: () => string | void) => { try { const text = action(); setMessage(text ? { text, failed: false } : null); } catch (e) { setMessage({ text: (e as Error).message, failed: true }); } };
@@ -33,13 +34,14 @@ export default function PlantLibrary() {
         <input ref={file} type="file" accept=".json,application/json" hidden aria-label="Plant file" onChange={(e) => void read(e.currentTarget)} />
       </form>
       {(message || blocked) && <p className={styles.message} data-failed={!!blocked || message?.failed} role={message?.failed || blocked ? 'alert' : 'status'}>{blocked || message?.text}</p>}
+      {unsaved.map(({ id, value: { draft } }) => <div key={id} className={styles.message} data-failed="true" role="alert"><p><strong>The last changes to “{draft.name}” are not saved.</strong> They are kept only until this page is closed or reloaded.</p><Link href={`/plants/${encodeURIComponent(id)}`}>Open it</Link><button className={styles.button} onClick={() => downloadText(plantFileName(draft), plantStore.exportText(draft))}>Export a copy</button><button className={styles.danger} onClick={() => unsavedPlants.release(id)}>Discard the changes</button></div>)}
       {rows === null ? null : !rows.length ? <p className={styles.noPlants}>There are no plants in this browser.</p> : (
-        <table className={styles.table}>
+        <table className={`${styles.table} ${styles.stack}`}>
           <thead><tr><th>Name</th><th>Last saved</th><th>Size</th><th><span className={styles.hidden}>Actions</span></th></tr></thead>
           <tbody>{rows.map((row) => (
             <tr key={row.id}>
               <td>{row.error ? <><strong>{row.name}</strong><p className={styles.fieldError}>{row.error}</p></> : <Link href={`/plants/${encodeURIComponent(row.id)}`}>{row.name}</Link>}</td>
-              <td>{when(row.savedAt)}</td><td className={styles.number}>{(row.size / 1000).toFixed(1)} kB</td>
+              <td data-label="Last saved">{when(row.savedAt)}</td><td data-label="Size" className={styles.number}>{(row.size / 1000).toFixed(1)} kB</td>
               <td className={styles.rowActions}>{asking === row.id
                 ? <><span>Delete it for good?</span><button className={styles.danger} onClick={() => { attempt(() => { plantStore.remove(row.id); return `Deleted "${row.name}".`; }); setAsking(null); }}>Delete</button><button className={styles.button} autoFocus onClick={() => setAsking(null)}>Keep</button></>
                 : <><button className={styles.button} aria-label={`Export ${row.name}`} onClick={() => attempt(() => { if (row.error) downloadText(`${row.id}.json`, plantStore.raw(row.id) ?? ''); else { const { document } = plantStore.load(row.id); downloadText(plantFileName(document), plantStore.exportText(document)); } })}>Export</button><button className={styles.button} aria-label={`Delete ${row.name}`} onClick={() => setAsking(row.id)}>Delete</button></>}</td>

@@ -1,6 +1,6 @@
 /** Pure edits of a plant document. Every edit returns a new document that the strict reader admits. */
 import { EQUIPMENT, equipmentPorts, kindsOf, type Level } from './kinds';
-import { levelInside, readPlant, type Basis, type Block, type Endpoint, type Material, type Plant, type PropertyPackage, type Stream, type Substance } from './contract';
+import { levelInside, readPlant, type Basis, type Block, type Declaration, type Endpoint, type Material, type Plant, type PropertyPackage, type Stream, type Substance } from './contract';
 
 export type Point = [number, number];
 export function emptyPlant(id: string, name: string): Plant {
@@ -9,7 +9,7 @@ export function emptyPlant(id: string, name: string): Plant {
 export function identities(plant: Plant): Set<string> {
   const ids = new Set([plant.id]);
   for (const rows of [plant.substances, plant.materials, plant.blocks, plant.streams]) for (const row of rows) ids.add(row.id);
-  for (const block of plant.blocks) if (block.basis.type === 'assumed') for (const d of block.basis.declarations) ids.add(d.id);
+  for (const block of plant.blocks) for (const d of block.basis.declarations ?? []) ids.add(d.id);
   return ids;
 }
 export function freeIdentity(plant: Plant, prefix: string): string {
@@ -17,6 +17,8 @@ export function freeIdentity(plant: Plant, prefix: string): string {
   while (used.has(prefix + n)) n++;
   return prefix + n;
 }
+/** Changes the declarations of a block, used or only kept. */
+const withDeclarations = (b: Block, change: (d: Declaration) => Declaration): Block => (b.basis.declarations ? { ...b, basis: { ...b.basis, declarations: b.basis.declarations.map(change) } } : b);
 const finish = (plant: Plant) => readPlant(plant);
 export const findBlock = (plant: Plant, id: string | null) => (id === null ? null : plant.blocks.find((b) => b.id === id) ?? null);
 export const childrenOf = (plant: Plant, id: string | null) => plant.blocks.filter((b) => b.parent === id);
@@ -72,10 +74,15 @@ export function remove(plant: Plant, ids: Iterable<string>): Plant {
   const lost = (e: Endpoint) => ('material' in e ? gone.has(e.material) : 'boundary' in e ? gone.has(e.boundary) : gone.has(e.block));
   for (const s of plant.streams) if ((s.parent !== null && gone.has(s.parent)) || lost(s.from) || lost(s.to)) gone.add(s.id); // outer streams come first
   const kept = <T extends { id: string }>(rows: T[]) => rows.filter((row) => !gone.has(row.id));
-  const blocks = kept(plant.blocks).map((b) => (b.basis.type !== 'assumed' ? b : { ...b, basis: { ...b.basis, declarations: b.basis.declarations.map((d) => (d.kind === 'recovery' && d.stream && gone.has(d.stream) ? { ...d, stream: null } : d)) } }));
+  const blocks = kept(plant.blocks).map((b) => withDeclarations(b, (d) => (d.kind === 'recovery' && d.stream && gone.has(d.stream) ? { ...d, stream: null } : d)));
   return finish({ ...plant, materials: kept(plant.materials), blocks, streams: kept(plant.streams), layout: Object.fromEntries(Object.entries(plant.layout).filter(([key]) => !key.split('@').some((id) => gone.has(id)))) });
 }
 export const updateBlock = (plant: Plant, id: string, change: Partial<Pick<Block, 'name' | 'basis' | 'conditions'>>) => finish({ ...plant, blocks: plant.blocks.map((b) => (b.id === id ? { ...b, ...change } : b)) });
+/** Assumed or calculated. The declarations and their sources stay in the block either way. */
+export function setBehaviour(plant: Plant, id: string, type: Basis['type']): Plant {
+  const declarations = findBlock(plant, id)!.basis.declarations ?? [];
+  return updateBlock(plant, id, { basis: type === 'assumed' ? { type, declarations } : declarations.length ? { type, declarations } : { type } });
+}
 export const updateMaterial = (plant: Plant, id: string, change: Record<string, unknown>) => finish({ ...plant, materials: plant.materials.map((m) => (m.id === id ? { ...m, ...change } as Material : m)) });
 export function renameStream(plant: Plant, id: string, name: string): Plant {
   const root = rootStream(plant, plant.streams.find((s) => s.id === id)!);
@@ -92,8 +99,8 @@ export function removeSubstance(plant: Plant, id: string): Plant {
   return finish({
     ...plant, substances: plant.substances.filter((s) => s.id !== id),
     materials: plant.materials.map((m) => (m.role === 'product' ? m : { ...m, composition: { ...m.composition, fractions: Object.fromEntries(Object.entries(m.composition.fractions).filter(([key]) => key !== id)) } })),
-    blocks: plant.blocks.map((b) => (b.basis.type !== 'assumed' ? b : { ...b, basis: { ...b.basis, declarations: b.basis.declarations.map((d) => (
-      d.kind === 'yield' ? { ...d, product: d.product === id ? null : d.product, reference: d.reference === id ? null : d.reference } : d.kind === 'recovery' && d.substance === id ? { ...d, substance: null } : d)) } })),
+    blocks: plant.blocks.map((b) => withDeclarations(b, (d) => (
+      d.kind === 'yield' ? { ...d, product: d.product === id ? null : d.product, reference: d.reference === id ? null : d.reference } : d.kind === 'recovery' && d.substance === id ? { ...d, substance: null } : d))),
   });
 }
 /** Every place where a stream can start (`from`) or end (`to`) in a level, whether it is free or not. */

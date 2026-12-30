@@ -4,7 +4,7 @@ Saves versioned documents in browser storage, one entry per document. No depende
 
 - The strict reader you pass runs when a document is saved, loaded or imported.
 - A document over the size limit, or a full browser storage, gives a `DocumentStoreError` (`too_large`, `full`) and leaves the previous copy untouched.
-- Saving over a copy changed in another window gives `conflict`; pass `force` to replace it.
+- Saving over a copy changed in another window gives `conflict`; if it was deleted there, `missing`; if it cannot be read, `invalid`. Pass `force` to write in any of the three cases.
 - A saved entry that cannot be read stays in `list()` with its error; `raw()` returns its text.
 
 ```ts

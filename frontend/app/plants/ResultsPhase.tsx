@@ -1,10 +1,10 @@
 import type { Plant } from './document/contract';
-import type { Finding } from './document/checks';
+import { isPending, type Finding } from './document/checks';
 import styles from './plants.module.css';
 
 /** No result exists in this version, so no number is shown. */
 export default function ResultsPhase({ plant, findings, onOpen }: { plant: Plant; findings: Finding[]; onOpen: (phase: 'substances' | 'plant') => void }) {
-  const open = findings.filter((f) => f.severity !== 'unavailable').length, units = plant.blocks.filter((b) => b.level === 'equipment').length;
+  const open = findings.filter(isPending).length, units = plant.blocks.filter((b) => b.level === 'equipment').length;
   return (
     <div className={styles.results}><div>
       <h2>Nothing has been calculated yet</h2>
@@ -15,7 +15,7 @@ export default function ResultsPhase({ plant, findings, onOpen }: { plant: Plant
         <div><dt>Equipment the Engine can calculate here</dt><dd>0</dd></div>
       </dl>
       <p>The results of each stream and each unit will appear here when the Engine publishes its equipment templates and this screen can run them.</p>
-      <p>{open > 0 && <button className={styles.primary} onClick={() => onOpen(findings.find((f) => f.severity !== 'unavailable')!.phase)}>Go to what is missing</button>}</p>
+      <p>{open > 0 && <button className={styles.primary} onClick={() => onOpen(findings.find(isPending)!.phase)}>Go to what is missing</button>}</p>
     </div></div>
   );
 }

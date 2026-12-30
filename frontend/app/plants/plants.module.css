@@ -55,6 +55,8 @@
 .newPlant label { white-space: nowrap; margin-right: 6px; }
 .message { margin-bottom: 14px; padding: 7px 12px; border-left: 2px solid var(--accent); background: var(--panel); }
 .message[data-failed='true'] { border-color: var(--bad); }
+div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.message > p { flex: 1 1 300px; }
 .library .table { background: var(--panel); border: 1px solid var(--line); }
 .rowActions { text-align: right; white-space: nowrap; }
 .rowActions > * { margin-left: 6px; }
@@ -78,8 +80,13 @@
 .phases span { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 400; }
 .phases em { font-style: normal; font-weight: 500; font-size: 11px; color: var(--warn); font-variant-numeric: tabular-nums; }
 .commands { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 10px; }
-.saveError { display: flex; align-items: center; gap: 8px; padding: 7px 14px; background: #33211e; border-bottom: 1px solid #74453c; flex-shrink: 0; }
-.saveError p { flex: 1; }
+.saveError { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 14px; background: #33211e; border-bottom: 1px solid #74453c; flex-shrink: 0; }
+.saveError p { flex: 1 1 280px; }
+.dialog { width: min(480px, calc(100% - 32px)); margin: auto; padding: 18px 20px; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: 3px; }
+.dialog::backdrop { background: rgb(8 9 11 / 65%); }
+.dialog h2 { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.dialog p { margin-top: 8px; color: var(--muted); }
+.dialog > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .phase { flex: 1; min-height: 0; display: flex; }
 .status { display: flex; gap: 22px; align-items: center; height: 24px; flex-shrink: 0; padding: 0 14px; background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 
@@ -110,6 +117,7 @@
 
 /* Plant */
 .design { flex: 1; min-width: 0; display: grid; grid-template-columns: 218px minmax(0, 1fr) 304px; }
+.drawers { display: none; }
 .palette { min-height: 0; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); }
 .tabs { display: flex; height: 32px; flex-shrink: 0; border-bottom: 1px solid var(--line); }
 .tabs button { flex: 1; font-size: 11.5px; color: var(--muted); border-bottom: 2px solid transparent; }
@@ -220,3 +228,41 @@
 .results dd { font-variant-numeric: tabular-nums; }
 .facts div { padding: 2px 0; }
 @media (max-width: 1100px) { .design { grid-template-columns: 186px minmax(0, 1fr) 270px; } .substances { grid-template-columns: minmax(0, 1fr) 290px; } }
+/* Narrow window: the library and the properties open over the diagram, which keeps the whole width. */
+@media (max-width: 1000px) {
+  .bar { grid-template-columns: auto minmax(60px, 1fr) auto; grid-template-rows: 40px 34px; height: auto; }
+  .phases { grid-area: 2 / 1 / 3 / -1; border-top: 1px solid var(--line); }
+  .phases button { flex: 1; justify-content: center; padding: 0 8px; }
+  .design { display: flex; flex-direction: column; position: relative; }
+  .centre { flex: 1; }
+  .drawers { display: flex; justify-content: space-between; height: 34px; flex-shrink: 0; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .drawers button { padding: 0 14px; color: var(--muted); border-bottom: 2px solid transparent; }
+  .drawers button[aria-expanded='true'] { color: var(--text); background: var(--raised); border-color: var(--accent); }
+  .drawers button:focus-visible { outline-offset: -3px; }
+  .palette, .properties { display: none; position: absolute; top: 34px; bottom: 0; z-index: 20; box-shadow: 0 0 24px rgb(0 0 0 / 55%); }
+  .palette { left: 0; width: 240px; }
+  .properties { right: 0; width: 304px; }
+  .palette[data-open='true'] { display: flex; }
+  .properties[data-open='true'] { display: block; }
+  .substances { display: block; overflow-y: auto; }
+  .substances .scroll { overflow: auto hidden; }
+  .chosen { border-left: 0; border-top: 1px solid var(--line-strong); }
+}
+/* Phone: everything stacked and readable. */
+@media (max-width: 600px) {
+  .palette, .properties { width: 100%; }
+  .library { padding: 22px 14px; }
+  .newPlant { flex-wrap: wrap; }
+  .newPlant label { flex-basis: 100%; }
+  .status { flex-wrap: wrap; gap: 0 16px; height: auto; padding-block: 4px; }
+  .dock[data-open='true'] { height: 34vh; }
+  .dock li button { grid-template-columns: auto minmax(0, 1fr); gap: 1px 10px; }
+  .dock li button > :nth-child(n + 3) { grid-column: 1 / -1; max-width: none; }
+  .theme .stack, .stack tbody { display: block; }
+  .stack thead { display: none; }
+  .theme .stack tr { display: block; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+  .theme .stack td { display: block; width: auto; padding: 2px 0; border: 0; white-space: normal; text-align: left; }
+  .theme .stack td:first-child:has(> input) { float: left; width: 26px; }
+  .stack td[data-label]::before { content: attr(data-label) ': '; color: var(--muted); }
+  .rowActions > :first-child { margin-left: 0; }
+}

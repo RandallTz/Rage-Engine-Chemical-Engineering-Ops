@@ -43,15 +43,3 @@ export function useUnitReadings(units: string[]): { readings: ReadonlyMap<string
   useEffect(() => { const again = () => setTurn((n) => n + 1); window.addEventListener(RECONNECTED, again); return () => window.removeEventListener(RECONNECTED, again); }, []);
   return { readings, unchecked: pending.length };
 }
-
-/** English names for the catalog, whose published names are Spanish. Identity is always the CAS number or the package id. */
-const SUBSTANCES: Record<string, string> = {
-  '7732-18-5': 'Water', '64-17-5': 'Ethanol', '71-43-2': 'Benzene', '108-88-3': 'Toluene', '71-36-3': '1-Butanol', '141-78-6': 'Ethyl acetate',
-  '67-56-1': 'Methanol', '67-64-1': 'Acetone', '64-19-7': 'Acetic acid', '124-38-9': 'Carbon dioxide',
-};
-export const substanceName = (cas: string, published: string) => SUBSTANCES[cas] ?? published;
-const PACKAGES: Record<string, string> = {
-  'agua-iapws95': 'Water, IAPWS-95', 'agua-iapws95-hielo-ih': 'Water with ice, IAPWS-95 and R10-06', 'mezcla-ideal': 'Ideal mixture (Raoult)', 'nrtl-chemsep': 'NRTL, ChemSep parameters',
-  'nrtl-lle-agua-butanol': 'NRTL for water and 1-butanol, two liquids', 'unifac-original-public': 'UNIFAC, original', 'unifac-dortmund-public': 'UNIFAC, Dortmund', 'unifac-original-lle-public': 'UNIFAC, two liquids',
-};
-export const packageName = (id: string, published: string) => PACKAGES[id] ?? published;

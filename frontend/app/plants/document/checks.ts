@@ -5,7 +5,9 @@ import { equipmentFlowsheet, FLOWSHEET_INSTANCES } from './flowsheet';
 import type { Plant, Quantity } from './contract';
 
 /** `level` is the block whose contents show the item (null: the whole plant); `select` is what to select there. */
-export type Finding = { id: string; severity: 'missing' | 'wrong' | 'unavailable'; phase: 'substances' | 'plant'; level: string | null; select: string | null; subject: string; message: string };
+export type Finding = { id: string; severity: 'missing' | 'wrong' | 'unchecked' | 'unavailable'; phase: 'substances' | 'plant'; level: string | null; select: string | null; subject: string; message: string };
+/** Something to complete or correct. The rest is information. */
+export const isPending = (f: Finding) => f.severity === 'missing' || f.severity === 'wrong';
 /** Answer of the units service for one spelling. */
 export type UnitReading = { valid: boolean; magnitudes: string[] };
 export type PackageAdmission = { id: string; version: string; admitted: string[] };
@@ -58,6 +60,9 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
     else if (fractions.every((q) => q.unit === '1') || fractions.every((q) => q.unit === 'percent')) {
       const whole = fractions[0].unit === '1' ? 1 : 100, sum = fractions.reduce((total, q) => total + Number(q.text), 0);
       if (Math.abs(sum - whole) > whole * 1e-6) say('wrong', `Its composition adds up to ${Number(sum.toPrecision(6))}, not ${whole}.`);
+    } else {
+      const units = [...new Set(fractions.map((q) => `"${q.unit}"`))].sort();
+      say('unchecked', `The sum of its fractions was not checked, because they are written in ${units.join(' and ')}. Write all of them in "1" or all in "percent".`);
     }
   }
   if (!plant.materials.some((m) => m.role === 'product')) add('missing', 'plant', null, null, 'Product', 'Add the product that leaves the plant.');

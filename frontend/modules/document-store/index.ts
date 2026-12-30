@@ -53,11 +53,17 @@ export function createDocumentStore<T>({ storage, prefix, noun, read, id, name, 
       if (raw === null) throw new DocumentStoreError('missing', `This ${noun} is not saved in this browser.`);
       return parse(raw);
     },
-    /** `stamp` is the one returned by the last load or save; null for a new document. A different saved copy is a conflict. */
+    /** `stamp` is the one returned by the last load or save; null for a new document. Another saved copy gives `conflict`,
+     *  a deleted one `missing` and one that cannot be read `invalid`; `force` writes in the three cases. */
     save(document: T, stamp: string | null, force = false): StoredDocument<T> {
       const s = open(), key = prefix + id(document), raw = JSON.stringify({ savedAt: new Date().toISOString(), document: read(document) });
       if (raw.length > limit) throw new DocumentStoreError('too_large', `${Noun} "${name(document)}" is too large to save in the browser (${raw.length.toLocaleString('en')} of ${limit.toLocaleString('en')} characters). Export it to a file.`);
-      if (!force && s.getItem(key) !== stamp) throw new DocumentStoreError('conflict', `${Noun} "${name(document)}" was changed in another window.`);
+      const current = force ? stamp : s.getItem(key);
+      if (current !== stamp) {
+        if (current === null) throw new DocumentStoreError('missing', `${Noun} "${name(document)}" was deleted in another window.`);
+        try { parse(current); } catch (cause) { throw new DocumentStoreError('invalid', `${Noun} "${name(document)}" was changed in another window, and that copy cannot be opened. ${reason(cause)}`, { cause }); }
+        throw new DocumentStoreError('conflict', `${Noun} "${name(document)}" was changed in another window.`);
+      }
       try { s.setItem(key, raw); }
       catch (cause) {
         if (!isQuota(cause)) throw cause;

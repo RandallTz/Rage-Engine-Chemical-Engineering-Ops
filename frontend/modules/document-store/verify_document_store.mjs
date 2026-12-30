@@ -20,6 +20,9 @@ failure = new Error('disk on fire'); assert.throws(() => store.save({ id: 'n1', 
 data.set('app.note.bad', '{'); data.set('app.note.odd', JSON.stringify({ savedAt: '', document: { id: 1 } }));
 assert.equal(store.list().filter((e) => e.error).length, 2); assert.equal(store.raw('bad'), '{'); assert.equal(code(() => store.load('bad')), 'invalid'); assert.equal(code(() => store.load('none')), 'missing');
 assert.deepEqual(store.importText(store.exportText(second.document)), second.document); assert.equal(code(() => store.importText('no')), 'invalid'); assert.equal(code(() => store.importText('{}')), 'invalid');
+{ // Deleted or damaged in another window: each case has its own code, nothing is overwritten, and `force` writes.
+  const mine = store.save({ id: 'n9', title: 'Mine' }, null); data.delete('app.note.n9'); assert.equal(code(() => store.save(mine.document, mine.stamp)), 'missing'); assert.equal(store.raw('n9'), null);
+  data.set('app.note.n9', '{'); assert.equal(code(() => store.save(mine.document, mine.stamp)), 'invalid'); assert.equal(store.raw('n9'), '{'); assert.equal(store.save(mine.document, mine.stamp, true).document, mine.document); store.remove('n9'); }
 assert.throws(() => store.save({ id: 'n2' }, null), /Expected a note/);
 store.remove('bad'); assert.equal(store.raw('bad'), null); assert.equal(data.get('another.app'), 'untouched');
 stop(); const seen = calls; store.remove('odd'); assert.equal(calls, seen);

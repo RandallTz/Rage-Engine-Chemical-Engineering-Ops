@@ -1,7 +1,7 @@
 'use client';
 import { CONDITIONS, conditionsOf, equipmentPorts, kindsOf, PURPOSES, STATES, type MaterialState, type PurposeId } from './document/kinds';
-import type { Block, Declaration, Endpoint, Plant, Quantity, RawMaterial, Stream } from './document/contract';
-import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, remove, renamePlant, renameStream, rootStream, streamName, updateBlock, updateMaterial } from './document/edit';
+import { at, type Block, type Declaration, type Endpoint, type Plant, type Quantity, type RawMaterial, type Stream } from './document/contract';
+import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, remove, renamePlant, renameStream, rootStream, setBehaviour, streamName, updateBlock, updateMaterial } from './document/edit';
 import { Choice, QuantityField, Section, SelectField, TextField } from './fields';
 import type { EditPlant } from './usePlantDocument';
 import styles from './plants.module.css';
@@ -64,8 +64,9 @@ function BlockProperties({ plant, edit, block, onEnter, onDeleted, inside }: Pro
     <Section title="General"><TextField label="Name" value={block.name} onCommit={(name) => edit((p) => updateBlock(p, block.id, { name }))} />
       {block.level !== 'equipment' && !inside && <button className={styles.wide} onClick={() => onEnter(block.id)}>Open {block.level === 'stage' ? 'its operations' : 'its equipment'}</button>}</Section>
     <Section title="Where its behaviour comes from">
-      <Choice label="Behaviour" value={block.basis.type} options={[{ value: 'assumed', label: 'Assumed' }, { value: 'calculated', label: 'Calculated' }]} onChange={(type) => { if (type !== block.basis.type) edit((p) => updateBlock(p, block.id, { basis: type === 'assumed' ? { type, declarations: [] } : { type } })); }} />
+      <Choice label="Behaviour" value={block.basis.type} options={[{ value: 'assumed', label: 'Assumed' }, { value: 'calculated', label: 'Calculated' }]} onChange={(type) => { if (type !== block.basis.type) edit((p) => setBehaviour(p, block.id, type)); }} />
       <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? 'The Engine will calculate it from the laws in its template.' : 'It will be calculated by the equipment inside it.'}</p>
+      {block.basis.type === 'calculated' && !!block.basis.declarations?.length && <p className={styles.note}>{block.basis.declarations.length === 1 ? 'Its declared value is' : `Its ${block.basis.declarations.length} declared values are`} kept but not used. Choose Assumed to see {block.basis.declarations.length === 1 ? 'it' : 'them'} again.</p>}
       <Declarations plant={plant} edit={edit} block={block} /></Section>
     {conditions.length > 0 && <Section title="Conditions">{conditions.map((c) => <QuantityField key={`${block.id}:${c}`} label={CONDITIONS[c].label} quantity={CONDITIONS[c].quantity} value={block.conditions[c] ?? null} onCommit={(q) => setCondition(c, q)} />)}</Section>}
     <Connections plant={plant} edit={edit} block={block} />
@@ -84,7 +85,7 @@ function RawMaterialProperties({ plant, edit, m }: Props & { m: RawMaterial }) {
       {(m.state === 'solid' || m.state === 'mixed') && <QuantityField label="Piece size" quantity="length" value={m.pieceSize} onCommit={(pieceSize) => change({ pieceSize })} />}
     </Section>
     <Section title="Composition"><Choice label="Fractions in" value={m.composition.basis} options={[{ value: 'mass', label: 'Mass' }, { value: 'mole', label: 'Moles' }]} onChange={(basis) => change({ composition: { ...m.composition, basis } })} />
-      {plant.substances.map((s) => <QuantityField key={s.id} label={`Fraction of ${s.name}`} shortLabel={s.name} quantity="fraction" value={m.composition.fractions[s.id] ?? null} onCommit={(q) => fraction(s.id, q)} />)}
+      {plant.substances.map((s) => <QuantityField key={s.id} label={`Fraction of ${s.name}`} shortLabel={s.name} quantity="fraction" value={at(m.composition.fractions, s.id) ?? null} onCommit={(q) => fraction(s.id, q)} />)}
       {!plant.substances.length && <p className={styles.note}>Choose the substances of the plant first.</p>}</Section>
   </>;
 }

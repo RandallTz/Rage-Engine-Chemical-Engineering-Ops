@@ -3,8 +3,8 @@ import type { DiagramEdge, DiagramEnd, DiagramNode } from '../../modules/block-d
 import { PROCESS_SYMBOLS, ProcessSymbol, type ProcessSymbolName } from '../../modules/process-symbols';
 import { EQUIPMENT, equipmentPorts, kindsOf, STATES, type EquipmentId, type OperationId, OPERATIONS } from './document/kinds';
 import { boundaryStreams, childrenOf, findBlock, streamName, streamsIn, type Point } from './document/edit';
-import type { Block, Endpoint, Plant } from './document/contract';
-import type { Finding } from './document/checks';
+import { at, type Block, type Endpoint, type Plant } from './document/contract';
+import { isPending, type Finding } from './document/checks';
 import styles from './plants.module.css';
 
 const STAGE = { width: 176, height: 84 }, OPERATION = { width: 164, height: 72 }, FLAG = { width: 136, height: 42 }, GAP = 54;
@@ -32,22 +32,22 @@ export function blockSize(level: Block['level'], kind: string) {
 export const flagSize = FLAG;
 /** To the right of what is already in the level, on the same line. */
 export function nextPosition(plant: Plant, parent: string | null): Point {
-  const points = childrenOf(plant, parent).map((b) => plant.layout[b.id]).filter(Boolean);
+  const points = childrenOf(plant, parent).map((b) => at(plant.layout, b.id)).filter((p) => p !== undefined);
   if (!points.length) return [FLAG.width + GAP, 120];
   const last = points.reduce((a, b) => (b[0] > a[0] ? b : a));
   const level = childrenOf(plant, parent)[0].level;
   return [last[0] + { stage: STAGE.width + GAP, operation: OPERATION.width + GAP, equipment: 160 }[level], last[1]];
 }
 export function nextMaterialPosition(plant: Plant, role: 'raw_material' | 'product'): Point {
-  const same = plant.materials.filter((m) => m.role === role).map((m) => plant.layout[m.id]).filter(Boolean);
+  const same = plant.materials.filter((m) => m.role === role).map((m) => at(plant.layout, m.id)).filter((p) => p !== undefined);
   if (same.length) { const low = same.reduce((a, b) => (b[1] > a[1] ? b : a)); return [low[0], low[1] + 80]; }
-  const right = Math.max(400, ...childrenOf(plant, null).map((b) => (plant.layout[b.id]?.[0] ?? 0) + STAGE.width + GAP));
+  const right = Math.max(400, ...childrenOf(plant, null).map((b) => (at(plant.layout, b.id)?.[0] ?? 0) + STAGE.width + GAP));
   return role === 'raw_material' ? [0, 141] : [right, 141];
 }
 
 export function plantDiagram(plant: Plant, level: string | null, findings: Finding[]): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
   const nodes: DiagramNode[] = [];
-  const marks = (id: string) => findings.filter((f) => f.select === id && f.severity !== 'unavailable');
+  const marks = (id: string) => findings.filter((f) => f.select === id && isPending(f));
   const mark = (id: string) => { const rows = marks(id); return rows.length ? <span className={styles.mark} data-severity={rows.some((f) => f.severity === 'wrong') ? 'wrong' : 'missing'} title={rows.map((f) => f.message).join('\n')} /> : null; };
   const flag = (id: string, name: string, detail: string, direction: 'in' | 'out', position: Point, canMark: string, spoken: string) => nodes.push({
     id, position, ...FLAG, label: spoken,
@@ -55,14 +55,14 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
     content: <div className={styles.flag} data-direction={direction}><svg aria-hidden="true" viewBox={`0 0 ${FLAG.width} ${FLAG.height}`}><path d={direction === 'out' ? 'M1 1H118L135 21L118 41H1Z' : 'M1 21L18 1H135V41H18Z'} /></svg><strong>{name}</strong><small>{detail}</small>{mark(canMark)}</div>,
   });
   const children = childrenOf(plant, level);
-  if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? 'Leaves the plant' : m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material', m.role === 'product' ? 'in' : 'out', plant.layout[m.id] ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`);
+  if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? 'Leaves the plant' : m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material', m.role === 'product' ? 'in' : 'out', at(plant.layout, m.id) ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`);
   else {
-    const { entering, leaving } = boundaryStreams(plant, level), right = Math.max(420, ...children.map((b) => (plant.layout[b.id]?.[0] ?? 0) + (b.level === 'operation' ? OPERATION.width + GAP : 160)));
-    entering.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Enters here', 'out', plant.layout[`${s.id}@${level}`] ?? [0, 135 + i * 80], s.id, `Stream ${streamName(plant, s)}, enters`));
-    leaving.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Leaves here', 'in', plant.layout[`${s.id}@${level}`] ?? [right, 135 + i * 80], s.id, `Stream ${streamName(plant, s)}, leaves`));
+    const { entering, leaving } = boundaryStreams(plant, level), right = Math.max(420, ...children.map((b) => (at(plant.layout, b.id)?.[0] ?? 0) + (b.level === 'operation' ? OPERATION.width + GAP : 160)));
+    entering.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Enters here', 'out', at(plant.layout, `${s.id}@${level}`) ?? [0, 135 + i * 80], s.id, `Stream ${streamName(plant, s)}, enters`));
+    leaving.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Leaves here', 'in', at(plant.layout, `${s.id}@${level}`) ?? [right, 135 + i * 80], s.id, `Stream ${streamName(plant, s)}, leaves`));
   }
   for (const b of children) {
-    const size = blockSize(b.level, b.kind), kind = kindsOf(b.level)[b.kind].label, position = plant.layout[b.id] ?? [190, 120];
+    const size = blockSize(b.level, b.kind), kind = kindsOf(b.level)[b.kind].label, position = at(plant.layout, b.id) ?? [190, 120];
     if (b.level === 'equipment') {
       const symbol = symbolOf(b), { anchors } = PROCESS_SYMBOLS[symbol] as { anchors: Record<string, { x: number; y: number; side: 'left' | 'right' | 'top' | 'bottom' }> };
       nodes.push({

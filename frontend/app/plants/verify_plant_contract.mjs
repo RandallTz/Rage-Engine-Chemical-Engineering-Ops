@@ -87,7 +87,7 @@ file((x) => { x.version = 2; }, 'plant_version'); file((x) => { x.format = 'rage
 file((x) => { x.blocks[0].colour = 'red'; }, 'plant_invalid'); file((x) => { x.blocks.reverse(); }, 'plant_unknown_parent'); file((x) => { x.blocks[1].id = x.blocks[0].id; }, 'plant_duplicate_identity'); file((x) => { x.blocks[0].kind = 'pump'; }, 'plant_unknown_kind'); file((x) => { x.blocks[2].parent = null; }, 'plant_level');
 file((x) => { x.blocks.find((b) => b.id === id.P).conditions.area = { text: '1', unit: 'm2' }; }, 'plant_unknown_condition'); file((x) => { x.blocks[0].template = { id: 'a', version: '1', fingerprint: 'f' }; }, 'plant_template');
 file((x) => { x.streams.reverse(); }, 'plant_unknown_boundary'); file((x) => { row(x, id.a1).name = 'own'; }, 'plant_stream_name'); file((x) => { row(x, id.a).name = null; }, 'plant_stream_name'); file((x) => { row(x, id.tp).from = { block: id.T }; }, 'plant_invalid'); file((x) => { row(x, id.a).from = { material: id.raw, block: id.S2 }; }, 'plant_invalid');
-file((x) => { x.layout.ghost = [0, 0]; }, 'plant_layout'); file((x) => { x.layout[id.S1] = [0, null]; }, 'plant_layout'); file((x) => { x.substances[0].cas = 'water'; }, 'plant_invalid_cas'); file((x) => { x.substances[1].cas = x.substances[0].cas; }, 'plant_duplicate_substance'); file((x) => { x.blocks[0].basis = { type: 'calculated', declarations: [] }; }, 'plant_invalid');
+file((x) => { x.layout.ghost = [0, 0]; }, 'plant_layout'); file((x) => { x.layout[id.S1] = [0, null]; }, 'plant_layout'); file((x) => { x.substances[0].cas = 'water'; }, 'plant_invalid_cas'); file((x) => { x.substances[1].cas = x.substances[0].cas; }, 'plant_duplicate_substance'); file((x) => { x.blocks[0].basis = { type: 'calculated', notes: [] }; }, 'plant_invalid'); file((x) => { x.blocks[0].basis = { type: 'calculated', declarations: [{ id: 'd1' }] }; }, 'plant_unknown_kind');
 for (const value of [null, [], 'x', 1, {}]) rejected(() => readPlant(value), 'plant_invalid');
 file((x) => { x.blocks = Array.from({ length: 501 }, () => x.blocks[0]); }, 'plant_too_large');
 
@@ -103,4 +103,24 @@ has(says(E.addBlock(built, null, 'finishing', [0, 0]).plant), 'It is assumed: de
 const withPackage = E.setPackage(built, { id: 'x', version: '1' }); has(says(withPackage, { ...none, packages: [{ id: 'x', version: '1', admitted: [] }] }), 'wrong|Water|The chosen property package does not admit'); has(says(withPackage, { ...none, packages: [] }), 'does not publish x version 1'); hasNot(says(withPackage), 'wrong|');
 for (const f of plantChecks(declared, none)) if (f.select) ok(p.blocks.some((b) => b.id === f.select) || p.materials.some((m) => m.id === f.select) || p.streams.some((s) => s.id === f.select));
 eq(JSON.stringify(built), JSON.stringify(p), 'edits never change their input');
+
+// Assumed -> calculated -> assumed keeps every declaration with its source, and a kept one never dangles.
+{ const kept = E.setBehaviour(declared, id.S2, 'calculated'), rows = E.findBlock(declared, id.S2).basis.declarations;
+  eq(E.findBlock(kept, id.S2).basis, { type: 'calculated', declarations: rows }); eq(readPlant(JSON.parse(JSON.stringify(kept))), kept, 'kept declarations survive saving'); eq(E.setBehaviour(kept, id.S2, 'assumed'), declared); hasNot(says(kept), 'the declared');
+  eq(E.findBlock(E.remove(kept, [id.c]), id.S2).basis.declarations[0].stream, null); eq(E.findBlock(E.removeSubstance(kept, starch), id.S2).basis.declarations[1].reference, null); ok(!['d1', 'd2'].includes(E.freeIdentity(kept, 'd')));
+  eq(E.findBlock(E.setBehaviour(E.addBlock(built, null, 'finishing', [0, 0]).plant, id.S1, 'calculated'), id.S1).basis, { type: 'calculated' }, 'nothing declared, nothing kept'); }
+
+// Identities that every JavaScript object inherits are ordinary identities.
+{ const { plantDiagram, nextPosition, nextMaterialPosition } = load('app/plants/plantDiagram'), names = ['constructor', 'toString', 'valueOf', 'hasOwnProperty'];
+  const odd = E.emptyPlant('isPrototypeOf', 'Odd'); odd.substances = [{ id: names[0], name: 'Water', cas: null }]; odd.materials = [{ ...built.materials[0], id: names[1], composition: { basis: 'mass', fractions: {} } }];
+  odd.blocks = [{ id: names[2], level: 'stage', parent: null, kind: 'reaction', name: 'S', basis: { type: 'assumed', declarations: [] }, conditions: {}, template: null }]; odd.streams = [{ id: names[3], parent: null, name: '1', from: { material: names[1] }, to: { block: names[2] } }];
+  const plant = readPlant(odd), numbers = (xy) => ok(Array.isArray(xy) && xy.length === 2 && xy.every(Number.isFinite), JSON.stringify(xy));
+  for (const level of [null, names[2]]) { const { nodes } = plantDiagram(plant, level, plantChecks(plant, none)); ok(nodes.length); nodes.forEach((n) => numbers(n.position)); }
+  numbers(nextPosition(plant, null)); numbers(nextMaterialPosition(plant, 'raw_material')); numbers(nextMaterialPosition(plant, 'product'));
+  const { at } = load('app/plants/document/contract'); for (const n of names) eq(at({}, n), undefined); eq(at({ constructor: 1 }, 'constructor'), 1); }
+
+// Fractions whose units cannot be added as typed: the list says that the sum was not checked.
+{ const mix = (a, b) => says(E.updateMaterial(full, id.raw, { composition: { basis: 'mass', fractions: { [water]: a, [starch]: b } } }));
+  const mixed = mix({ text: '0.9', unit: '1' }, { text: '90', unit: 'percent' }); has(mixed, 'unchecked|Raw material|The sum of its fractions was not checked, because they are written in "1" and "percent"'); hasNot(mixed, 'adds up');
+  has(mix({ text: '1', unit: 'g/kg' }, { text: '2', unit: 'g/kg' }), 'unchecked|'); hasNot(says(full), 'unchecked|'); }
 console.log(`plant contract: ${checks} checks passed`);

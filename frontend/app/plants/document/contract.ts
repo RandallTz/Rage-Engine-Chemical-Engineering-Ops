@@ -25,8 +25,9 @@ export type Declaration =
   | { id: string; kind: 'yield'; product: string | null; reference: string | null; basis: 'mass' | 'mole'; value: Quantity | null; source: string }
   | { id: string; kind: 'recovery'; substance: string | null; stream: string | null; value: Quantity | null; source: string }
   | { id: string; kind: 'energy_use'; value: Quantity | null; source: string };
-/** Assumed: the behaviour is declared data. Calculated: it comes from the equipment, never from this document. */
-export type Basis = { type: 'assumed'; declarations: Declaration[] } | { type: 'calculated' };
+/** Assumed: the behaviour is declared data. Calculated: it comes from the equipment, never from this document; what was
+ *  declared before is kept, without any use, in case the block is assumed again. */
+export type Basis = { type: 'assumed'; declarations: Declaration[] } | { type: 'calculated'; declarations?: Declaration[] };
 export type TemplateReference = { id: string; version: string; fingerprint: string };
 export type Block = {
   id: string; level: Level; parent: string | null; kind: string; name: string; basis: Basis;
@@ -50,6 +51,8 @@ export class PlantError extends Error {
 }
 const fail = (code: string, path: string, reason: string): never => { throw new PlantError(code, path, reason); };
 type Obj = Record<string, unknown>;
+/** Reads an object keyed by identities. An identity can be "constructor", which every object inherits. */
+export const at = <T>(rows: Readonly<Record<string, T>>, key: string): T | undefined => (Object.hasOwn(rows, key) ? rows[key] : undefined);
 const isObject = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 /** Same identity and number grammar as rage.flowsheet, so an equipment id is a valid instance id. */
 export const IDENTITY = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
@@ -223,8 +226,9 @@ export function readPlant(value: unknown): Plant {
     const path = `blocks[${i}].basis`, b = row as Block;
     if (!isObject(b.basis)) fail('plant_invalid', path, 'Expected an object.');
     oneOf(b.basis.type, ['assumed', 'calculated'], `${path}.type`);
-    exact(b.basis, path, b.basis.type === 'assumed' ? ['type', 'declarations'] : ['type']);
-    if (b.basis.type === 'assumed') list(b.basis.declarations, `${path}.declarations`, LIMITS.declarations).forEach((d, k) => readDeclaration(d, `${path}.declarations[${k}]`, used, substances, leaving.get(b.id) ?? new Set()));
+    const declares = b.basis.type === 'assumed' || Object.hasOwn(b.basis, 'declarations');
+    exact(b.basis, path, declares ? ['type', 'declarations'] : ['type']);
+    if (declares) list(b.basis.declarations, `${path}.declarations`, LIMITS.declarations).forEach((d, k) => readDeclaration(d, `${path}.declarations[${k}]`, used, substances, leaving.get(b.id) ?? new Set()));
   });
 
   if (!isObject(r.layout)) fail('plant_invalid', 'layout', 'Expected an object keyed by drawing element.');

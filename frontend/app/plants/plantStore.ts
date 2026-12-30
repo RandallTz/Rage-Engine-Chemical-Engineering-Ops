@@ -1,8 +1,11 @@
-import { createDocumentStore } from '../../modules/document-store';
+import { createDocumentStore, type StoredDocument } from '../../modules/document-store';
+import { createHolder } from '../../modules/unsaved-changes';
 import { readPlant, type Plant } from './document/contract';
 import { emptyPlant } from './document/edit';
 
 export const plantStore = createDocumentStore<Plant>({ storage: () => window.localStorage, prefix: 'rage.plant.v1.', noun: 'plant', read: readPlant, id: (p) => p.id, name: (p) => p.name });
+/** Plants closed (for example with the Back button) while the browser could not save their last changes. */
+export const unsavedPlants = createHolder<{ saved: StoredDocument<Plant>; draft: Plant }>();
 const newId = () => `plant-${crypto.randomUUID()}`;
 export const newPlant = (name: string) => emptyPlant(newId(), name);
 /** An imported plant never replaces a saved one: a repeated identity gets a new one. */

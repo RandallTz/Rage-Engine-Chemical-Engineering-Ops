@@ -13,7 +13,7 @@ const TABS: { level: Level; label: string; where: string }[] = [
   { level: 'equipment', label: 'Equipment', where: 'Open an operation to add equipment to it.' },
 ];
 /** `item` is a kind of the current level, or `raw_material` / `product` at plant level. */
-export default function PlantPalette({ level, parent, onAdd }: { level: Level; parent: Block | null; onAdd: (item: string) => void }) {
+export default function PlantPalette({ open, level, parent, onAdd }: { open: boolean; level: Level; parent: Block | null; onAdd: (item: string) => void }) {
   const [tab, setTab] = useState<Level>(level), [seen, setSeen] = useState(parent?.id ?? null), [filter, setFilter] = useState('');
   if (seen !== (parent?.id ?? null)) { setSeen(parent?.id ?? null); setTab(level); setFilter(''); }
   const usable = tab === level, words = filter.trim().toLowerCase();
@@ -31,7 +31,7 @@ export default function PlantPalette({ level, parent, onAdd }: { level: Level; p
       ? purpose ? [group(`For ${PURPOSES[purpose].label.toLowerCase()}`, operations.filter(([, o]) => (o.purposes as readonly string[]).includes(purpose)).map(op)), group('Other operations', operations.filter(([, o]) => !(o.purposes as readonly string[]).includes(purpose)).map(op))] : [group('Operations', operations.map(op))]
       : wanted.length ? [group(`For ${OPERATIONS[parent!.kind as OperationId].label.toLowerCase()}`, wanted.map((id) => eq([id, EQUIPMENT[id]] as (typeof equipment)[number]))), group('Other equipment', equipment.filter(([id]) => !wanted.includes(id as EquipmentId)).map(eq))] : [group('Equipment', equipment.map(eq))];
   return (
-    <aside className={styles.palette} aria-label="Library">
+    <aside id="plant-library" className={styles.palette} data-open={open} aria-label="Library">
       <div className={styles.tabs} role="group" aria-label="Library contents">{TABS.map((t) => <button key={t.level} type="button" aria-pressed={tab === t.level} onClick={() => { setTab(t.level); setFilter(''); }}>{t.label}</button>)}</div>
       {tab !== 'stage' && <input type="search" aria-label="Find in the library" placeholder="Find" value={filter} onChange={(e) => setFilter(e.target.value)} />}
       <p className={styles.paletteHint}>{!usable ? TABS.find((t) => t.level === tab)!.where : tab === 'equipment' ? 'Click or drag to add. You can draw equipment now; none is available for calculation yet.' : 'Click or drag to add.'}</p>

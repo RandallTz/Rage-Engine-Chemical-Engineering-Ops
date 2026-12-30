@@ -94,7 +94,7 @@ function Level(props: BlockDiagramProps) {
   const chosen = useMemo(() => new Set(selection), [selection]);
 
   const shown = useMemo<BlockNode[]>(() => nodes.map((block) => {
-    const [x, y] = dragged[block.id] ?? block.position;
+    const [x, y] = Object.hasOwn(dragged, block.id) ? dragged[block.id] : block.position;
     return {
       id: block.id, type: 'block', position: { x, y }, data: { block }, width: block.width, height: block.height,
       measured: { width: block.width, height: block.height }, selected: chosen.has(block.id), draggable: !block.fixed, ariaLabel: block.label,
