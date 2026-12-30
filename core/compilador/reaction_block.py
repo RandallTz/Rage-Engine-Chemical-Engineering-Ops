@@ -123,6 +123,14 @@ class ReactionBlock(NonlinearBlock):
         RT=sp.Rational(str(chemistry.R))*self.temperature
         self.virtual_rows=set();self.second_law={};self.potential_rows={};self.standard_functions={};self.deduced_standard={}
         located='motores.equilibriumReactions.volumes.'+self.owner
+        # The run reads the first relation of each quantity and the affinity can use another one, so a second relation of
+        # mu_i is refused in every region, whatever its order, family or kind.
+        declared={}
+        for key,node in system.graph.nodes.items():
+            if node.rule=='declared_relation' and isinstance(node.equation,sp.Equality) and node.equation.lhs in mu:
+                if declared.setdefault(node.equation.lhs,key)!=key:
+                    reject('reaction_chemical_potential_ambiguous','Record one relation for '+str(node.equation.lhs)+'. '+declared[node.equation.lhs]
+                           +' and '+key+' both define it: undo one of them.',key)
         if self.eos:
             self.phase=RecordedPhase(system,self.owner,self.provider,expected_amounts,mu,located)
         for j,row in enumerate(entry['reactions']):

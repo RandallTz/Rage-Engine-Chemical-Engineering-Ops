@@ -52,24 +52,28 @@ def _vanishes(expression):
     points=[{v:sp.Rational(7*i+shift+13,3*i+shift+4)*(1 if v.is_positive else pair[i%2]) for i,v in enumerate(names.values())}
             for shift,pair in zip((2,5,11,17),signs)]
     def zero(part):
-        if part.is_number:
-            return part.is_zero is True or not part.is_Atom and _small([sp.N(term,60) for term in sp.Add.make_args(part)]) is True
+        if part.is_zero is not None and part.is_number or part.is_number and part.is_Atom:
+            return part.is_zero is True
         if part.is_Mul:
             return any(zero(factor) for factor in part.args)
         if part.is_Pow and part.exp.is_number:
             return part.exp.is_positive is True and zero(part.base)
         if isinstance(part,sp.exp):
             return False
-        verdicts=[_small([sp.N(term.xreplace(point),60) for term in sp.Add.make_args(part)]) for point in points]
+        verdicts=[_small(part.xreplace(point)) for point in (points if part.free_symbols else points[:1])]
         return False not in verdicts and True in verdicts
     return zero(replaced)
 
 
-def _small(terms):
-    """Whether the sum is zero to 30 digits of its largest term (or below 1e-40 for a single term); None without a real value."""
+def _small(number):
+    """Whether a number is zero: a sum, to 30 digits of its largest term; another expression, when it is 0 or only rounding
+    noise, which changes between 60 and 120 digits. A small value alone is no evidence. None without a real value."""
+    terms=[sp.N(term,60) for term in sp.Add.make_args(number)]
     if not all(term.is_number and term.is_finite and term.is_real for term in terms):
         return None
-    return bool(abs(sp.Add(*terms))<=(sp.Float('1e-30')*max(abs(term) for term in terms) if len(terms)>1 else sp.Float('1e-40')))
+    if len(terms)>1:
+        return bool(abs(sp.Add(*terms))<=sp.Float('1e-30')*max(abs(term) for term in terms))
+    return bool(terms[0]==0 or abs(terms[0]-sp.N(number,120))>sp.Float('1e-20')*abs(terms[0]))
 
 
 def _explicit_domain(expression):
