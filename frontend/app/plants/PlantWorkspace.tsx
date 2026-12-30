@@ -21,7 +21,8 @@ const PHASES: { id: Phase; label: string }[] = [{ id: 'substances', label: 'Subs
 function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const router = useRouter(), [leaving, setLeaving] = useState<string | null>(null);
   const { plant, edit, undo, redo, canUndo, canRedo, save, settle, loadSaved, discard, state } = usePlantDocument(opened, setLeaving);
-  const engine = useEngineCatalog(), { readings, unchecked } = useUnitReadings(useMemo(() => unitsOf(plant), [plant]));
+  if (leaving !== null && state.status === 'saved') setLeaving(null); // A later save succeeded: there is nothing to ask.
+  const asking = leaving !== null, engine = useEngineCatalog(), { readings, unchecked } = useUnitReadings(useMemo(() => unitsOf(plant), [plant]));
   const [phase, setPhase] = useState(initial), [view, setView] = useState<PlantView>({ level: null, selection: [] });
   const packages = useMemo(() => engine.catalog?.paquetes.map((p) => ({ id: p.modelo.id, version: p.modelo.version, admitted: p.especies.filter((e) => e.admitida).map((e) => e.cas) })) ?? null, [engine.catalog]);
   const findings = useMemo(() => plantChecks(plant, { units: readings, packages }), [plant, readings, packages]);
@@ -31,13 +32,13 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.defaultPrevented || !(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase(), field = document.activeElement as HTMLElement | null;
-      if (key !== 's' && isTextEditing(e.target)) return; // The browser undoes the typing.
+      if (key !== 's' && (asking || isTextEditing(e.target))) return; // The dialog is open, or the browser undoes the typing.
       const action = key === 'z' ? (e.shiftKey ? redo : undo) : key === 'y' ? redo : key === 's' ? () => { settle(); field?.focus(); } : null;
       if (action) { e.preventDefault(); action(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, settle]);
+  }, [undo, redo, settle, asking]);
   const count = (p: Phase) => findings.filter((f) => f.phase === p && isPending(f)).length;
   return (
     <div className={styles.workspace}>
@@ -50,7 +51,6 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
         </div>
       </header>
       {state.status === 'failed' && <div className={styles.saveError} role="alert"><p><strong>Not saved.</strong> {state.message}</p>
-        
         {state.code === 'conflict' ? <><button className={styles.button} onClick={() => save(true)}>Keep this version</button><button className={styles.button} onClick={loadSaved}>Open the other version</button></>
           : state.code === 'missing' ? <button className={styles.button} onClick={() => save(true)}>Save it again as it is here</button>
             : state.code === 'invalid' ? <><button className={styles.button} onClick={() => save(true)}>Replace it with this version</button><button className={styles.button} onClick={exportOther}>Export the damaged copy</button></>

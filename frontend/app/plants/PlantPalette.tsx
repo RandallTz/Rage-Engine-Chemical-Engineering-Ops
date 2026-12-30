@@ -31,7 +31,7 @@ export default function PlantPalette({ open, level, parent, onAdd }: { open: boo
       ? purpose ? [group(`For ${PURPOSES[purpose].label.toLowerCase()}`, operations.filter(([, o]) => (o.purposes as readonly string[]).includes(purpose)).map(op)), group('Other operations', operations.filter(([, o]) => !(o.purposes as readonly string[]).includes(purpose)).map(op))] : [group('Operations', operations.map(op))]
       : wanted.length ? [group(`For ${OPERATIONS[parent!.kind as OperationId].label.toLowerCase()}`, wanted.map((id) => eq([id, EQUIPMENT[id]] as (typeof equipment)[number]))), group('Other equipment', equipment.filter(([id]) => !wanted.includes(id as EquipmentId)).map(eq))] : [group('Equipment', equipment.map(eq))];
   return (
-    <aside id="plant-library" className={styles.palette} data-open={open} aria-label="Library">
+    <aside id="plant-library" tabIndex={-1} className={styles.palette} data-open={open} aria-label="Library">
       <div className={styles.tabs} role="group" aria-label="Library contents">{TABS.map((t) => <button key={t.level} type="button" aria-pressed={tab === t.level} onClick={() => { setTab(t.level); setFilter(''); }}>{t.label}</button>)}</div>
       {tab !== 'stage' && <input type="search" aria-label="Find in the library" placeholder="Find" value={filter} onChange={(e) => setFilter(e.target.value)} />}
       <p className={styles.paletteHint}>{!usable ? TABS.find((t) => t.level === tab)!.where : tab === 'equipment' ? 'Click or drag to add. You can draw equipment now; none is available for calculation yet.' : 'Click or drag to add.'}</p>

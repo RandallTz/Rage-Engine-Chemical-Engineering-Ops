@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BlockDiagram, type DiagramEnd } from '../../modules/block-diagram';
 import { isPending, type Finding } from './document/checks';
 import { levelInside, type Plant } from './document/contract';
@@ -15,6 +15,12 @@ const SEVERITY = { wrong: 'To correct', missing: 'Missing', unchecked: 'Not chec
 
 export default function PlantPhase({ plant, edit, undo, redo, findings, view, setView, onSubstances }: { plant: Plant; edit: EditPlant; undo: () => void; redo: () => void; findings: Finding[]; view: PlantView; setView: (view: PlantView) => void; onSubstances: () => void }) {
   const [notice, setNotice] = useState<string | null>(null), [open, setOpen] = useState(true), [drawer, setDrawer] = useState<'library' | 'properties' | null>(null);
+  // In a narrow window the focus follows the drawer: into it when it opens, back to its button when it closes.
+  const shown = useRef(drawer);
+  useEffect(() => {
+    const before = shown.current; if (before === drawer) return;
+    shown.current = drawer; document.getElementById(drawer ? `plant-${drawer}` : `plant-${before}-toggle`)?.focus();
+  }, [drawer]);
   // Undo can remove the level shown or the selected element.
   const level = plant.blocks.some((b) => b.id === view.level) ? view.level : null, parent = findBlock(plant, level);
   const { nodes, edges } = useMemo(() => plantDiagram(plant, level, findings), [plant, level, findings]);
@@ -50,7 +56,7 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, view, se
   }
   return (
     <div className={styles.design} onKeyDown={(e) => { if (e.key === 'Escape') setDrawer(null); }}>
-      <div className={styles.drawers} role="group" aria-label="Panels">{(['library', 'properties'] as const).map((d) => <button key={d} type="button" aria-expanded={drawer === d} aria-controls={`plant-${d}`} onClick={() => setDrawer(drawer === d ? null : d)}>{d === 'library' ? 'Library' : 'Properties'}</button>)}</div>
+      <div className={styles.drawers} role="group" aria-label="Panels">{(['library', 'properties'] as const).map((d) => <button key={d} id={`plant-${d}-toggle`} type="button" aria-expanded={drawer === d} aria-controls={`plant-${d}`} onClick={() => setDrawer(drawer === d ? null : d)}>{d === 'library' ? 'Library' : 'Properties'}</button>)}</div>
       <PlantPalette open={drawer === 'library'} level={inside} parent={parent} onAdd={add} />
       <div className={styles.centre}>
         <BlockDiagram label={`Diagram of ${parent?.name ?? plant.name}`} nodes={nodes} edges={edges} path={[{ id: null, label: plant.name }, ...pathTo(plant, level).map((b) => ({ id: b.id, label: b.name }))]}
@@ -65,7 +71,7 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, view, se
           {open && <ul>{listed.map((f) => <li key={f.id}><button type="button" onClick={() => show(f)}><span data-severity={f.severity}>{SEVERITY[f.severity]}</span><strong>{f.subject}</strong><span>{f.message}</span><small>{place(f)}</small></button></li>)}</ul>}
         </section>
       </div>
-      <aside id="plant-properties" className={styles.properties} data-open={drawer === 'properties'} aria-label="Properties">
+      <aside id="plant-properties" tabIndex={-1} className={styles.properties} data-open={drawer === 'properties'} aria-label="Properties">
         <PlantProperties plant={plant} edit={edit} level={level} selected={chosen} count={selection.length} onEnter={enter} onDeleted={() => (chosen && chosen !== level ? select([]) : leave(parent?.parent ?? null))} />
       </aside>
     </div>

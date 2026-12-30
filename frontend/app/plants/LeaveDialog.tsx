@@ -1,11 +1,12 @@
 'use client';
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import styles from './plants.module.css';
 
 /** Asked when a link would leave a plant whose last changes the browser could not save. */
 export default function LeaveDialog({ name, reason, onExport, onStay, onLeave }: { name: string; reason: string; onExport: () => void; onStay: () => void; onLeave: () => void }) {
   const box = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const el = box.current!; if (!el.open) el.showModal(); }, []);
+  // Closing it before it is removed returns the focus to where it was.
+  useLayoutEffect(() => { const el = box.current!; el.showModal(); return () => el.close(); }, []);
   return (
     <dialog ref={box} className={styles.dialog} aria-labelledby="leave-title" onCancel={(e) => { e.preventDefault(); onStay(); }}>
       <h2 id="leave-title">The last changes to “{name}” are not saved</h2><p>{reason}</p><p>Export the plant to keep them in a file. If you leave without saving, they are lost.</p>

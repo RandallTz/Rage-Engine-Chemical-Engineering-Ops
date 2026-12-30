@@ -240,6 +240,7 @@ div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px
   .drawers button[aria-expanded='true'] { color: var(--text); background: var(--raised); border-color: var(--accent); }
   .drawers button:focus-visible { outline-offset: -3px; }
   .palette, .properties { display: none; position: absolute; top: 34px; bottom: 0; z-index: 20; box-shadow: 0 0 24px rgb(0 0 0 / 55%); }
+  :is(.palette, .properties):focus-visible { outline-offset: -2px; }
   .palette { left: 0; width: 240px; }
   .properties { right: 0; width: 304px; }
   .palette[data-open='true'] { display: flex; }
