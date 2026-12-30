@@ -28,7 +28,7 @@ import re
 import struct
 from core.mathematics.preparation import reused
 
-from .lector import ErrorModelo, retains_boundary_work
+from .lector import ErrorModelo, recorded_relations, retains_boundary_work, time_quantity_identity
 
 FORMAT = 'rage.flowsheet'
 LAYOUT_FORMAT = 'rage.flowsheet-layout'
@@ -248,7 +248,7 @@ def read_flowsheet(model):
         return port
 
     connections = _list(record['connections'], 'flowsheet.connections')
-    edges = []
+    edges, shafts = [], {}
     for i, row in enumerate(connections):
         path = f'flowsheet.connections[{i}]'
         _exact(row, path, ['id', 'from', 'to'], ['heat', 'work'])
@@ -278,6 +278,9 @@ def read_flowsheet(model):
             fail('flowsheet_invalid', path + '.work', 'Only a work connection declares a work coupling.')
         if heat:
             _heat_connection(row, a, b, path, by_id, templates)
+            continue
+        if work and ('shaft' in a or 'shaft' in b):
+            _shaft_connection(row, a, b, path, by_id, templates, shafts)
             continue
         if work:
             _work_connection(row, a, b, path, by_id, templates)
@@ -315,6 +318,10 @@ def read_flowsheet(model):
         if key in used:
             fail('flowsheet_port_reused', path, 'This instance port is already bound at ' + used[key] + '.')
         used[key] = path
+        speed = ports[key].get('shaft', {}).get('speed')
+        if (row['instance'], speed) in shafts:
+            fail('flowsheet_shaft_open_port', path + '.port', f'The speed {speed} of this instance is that of a connected shaft '
+                 f'({shafts[row["instance"], speed][1]}); the torque of an exposed port on it would act on no rotor. Connect the port or give it its own speed.')
         exposed.append(row)
     for key in ports:
         if key not in used:
@@ -393,6 +400,39 @@ def _work_connection(row, a, b, path, by_id, templates):
     if coupling['prescribedPower'] in instance['data']:
         fail('flowsheet_work_coupling_invalid', path + '.work.prescribedPower',
              'The connection replaces this prescribed power; it cannot also carry an instance value.')
+
+
+def _shaft_connection(row, a, b, path, by_id, templates, shafts):
+    """Admission of a work connection between two shaft ports: one rigid, massless, loss-free shaft with one speed.
+
+    The endpoint whose port names a contact torque of a rigid rotor owns the rotor equation. The other endpoint,
+    `work.law`, receives its speed and returns a torque through its recorded boundary shear work. Each port names
+    the datum that the connection replaces. The torque of a port is positive when it acts on its own volume, so the
+    two are opposite; the power is speed times torque and is never declared. `shafts` maps the speed datum of each
+    law instance to its rotor: volumes that share one speed cannot turn with two rotors.
+    """
+    coupling = _exact(row['work'], path + '.work', ['law'])
+    ends = {'from': a, 'to': b}
+    rotors = [side for side in ends if ends[side]['boundary']['type'] == 'torque']
+    if len(rotors) == 2:
+        fail('flowsheet_shaft_two_rotors', path, 'Both ends own a rotor equation, but one rigid shaft has one speed. Model one rotor with the summed inertia, or connect them through an elastic or slipping coupling.')
+    if not rotors:
+        fail('flowsheet_shaft_no_rotor', path, 'No end owns a rotor equation, so nothing determines the speed of this shaft. One end must be a contact torque of a rigid rotor.')
+    if coupling['law'] not in HEAT_LAWS or coupling['law'] in rotors:
+        fail('flowsheet_work_coupling_invalid', path + '.work.law', 'Expected the end that returns the torque law: the one without the rotor equation.')
+    for side, port in ends.items():
+        [(role, datum)] = port['shaft'].items()
+        if datum in by_id[row[side]['instance']]['data']:
+            fail('flowsheet_work_coupling_invalid', path + '.' + side + '.port',
+                 f'The connection replaces the {role} {datum}; it cannot also carry an instance value.')
+    law, port = row[coupling['law']], ends[coupling['law']]
+    if time_quantity_identity('energy_viscous_rate__' + port['volumeId']) not in recorded_relations(templates[by_id[law['instance']]['template']]):
+        fail('flowsheet_shaft_law_missing', path + '.' + coupling['law'] + '.port',
+             'The torque-law end records no relation for its boundary shear-work rate, so it returns no torque.')
+    rotor = (row[rotors[0]]['instance'], ends[rotors[0]]['volumeId'])
+    known = shafts.setdefault((law['instance'], port['shaft']['speed']), (rotor, row['id']))
+    if known[0] != rotor:
+        fail('flowsheet_shaft_two_rotors', path, f'The speed {port["shaft"]["speed"]} of instance {law["instance"]} already follows the rotor of connection {known[1]}; one speed cannot follow two rotors.')
 
 
 def _check_cycles(edges, recycles, order):

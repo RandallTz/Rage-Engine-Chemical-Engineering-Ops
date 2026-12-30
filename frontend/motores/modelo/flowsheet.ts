@@ -7,13 +7,15 @@
  * source, so moving a block keeps every Transform/Solve selection and result.
  */
 import {retainsBoundaryWork, type ModeloComun, type TemplatePort} from './contrato';
+import {recordedRelations, timeQuantityIdentity} from './lector';
 import {leerResultados} from '../resultados/lector';
 import type {ConjuntoResultados} from '../resultados/contrato';
 
 export type FlowsheetEndpoint={instance:string;port:string};
 export type FlowsheetInstance={id:string;template:string;data:Record<string,{texto:string;unidad:string}>};
 export type FlowsheetHeatCoupling={law:'from'|'to';exteriorTemperature:string};
-export type FlowsheetWorkCoupling={law:'from'|'to';prescribedPower:string};
+/** `prescribedPower` joins two power ports; without it the connection joins two shaft ports (one speed, opposite torques). */
+export type FlowsheetWorkCoupling={law:'from'|'to';prescribedPower?:string};
 export type FlowsheetConnection={id:string;from:FlowsheetEndpoint;to:FlowsheetEndpoint;heat?:FlowsheetHeatCoupling;work?:FlowsheetWorkCoupling};
 export type Flowsheet={format:'rage.flowsheet';version:1;id:string;templates:Record<string,ModeloComun>;
   instances:FlowsheetInstance[];connections:FlowsheetConnection[];exposures:{id:string;instance:string;port:string}[];recycles:string[]};
@@ -118,7 +120,7 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
     if(used.has(key))fail('flowsheet_port_reused',path,'This instance port is already bound at '+used.get(key)+'.');
     used.set(key,path);return port!;
   };
-  const edges:[string,string,string][]=[];
+  const edges:[string,string,string][]=[],shafts=new Map<string,{rotor:string;connection:string}>();
   (list(r.connections,'flowsheet.connections') as FlowsheetConnection[]).forEach((row,i)=>{
     const at=`flowsheet.connections[${i}]`;exact(row,at,['id','from','to'],['heat','work']);identity(row.id,at+'.id');
     if(connectionIds.has(row.id))fail('flowsheet_duplicate_connection',at+'.id','Duplicate connection identity.');
@@ -135,6 +137,7 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
     if(Object.hasOwn(row,'heat')&&!heat)fail('flowsheet_invalid',path+'.heat','Only a heat connection declares a heat coupling.');
     if(Object.hasOwn(row,'work')&&!work)fail('flowsheet_invalid',path+'.work','Only a work connection declares a work coupling.');
     if(heat){heatConnection(row,a,b,path,byId,r.templates);return;}
+    if(work&&('shaft' in a||'shaft' in b)){shaftConnection(row,a,b,path,byId,r.templates,shafts);return;}
     if(work){workConnection(row,a,b,path,byId,r.templates);return;}
     if(a.kind!=='material')fail('flowsheet_unsupported_connection',path,'A heat or work connection declares its coupling (key heat or work); without it only material ports connect.');
     const donor=r.templates[byId.get(row.from.instance)!.template],receiver=r.templates[byId.get(row.to.instance)!.template];
@@ -154,7 +157,10 @@ export function readFlowsheet(model:ModeloComun,readModel:(value:unknown)=>Model
     const key=JSON.stringify([row.instance,row.port]);
     if(typeof row.port!=='string'||!ports.has(key))fail('flowsheet_unknown_port',path+'.port','Port does not exist on the instance template.');
     if(used.has(key))fail('flowsheet_port_reused',path,'This instance port is already bound at '+used.get(key)+'.');
-    used.set(key,path);exposedIds.add(row.id);
+    used.set(key,path);
+    const speed=((ports.get(key) as {shaft?:Obj}).shaft??{}).speed,shaft=speed===undefined?undefined:shafts.get(JSON.stringify([row.instance,speed]));
+    if(shaft)fail('flowsheet_shaft_open_port',path+'.port',`The speed ${speed} of this instance is that of a connected shaft (${shaft.connection}); the torque of an exposed port on it would act on no rotor. Connect the port or give it its own speed.`);
+    exposedIds.add(row.id);
   });
   const order=[...byId.keys()];
   for(const key of ports.keys())if(!used.has(key)){const [instance,port]=JSON.parse(key) as [string,string];fail('flowsheet_dangling_port',`flowsheet.instances[${order.indexOf(instance)}]`,`Port ${port} of instance ${instance} must be connected or explicitly exposed.`);}
@@ -190,6 +196,25 @@ function workConnection(row:FlowsheetConnection,a:TemplatePort,b:TemplatePort,pa
   const datum=typeof c.prescribedPower==='string'&&Object.hasOwn(source.datos,c.prescribedPower)?source.datos[c.prescribedPower]:undefined;
   if(!datum||datum.declaracion.unidad!=='W')fail('flowsheet_work_coupling_invalid',path+'.work.prescribedPower','Expected a power datum (W) declared by the template of the endpoint without the law.');
   if(Object.hasOwn(instance.data,c.prescribedPower as string))fail('flowsheet_work_coupling_invalid',path+'.work.prescribedPower','The connection replaces this prescribed power; it cannot also carry an instance value.');
+}
+
+/** Mirrors _shaft_connection: one rigid shaft with one speed; the end without the rotor equation returns the torque law. */
+function shaftConnection(row:FlowsheetConnection,a:TemplatePort,b:TemplatePort,path:string,byId:Map<string,FlowsheetInstance>,templates:Record<string,ModeloComun>,shafts:Map<string,{rotor:string;connection:string}>){
+  const c=exact(row.work,path+'.work',['law']),ends={from:a,to:b},sides=['from','to'] as const;
+  const rotors=sides.filter(side=>ends[side].boundary.type==='torque');
+  if(rotors.length===2)fail('flowsheet_shaft_two_rotors',path,'Both ends own a rotor equation, but one rigid shaft has one speed. Model one rotor with the summed inertia, or connect them through an elastic or slipping coupling.');
+  if(!rotors.length)fail('flowsheet_shaft_no_rotor',path,'No end owns a rotor equation, so nothing determines the speed of this shaft. One end must be a contact torque of a rigid rotor.');
+  if(c.law!=='from'&&c.law!=='to'||c.law===rotors[0])fail('flowsheet_work_coupling_invalid',path+'.work.law','Expected the end that returns the torque law: the one without the rotor equation.');
+  for(const side of sides){
+    const [role,datum]=Object.entries((ends[side] as unknown as {shaft:Record<string,string>}).shaft)[0];
+    if(Object.hasOwn(byId.get(row[side].instance)!.data,datum))fail('flowsheet_work_coupling_invalid',path+'.'+side+'.port',`The connection replaces the ${role} ${datum}; it cannot also carry an instance value.`);
+  }
+  const law=c.law as 'from'|'to',instance=row[law].instance,port=ends[law],speed=(port as unknown as {shaft:{speed:string}}).shaft.speed;
+  if(!recordedRelations(templates[byId.get(instance)!.template]).has(timeQuantityIdentity('energy_viscous_rate__'+port.volumeId)))
+    fail('flowsheet_shaft_law_missing',path+'.'+law+'.port','The torque-law end records no relation for its boundary shear-work rate, so it returns no torque.');
+  const rotor=JSON.stringify([row[rotors[0]].instance,ends[rotors[0]].volumeId]),key=JSON.stringify([instance,speed]),known=shafts.get(key);
+  if(!known)shafts.set(key,{rotor,connection:row.id});
+  else if(known.rotor!==rotor)fail('flowsheet_shaft_two_rotors',path,`The speed ${speed} of instance ${instance} already follows the rotor of connection ${known.connection}; one speed cannot follow two rotors.`);
 }
 
 function checkCycles(edges:[string,string,string][],recycles:Set<string>,order:string[]){
@@ -262,7 +287,10 @@ type HeatEnd={endpoint:'from'|'to';stage:number;instanceId:string;port:string;re
 export type FlowsheetHeatCouplingReport={connectionId:string;premise:string;orientation:'from_to';law:HeatEnd&{by:string};duty:HeatEnd;identity:'equal_and_opposite';dutySI:string};
 type WorkEnd={endpoint:'from'|'to';stage:number;instanceId:string;port:string;workRate:string};
 export type FlowsheetWorkCouplingReport={connectionId:string;premise:string;orientation:'from_to';law:WorkEnd;prescribed:WorkEnd&{replacedDatum:string};identity:'equal_and_opposite';powerSI:string};
-export type FlowsheetCompilation={format:'rage.flowsheet-compilation';version:1|2;heatCouplings?:FlowsheetHeatCouplingReport[];workCouplings?:FlowsheetWorkCouplingReport[];sourceModelId:string;flowsheetId:string;count:number;
+type ShaftEnd={endpoint:'from'|'to';stage:number;instanceId:string;port:string;replacedDatum:string};
+export type FlowsheetShaftCouplingReport={connectionId:string;premise:string;orientation:'from_to';rotor:ShaftEnd&{speed:string;torque:string};law:ShaftEnd&{workRate:string};
+  identity:'equal_speed_opposite_torque';speedSI:string;torqueSI:string;powerSI:string};
+export type FlowsheetCompilation={format:'rage.flowsheet-compilation';version:1|2;heatCouplings?:FlowsheetHeatCouplingReport[];workCouplings?:FlowsheetWorkCouplingReport[];shaftCouplings?:FlowsheetShaftCouplingReport[];sourceModelId:string;flowsheetId:string;count:number;
   selection:FlowsheetSelection;stages:Stage[];connections:{id:string;kind?:'material'|'heat'|'work';recycle:boolean;signature:string;from:Endpoint;to:Endpoint}[];
   ports:(Endpoint&{id:string;kind:string;direction:string})[];rateRows:{stage:number;quantityId:string;equationId:string;expressionSI:string}[];
   method:'RK45'|'BDF'|'damped_newton';specialization:'original_rates'|'zero_accumulation';linearPolicy:Obj;signature:string};
@@ -275,7 +303,7 @@ export function readFlowsheetCompilation(value:unknown):FlowsheetCompilation{
   // heatCouplings lists exactly the heat rows, so a dropped coupling is rejected without the fingerprint.
   if(!isObject(value)||value.format!=='rage.flowsheet-compilation'||(value.version!==1&&value.version!==2))bad('Expected flowsheet compilation version 1 or 2.','.version');
   const r=value as unknown as FlowsheetCompilation,version=r.version;
-  const keys=Object.keys(value as Obj).filter(k=>k!==(version===2?'workCouplings':'heatCouplings')).sort().join('|');
+  const keys=Object.keys(value as Obj).filter(k=>!(version===2?['workCouplings','shaftCouplings']:['heatCouplings']).includes(k)).sort().join('|');
   if(keys!==[...fields,...(version===2?['heatCouplings']:[])].sort().join('|'))bad('Unknown or missing fields.');
   const mode=readFlowsheetSelection(r.selection).mode;
   if(r.specialization!==(mode==='dynamic'?'original_rates':'zero_accumulation')||!(mode==='dynamic'?['RK45','BDF']:['damped_newton']).includes(r.method))bad('Mode and specialization disagree.','.specialization');
@@ -337,12 +365,26 @@ export function readFlowsheetCompilation(value:unknown):FlowsheetCompilation{
   return r;
 }
 
-/** Mirrors _read_work_couplings: present exactly when the compilation has work rows, one coupling per row. */
+/** Mirrors _read_work_couplings: each work row has exactly one coupling, power only or speed and torque; an empty list is absent. */
 function readWorkCouplings(r:FlowsheetCompilation,bad:(message:string,where?:string)=>never){
-  const connections=new Map(r.connections.filter(c=>c.kind==='work').map(c=>[c.id,c])),couplings=r.workCouplings as unknown;
-  if(Object.hasOwn(r,'workCouplings')!==connections.size>0||connections.size>0&&(!Array.isArray(couplings)||couplings.some(c=>!isObject(c))
-     ||canonical(couplings.map(c=>String(c.connectionId)).sort())!==canonical([...connections.keys()].sort())))
+  const connections=new Map(r.connections.filter(c=>c.kind==='work').map(c=>[c.id,c]));
+  const lists=(['workCouplings','shaftCouplings'] as const).filter(key=>Object.hasOwn(r,key)).map(key=>r[key] as unknown);
+  if(lists.some(l=>!Array.isArray(l)||!l.length||l.some(c=>!isObject(c)))
+     ||canonical((lists as Obj[][]).flat().map(c=>String(c.connectionId)).sort())!==canonical([...connections.keys()].sort()))
     bad('Each work connection has exactly one work coupling, and only work connections have one.','.workCouplings');
+  const shaftEnds={rotor:'endpoint|instanceId|port|replacedDatum|speed|stage|torque',law:'endpoint|instanceId|port|replacedDatum|stage|workRate'};
+  (r.shaftCouplings??[]).forEach((row,i)=>{
+    const where=`.shaftCouplings[${i}]`;
+    if(Object.keys(row).sort().join('|')!=='connectionId|identity|law|orientation|powerSI|premise|rotor|speedSI|torqueSI'||typeof row.connectionId!=='string'
+       ||row.orientation!=='from_to'||row.identity!=='equal_speed_opposite_torque')bad('Invalid shaft coupling.',where);
+    const connection=connections.get(row.connectionId)!;
+    for(const role of ['rotor','law'] as const){
+      const end=row[role];
+      if(!isObject(end)||Object.keys(end).sort().join('|')!==shaftEnds[role]||(end.endpoint!=='from'&&end.endpoint!=='to')
+         ||canonical(connection[end.endpoint])!==canonical({stage:end.stage,instanceId:end.instanceId,port:end.port}))bad('Shaft coupling endpoints must be the connection endpoints.',where+'.'+role);
+    }
+    if(row.rotor.endpoint===row.law.endpoint)bad('Exactly one endpoint owns the rotor equation.',where);
+  });
   const ends={law:'endpoint|instanceId|port|stage|workRate',prescribed:'endpoint|instanceId|port|replacedDatum|stage|workRate'};
   (r.workCouplings??[]).forEach((row,i)=>{
     const where=`.workCouplings[${i}]`;

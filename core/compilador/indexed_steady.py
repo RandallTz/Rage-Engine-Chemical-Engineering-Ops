@@ -11,10 +11,14 @@ from core.modelo.steady_transform import prepare_steady_transform
 from core.solvers import Detencion
 from core.solvers.nonlinear import solve, NonlinearError
 from .indexed_network import IndexedDerivedSystem, _failure
+from .rotor_admission import rigid_rotors
 from .steady import SteadySystem
+from .steady_stability import assess
 
 
 class IndexedSteadySystem:
+    rotors = False   # whether any stage has a rigid rotor
+
     def __init__(self, model, *, linear_solver='auto', dynamic=None):
         self.dynamic = dynamic or IndexedDerivedSystem(model, linear_solver=linear_solver)
         from core.mathematics.preparation import enabled
@@ -27,6 +31,7 @@ class IndexedSteadySystem:
         else:
             self.transforms = [prepare_steady_transform(stage.model) for stage in self.dynamic.stages]
             self.stages = [SteadySystem(row['model']) for row in self.transforms]
+        self.rotors = any(rigid_rotors(stage) for stage in self.dynamic.stages)
         self.indices = []
         self.invariant_records = []
         initial = self.dynamic.initial()
@@ -143,6 +148,24 @@ class IndexedSteadySystem:
         except (Detencion, ArithmeticError, ValueError):
             return None
 
+    def _names(self):
+        rows = [f"{row.get('instanceId') or row['index']}:{q}" for row, stage in zip(self.dynamic.expansion['stages'], self.dynamic.stages)
+                for q in [*map(str, stage.states), *['']*(len(stage.initial())-stage.size)]]
+        return [rows[i] for i in self.indices]
+
+    def _undetermined(self):
+        """What a singular Jacobian at the seed leaves free, when the model has a rotor."""
+        if not self.rotors:
+            return ''
+        matrix = self.jacobian(self.seed)
+        matrix = np.asarray(matrix.toarray() if hasattr(matrix, 'toarray') else matrix)*self.scales/self.residual_scales[:, None]
+        _, values, vectors = np.linalg.svd(matrix)
+        if not values[-1] < 1e-8*values[0]:
+            return ''
+        k = int(np.argmax(np.abs(vectors[-1])))
+        speeds = [f'{name} = {value:.6g} 1/s' for name, value in zip(self._names(), self.seed) if ':omega__' in name]
+        return f' At the initial values ({", ".join(speeds)}) the balances do not determine {self._names()[k]}. A rotor at rest moves no liquid: start from a nonzero speed.'
+
     def solve(self, *, continuation=True, progress=None):
         from .premise_margins import name_rejection
         self.rejected = None
@@ -150,6 +173,9 @@ class IndexedSteadySystem:
             return self._solve(continuation=continuation, progress=progress)
         except NonlinearError as error:
             name_rejection(error, self._violation(error))
+            if error.code == 'nonlinear_singular_jacobian':
+                error.diagnostic['message'] = error.diagnostic.get('message', str(error)) + self._undetermined()
+                error.args = (error.diagnostic['message'],)
             raise
 
     def _solve(self, *, continuation, progress):
@@ -243,6 +269,8 @@ class IndexedSteadySystem:
                 if not valid or closure.admits(publication['phase_set']) is not None:
                     raise _failure('index_network_certificate', 'The stationary stage closure did not pass its certificate.',
                                    'indexSet.stages.'+str(j+1)+'.'+closure.owner)
+        if self.rotors:
+            evidence = {**evidence, 'stability': assess(self.jacobian(root), self.scales, self._names())}
         if self.invariant_records:
             evidence = {**evidence, 'connectedInvariants': [dict(row) for row in self.invariant_records]}
         return root, {**evidence, 'networkJacobian': {

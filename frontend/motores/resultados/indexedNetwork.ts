@@ -10,8 +10,10 @@ export type IndexedNetworkPublication = {
 /** Python-published presentation metadata (version 3): readable stage-agnostic label, default-chart rank and a group key shared by the same quantity across stages. */
 export type IndexedDisplay={seriesId:string;label:string;rank:number;group:string};
 export type IndexedBoundaryPort={portId:string;stage:number;kind:'material'|'heat'|'work';direction:'inlet'|'outlet';
-  variables:{flow:string;composition:string[];temperature:string;pressure:string;specificEnthalpy:string}|{power:string}};
+  variables:{flow:string;composition:string[];temperature:string;pressure:string;specificEnthalpy:string}|{power:string}|{speed:string;torque:string;power:string}};
 
+/** A shaft port publishes its speed, its torque and their product. */
+const isShaft=(variables:unknown)=>!!variables&&typeof variables==='object'&&'speed' in variables;
 export function readIndexedNetwork(result:ConjuntoResultados):IndexedNetworkPublication|undefined {
   if(!Object.hasOwn(result,'indexedNetwork'))return undefined;
   const value=result.indexedNetwork!;
@@ -67,7 +69,7 @@ export function readIndexedNetwork(result:ConjuntoResultados):IndexedNetworkPubl
     if(ports.has(port.portId))fail(path,'Repeated end-port identity.');ports.add(port.portId);
     if(!Number.isInteger(port.stage)||!(interior?port.stage>1&&port.stage<value.count:[1,value.count].includes(port.stage)))fail(path,'Side ports require an interior stage; end ports require stage 1 or n.');
     if(!['material','heat','work'].includes(port.kind)||!['inlet','outlet'].includes(port.direction))fail(path,'Invalid typed end port.');
-    const roles=port.kind==='material'?['flow','composition','temperature','pressure','specificEnthalpy']:['power'];
+    const roles=port.kind==='material'?['flow','composition','temperature','pressure','specificEnthalpy']:port.kind==='work'&&isShaft(port.variables)?['speed','torque','power']:['power'];
     obj(port.variables,roles,path+'.variables');
     const ids:string[]=[];
     for(const [role,binding] of Object.entries(port.variables)){
@@ -76,7 +78,7 @@ export function readIndexedNetwork(result:ConjuntoResultados):IndexedNetworkPubl
     }
     const stage=value.stages[port.stage-1];
     if(ids.some(k=>typeof k!=='string'||!stage.seriesIds.includes(k))||new Set(ids).size!==ids.length)fail(path,'Expected distinct series of the port stage.');
-    const units:Record<string,string[]>={temperature:['K'],pressure:['Pa'],specificEnthalpy:['J/kg','J/mol'],flow:['kg/s','mol/s'],power:['W'],composition:['1']};
+    const units:Record<string,string[]>={temperature:['K'],pressure:['Pa'],specificEnthalpy:['J/kg','J/mol'],flow:['kg/s','mol/s'],power:['W'],composition:['1'],speed:['1/s'],torque:['N*m']};
     for(const [role,binding] of Object.entries(port.variables))for(const key of (role==='composition'?binding:[binding]) as string[])if(!units[role].includes(series.get(key)!.unidadSI))fail(path+'.variables.'+role,'Incompatible SI units.');
     if('flow' in port.variables){const expected=series.get(port.variables.flow)!.unidadSI==='kg/s'?'J/kg':'J/mol';if(series.get(port.variables.specificEnthalpy)!.unidadSI!==expected)fail(path,'Flow and enthalpy bases differ.');}
   });

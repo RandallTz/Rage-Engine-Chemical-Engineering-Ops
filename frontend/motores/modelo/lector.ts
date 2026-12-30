@@ -239,8 +239,8 @@ function readMomentumPremise(model:ModeloComun){
   if(model.volumenes.some(v=>(v.balances as unknown as Obj)?.momento===true))fallo('template.momentumPremise','A prescribed-flow premise replaces the momentum balance; no volume may balance momentum');
   checkPrescribedFlows(model);
 }
-/** Mirrors _check_prescribed_flows: every stream crossing the template has declared flow data or a recorded relation. */
-function checkPrescribedFlows(model:ModeloComun){
+/** Mirrors recorded_relations: workbench identities that an active operation declares a relation for or isolates. */
+export function recordedRelations(model:ModeloComun):Set<string>{
   const workbench=(model.motores as Obj).equationWorkbench,w=workbench&&typeof workbench==='object'&&!Array.isArray(workbench)?workbench as Obj:{};
   const active=Array.isArray(w.operations)&&Number.isSafeInteger(w.cursor)&&(w.cursor as number)>=0?w.operations.slice(0,w.cursor as number):[];
   const given=new Set<string>();
@@ -248,6 +248,11 @@ function checkPrescribedFlows(model:ModeloComun){
     const o=operation as Obj,target=o.kind==='declare_relation'?o.left:o.kind==='isolate'?o.symbol:undefined;
     if(typeof target==='string')given.add(strip(target));
   }
+  return given;
+}
+/** Mirrors _check_prescribed_flows: every stream crossing the template has declared flow data or a recorded relation. */
+function checkPrescribedFlows(model:ModeloComun){
+  const given=recordedRelations(model);
   model.corrientes.forEach((stream,i)=>{
     if((stream.desde===null)===(stream.hasta===null))return;
     const matter=stream.materia as unknown as Obj;if('caudalId' in matter)return;
@@ -257,16 +262,39 @@ function checkPrescribedFlows(model:ModeloComun){
         fallo(`corrientes[${i}]`,`The prescribed-flow premise does not cover this stream: component ${component} has neither declared flow data nor a recorded relation for its flow`);
   });
 }
-/** Workbench identity of q__<stream>__<component>(t), as Python's catalog computes it (the name in Python repr form).
+const flowIdentity=(stream:string,component:unknown)=>timeQuantityIdentity(`q__${stream}__${String(component)}`);
+/** Workbench identity of <name>(t), as Python's catalog computes it (the name in Python repr form).
  *  Recorded operations hold only this hash, so the name cannot be compared directly. Limit: a code point assigned
  *  in only one of the two Unicode tables (Python, JavaScript engine) may be escaped by one reader and not the other. */
-function flowIdentity(stream:string,component:unknown){
-  const name=`q__${stream}__${String(component)}`,quote=name.includes("'")&&!name.includes('"')?'"':"'";
+export function timeQuantityIdentity(name:string){
+  const quote=name.includes("'")&&!name.includes('"')?'"':"'";
   const text=name.replace(/\\/g,'\\\\').replace(quote==="'"?/'/g:/$^/g,"\\'").replace(/[\p{C}\p{Z}]/gu,c=>{
     const named={'\n':'\\n','\r':'\\r','\t':'\\t',' ':' '}[c],code=c.codePointAt(0)!,hex=code.toString(16);
     return named??(code<0x100?'\\x'+hex.padStart(2,'0'):code<0x10000?'\\u'+hex.padStart(4,'0'):'\\U'+hex.padStart(8,'0'));
   });
   return 'x'+sha256Hex(`Function(${quote}${text}${quote})(Symbol('t', real=True))`).slice(0,10);
+}
+
+const CONTACT_TORQUES=['motor_torque','fluid_torque','bearing_torque','other_torque'];
+/** Mirrors rigid_rotor: the recorded momentum journal deduces the rotor equation of this volume. */
+export function rigidRotor(model:ModeloComun,volume:ModeloComun['volumenes'][number]):boolean{
+  const entry=(((model.motores as Obj).momentumDerivation as Obj|undefined)?.volumes as Obj|undefined)?.[volume.id] as Obj|undefined;
+  if((volume.balances as unknown as Obj)?.momento!==true||!entry||typeof entry!=='object'||Array.isArray(entry))return false;
+  const operations=entry.operations as {changes:Obj}[];let split:unknown=false;
+  for(const o of operations.slice(0,(entry.cursor as number|undefined)??operations.length))if(Object.hasOwn(o.changes,'contactTorques'))split=o.changes.contactTorques;
+  return split===true;
+}
+/** Mirrors _shaft_port: speed and torque instead of power; the port names the datum that a connection replaces. */
+function readShaftPort(model:ModeloComun,p:Obj,b:Obj,volume:ModeloComun['volumenes'][number],r:string,torques:Set<unknown>):Record<string,string>{
+  if(p.kind!=='work'||'donorPhase' in p||'exteriorState' in p)fallo(r+'.shaft','Only a work port exchanges speed and torque');
+  const contact=b.type==='torque'&&CONTACT_TORQUES.includes(b.id as string)&&rigidRotor(model,volume);
+  if(!contact&&!(b.type==='term'&&b.id==='trabajo_viscoso'&&retainsBoundaryWork(volume)))
+    fallo(r+'.boundary','A shaft port names a contact torque of a recorded rigid rotor or a retained boundary shear-work term');
+  const [role,unit]=contact?['torque','N*m']:['speed','1/s'],key=claves(p.shaft,r+'.shaft',[role])[role];
+  const datum=typeof key==='string'&&Object.hasOwn(model.datos,key)?model.datos[key]:undefined;
+  if(!datum||datum.declaracion.unidad!==unit)fallo(r+'.shaft.'+role,'Expected a declared datum in '+unit);
+  if(contact){if(torques.has(key))fallo(r+'.shaft.torque','Each contact torque needs its own datum');torques.add(key);}
+  return {speed:'1/s',torque:'N*m'};
 }
 
 function readTemplate(model:ModeloComun) {
@@ -282,22 +310,23 @@ function readTemplate(model:ModeloComun) {
   readMomentumPremise(model);
   if(t.equipment&&requiredEquipmentJournals(model).some(journal=>!journals.includes(journal)))fallo('template.recipe.journals','Equipment requires recorded matter, energy and momentum journals, plus thermodynamics for package closures');
   if(t.equipment)for(const f of equipmentDeductionGaps(model))fallo(f.path,f.message);
-  const ports=lista(t.ports,'template.ports'),seen=new Set(),boundaries=new Set();
+  const ports=lista(t.ports,'template.ports'),seen=new Set(),boundaries=new Set(),torques=new Set();
   if(t.equipment&&!ports.length)fallo('template.ports','Equipment requires at least one port');
   ports.forEach((value,i)=>{
-    const r=`template.ports[${i}]`,p=claves(value,r,['id','volumeId','direction','kind','boundary','variables'],['donorPhase','exteriorState']);
+    const r=`template.ports[${i}]`,p=claves(value,r,['id','volumeId','direction','kind','boundary','variables'],['donorPhase','exteriorState','shaft']);
     text(p.id,r+'.id');text(p.volumeId,r+'.volumeId');
     if(seen.has(p.id))fallo(r+'.id','Duplicate port identity');seen.add(p.id);
     const volume=model.volumenes.find(v=>v.id===p.volumeId);
     if(!volume)fallo(r+'.volumeId','Unknown volume');
     if(!['inlet','outlet'].includes(p.direction as string)||!['material','heat','work'].includes(p.kind as string))fallo(r,'Invalid port direction or kind');
     const b=claves(p.boundary,r+'.boundary',['type','id']);text(b.id,r+'.boundary.id');
-    if(!['stream','exchange','term'].includes(b.type as string))fallo(r+'.boundary.type','Invalid boundary type');
-    const identity=JSON.stringify([b.type,b.type==='term'?p.volumeId:'',b.id]);
+    if(!['stream','exchange','term','torque'].includes(b.type as string))fallo(r+'.boundary.type','Invalid boundary type');
+    const identity=JSON.stringify([b.type,b.type==='term'||b.type==='torque'?p.volumeId:'',b.id]);
     if(boundaries.has(identity))fallo(r+'.boundary','Boundary already has a port');boundaries.add(identity);
     const open=(s:{desde:string|null;hasta:string|null})=>{if(s.desde!==(p.direction==='inlet'?null:p.volumeId)||s.hasta!==(p.direction==='inlet'?p.volumeId:null))fallo(r+'.boundary','Port direction must match an open boundary of its volume');};
     let units:Record<string,string>;
-    if(p.kind==='material'){
+    if('shaft' in p)units=readShaftPort(model,p,b,volume!,r,torques);
+    else if(p.kind==='material'){
       const stream=model.corrientes.find(s=>s.id===b.id);
       if(b.type!=='stream'||!stream)fallo(r+'.boundary','Material port requires an existing stream');
       open(stream!);

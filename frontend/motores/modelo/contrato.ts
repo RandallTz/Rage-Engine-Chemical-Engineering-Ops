@@ -105,11 +105,13 @@ export type ModeloComun = {
 export type TemplateJournal = 'materialDerivation'|'energyDerivation'|'momentumDerivation'|'thermodynamicDerivation'|'equationWorkbench';
 export type TemplatePort = {
   id:string; volumeId:string; direction:'inlet'|'outlet';
-  boundary:{type:'stream'|'exchange'|'term';id:string};
+  boundary:{type:'stream'|'exchange'|'term'|'torque';id:string};
 } & ({kind:'material';donorPhase?:string|null;exteriorState?:'estadoExterior';variables:{
   flow:{unitSI:'kg/s'|'mol/s'|'m^3/s'};composition:{unitSI:'1'};temperature:{unitSI:'K'};
   pressure:{unitSI:'Pa'};specificEnthalpy:{unitSI:'J/kg'|'J/mol'};
-}}|{kind:'heat'|'work';variables:{power:{unitSI:'W'}}});
+}}|{kind:'heat'|'work';variables:{power:{unitSI:'W'}}}
+  /** A shaft port: speed and torque, positive when it acts on the volume; the power is their product. `shaft` names the datum that a connection replaces. */
+  |{kind:'work';shaft:{torque:string}|{speed:string};variables:{speed:{unitSI:'1/s'};torque:{unitSI:'N*m'}}});
 /** The recorded first law keeps the boundary shear-work rate, the surface integral of (tau.v).n (shaft work). */
 export function retainsBoundaryWork(volume:unknown):boolean{
   const v=volume as {balances?:{energia?:unknown};supuestos?:{energia?:{separarPresion?:unknown;sinTrabajoViscoso?:unknown}|null}};
