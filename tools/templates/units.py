@@ -15,6 +15,12 @@ for folder in (ROOT, ROOT / 'tests'):
     if str(folder) not in sys.path:
         sys.path.insert(0, str(folder))
 
+MIXING_REVIEW = (
+    "Independent agent review, 30 December 2026: operations, premises and final state equations read for both ethanol-water units; the outlet momentum and "
+    "valve equations evaluated against a separate formula for all four units. Stirrer power is covered by the premise 'Negligible viscous work'. The valve "
+    "law is a declared control law, not a balance. Dynamic form not solved separately by the reviewer."
+)
+
 
 def parameter(key, name, minimum, maximum, group, description=''):
     return {'id': key, 'name': name, 'minimum': minimum, 'maximum': maximum, 'group': group, 'description': description}
@@ -153,7 +159,7 @@ def liquid_unit(kind, size, names, traces):
                 'limits': [*limits, 'An inlet may be pure or empty, but the mixture needs a trace of every substance: the steady solver does not converge when one of them is absent.',
                            RANGE_LIMIT, dynamic_stop('the lowest vessel pressure or the highest discharge pressure')],
                 'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
-                'review': 'pending'}
+                'review': MIXING_REVIEW}
     return {**shared, 'fixed': {**COMMON, **unused('drum', 'path2.volume'), 'solve.length2': ('constant', 'Outlet length of outlet 2. It only sets the pressure that the control valve takes while the flow changes, and no stream depends on it.')}, 'unit': 'liquid-splitter', 'title': f'Splitter{", " if not small else ": "}{where}',
             'summary': 'Divides a liquid stream in two at a given fraction, without heat exchange. A control valve holds the fraction of the second outlet.',
             'portNames': {'feed': 'Inlet', 'liquid': 'Outlet 1', 'second': 'Outlet 2'},
@@ -165,7 +171,7 @@ def liquid_unit(kind, size, names, traces):
             'feeds': {'feed': (dict(zip(keys, traces)), {k: 0.95 if count == 2 else 0.9 for k in keys})},
             'limits': [*limits, 'The vessel must push the liquid of outlet 2 through its control valve: a fraction that needs more pressure than the vessel has is refused.',
                        'The feed needs a trace of every substance: the steady solver does not converge when one of them is absent.', RANGE_LIMIT],
-            'review': 'pending', 'dynamicStops': ()}
+            'review': MIXING_REVIEW, 'dynamicStops': ()}
 
 
 def cstr():

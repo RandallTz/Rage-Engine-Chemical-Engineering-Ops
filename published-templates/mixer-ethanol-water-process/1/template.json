@@ -421,10 +421,10 @@
   },
   "fingerprint": "3decc3dc67edfb40d10c404f8e45532b46d33aaed54c7fc265e2de6e546f69c4",
   "review": {
-   "deduction": "pending",
-   "publication": "Independent agent review of the deduction, the friction bounds and the plant calculation, 30 December 2026: accepted after repairs. The reviewer read the premises and tests, and did not run the range tests or the dynamic form."
+   "deduction": "Independent agent review, 30 December 2026: operations, premises and final state equations read for both ethanol-water units; the outlet momentum and valve equations evaluated against a separate formula for all four units. Stirrer power is covered by the premise 'Negligible viscous work'. The valve law is a declared control law, not a balance. Dynamic form not solved separately by the reviewer.",
+   "publication": "steady plants with these units, about 40 with recycle, compared with a separate simulator by the independent review of 638c978 (30 December 2026), which found no wrong value"
   },
-  "signature": "b7ca55be7c2ccf7787b020c3d6a82c73387ec0a7c435bc754d68cea6d63fc7f2",
+  "signature": "89f5b01cb00c901250ada7cd45dead215fdc0bcfe030a16f4a26a2931ae4b9fc",
   "tests": [
    {
     "compared": [
