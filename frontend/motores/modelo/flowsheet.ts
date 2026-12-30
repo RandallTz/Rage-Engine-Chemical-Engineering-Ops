@@ -7,7 +7,8 @@
  * source, so moving a block keeps every Transform/Solve selection and result.
  */
 import {retainsBoundaryWork, type ModeloComun, type TemplatePort} from './contrato';
-import {recordedRelations, timeQuantityIdentity} from './lector';
+import {recordedRelations, timeQuantityIdentity} from './recordedRelations';
+import {derivedNotices} from './compilationNotices';
 import {leerResultados} from '../resultados/lector';
 import type {ConjuntoResultados} from '../resultados/contrato';
 
@@ -364,6 +365,11 @@ export function readFlowsheetCompilation(value:unknown):FlowsheetCompilation{
   if(typeof r.signature!=='string'||!/^[a-f0-9]{64}$/.test(r.signature))bad('Missing compilation fingerprint.','.signature');
   return r;
 }
+
+export type InstanceNotice={instanceId:string;message:string};
+/** The notices that the compilation publishes for each equipment instance. */
+export const instanceNotices=(report:FlowsheetCompilation):InstanceNotice[]=>report.stages.flatMap(stage=>
+  derivedNotices(stage.dynamicReport.derivedExecution as Parameters<typeof derivedNotices>[0]).map(message=>({instanceId:stage.instanceId,message})));
 
 /** Mirrors _read_work_couplings: each work row has exactly one coupling, power only or speed and torque; an empty list is absent. */
 function readWorkCouplings(r:FlowsheetCompilation,bad:(message:string,where?:string)=>never){

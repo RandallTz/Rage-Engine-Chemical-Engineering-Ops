@@ -16,6 +16,7 @@ import CompilationSummary from './CompilationSummary';
 import { modelUrl } from './workflow';
 import styles from './workspace.module.css';
 import {currentFlowsheet,staleFlowsheet} from './flowsheetLifecycle';
+import {InstanceNotices} from '../motor/PublishedNotice';
 
 export default function CompilationPanel({ id }: { id: string }) {
   const model = useHojasMotor().find(item => item.id === id);
@@ -42,6 +43,7 @@ export default function CompilationPanel({ id }: { id: string }) {
     const selected=currentFlowsheet(model);
     return <section className={styles.executionSelection} aria-label="Formulation entering Solve"><span className={styles.kicker}>Transform → Solve</span><h2>Formulation entering Solve</h2>
       {selected?<p>{selected.selection.mode} flowsheet · {selected.count} instances · {selected.rateRowCount} original rate rows</p>:<p role="alert">{model.flowsheetStale?'The topology or data changed.':'No flowsheet formulation is selected.'} Prepare the network in Transform.</p>}
+      {selected?.notices?<InstanceNotices rows={selected.notices}/>:selected&&<p>This formulation was prepared before its notices were stored. Prepare the network again in Transform to see them.</p>}
       {!selected&&model.flowsheetStale&&<AssessmentText error={staleFlowsheet()}/>}
       <Link href={modelUrl(id,'transform')}>Review Transform →</Link>
     </section>;
