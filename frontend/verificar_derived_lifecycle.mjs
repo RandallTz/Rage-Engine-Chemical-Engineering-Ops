@@ -90,6 +90,12 @@ for(const [name,publication] of Object.entries(bridge)){
     check(renderToStaticMarkup(createElement(CompilationSummary,{report:readCompilationReport(noticed)})).includes('Notice: 50 % of the power leaves the model.'),'Contact-power notices are shown with the run: '+name);
     noticed.derivedExecution.flowLaws=[{code:'flow_law_range',ownerId:'pipe',equationId:'operation.1',message:'No validity range is recorded for that law.'}];
     check(renderToStaticMarkup(createElement(CompilationSummary,{report:readCompilationReport(noticed)})).includes('Notice: No validity range is recorded for that law.'),'Flow-law notices are shown with the run: '+name);
+    // The row that tests/test_package_stream_relations.py finds in a compiled report.
+    noticed.derivedExecution.flowLaws=[{code:'stream_state_unverified',ownerId:'drum',equationId:null,message:'Stream feed was not checked.'}];
+    check(renderToStaticMarkup(createElement(CompilationSummary,{report:readCompilationReport(noticed)})).includes('Notice: Stream feed was not checked.'),'Stream notices are shown with the run: '+name);
+    noticed.derivedExecution.flowLaws[0].code='flow_law_range';
+    assert.throws(()=>readCompilationReport(noticed),/derived execution report/);
+    noticed.derivedExecution.flowLaws=[];
     noticed.derivedExecution.contactPowers[0].share='half';
     assert.throws(()=>readCompilationReport(noticed),/derived execution report/);
   }

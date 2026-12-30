@@ -133,25 +133,52 @@ class Probe:
             return abs(e.xreplace(numbers).evalf(DIGITS))
         return value, size(expression)
 
+    def define(self, quantity, value):
+        """Give a quantity the value that an identity of the package state requires, unless a recorded relation gives it."""
+        if quantity not in self.replacements and (self.symbols.get(quantity) or quantity) not in self.values:
+            self.set(quantity, value)
+
     def _state(self, closure):
-        """Amounts of the region, then compositions and mean molar masses that satisfy their definitions."""
+        """Amounts of the region, then a package state that satisfies its definitions.
+
+        These are the mole balance over the phases, M = sum x_i M_i, h = u + P v, and the totals H (or U) and V of the
+        phases. A correct law may use any of them, so two forms of one law have the same value here."""
         M = [sp.Float(m, DIGITS) for m in closure.molar_masses]
+        outputs = {key: q for q, key in closure.output_map}
+        parts = {}      # phase: (moles, mole fractions)
+        if not closure.single:
+            for label in closure.phases:
+                weights = [self.generic(outputs['x', label, i]) for i in range(len(M))]
+                parts[label] = self.generic(outputs['amount', label]), [w / sum(weights) for w in weights]
+            for i, (q, m) in enumerate(zip(closure.amounts, M)):
+                total = sum(amount * x[i] for amount, x in parts.values())
+                self.define(q, total)
+                self.define(sp.Function('m__' + closure.owner + '__' + q.func.__name__.split('__')[0][2:])(self.system.time), total * m)
         n = [self(q) for q in closure.amounts]
         for q, amount, m in zip(closure.amounts, n, M):
             self.values.setdefault(q, amount)
             mass = sp.Function('m__' + closure.owner + '__' + q.func.__name__.split('__')[0][2:])(self.system.time)
             if mass not in self.replacements and mass not in self.values:
                 self.values[mass] = amount * m
-        outputs = {key: q for q, key in closure.output_map}
+        P, volume, enthalpy = self(closure.P), sp.S.Zero, sp.S.Zero
         for label in closure.phases:
-            weights = n if closure.single else [self.generic(outputs['x', label, i]) for i in range(len(M))]
-            x = [w / sum(weights) for w in weights]
+            amount, x = parts.get(label) or (sum(n), [value / sum(n) for value in n])
             for i, value in enumerate(x):
                 self.set(outputs['x', label, i], value)
             self.set(outputs['M', label], sum(a * m for a, m in zip(x, M)))
             if closure.single:
-                self.set(outputs['amount', label], sum(n))
+                self.set(outputs['amount', label], amount)
                 self.set(outputs['present', label], sp.Float(1, DIGITS))
+                if closure.V not in outputs.values():      # a rigid volume: V is given, so v = V/n
+                    self.set(outputs['v', label], self(closure.V) / amount)
+            h, v = self.generic(outputs['h', label]), self.generic(outputs['v', label])
+            self.set(outputs['u', label], h - P * v)
+            volume, enthalpy = volume + amount * v, enthalpy + amount * h
+            if ('liquid_volume',) in outputs and label == 'L':
+                self.set(outputs['liquid_volume',], amount * v)
+        self.define(closure.V, volume)
+        self.define(closure.H, enthalpy)
+        self.define(closure.U, enthalpy - P * self(closure.V))
         for inlet in closure.inlets.values():
             molar, mean, specific, *fractions = inlet['values']
             weights = [self.generic(w) for w in fractions]
@@ -200,7 +227,7 @@ def one_law(probe, quantity, stream):
 def check_composition(stream, flows, weights, meaning, declared=None):
     """Every flow is one common factor times its weight; name the component that differs from the others."""
     values = [value for _, value in flows]
-    absent = [declared is not None and declared[1][i] == 0 and values[i] == 0 for i in range(len(values))]
+    absent = [values[i] == 0 and (weights[i] == 0 or declared is not None and declared[1][i] == 0) for i in range(len(values))]
     factors = {i: value / weight if weight != 0 else sp.zoo for i, (value, weight) in enumerate(zip(values, weights)) if not absent[i]}
     groups = [[j for j, other in factors.items() if factor is not sp.zoo and other is not sp.zoo and close(factor, other)] for factor in factors.values()]
     common = max(groups, key=len, default=[])
@@ -251,13 +278,14 @@ def branch_conditions(system, probe, laws):
     return sorted(found, key=sp.srepr)
 
 
-def forward_probes(system, closures, probes, laws, stream):
+def forward_probes(system, closures, probes, laws, stream, relations):
     """States where the stream flows in its declared direction; `probes` keeps the states of this volume.
 
-    Without one, the first state with another nonzero flow is used, and `check_direction` decides with the data."""
+    `laws` are the component flows; `relations` are all expressions that will be compared, the enthalpy included.
+    Without such a state, the first one with another nonzero flow is used, and `check_direction` decides with the data."""
     if all(sp.expand(system._expand(sp.sympify(law), probes[0].replacements)) == 0 for law in laws):
         return [probes[0]]
-    conditions = branch_conditions(system, probes[0], laws)
+    conditions = branch_conditions(system, probes[0], relations)
     forward, signatures, other = [], set(), None
 
     def forward_at(name, **options):
@@ -279,7 +307,13 @@ def forward_probes(system, closures, probes, laws, stream):
         return None
 
     def signature(probe):
-        return tuple(sp.sign(sp.re(probe(condition))) for condition in conditions)
+        signs = []
+        for condition in conditions:
+            try:
+                signs.append(sp.sign(sp.re(probe(condition))))
+            except (ValueError, TypeError):
+                signs.append(None)
+        return tuple(signs)
 
     for offset in range(0, 40*STATES, 40):
         if probe := forward_at(offset, offset=offset):
@@ -384,13 +418,15 @@ def compare_stream(system, closure, name, inlet, donor, probe, averages, laws, f
     else:
         outputs = {key: q for q, key in donor.output_map}
         masses = [sp.Float(m, DIGITS) for m in donor.molar_masses]
-        states = [([probe(outputs['x', k, i]) * m for i, m in enumerate(masses)], probe(outputs['h', k]) / probe(outputs['M', k])) for k in donor.phases]
+        position = {str(c): i for i, c in enumerate(donor.components)}      # the volumes may list different components
+        placed = lambda values: [values[position[str(c)]] if str(c) in position else sp.S.Zero for c in closure.components]
+        states = [(placed([probe(outputs['x', k, i]) * m for i, m in enumerate(masses)]), probe(outputs['h', k]) / probe(outputs['M', k])) for k in donor.phases]
         meaning = 'the package enthalpy of that phase, phase_h/phase_M'
         if not donor.single:      # two phases: the outlet may also carry the whole contents of the volume
             contents = [probe(q) * m for q, m in zip(donor.amounts, masses)]
             enthalpy = donor.energy if next(v for v in system.model['volumenes'] if v['id'] == donor.owner)['supuestos']['energia'].get('entalpia') \
                 else donor.energy + donor.P * donor.V
-            states.append((contents, probe(enthalpy) / sum(contents)))
+            states.append((placed(contents), probe(enthalpy) / sum(contents)))
             meaning = 'the package enthalpy of what it draws: phase_h/phase_M of a phase, or the enthalpy of the contents over their mass'
         for index, (weights, expected) in enumerate(states):
             try:
@@ -435,7 +471,8 @@ def check_streams(system, owner, probe=None):
         laws = [(probe.laws(q) or [(None, sp.S.Zero)])[0][1] if str(c) in carried else sp.S.Zero for c, q in zip(closure.components, quantities)]
         flows = [one_law(probe, q, name) if str(c) in carried else (None, sp.S.Zero) for c, q in zip(closure.components, quantities)]
         checked[name] = [value for _, value in flows]
-        states = forward_probes(system, list(closures.values()), probes, laws, name)
+        relations = [law for q in [*quantities, *averages] for _, law in probe.laws(q)]
+        states = forward_probes(system, list(closures.values()), probes, laws, name, relations)
         if all(value == 0 for _, value in flows) and states == [probe] and not any(probe.laws(q) or remains(system, probe, q) for q in averages):
             continue      # a closed stream that leaves no enthalpy in the balances
         for state in states:
