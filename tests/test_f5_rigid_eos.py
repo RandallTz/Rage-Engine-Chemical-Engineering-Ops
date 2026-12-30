@@ -16,15 +16,20 @@ from scipy.optimize import brentq
 
 import equilibrium_reaction_liquid_inputs as L
 import rigid_eos_inputs as E
+import test_f5_rigid_region as RIGID_IDEAL
 from core.compilador.derived import DerivedSystem, resolve_system
 from core.compilador.derived_graph import LoweringError, source_signature
 from core.compilador.reaction_eos import RecordedPhase, certify_at_volume
 from core.compilador.reaction_extent import certify_extent
+from core.mathematics.errors import MathematicsError
+from core.mathematics.graph import solve_unique
+from core.modelo import leer_modelo_comun
 from core.reactions import chemical_equilibrium as ce
 from core.reactions import helmholtz_bounds as hb
 from core.resultados.formato import leer_resultados
 from core.termodinamica import derived_bridge as bridge
 from core.termodinamica.eos_closure import EOSPhase
+from derived_closure_inputs import _datum
 
 LIQUID, LIQUID_NU = ['67-56-1', '108-88-3', '64-17-5', '71-43-2'], [-1, -1, 1, 1]   # methanol + toluene = ethanol + benzene
 CASES = {
@@ -165,6 +170,102 @@ def test_a_wrong_row_is_refused_where_it_is_recorded(case, name):
     finally:
         system.graph.nodes[key] = node
     assert caught.value.diagnostics[0]['code'] == 'package_relation_mismatch' and caught.value.diagnostics[0]['equationId'] == key
+
+
+# (left, right, options): `N` is the total amount; the wrong rows are smooth and have the right units.
+FALSE = {
+    'U': ('{U}', '{N}*3*gasConstant*{T}', {}), 'H': ('{H}', '{N}*3*gasConstant*{T}', {}),
+    'G': ('{G}', '{N}*3*gasConstant*{T}', {}), 'S': ('{S}', '{N}*gasConstant', {}),
+    'H, energy family': ('{H}', '{N}*3*gasConstant*{T}', {'family': 'energy'}),
+    'constant standard potential': ('{standardPotential1}', 'muRef', {}),
+    'constant standard potential, energy family': ('{standardPotential1}', 'muRef', {'family': 'energy', 'kind': 'definition'}),
+    'equal standard potentials': ('{standardPotential1}', '{standardPotential2}', {}),
+    'entropy per mole': ('{S}/{N}', 'gasConstant', {}),
+}
+TRUE = {
+    'G': ('{G}', '{n_1}*{mu_1}+{n_2}*{mu_2}+{n_3}*{mu_3}+{n_4}*{mu_4}', {}), 'H': ('{H}', '{U}+{P}*{V}', {}),
+    'S': ('{S}', '({U}+{P}*{V}-{G})/{T}', {'kind': 'definition'}), 'U': ('{U}', '{G}+{T}*{S}-{P}*{V}', {'family': 'energy'}),
+}
+
+
+def _recorded(model, owner, left, right, family='thermodynamics', kind='constitutive'):
+    """The model with one more recorded relation."""
+    model, t = copy.deepcopy(model), sp.Symbol('t', real=True)
+    a = L._SharedAuthor(model); a.definition = copy.deepcopy(model['motores']['equationWorkbench']); a.refresh()
+    if 'muRef' in right:
+        a.append('declare_symbol', name='muRef', unit='J/mol')
+        model['motores']['derivedExecution']['parameters']['muRef'] = _datum(model, 'muRef', -12345., 'J/mol')
+    names = {n: a.quantity(sp.Function(n + '__' + owner)(t)) for n in ('T', 'V', 'P', 'U', 'S', 'H', 'G', *(q + str(i) for q in ('n_', 'mu_') for i in range(1, 5)))}
+    names.update({n: a.quantity(sp.Function(n)(t)) for n in ('standardPotential1', 'standardPotential2')})
+    names['N'] = '(' + '+'.join(names['n_' + str(i)] for i in range(1, 5)) + ')'
+    a.relation(left.format(**names), right.format(**names), 'One more relation', family, kind)
+    model['motores']['equationWorkbench'] = a.definition
+    model['motores']['derivedExecution']['sourceSignature'] = source_signature(model)
+    return leer_modelo_comun(model)
+
+
+def _rigid_models(case):
+    """The equation-of-state region and, once, the ideal-gas rigid region of tests/test_f5_rigid_region.py."""
+    yield case['model'], 'region'
+    if case['kind'] == 'vapor':
+        yield RIGID_IDEAL._author(), 'gas'
+
+
+@pytest.mark.parametrize('name', FALSE)
+def test_a_false_relation_for_a_state_function_or_a_standard_potential_is_refused(case, name):
+    left, right, options = FALSE[name]
+    for model, owner in _rigid_models(case):
+        altered = _recorded(model, owner, left, right, **options)
+        with pytest.raises(LoweringError) as caught:
+            DerivedSystem(altered)
+        row = caught.value.diagnostics[0]
+        expected = ('unsupported_operation' if '/' in left else
+                    'reaction_standard_potential_fixed' if 'standard' in name and owner == 'region' else 'package_relation_mismatch')
+        assert row['code'] == expected
+        assert row['equationId'] == 'operation.' + str(altered['motores']['equationWorkbench']['cursor'])
+
+
+@pytest.mark.parametrize('name', TRUE)
+def test_a_true_relation_for_a_state_function_is_admitted_in_another_form(case, name):
+    left, right, options = TRUE[name]
+    for model, owner in _rigid_models(case):
+        altered = _recorded(model, owner, left, right, **options)
+        key = 'operation.' + str(altered['motores']['equationWorkbench']['cursor'])
+        assert key in DerivedSystem(altered).algebraic_block.virtual_rows
+
+
+def test_a_large_explicit_row_keeps_its_conditions_and_refuses_a_hidden_zero_denominator(case):
+    """From 200 operations a substituted relation is not simplified; its denominators must still be checked."""
+    if case['kind'] != 'vapor':
+        pytest.skip('independent of the phase')
+    def substituted(last):
+        a = L._SharedAuthor(copy.deepcopy(case['model'])); a.definition = copy.deepcopy(case['model']['motores']['equationWorkbench']); a.refresh()
+        for name in ('p1', 'p2', 'p3', 'w1', 'w2', 'w3', 'w4', 'w5', 'w6'):
+            a.append('declare_symbol', name=name, unit='1')
+        s = lambda name: a.result.introduced[name]
+        relation = lambda left, right: a.relation(left, right, 'Test relation', 'thermodynamics', 'definition')
+        terms = lambda k: '+'.join(f'{k + i}*p1^{i}*p2' for i in range(2, 26))
+        parts = [(name, relation(name, right)) for name, right in (
+            ('w1', terms(1)), ('w2', terms(40)), ('w3', terms(90)), ('w5', 'p1+p2'), ('w6', 'p1-p2'))]
+        row = relation('p3', f'w1*w2*w3+log(p1)+1/(w5*w6-{last})')
+        for name, key in parts:
+            row = a.substitute(row, key, s(name), 'thermodynamics')
+        use = a.substitute(relation('w4', '2*p3'), row, s('p3'), 'thermodynamics')
+        return a.result.graph, row, use
+    graph, row, use = substituted('(p1^2-2*p2^2)')
+    assert sp.count_ops(graph.nodes[row].equation.rhs) >= 200
+    assert any(isinstance(p, sp.Unequality) and p.lhs.has(sp.Symbol) for p in graph.predicates_for(use))
+    with pytest.raises(MathematicsError):
+        substituted('(p1^2-p2^2)')
+
+
+def test_the_unsimplified_solution_refuses_a_hidden_zero_and_returns_its_domain():
+    x, y, u = sp.symbols('x y u', real=True)
+    large = sum(sp.log(x + k) / (x - y + k) for k in range(1, 40))
+    solution, conditions = solve_unique(sp.Eq(u, large, evaluate=False), u)
+    assert solution == large and {sp.Ne(x - y + k, 0, evaluate=False) for k in range(1, 40)} <= set(conditions)
+    with pytest.raises(MathematicsError, match='zero for every state'):
+        solve_unique(sp.Eq(u, large + 1 / ((x + y) ** 2 - x ** 2 - 2 * x * y - y ** 2), evaluate=False), u)
 
 
 def test_premises_are_discharged_only_when_they_follow_from_the_domain(case):

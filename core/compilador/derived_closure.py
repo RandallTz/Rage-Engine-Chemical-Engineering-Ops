@@ -533,7 +533,8 @@ class RigidVapourClosure(PackageClosure):
                     raise LoweringError('pressure_relation_mismatch', 'Volume ' + self.owner + ': the recorded relation ' + key + ' is not satisfied by P = n R T/V '
                                         'with the gas constant of the package closure (' + repr(bridge.R) + ' J/(mol K)), which this rigid vapour region executes.', key)
                 raise LoweringError('package_relation_mismatch', 'Volume ' + self.owner + ': the recorded relation ' + key + ' is false for the ideal-gas package potential, whose '
-                                    'standard potentials depend on the temperature. A partial derivative with respect to the temperature cannot hold them.', key)
+                                    'standard potentials depend on the temperature and are otherwise arbitrary. No relation can fix them, and a partial derivative with respect to '
+                                    'the temperature cannot hold them.', key)
 
     def _deduced_pressure(self):
         """The recorded P = f(T, V, n) deduced from the package potential, or None when the Model has none."""

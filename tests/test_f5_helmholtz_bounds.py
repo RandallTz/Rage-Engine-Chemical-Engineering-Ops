@@ -6,6 +6,7 @@ import copy
 import random
 
 import mpmath as mp
+from mpmath import iv
 import numpy as np
 import pytest
 
@@ -153,6 +154,27 @@ def test_a_spinodal_state_is_refuted():
     result = hb.helmholtz_bounds(provider, [nu], {'T': [T, T], 'V': [V, V], 'n': [[x, x] for x in n]}, phase_id='liquido')
     assert not result['certified'] and result['refuted']
     assert {'MECHANICAL_STABILITY_NOT_PROVED', 'PHASE_STABILITY_NOT_PROVED'} == {row['code'] for row in result['diagnostics']}
+
+
+def test_the_gershgorin_radius_is_rounded_outward():
+    """[[1 + 2^-60, 1 + 2^-56], [same, 1 + 2^-60]] is indefinite and lies in the box; a radius summed in 53 bits is 1 and hides it."""
+    with hb._jb._PRECISION_LOCK:
+        old, iv.prec = iv.prec, 113
+        try:
+            diagonal, half = iv.mpf(1) + iv.mpf(2) ** -60, iv.mpf(1) + iv.mpf(2) ** -56
+            wide = half * iv.mpf([-1, 1])
+            assert hb.positive_definite([[diagonal, wide], [wide, diagonal]]) is False
+            assert hb.positive_definite([[diagonal, wide / 2], [wide / 2, diagonal]]) is True
+        finally:
+            iv.prec = old
+
+
+def test_a_reaction_row_without_coefficients_is_a_located_error():
+    species, nu, T, V, n = STATES['vapor']
+    point = {'T': [T, T], 'V': [V, V], 'n': [[x, x] for x in n]}
+    with pytest.raises(ce.ChemicalEquilibriumError) as error:
+        hb.helmholtz_bounds(_provider(species, 'vapor'), [nu, [0] * len(nu)], point, phase_id='vapor')
+    assert error.value.code == 'NU_ZERO_ROW' and error.value.detail['path'] == 'nu[1]'
 
 
 def test_domain_and_provider_refusals():

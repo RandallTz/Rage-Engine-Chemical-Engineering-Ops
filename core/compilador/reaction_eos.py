@@ -6,6 +6,8 @@ Three parts of the coupling that differ from an ideal-gas or incompressible phas
   relations mu_i = mu_i0(T) + R T ln(n_i R T/(V P0)) + dA_res/dn_i and P = n R T/V - dA_res/dV, whose partial
   derivatives are taken by the operation `state_derivative`. Every row is evaluated with 50 digits at generic states
   of the executed package, so a wrong parameter, mixing rule, sign or gas constant is refused at its own row.
+  U, H, S and G are those of the package too: a recorded relation for one of them is proved, never taken as its
+  definition, and a relation that fixes a standard potential mu_i0(T) is refused.
 - `certify_at_volume` proves, over the declared extent box times the recorded temperature interval, that every state
   is one locally stable phase inside the pressure window of the package and that the extent Jacobian at fixed U and V
       J = (dg/dn|_{T,V}) N + R T^2 (dg/dT|_V)(dg/dT|_V)^T / C_v
@@ -43,9 +45,12 @@ class RecordedPhase:
         self.n = [sp.Symbol('amount_' + str(i), positive=True) for i in range(len(amounts))]
         self.local = {q('T'): self.T, q('V'): self.V, q('P'): self.P, **dict(zip(amounts, self.n))}
         self.pressure = q('P')
+        self.functions = {name: q(name) for name in ('U', 'H', 'S', 'G')}      # state functions of the package, never defined by a row
+        self.potential = sp.Function('G_package__' + owner)
+        self.introduced = {f.func for f in system.replayed.introduced.values() if isinstance(f, AppliedUndef)}
         # The constant symbol of the fixed-boundary balances is the same volume, but no thermodynamic row may use it.
         self.data = {s: sp.Rational(float(system.parameter_values[p])) for s, p in system.parameter_symbols.items() if s not in self.local}
-        self.definitions, self.standard, self.potentials, self.closed, self.pressure_relation = {}, {}, {}, set(), None
+        self.definitions, self.standard, self.pressure_relation = {}, {}, None
         self._collect()
         self._state()
         for key in self.rows:
@@ -60,16 +65,23 @@ class RecordedPhase:
         return self.system.replayed.definition['operations'][int(key.split('.')[1]) - 1]['kind'] if key.startswith('operation.') else None
 
     def _collect(self):
-        """The declared relations and their consequences, in recorded order."""
+        """The declared relations and their consequences, in recorded order. A row that names a state function of the package or
+        a standard potential is proved whatever its family, because nothing else would compare it with the executed phase."""
         region = {*self.mu, self.pressure}
         coordinates = {f for f in self.local if f != self.pressure}
         self.rows, derived = [], {}
         self._define(coordinates, region)
+        self._standard_potentials()
+        owned = {*self.functions.values(), *self.standard}
         for key, node in self.system.graph.nodes.items():
-            if not isinstance(node.equation, sp.Equality) or self._kind(key) is None or node.family != 'thermodynamics':
+            if not isinstance(node.equation, sp.Equality) or self._kind(key) is None:
                 continue
             lhs = node.equation.lhs
-            if node.rule == 'declared_relation':
+            if self._kind(key) not in CONSEQUENCES and lhs not in region and (lhs in owned or lhs.func == self.potential or node.equation.has(*self.standard)):
+                self.rows.append(key)
+            elif node.family != 'thermodynamics':
+                continue
+            elif node.rule == 'declared_relation':
                 if not isinstance(lhs, AppliedUndef) or lhs in coordinates:
                     continue
                 if lhs not in region and lhs not in self.definitions:
@@ -84,11 +96,23 @@ class RecordedPhase:
                 self.rows.append(key)
             elif self._kind(key) in CONSEQUENCES and node.inputs and all(i in self.rows or i in self.system.graph.domains for i in node.inputs):
                 self.rows.append(key)
-        self.declared = derived
-        for i, mu in enumerate(self.mu):
-            if mu not in derived:
+        for premise in self.system.graph.domains.values():
+            if premise.quantity in self.standard:
+                self._fixed(next(k for k, v in self.system.graph.domains.items() if v is premise))
+
+    def _fixed(self, key):
+        raise LoweringError('reaction_standard_potential_fixed', 'Volume ' + self.owner + ': the recorded relation ' + key + ' fixes a standard potential mu_i0(T). '
+                            'The executed package supplies mu_i0(T) for every T, so the Model leaves it as one undefined function per species.', key)
+
+    def _standard_potentials(self):
+        """{mu_i0: i} from the constitutive relation of each species."""
+        for key, node in self.system.graph.nodes.items():
+            if (node.rule != 'declared_relation' or not isinstance(node.equation, sp.Equality) or self._kind(key) is None
+                    or node.family != 'thermodynamics' or node.kind != 'constitutive' or node.equation.lhs not in self.mu):
                 continue
-            key = derived[mu]
+            i = self.mu.index(node.equation.lhs)
+            if i in self.standard.values():
+                reject('reaction_chemical_potential_ambiguous', 'Record one relation for ' + str(node.equation.lhs) + '.', key)
             unknown = [f for f in self._node(key).equation.rhs.atoms(AppliedUndef)
                        if f not in self.local and f not in self.definitions and f not in self.mu]
             claimed = {*self.system.states, *self.system.algebraic_quantities, *self.standard}
@@ -98,9 +122,11 @@ class RecordedPhase:
             self.standard[unknown[0]] = i
 
     def _define(self, coordinates, region):
-        """Declared state functions and mixture quantities given by T, V, n and other such quantities, each after those it uses."""
+        """Quantities that the author introduced (`declare_function`) as functions of T, V, n and other such quantities, each after
+        those it uses. Such a relation only gives a meaning to a new name; a second relation for the same name is refused."""
         candidates = [node.equation for key, node in self.system.graph.nodes.items() if node.rule == 'declared_relation' and self._kind(key)
                       and node.family == 'thermodynamics' and isinstance(node.equation, sp.Equality) and isinstance(node.equation.lhs, AppliedUndef)
+                      and node.equation.lhs.func in self.introduced
                       and node.equation.lhs not in region and node.equation.lhs not in coordinates
                       and (set(node.equation.lhs.args) <= coordinates or node.equation.lhs.args == (self.system.time,))]
         found = True
@@ -131,6 +157,12 @@ class RecordedPhase:
         for i, mu in enumerate(self.mu):
             self.state[mu] = standard(i) + R * T * sp.log(n[i] * R * T / (V * P0)) + sp.diff(residual, n[i])
         self.state.update({f: standard(i) for f, i in self.standard.items()})
+        # A = sum n_i (mu_i0 - R T + R T ln(n_i R T/(V P0))) + A_res, S = -dA/dT, U = A + T S, H = U + P V, G = A + P V
+        total = sum(n[i] * (standard(i) - R * T + R * T * sp.log(n[i] * R * T / (V * P0))) for i in range(len(n))) + residual
+        S, P = -sp.diff(total, T), self.state[self.P]
+        values = {'U': total + T * S, 'H': total + T * S + P * V, 'S': S, 'G': total + P * V}
+        self.state.update({self.functions[name]: value for name, value in values.items()})
+        self.state[self.potential(T, self.P, *n)] = values['G']
         self.bodies = {}
         for lhs, body in self.definitions.items():
             self.bodies[lhs.xreplace(self.local)] = self._explicit(body)
@@ -151,7 +183,7 @@ class RecordedPhase:
         symbols = [self.T, self.V, *self.n]
         if any(t.free_symbols - set(symbols) or t.has(sp.Derivative) or t.atoms(AppliedUndef) for t in terms):
             raise LoweringError('package_relation_unsupported', 'Volume ' + self.owner + ': the recorded relation ' + key + ' contains a quantity outside the state '
-                                '(T, P, V, the amounts and the chemical potentials) of the equation-of-state phase, so this rigid region cannot prove it.', key)
+                                '(T, P, V, the amounts, U, H, S, G and the chemical potentials) of the equation-of-state phase, so this rigid region cannot prove it.', key)
         function = sp.lambdify(symbols, terms, modules='mpmath', cse=True)
         with mpmath.workdps(DIGITS):
             number = lambda v: mpmath.mpf(v.p) / v.q if isinstance(v, sp.Rational) else mpmath.mpf(sp.Float(v, DIGITS)._mpf_)
@@ -167,6 +199,8 @@ class RecordedPhase:
     def _prove(self, key):
         equation = self._node(key).equation
         if not self._agree(equation.lhs, equation.rhs, key):
+            if self._kind(key) not in CONSEQUENCES and equation.lhs not in self.state and equation.has(*self.standard) or equation.lhs in self.standard:
+                self._fixed(key)
             raise LoweringError('package_relation_mismatch', 'Volume ' + self.owner + ': the recorded relation ' + key + ' is false for the executed '
                                 'package ' + self.provider.sistema.paquete.id + ' (a_c, b, m, T_c, van der Waals mixing and R = ' + repr(cubic_eos.R)
                                 + ' J/(mol K)).', key)

@@ -377,8 +377,18 @@ class ReactionBlock(NonlinearBlock):
                 recorded={k for k in members if k.startswith('operation.')}
                 if all(kind(k) in consequences or system.graph.nodes[k].rule=='declared_relation' and system.graph.nodes[k].equation.lhs in mu for k in recorded):
                     chain|=recorded
+        # A relation declared for U, H, S, G or a standard potential enters no execution, so only this proof compares it with the phase.
+        standard=[f for f in self.standard_functions.values() if isinstance(f,sp.Basic)]
+        owned={sp.Function(name+'__'+self.owner)(system.time) for name in ('U','H','S','G')}|set(standard)
+        law=set().union(*self.second_law.values()) if self.second_law else set()
+        for key,node in system.graph.nodes.items():
+            if (node.rule=='declared_relation' and isinstance(node.equation,sp.Equality) and key not in law and key not in self.potential_rows.values()
+                    and node.equation.lhs not in mu and (node.equation.lhs in owned or node.equation.lhs.func==sp.Function('G_package__'+self.owner)
+                    or node.equation.has(*standard))):
+                chain.add(key)
         if chain:
             relations=self._potential_closures(system,chain,mu,amounts,located)   # rejects a potential that is not the provider's
+            relations={**self.potential_rows,**relations}
             self.closure.check_package_rows([k for k in ancestry if k in chain and k not in relations.values()],
                                             [(q,system.graph.nodes[relations[i]].equation.rhs if i in relations else None) for i,q in enumerate(mu)])
             self.virtual_rows|=chain

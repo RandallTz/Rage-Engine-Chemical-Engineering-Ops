@@ -36,7 +36,7 @@ the Peng-Robinson package with its van der Waals mixing rule is enclosed (PSRK i
 import math
 
 import numpy as np
-from mpmath import iv, mp
+from mpmath import iv
 
 from core import mezclas_datos as _md
 from core.reactions import chemical_equilibrium as _ce
@@ -283,9 +283,8 @@ def positive_definite(matrix):
     left = [[sum((C[i][k] * matrix[k][j] for k in range(size)), _I(0)) for j in range(size)] for i in range(size)]
     for i in range(size):
         row = [sum((left[i][k] * C[j][k] for k in range(size)), _I(0)) for j in range(size)]
-        radius = sum((max(abs(_jb._lo(v)), abs(_jb._hi(v))) for j, v in enumerate(row) if j != i), mp.mpf(0))
-        # one further relative 1e-20 covers the rounding of this sum of non-interval magnitudes
-        if not _jb._lo(row[i]) > radius * (1 + mp.mpf("1e-20")):
+        # The radius is summed with outward rounding too, so its upper end bounds every matrix of the box.
+        if not _jb._lo(row[i] - sum((abs(v) for j, v in enumerate(row) if j != i), _I(0))) > 0:
             return False
     return True
 
@@ -362,6 +361,9 @@ def helmholtz_bounds(provider, nu, box, *, phase_id):
         return result
     eos, size = provider.sistema.full, len(provider.cas)
     NU = _jb._check_nu(nu, size)
+    for r, row in enumerate(NU):
+        if not np.any(row):
+            raise _jb._err("NU_ZERO_ROW", f"Reaction row {r} has no nonzero coefficient, so it is not a reaction.", f"nu[{r}]")
     intervals = _box(box, size)
     lo, hi = provider.sistema.T_rango
     proof = {"temperature": {"box": list(intervals[0]), "package_range": [float(lo), float(hi)]}}
