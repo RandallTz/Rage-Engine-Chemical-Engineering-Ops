@@ -67,9 +67,15 @@ def admit_rational_power(p, q, ep, eq=1):
 
 def _logarithm(value):
     """log10 of the size of a constant expression, None when it is zero or has no finite value."""
-    import sympy as sp
-    number = abs(value.evalf(15))
-    return float(sp.log(number, 10).evalf(15)) if number.is_Float and number else None
+    number = value.evalf(15)
+    if not number.is_Float or not number:
+        return None
+    # From its binary form, m*2**e: another SymPy expression here would depend on the global flag `evaluate`.
+    _, mantissa, exponent, _ = number._mpf_
+    try:
+        return (math.log2(mantissa) + exponent)*math.log10(2)
+    except OverflowError:
+        return math.inf if exponent > 0 else -math.inf
 
 
 def admit_number(value):
