@@ -163,6 +163,10 @@ def _check_provider(provider, phase_id, standard_state):
                                     f"{type(provider).__name__}.", "provider")
     if phase_id != provider.tipo:
         raise _err("PHASE_MISMATCH", f"Provider phase is {provider.tipo}, not {phase_id}.", "phase_id")
+    if getattr(provider, "STANDARD_STATE", None) is not None:
+        # An equation-of-state phase has its own potentials: these ideal-gas and activity forms would enclose another function.
+        raise _err("PROVIDER_UNSUPPORTED", "The bounds at given T, P and n enclose ideal-gas and activity-coefficient phases; "
+                   "helmholtz_bounds encloses a Peng-Robinson phase at given T, V and n.", "provider")
     expected = _ce.STANDARD_STATES[provider.tipo]
     if standard_state != expected:
         raise _err("STANDARD_STATE_MISMATCH", f"{phase_id} uses {expected}, not {standard_state}.",
