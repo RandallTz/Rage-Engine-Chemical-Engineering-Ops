@@ -1171,6 +1171,172 @@ C1 is the next item, in parallel with C4 and C5.
 
 **External integration rule (from now on).** The engine runs headless through a versioned JSON contract over HTTP or as a Python package. The web interface is one client; a future 3D environment would be another. This restates the rule that the interface does not calculate.
 
+### Process simulator target (user decisions, 27 December 2026; `dec-engine-platform-products`)
+
+The target that orders the base work is an Aspen-type simulator: a 2D flowsheet with the unit operations expected of a complete process simulator. This is an analysis at 0ed84f1. It authorized no product code and no new interface; the user started the base on 29 December 2026 (`dec-simulator-parallel-start`), which also settles SQ-1, SQ-2, SQ-4 and SQ-5. Work on unmerged branches is marked *in progress* and never counted as available. Sizes (S, M, L) are relative; no dates are given.
+
+**Relation to the 89 %.** The [progress table](#progress-percentages-user-facing-user-decision-6-november-2026-dec-progress-table) measures the Engine base without spatial execution (`dec-nonspatial-100-pde-ready`). This target is wider, so 89 % says nothing about how complete the simulator is. The percentages are unchanged. Whether the simulator gets its own row is open (SQ-5).
+
+#### Two roles: the Engine publishes, the simulator executes
+
+- **Engine (workshop).** Deduces a unit from the fundamental laws, reviews it, tests it against independent references and publishes it as a versioned template.
+- **Simulator (product).** Chooses published templates, binds data, connects ports, solves and reports. It never deduces. Every unit has *Open deduction*, which shows the complete recorded history.
+- **Changed physics.** Changing data, or an option the template publishes, stays in the simulator. Changing a law, premise or relation opens a copy in the Engine as a new variant with its own identity and the status *uncertified*. It carries no certificate until it passes the same review and tests. The original and the flowsheets that use it do not change. Results name every uncertified unit.
+- **Versions.** A saved flowsheet pins template id, version and content fingerprint. A newer version gives a notice with the changes; nothing updates by itself. Updating is explicit, invalidates Transform, Solve and Results, and can be undone. A withdrawn version stays readable and gives a warning. Today a flowsheet embeds the whole template document, which already pins its content, and records `templateId` and `templateVersion`; there is no library, no comparison and no notice.
+
+A published template contains:
+
+| Part | Today |
+|---|---|
+| Link to the full deduction (journals and signed operations) | Yes, embedded and replayed |
+| Typed ports; assumptions; id and version | Yes (`rage.model-template` v1) |
+| Parameters with units | Yes; user-facing names, defaults and allowed ranges are missing |
+| Lowered equations, ready to bind | No. At most four plans, in the memory of one process (`core/compilador/template_lowering.py`, `compile_template`) |
+| Validity range and admitted property packages | Partly: recorded domains and the one package of the document; no declared list of tested packages |
+| Initialization strategy | No; only initial data and steady seeds |
+| Reference tests and certificate (what was tested, against what, tolerance, reviewer, fingerprint) | In the repository tests, not attached to the template |
+
+**What cannot be fixed when publishing.** Checked in code and with a replay probe on the recorded column stage (134 operations):
+
+| Choice | Today without a new deduction? | How the library should handle it |
+|---|---|---|
+| Parameter values, heat duty | Yes, instance `data` | As today, with ranges |
+| Feed composition | Not per instance: it is stored on the stream, not in `data`, although the recorded history replays unchanged with another composition | Make it instance data |
+| Which components, same number | The equation history replays unchanged (benzene–toluene to ethanol–water; replay only, not solved). No instance override exists | Bind CAS per flowsheet; check package data and reactions |
+| Number of components | **No.** A third component is rejected ("input equation … changed behind the same ID"). Component rows are recorded one by one | Record component rows once over an index i and expand them when binding, as stages do. Until then, replay the same recipe for each number and publish each result |
+| Property package | Equations replay unchanged, but the Thermodynamics journal must record the new package; changing only its id is rejected | Publish the tested package list; bind through a recorded selection, never an id change |
+| Number of stages | Yes, 1 to 256, with first, last and indexed variants (`core/modelo/index_sets.py`), but only as a separate model: a flowsheet rejects an index set (`flowsheet_nested`) | Admit an indexed template as one flowsheet instance |
+| Adiabatic or given duty | Yes (Q = 0 is data) | Published option |
+| Given duty or a wall law U A ΔT | No, another recorded relation | Sibling variant, deduced and published once |
+| Steady or dynamic | Yes, from the same rows (zero accumulation) | As today |
+| Active phases | One vapour and one liquid appear and disappear during a run. Liquid-only is a recorded policy. Two liquids stop with `unsupported_phase_set` | Extend the closure adapter to two liquids; publish the admitted phase set |
+| Connections and recycles | Yes, assembled at lowering, never deduced. Limits are listed below | Lower only the connections when a flowsheet changes |
+
+So the current approach already covers most choices. Today only the number of components, another constitutive law and a second liquid need new deduction or closure work.
+
+#### Unit operations: coverage
+
+**A** runs end to end in the 2D flowsheet. **B** is deduced and solved, but is not a reusable flowsheet unit. **C** has core pieces only. **M** is missing. **S** is blocked by deferred spatial work. Priority 1 is needed for L1, 2 for L2, 3 later. *Fits* says whether the unit is deduced from the laws (**law**), deduced with declared constitutive data (**law + data**), or empirical and recorded as **declared data**.
+
+| Unit | Status | Evidence | Missing | Fits | Size | P |
+|---|---|---|---|---|---|---|
+| **Mixing and splitting** | | | | | | |
+| Mixer | C | The column stage already combines three inlets (`tests/demo02_column.py`); *in progress*: F6 junction, one component | Published template; pressure rule | law | S | 1 |
+| Splitter, purge | M | *In progress*: F6 branches, one liquid component | Template with one declared fraction per free outlet | law + data | S | 1 |
+| **Phase separation** | | | | | | |
+| Two-phase flash, knock-out drum | B | `tests/test_demo02_drum.py`; runs in the app as one model | Never run inside a flowsheet; two-phase boundary feed is rejected | law | S | 1 |
+| Three-phase flash | C | L–L–V equilibrium in the package core | Derived execution stops at two liquids (`core/compilador/derived_closure.py:304`) | law | M | 2 |
+| Decanter | C | L–L flash; `phase_draw` selects a liquid by density | Same limit; interface level | law | M | 2 |
+| **Pressure change** | | | | | | |
+| Pump | C | Ideal centrifugal characteristic deduced; work connections (`tests/test_flowsheet_work.py`). *In progress*: F6 pump, rotor | Published template; NPSH check | law + data | S | 1 |
+| Valve | C | Local loss inside the drum outlet path. *In progress*: F6 valve | Template with flashing outlet; choked flow later | law + data | S | 1 |
+| Pipe | B | `tests/test_hydraulic_execution.py` (lumped, isothermal, laminar). *In progress*: F6 network | Viscosity, regime check, elevation as a unit; two-phase later | law + data | M | 2 |
+| Compressor | M | EOS packages and shaft work exist separately | Isentropic reference state and efficiency | law + data | M | 2 |
+| Turbine, expander | M | As compressor | Same deduction with the opposite work sign | law + data | S | 2 |
+| **Heat transfer** | | | | | | |
+| Heater, cooler | A | Heated liquid tank between two reactors, browser run (`tests/flowsheet_inputs.py`); liquid only, cooling not tested | Phase change; outlet temperature as specification | law | S | 1 |
+| Two-stream exchanger | C | Heat connection between two lumped volumes (`tests/test_flowsheet_heat.py`) | Two-stream template. LMTD follows from steady plug flow (deduction only); mixed cells in series run without spatial work | law + data | M | 1 |
+| Condenser | B | Partial, as first column stage | Total condenser and subcooling; separate unit | law | M | 1 |
+| Reboiler | B | Kettle, as last column stage | Separate unit; hot-side connection | law | S | 1 |
+| Multistream exchanger | M | – | Zones and pinch check | law + data | L | 3 |
+| Furnace | M | – | Combustion species, radiation. A duty with an efficiency is declared data | law + data | L | 3 |
+| **Reactors** | | | | | | |
+| CSTR | A | `tests/test_flowsheet_network.py`; browser run | More kinetics; vapour phase (*in progress*, EOS kinetics) | law + data | S | 1 |
+| Batch | B | `tests/test_demo01_reactor.py`; *in progress*: reverse rate | Not a steady flowsheet unit; needs charge and discharge | law + data | M | 3 |
+| PFR | S | Deduced as a PDE only. A CSTR train approaches it (`tests/test_demo02_cstr.py`) | 1D steady execution (F7), SQ-4 | law + data | L | 2 |
+| Equilibrium reactor | C | Closed regions (`tests/test_equilibrium_reaction_thermal.py`); *in progress*: rigid regions, second law | Open volume, several reactions | law | M | 2 |
+| Gibbs reactor | C | `minimise_gibbs` (`core/reactions/chemical_equilibrium.py:420`) used as a reference | Open unit with element balances | law | M | 2 |
+| Conversion, yield | M | – | Balances are deduced; the conversion or yield is declared, and yields must close the elements | declared data | S | 1 |
+| **Columns** | | | | | | |
+| Distillation | B | `tests/test_demo02_column.py`: 5 and 10 stages against an independent MESH; benzene–toluene | Flowsheet instance; total condenser; reflux, purity and recovery specifications; more than two components; side draws; efficiencies as declared data | law | L | 1 |
+| Absorption | C | Generic stage; EOS packages | Light gases in the catalog | law | M | 2 |
+| Stripping | C | Generic stage | Same | law | S | 2 |
+| Liquid–liquid extraction | C | L–L core, cascade topology | Two-liquid derived execution | law | M | 2 |
+| Reactive distillation | C | Column and kinetics exist separately | Reactive stage; acetic acid association in the vapour | law + data | M | 2 |
+| Shortcut column | M | – | Fenske and Underwood follow from recorded constant volatility and molar overflow; Gilliland is a correlation. Use it to initialize, never as a certified result | declared data | S | 2 |
+| **Solids and other** | | | | | | |
+| Evaporator | C | The heated drum | Non-volatile solute, boiling-point rise | law + data | M | 2 |
+| Crystallizer | C | Solid–liquid equilibrium core (`core/termodinamica/solid_liquid.py`) | Solid phase in a volume; population balance later | law + data | L | 3 |
+| Membrane | M | – | Lumped solution–diffusion law, declared permeances | law + data | M | 3 |
+| Dryer | M | – | Humid gas, solid moisture data | law + data | L | 3 |
+| Filter | M | – | Cake resistance as data | law + data | M | 3 |
+| Cyclone | M | – | Efficiency curve | declared data | M | 3 |
+| **Logic** | | | | | | |
+| Recycle | C | Both readers admit declared recycles, and the column solves countercurrent loops simultaneously. No run of a flowsheet recycle is recorded, and the interface cannot declare one | Executed acceptance; interface control | law | M | 1 |
+| Design specification, adjust | C | Inverse steady solve (F3 slice 5), but `inverse_package_closure_unsupported` and no flowsheet path | Package volumes and flowsheets | law | M | 1 |
+| Set, calculator | M | – | Typed relation between instance data, with units | declared data | S | 2 |
+| Controller | B | `tests/test_demo03_cstr_control.py`, one document | Ports are only `material`, `heat` or `work`; no signal connection | law + data | M | 2 |
+
+Counts over 38 units: A 2, B 7, C 16, M 12, S 1.
+
+#### What "complete" means
+
+- **L1, minimum believable steady simulator.** From a blank flowsheet, without deducing or writing code, a user chooses components and a package, places the priority-1 units, connects them with recycles, gives specifications in process terms, solves to steady state without typing seeds, and reads a stream table that closes mass and energy. Scope: vapour and one liquid, low to moderate pressure, up to about 20 units.
+- **L2, general process simulator.** Priority-2 units; two liquids; gases and compression; multicomponent, absorption, extraction and reactive columns; dynamic mode with controllers; sensitivity studies; 50 units or more.
+- **L3, parity not intended.** Electrolytes, polymers, assays and refinery units, detailed solids, rigorous furnaces, rate-based columns, equipment design codes, and a commercial property databank.
+
+| Level | Acceptance flowsheet | Independent reference |
+|---|---|---|
+| L1-A | Feed → mixer → reactor → flash → liquid recycle with purge | Separately written simultaneous solution with package potentials; overall element and energy balances; analytic recycle solution for a constant-split case |
+| L1-B | Pump → feed–bottoms exchanger → benzene–toluene column with total condenser and reboiler, reflux ratio and purity given | The independent MESH of `tests/test_demo02_column.py`, extended; McCabe–Thiele in the constant-molar-overflow limit |
+| L1-C | Water: pump → heater → valve → adiabatic flash | IAPWS tables or an independent implementation; exact pure-component balances |
+| L2-A | Toluene hydrodealkylation with gas recycle, compressor and purge | Published textbook flowsheet, plus a separately written solution |
+| L2-B | Water–1-butanol: two columns and a decanter | Independent L–L–V solution and published azeotrope data |
+| L2-C | Absorber and stripper with solvent recycle | Independent stage solution; published case |
+| L2-D | Ethyl acetate reactive column | Published experiment, after the acid vapour model |
+
+L1-A needs a reaction whose species all have vapour data. The esterification of Demo 0.2 cannot be flashed, because acetic acid is liquid-only. L1-A therefore starts with a declared conversion and gains a real kinetic case when the catalog grows. A second simulator, such as an open-source one, is a useful cross-check but not the only reference.
+
+#### Cross-cutting gaps
+
+- **Components.** The catalog holds 8 vapour–liquid species, plus acetic acid (liquid only) and CO2 (PSRK only). Admitted species per package: ideal 8, NRTL 8 (only for pairs with data), NRTL-LLE 2, UNIFAC original 8, Dortmund 8, LLE 7, Peng–Robinson 8, PSRK 9, IAPWS-95 water only. Derived execution takes UNIFAC original, UNIFAC Dortmund, Peng–Robinson and PSRK. The installed `chemicals` and `thermo` tables hold 192 species with both the vapour-pressure and heat-capacity forms used now; 171 also have original UNIFAC groups, 166 Dortmund and 171 PSRK, and 186 have gas formation data. So growth is mainly registration, liquid volumes and checks, not new models. H2, N2, O2, CO, CH4, ethylene, NH3 and H2S have no group assignment there and need sourced records, as CO2 did. Judgement: about 40 species for L1 and 150 to 200 for L2.
+- **Data sources and licences to verify.** The two libraries are MIT by their package metadata. The tables they redistribute (Poling, Perry/DIPPR, DDBST group tables) have their own terms, not checked. NIST WebBook, DIPPR 801, DDB and the UNIFAC consortium must be checked before any copying. Measured pair data (NRTL, `k_ij`) need a source per record.
+- **Recycles and large steady systems.** The network is one simultaneous Newton system with dense or sparse linear algebra, so tear streams are not needed for correctness; tearing is only an initializer. Flowsheets are limited to 64 instances. The largest recorded chain has 40 simple volumes.
+- **Vapour streams.** An outlet draws a named phase, but no rule checks that a connection makes sense for the phase, a two-phase boundary feed is rejected (`two_phase_inlet_unsupported`), and a direct phase draw needs equal prescribed pressures on both sides.
+- **Degrees of freedom.** The count is expressed in equations and parameters. A process user needs it per unit ("one more specification: duty or outlet temperature") with allowed exchanges such as duty for temperature.
+- **Initialization.** Newton starts from the template's initial data. Needed: a sequential pass in flow order, shortcut estimates for columns, tear guesses from the feeds, and continuation when Newton fails. All of these are starting points; the certified solution stays the simultaneous one.
+- **Time.** Three units took about 15 min to prepare on a loaded machine (*in progress* walkthrough of 27 December). One replay of a 134-operation template took 11 to 29 s here. Profiles attribute preparation to symbolic replay, signatures and formula rendering, not to solving. A published template with stored lowered equations needs no replay in the simulator: only binding, connecting and initializing. Target: three units prepared in **under 1 minute** in a cold process, and a data change without preparation. This is an acceptance target, not a measurement. *In progress*: replay reuse for repeated edits (F9), which does not help the first preparation. Solving is a separate budget; the measured closure costs are in the F3 performance analysis.
+- **Streams and reports.** Results has charts and checks per stage. Missing: a stream table (T, P, phase, flows, composition, enthalpy) with units, unit summaries, an overall balance and export. Models are kept in browser storage, which has already hit its quota.
+- **Later.** Sizing (on inverse specifications) and costing (declared correlations).
+
+#### The 2D flowsheet
+
+| Need | Today (`FlowsheetDiagram.tsx`, `FlowsheetWorkspace.tsx`) | Where it fits |
+|---|---|---|
+| Start a flowsheet | Only by importing a prepared file; *Add an instance* offers only templates already embedded in it | Model; needs the library |
+| Palette and equipment symbols | Plain rectangles and a list | Model, but a wide canvas does not fit the right-hand panel: SQ-1 |
+| Ports and connections | Material ports through lists. Heat and work connections run in Python but cannot be created | Model |
+| Recycles | A cycle must be declared, and there is no control to declare it | Model |
+| Unit data and specifications | Solve shows only values already overridden, so a newly added unit has no editable data | Solve |
+| Status per unit, run | One Prepare and one Solve for the whole network; diagnostics located on connections | Transform and Solve |
+| Results on the diagram, stream table | None; charts by stage index | Results |
+| Open deduction | The panel says that instances retain their equations; no link from a unit | Model, existing worksheet |
+
+Without a new decision, the existing panels can take recycle, heat and work connections, all data of an instance, the stream table and *Open deduction*. A full-width process canvas, or a product screen that hides Transform, needs a user decision, because `ModelWorksheet` owns the Model layout and only the four workspaces are authorized.
+
+#### Ordered base work
+
+| # | Work (owning phase) | Depends on | Acceptance | Unlocks |
+|---|---|---|---|---|
+| 1 | **Integrate the branches of 27 December** (F3 to F6, F8b, F9): F4 repairs, F6 network, rotor, F5 regions, second law, reverse rate, CO2 and EOS kinetics, replay reuse | Their reviews | Each review accepted; complete suite green on the integrated tip | Pump, valve and branches; EOS reactors; one base for templates |
+| 2 | **Template library** (F4 contract, F3 lowering, F9 budget), milestone `sim-templates` | 1 | The reactor, drum and column stage are published with every part listed above; loading runs no replay; the loaded and freshly deduced systems have equal rows, right-hand sides and solutions; a changed file is rejected; the same template runs with 2, 3 and 5 components and two packages; feed composition is instance data; pinning, update notice and uncertified variant tested; three units prepared in under 1 min cold | Every later unit is authored once, in its final form |
+| 3 | **Flowsheet steady solve** (F3, F4): mixer, splitter, executed recycle, phase rule for connections, two-phase feeds, automatic initialization | 2 | L1-A with a declared conversion; ten or more perturbed feeds converge without typed seeds; failures name the unit | Any flowsheet with a loop |
+| 4 | **Remaining L1 units** (F4, F5, F6): flash, heater and cooler with phase change, pump, valve, conversion reactor, two-stream exchanger | 2, 3 | Each unit against its own reference; L1-C | L1 except columns |
+| 5 | **Specifications and columns** (F3, F4): design specification over package volumes and flowsheets, degrees of freedom per unit, column as one instance, total condenser | 3, 4 | L1-B; wrong specification counts are explained by unit | L1 complete, milestone `sim-l1` |
+| 6 | **Catalog growth** (F2, F8b): about 40 species, then light gases and acid association. Can run beside 2 to 5 | Licence check | Each species with source, domain and independent check; admission per package | Real L1-A kinetics; L2-A, L2-C, L2-D |
+| 7 | **Stream results** (F9): stream table, unit summaries, export, storage outside the browser quota | 3; SQ-1 for the canvas | Table equals the certified result; round trip | A readable simulator |
+| 8 | **L2** (F4 to F6, F8b): two liquids, compressor and turbine, open equilibrium and Gibbs reactors, absorption, extraction, reactive stage, signal connections; PFR if SQ-4 allows | 5, 6 | L2-A to L2-D | `sim-l2` |
+
+The library comes before the units because a unit written first would have to be converted and tested again, and because it removes the preparation cost for all of them. The number of components is its hardest part and should be settled first.
+
+#### Open decisions for the user
+
+- **SQ-1.** Where the process canvas lives: a wider view inside Model, or a separate product screen. Items 1 to 6 do not wait for this.
+- **SQ-2.** Whether units based on declared data (conversion, yield, shortcut, efficiencies) are accepted when clearly marked. Recommendation: yes. The balances stay deduced and the empirical value is recorded with its source.
+- **SQ-3.** First components, and which data sources are acceptable after the licence check.
+- **SQ-4.** Whether a plug-flow reactor may be approximated by mixed cells in series for now, or one-dimensional steady execution is resumed for it. Recommendation: cells in series, marked as an approximation.
+- **SQ-5.** Whether the simulator gets its own progress row, separate from the 89 %.
+
 ### Distribution and landing page (requirements; user decision, 6 November 2026; `dec-distribution-download-first`, open `dec-product-offer`)
 
 Work on the landing page starts after Demo 0.2. Until then these requirements constrain current work and are not a task.
