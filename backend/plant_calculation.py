@@ -9,15 +9,14 @@ plant, or a condition that the unit does not take, is refused with its reason.
 from copy import deepcopy
 import math
 
+from backend.plant_materials import amount, calculated_columns, composition, given_columns, quantity
 from backend.plant_units import DISCHARGE, EQUIPMENT, FEED, unavailable
 from core.modelo import published_templates as library
 from core.modelo.flowsheet import FlowsheetError
 from core.termodinamica import derived_bridge as bridge
-from core.unidades import ErrorUnidad, a_SI, interpretar, magnitudes_de
 
 FORMAT = 'rage.plant-calculation'
 RESULT = 'rage.plant-result'
-SUM_TOLERANCE = 1e-6
 STOPS = ('missing', 'wrong', 'unavailable')
 QUANTITY = {'temperature': 'temperatura', 'jacket_temperature': 'temperatura', 'pressure': 'presion', 'duty': 'potencia',
             'heat_transfer': 'conductancia_termica', 'cross_section': 'area'}
@@ -140,21 +139,6 @@ class _Findings(list):
         return any(row['severity'] in STOPS for row in self)
 
 
-def _quantity(value, *names):
-    """(value in SI, name of the quantity). ValueError with the reason when the unit is of another kind."""
-    try:
-        reading = interpretar(value['unit'])
-        found = [n for n in names if n in magnitudes_de(reading['dimension'])]
-        number = float(a_SI(float(value['text']), value['unit']))
-    except (ErrorUnidad, ValueError, OverflowError) as error:
-        raise ValueError(f'"{value.get("text")} {value.get("unit")}" cannot be read.') from error
-    if not found:
-        raise ValueError(f'"{value["unit"]}" is not a unit for it.')
-    if not math.isfinite(number):
-        raise ValueError(f'"{value["text"]} {value["unit"]}" is too large.')
-    return number, found[0]
-
-
 # --- raw materials -------------------------------------------------------------------------------------
 
 def _raw_material(plant, material, findings):
@@ -170,36 +154,22 @@ def _raw_material(plant, material, findings):
             say('missing', field, field, f'Give its {field}.')
             continue
         try:
-            value, _ = _quantity(material[field], QUANTITY[field])
+            value, _ = quantity(material[field], QUANTITY[field])
             if value <= 0:
                 raise ValueError(f'"{material[field]["text"]} {material[field]["unit"]}" is not a possible {field}.')
             out[field] = value
         except ValueError as error:
             say('wrong', field, field, str(error))
-    fractions = material['composition']['fractions']
-    if not fractions:
+    if not material['composition']['fractions']:
         say('missing', 'composition', 'composition', 'Give its composition.')
     else:
-        parts, usable = {}, True
-        for key, quantity in fractions.items():
-            substance = plant.substances[key]
-            try:
-                value, _ = _quantity(quantity, 'adimensional')
-                if value < 0:
-                    raise ValueError('It is negative.')
-            except ValueError as error:
-                say('wrong', 'composition', 'composition', f'Fraction of {substance["name"]}: {error}')
-                usable = False
-                continue
-            if value > 0 and not substance['cas']:
-                say('wrong', 'substance_without_data', 'composition', f'{substance["name"]} has no property data, so its stream cannot be calculated.')
-                usable = False
-            parts[key] = value
-        total = math.fsum(parts.values())
-        if usable and abs(total - 1) > SUM_TOLERANCE:
-            say('wrong', 'composition', 'composition', f'Its fractions add up to {total:.6g}, not 1.')
-            usable = False
-        if usable:
+        parts, total, wrong = composition(material, plant.substances)
+        for text in wrong:
+            say('wrong', 'composition', 'composition', text)
+        without = [plant.substances[k]['name'] for k, v in parts.items() if v > 0 and not plant.substances[k]['cas']]
+        for name in without:
+            say('wrong', 'substance_without_data', 'composition', f'{name} has no property data, so its stream cannot be calculated.')
+        if not wrong and not without:
             out['moles'] = {plant.substances[k]['cas']: v / total for k, v in parts.items() if v > 0}
     if plant.package and out['moles']:
         species = tuple(out['moles'])
@@ -219,7 +189,7 @@ def _raw_material(plant, material, findings):
         say('missing', 'amount', 'amount', 'Give its amount as a flow rate, for example in kg/h.')
     else:
         try:
-            value, kind = _quantity(material['amount'], 'caudal_masico', 'caudal_molar', 'masa', 'cantidad')
+            value, kind = amount(material)
             if kind in ('masa', 'cantidad'):
                 raise ValueError('The published units run continuously: give the amount as a flow rate, for example in kg/h.')
             if value <= 0:
@@ -376,14 +346,14 @@ def _block_data(plant, block, unit, findings):
     for key in drawn['required']:
         if key not in block['conditions']:
             findings.of_block(block, 'missing', 'condition', 'conditions.' + key, f'Give its {LABEL[key]}.')
-    for key, quantity in block['conditions'].items():
+    for key, written in block['conditions'].items():
         field, label = 'conditions.' + key, LABEL.get(key, key.replace('_', ' '))
         if key not in drawn['conditions']:
             findings.of_block(block, 'wrong', 'condition_not_taken', field,
                               f'Remove its {label}. ' + drawn['computed'].get(key, 'The published unit does not take it.'))
             continue
         try:
-            value, _ = _quantity(quantity, QUANTITY[key])
+            value, _ = quantity(written, QUANTITY[key])
         except ValueError as error:
             findings.of_block(block, 'wrong', 'condition', field, f'Its {label}: {error}')
             continue
@@ -509,10 +479,11 @@ def calculation(document):
         chosen, availability = _choose(plant, units, refused, raws, findings)
         _topology(plant, chosen, findings)
         model = _flowsheet(plant, chosen, raws, findings)
+        materials = given_columns(plant.materials.values(), plant.substances, plant.package)
     except (KeyError, TypeError, AttributeError) as error:
         raise PlantInputError('The plant document is damaged: a field is missing or has another type.') from error
     from core.compilador.flowsheet_network import selection_for
-    return {'format': FORMAT, 'version': 1, 'plant': plant.id, 'ready': model is not None, 'availability': availability, 'findings': list(findings),
+    return {'format': FORMAT, 'version': 1, 'plant': plant.id, 'ready': model is not None, 'availability': availability, 'findings': list(findings), 'materials': materials,
             'model': model, 'selection': selection_for(model, 'steady') if model else None}
 
 
@@ -681,6 +652,7 @@ def summary(document, result):
     change = sum(abs(h) for h in heats) or max(abs(math.fsum(energy(products)) - math.fsum(energy(entering))), total)
     species = sorted({p['cas'] for row in rows for p in row['components']}, key=list(plant.by_cas).index)
     return {'format': RESULT, 'version': 1, 'plant': plant.id, 'mode': 'steady', 'sourceSignature': provenance['firma'], 'streams': streams, 'equipment': equipment,
+            'materials': calculated_columns(streams, plant.substances),
             'balance': {'mass': _relative(_balance(flows(entering), flows(products)), total),
                         'energy': {**_relative(_balance(energy(entering), energy(products), heats), change), 'heat': math.fsum(heats), 'work': 0.},
                         'substances': [{'substance': plant.by_cas[cas]['id'], 'entering': math.fsum(flows(entering, cas)), 'leaving': math.fsum(flows(products, cas)),

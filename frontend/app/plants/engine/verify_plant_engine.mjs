@@ -37,6 +37,16 @@ for (const [name, change] of Object.entries(alterations)) { const copy = structu
 const again = spawnSync(process.env.PYTHON ?? 'python', ['-c', 'import json,sys\nfrom core.compilador.flowsheet_network import read_result\nread_result(json.load(sys.stdin))'], { cwd: root, input: JSON.stringify(leerResultados(structuredClone(result))), encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } });
 eq(again.status, 0, again.stderr);
 
+// The table of materials: the values of Python on the places of a level, and nothing invented.
+{ const { materialTable } = load('app/plants/engine/materials'), from = { calculation, calculationIsCurrent: true, result: summary, resultIsCurrent: true }, before = { ...from, result: null, resultIsCurrent: false };
+  for (const basis of ['mass', 'mole']) { const table = materialTable(plant, null, basis, from);
+    eq(table.map((c) => [c.id, c.kind, c.state, c.current]), [['raw', 'enters', 'complete', true], ['S-H', 'after', 'complete', true], ['spirit', 'leaves', 'complete', true], ['residue', 'leaves', 'complete', true]]);
+    ok(table.every((c) => c.values.basis === basis && c.values.shares.length === 2)); eq(table[2].values, summary.materials[basis].find((c) => c.id === 'top'), 'the column is the value of Python itself'); }
+  eq(materialTable(plant, null, 'mass', before).map((c) => [c.state, c.values === null]), [['complete', false], ['not_calculated', true], ['not_calculated', true], ['not_calculated', true]]);
+  eq(materialTable(plant, null, 'mass', { ...before, calculation: null })[0].state, 'checking'); eq(materialTable(plant, null, 'mass', { ...from, calculationIsCurrent: false, resultIsCurrent: false }).map((c) => c.current), [false, false, false, false]);
+  const inside = materialTable(plant, 'O-D', 'mass', from); eq(inside.map((c) => [c.kind, c.title, c.stream]), [['enters', 'Stream hot', 'hot'], ['after', 'D-101', 'top'], ['after', 'D-101', 'bottom']], 'one column for each outlet'); eq(new Set(inside.map((c) => c.id)).size, 3); ok(inside.every((c) => c.state === 'complete'));
+  for (const change of [(c) => { c.materials.mass[0].total = undefined; }, (c) => { c.materials.mass[0].state = 'fine'; }, (c) => { delete c.materials.mole; }, (c) => { c.materials.mass[0].unit = null; }]) { const copy = structuredClone(calculation); change(copy); refused(() => readPlantCalculation(copy, plant.id)); } }
+
 // One run: the ordinary flowsheet routes, in order, each with the abort signal of the run.
 const asked = [], phases = [], answers = { '/plants/calculation': calculation, '/modelo/flowsheet-execution': result.procedencia.flowsheetCompilation, '/modelo/resolver': result, '/plants/result': summary };
 let status = 200, hang = null;

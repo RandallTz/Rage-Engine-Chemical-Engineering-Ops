@@ -23,23 +23,31 @@
  *    engine.outdated            the plant changed after this result: show it as outdated or hide it, never as current.
  *                               A new name or position does not outdate it; undoing the edit makes it current again.
  *
+ *  THE SUBSTANCES (given raw materials and calculated streams, in one form)
+ *    engine.materials(level, 'mass' | 'mole')   the columns of a level in order: total, amount, percent and fraction of each
+ *                               substance, the state and the reasons in words; null is "not known". See materials.ts
+ *    engine.material(id, basis) the values of one raw material, for a bar or a panel; null until Python has answered
+ *
  *  The result lives in memory only. It is never written into the plant document. */
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Plant } from '../document/contract';
 import { calculatePlant, describeError, requestCalculation, type EngineError, type RunPhase } from './client';
 import { createCalculationRun, idleRun, isOutdated, type RunState } from './calculationRun';
-import type { Availability, EngineFinding, PlantCalculation, PlantResult } from './contract';
+import type { Availability, EngineFinding, MaterialValues, PlantCalculation, PlantResult } from './contract';
+import { materialTable, type Basis, type MaterialColumn } from './materials';
 import { describedRevision, numericRevision } from './revision';
 
 export { withProposedUnits, withUnit } from './revision';
-export type { Availability, Balance, EngineFinding, PlantCalculation, PlantResult, ResultEquipment, ResultNotice, ResultStream, UnitOption } from './contract';
+export type { Availability, Balance, EngineFinding, MaterialValues, PlantCalculation, PlantResult, ResultEquipment, ResultNotice, ResultStream, UnitOption } from './contract';
 export type { EngineError, RunPhase } from './client';
+export type { Basis, MaterialColumn } from './materials';
 
 export type PlantEngine = {
   check: 'loading' | 'ready' | 'offline' | 'failed'; checkMessage: string | null; recheck: () => void;
   calculation: PlantCalculation | null; availability: (block: string) => Availability | null; findings: EngineFinding[]; ready: boolean;
   run: () => void; cancel: () => void; status: RunState<PlantResult>['status']; phase: RunPhase | null; startedAt: number | null; finishedAt: number | null; error: EngineError | null;
   result: PlantResult | null; outdated: boolean;
+  materials: (level: string | null, basis: Basis) => MaterialColumn[]; material: (id: string, basis: Basis) => MaterialValues | null;
 };
 type Checked = { revision: string; calculation: PlantCalculation | null; error: EngineError | null };
 const IDLE = idleRun<PlantResult, RunPhase>();
@@ -66,13 +74,15 @@ export function usePlantEngine(plant: Plant, delay = 400): PlantEngine {
   // Another plant in the same screen starts without the result of the previous one.
   useEffect(() => () => calculation.clear(), [calculation, plant.id]);
 
-  const current = checked?.revision === described ? checked : null, known = checked?.calculation ?? null;
+  const current = checked?.revision === described ? checked : null, known = checked?.calculation ?? null, outdated = isOutdated(state, numeric);
   return {
     check: !current ? 'loading' : current.calculation ? 'ready' : current.error?.code === 'offline' ? 'offline' : 'failed', checkMessage: current?.error?.message ?? null, recheck,
     calculation: known, availability: (block) => known?.availability.find((row) => row.block === block) ?? null,
     findings: known?.findings ?? [], ready: !!current?.calculation?.ready,
     run: () => { void calculation.start(numeric, (signal, report) => calculatePlant(plant, signal, report)); }, cancel: calculation.cancel,
     status: state.status, phase: state.phase, startedAt: state.startedAt, finishedAt: state.finishedAt, error: state.status === 'failed' ? describeError(state.error, plant) : null,
-    result: state.result, outdated: isOutdated(state, numeric),
+    result: state.result, outdated,
+    materials: (level, basis) => materialTable(plant, level, basis, { calculation: known, calculationIsCurrent: !!current, result: state.result, resultIsCurrent: !!state.result && !outdated }),
+    material: (id, basis) => known?.materials[basis].find((c) => c.id === id) ?? null,
   };
 }

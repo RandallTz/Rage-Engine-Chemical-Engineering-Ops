@@ -132,11 +132,7 @@ eq(JSON.stringify(built), JSON.stringify(p), 'edits never change their input');
   const pump = put(first, null, (x) => E.addBlock(x, first, 'pump', [0, 0])); eq(p.streams.at(-1).to, { block: pump, port: 'inlet' }); const count = p.streams.length; const exchanger = put(first, pump, (x) => E.addBlock(x, first, 'heat_exchanger', [0, 0])); eq(p.streams.length, count, 'two possible inlets: the person chooses'); ok(exchanger);
   eq([...flowRanks(['x', 'y', 'z'], [['x', 'y'], ['y', 'z'], ['z', 'y'], ['x', 'z']])], [['x', 0], ['y', 1], ['z', 2]], 'a loop does not block the order'); eq([...flowRanks(['constructor'], [])], [['constructor', 0]]);
   const at2 = tidy(p, null); ok(at2[raw][0] < at2[a][0] && at2[a][0] < at2[b][0] && at2[b][0] < at2[out][0]); eq(E.move(p, at2).layout[a], at2[a]); E.move(p, tidy(p, a)); E.move(p, tidy(p, first));
-  // The table: given shares, no unit converted, and nothing past a block.
-  const units = new Map([['kg/h', { valid: true, magnitudes: ['caudal_masico'] }], ['mol/s', { valid: true, magnitudes: ['caudal_molar'] }]]), q = (text, unit) => ({ text, unit }), give = (amount, x, y, basis = 'mass') => { p = E.updateMaterial(p, raw, { amount, composition: { basis, fractions: { sub1: x, ...(y && { sub2: y }) } } }); return materialSteps(p, null, units); };
-  let steps = give(q('500', 'kg/h'), q('0.75', '1'), q('25', 'percent')); eq(steps.map((s) => [s.id, s.kind]), [[raw, 'enters'], [a, 'after'], [side, 'after'], [alone, 'after'], [b, 'after'], [out, 'leaves']]);
-  eq(steps[0].given, { basis: 'mass', shares: [{ substance: 'sub1', fraction: 0.75, amount: 375 }, { substance: 'sub2', fraction: 0.25, amount: 125 }], fractions: 1, amount: 500, unit: 'kg/h' }); ok(steps.slice(1).every((s) => s.given === null), 'nothing is deduced past a block');
-  eq(materialSteps(p, a, units).map((s) => [s.title, s.given?.amount ?? null]), [['Raw material', 500], ['Washing', null]], 'the same material inside the stage');
-  eq(give(q('5', 'mol/s'), q('1', '1'))[0].given.shares[0].amount, null, 'moles are not multiplied by mass fractions'); eq(give(q('5', 'mol/s'), q('1', '1'), null, 'mole')[0].given.shares[0].amount, 5); eq(give(q('5', 'unknown'), q('1', '1'))[0].given.shares[0].amount, null);
-  steps = give(q('5', 'kg/h'), q('900', 'g/kg'), q('0.1', '1')); eq([steps[0].given.shares[0].fraction, steps[0].given.fractions], [null, null], 'another spelling is not interpreted here'); }
+  // The places of the table. Their values come from Python (engine/verify_plant_engine.mjs).
+  eq(materialSteps(p, null).map((s) => [s.id, s.kind]), [[raw, 'enters'], [a, 'after'], [side, 'after'], [alone, 'after'], [out, 'leaves']], 'a block whose only stream goes to a product is shown as that product');
+  eq(materialSteps(p, a).map((s) => [s.title, s.material, s.stream]), [['Raw material', raw, 's1'], ['Washing', null, null]], 'the same material inside the stage'); }
 console.log(`plant contract: ${checks} checks passed`);

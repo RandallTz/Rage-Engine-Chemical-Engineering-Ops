@@ -244,6 +244,73 @@ def test_a_wrong_or_incomplete_plant_is_refused_with_its_place_and_reason(name):
     assert any(row[0] == code and text in row[3] for row in rows), rows
 
 
+def columns(change):
+    made = plants.calculation(edited(lambda p: change(p['materials'][0])))
+    return {basis: made['materials'][basis][0] for basis in ('mass', 'mole')}
+
+
+def shares(column, field):
+    return {row['substance']: row[field] for row in column['shares']}
+
+
+def fractions(**values):
+    return lambda m: m['composition']['fractions'].update({k: q(v, '1') for k, v in values.items()})
+
+
+def test_the_given_substances_are_stated_by_mass_and_by_moles():
+    def fifty(m):
+        fractions(ethanol=.5, water=.5)(m)
+        m['composition']['basis'] = 'mass'
+        m['amount'] = q(100, 'kg/h')
+    seen = columns(fifty)
+    ethanol, water = 46.069, 18.015        # g/mol, from tables
+    assert all(c['state'] == 'complete' and c['source'] == 'given' and not c['problems'] for c in seen.values())
+    assert shares(seen['mass'], 'amount') == pytest.approx({'ethanol': 50., 'water': 50.}) and seen['mass']['unit'] == 'kg/h'
+    assert seen['mole']['basis'] == 'mole' and seen['mole']['unit'] == 'kmol/h' and seen['mole']['total'] == pytest.approx(50 / ethanol + 50 / water, rel=1e-3)
+    assert shares(seen['mole'], 'percent')['water'] == pytest.approx(100 * ethanol / (ethanol + water), rel=1e-3)
+    # The same feed written in moles comes back to the same masses.
+    def moles(m):
+        fractions(**shares(seen['mole'], 'fraction'))(m)
+        m['composition']['basis'] = 'mole'
+        m['amount'] = q(seen['mole']['total'], 'kmol/h')
+    again = columns(moles)
+    assert shares(again['mass'], 'amount') == pytest.approx({'ethanol': 50., 'water': 50.}, rel=1e-9) and again['mass']['total'] == pytest.approx(100, rel=1e-9)
+
+
+@pytest.mark.parametrize('change, state, reason', [
+    (fractions(water=.9, ethanol=.6), 'contradictory', 'add up to 1.5'),
+    (fractions(water=.2, ethanol=.2), 'contradictory', 'add up to 0.4'),
+    (lambda m: m.update(amount=q(3, 'bar')), 'contradictory', 'not a unit'),
+    (lambda m: m['composition'].update(fractions={'water': q(.6, '1')}), 'incomplete', 'add up to 0.6'),
+    (lambda m: m['composition'].update(fractions={}), 'incomplete', 'composition is not given'),
+    (lambda m: m.update(amount=None), 'incomplete', 'amount is not given'),
+    (lambda m: (m.update(amount=None), m['composition'].update(fractions={})), 'not_given', 'amount is not given'),
+])
+def test_a_doubtful_raw_material_has_a_state_a_reason_and_no_invented_amount(change, state, reason):
+    for column in columns(change).values():
+        assert column['state'] == state and any(reason in text for text in column['problems'])
+        assert set(shares(column, 'amount').values()) == {None}
+        assert (column['total'] is None) == (column['unit'] is None)
+        assert column['fraction'] is None or column['fraction'] > 0
+
+
+def test_without_a_package_the_basis_stays_as_written_and_says_so():
+    made = plants.calculation(edited(lambda p: p.update(propertyPackage=None)))
+    written = separation()['materials'][0]['composition']['basis']
+    other = 'mole' if written == 'mass' else 'mass'
+    column = made['materials'][other][0]
+    assert column['basis'] == written and any('no property package' in text for text in column['problems'])
+
+
+def test_calculated_streams_state_their_substances_in_both_bases(solved):
+    seen = solved['separation'][2]
+    for basis, flow, factor in (('mass', 'massFlow', 3600), ('mole', 'molarFlow', 3.6)):
+        assert [c['id'] for c in seen['materials'][basis]] == [s['id'] for s in seen['streams']]
+        for column, stream in zip(seen['materials'][basis], seen['streams']):
+            assert column['state'] == 'complete' and column['total'] == pytest.approx(stream[flow] * factor)
+            assert sum(shares(column, 'amount').values()) == pytest.approx(column['total']) and column['percent'] == pytest.approx(100)
+
+
 def test_a_substance_without_a_unit_or_without_data_is_refused():
     with_acid = Drawing('ethanol', 'water', 'acid').raw(fractions={'ethanol': (0.3, '1'), 'water': (0.6, '1'), 'acid': (0.1, '1')}).equipment('H', 'flash_drum', 'D-101').stream('feed', 'raw', ('H', 'feed'))
     [row] = plants.calculation(with_acid.plant)['availability']

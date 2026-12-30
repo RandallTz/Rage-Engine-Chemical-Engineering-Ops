@@ -21,9 +21,19 @@ export type EngineFinding = {
   severity: 'missing' | 'wrong' | 'unavailable' | 'note'; code: string; subject: string;
   block: string | null; material: string | null; stream: string | null; field: string | null; message: string;
 };
+/** The substances of one raw material or stream, from Python. Null is always "not known", never zero.
+ *  `not_given`: neither composition nor amount; `incomplete`: something is missing; `contradictory`: it cannot be true, for
+ *  example fractions that add up to 1.5 or an amount in bar; `problems` says it in words. `basis` belongs to the fractions and
+ *  `unit` to the amounts. `total` is the amount of the whole; `fraction` and `percent` of the column are the sum of its shares. */
+export type MaterialValues = {
+  id: string; source: 'given' | 'calculated'; state: 'complete' | 'incomplete' | 'contradictory' | 'not_given'; basis: 'mass' | 'mole'; problems: string[];
+  unit: string | null; total: number | null; fraction: number | null; percent: number | null;
+  shares: { substance: string; amount: number | null; fraction: number | null; percent: number | null }[];
+};
+export type MaterialsByBasis = { mass: MaterialValues[]; mole: MaterialValues[] };
 export type PlantCalculation = {
   format: 'rage.plant-calculation'; version: 1; plant: string; ready: boolean;
-  availability: Availability[]; findings: EngineFinding[]; model: ModeloComun | null; selection: FlowsheetSelection | null;
+  availability: Availability[]; findings: EngineFinding[]; materials: MaterialsByBasis; model: ModeloComun | null; selection: FlowsheetSelection | null;
 };
 
 export type StreamShare = { substance: string; massFlow: number; molarFlow: number; massFraction: number | null; moleFraction: number | null };
@@ -43,7 +53,7 @@ export type ResultEquipment = {
 export type Balance = { entering: number; leaving: number; difference: number; relative: number };
 export type ResultNotice = { code: string; block: string | null; stream: string | null; message: string };
 export type PlantResult = {
-  format: 'rage.plant-result'; version: 1; plant: string; mode: 'steady'; sourceSignature: string; streams: ResultStream[]; equipment: ResultEquipment[];
+  format: 'rage.plant-result'; version: 1; plant: string; mode: 'steady'; sourceSignature: string; streams: ResultStream[]; materials: MaterialsByBasis; equipment: ResultEquipment[];
   balance: { mass: Balance; energy: Balance & { heat: number; work: number }; substances: { substance: string; entering: number; leaving: number; formed: number }[] };
   notices: ResultNotice[]; limits: { block: string; texts: string[] }[];
 };
@@ -55,16 +65,20 @@ const rows = (v: unknown, keys: string): v is Obj[] => Array.isArray(v) && v.eve
 const numbers = (v: Obj, keys: string) => keys.split(' ').every((k) => Number.isFinite(v[k]));
 function fail(): never { throw new Error('The Engine answered in a form that this screen does not know. The two may have different versions.'); }
 
+const known = (v: unknown) => v === null || Number.isFinite(v);
+const columns = (v: unknown, source: string) => has(v, 'mass mole') && [v.mass, v.mole].every((list) => rows(list, 'id source state basis problems unit total fraction percent shares')
+  && list.every((c) => c.source === source && ['complete', 'incomplete', 'contradictory', 'not_given'].includes(String(c.state)) && ['mass', 'mole'].includes(String(c.basis)) && Array.isArray(c.problems)
+    && (c.unit === null) === (c.total === null) && [c.total, c.fraction, c.percent].every(known) && rows(c.shares, 'substance amount fraction percent') && c.shares.every((s) => [s.amount, s.fraction, s.percent].every(known))));
 export function readPlantCalculation(value: unknown, plant: string): PlantCalculation {
-  if (!has(value, 'format version plant ready availability findings model selection') || value.format !== 'rage.plant-calculation' || value.version !== 1 || value.plant !== plant
-    || typeof value.ready !== 'boolean' || !rows(value.availability, 'block status reason calculatedAs options chosen proposed')
+  if (!has(value, 'format version plant ready availability findings materials model selection') || value.format !== 'rage.plant-calculation' || value.version !== 1 || value.plant !== plant
+    || typeof value.ready !== 'boolean' || !columns(value.materials, 'given') || !rows(value.availability, 'block status reason calculatedAs options chosen proposed')
     || !value.availability.every((row) => ['unavailable', 'choose', 'chosen'].includes(String(row.status)) && rows(row.options, 'reference title summary limits substances flow covers fits reasons'))
     || !rows(value.findings, 'severity code subject block material stream field message') || !value.findings.every((row) => ['missing', 'wrong', 'unavailable', 'note'].includes(String(row.severity)))
     || value.ready !== (object(value.model) && object(value.selection)) || value.ready !== value.findings.every((row) => row.severity === 'note')) fail();
   return value as unknown as PlantCalculation;
 }
 export function readPlantResult(value: unknown, plant: string): PlantResult {
-  if (!has(value, 'format version plant mode sourceSignature streams equipment balance notices limits') || value.format !== 'rage.plant-result' || value.version !== 1 || value.plant !== plant || value.mode !== 'steady'
+  if (!has(value, 'format version plant mode sourceSignature streams materials equipment balance notices limits') || value.format !== 'rage.plant-result' || value.version !== 1 || value.plant !== plant || value.mode !== 'steady' || !columns(value.materials, 'calculated')
     || !rows(value.streams, 'id name from to massFlow molarFlow temperature pressure phase vapourFraction specificEnthalpy reason substances')
     || !value.streams.every((row) => numbers(row, 'massFlow molarFlow pressure specificEnthalpy') && rows(row.substances, 'substance massFlow molarFlow massFraction moleFraction') && row.substances.every((s) => numbers(s, 'massFlow molarFlow')))
     || !rows(value.equipment, 'block unit calculatedAs heat work temperature liquidVolume outletPhase') || !value.equipment.every((row) => numbers(row, 'heat'))
