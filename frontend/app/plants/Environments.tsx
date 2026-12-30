@@ -15,7 +15,7 @@ export default function Environments({ plant, current, progress, onOpen }: { pro
     <nav className={styles.environments} aria-label="Phases" data-current={current}>{ENVIRONMENTS.map((e, i) => (
       <button key={e.id} type="button" aria-current={current === e.id ? 'step' : undefined} onClick={() => onOpen(e.id)}>
         <b>{i + 1}</b><strong>{e.label}</strong>
-        <span>{(e.id !== 'setup' || current !== 'plant' || progress.setup.state !== 'ok') && <System state={progress[e.id].state}>{progress[e.id].text}</System>}{e.id === 'setup' && current === 'plant' && <SubstanceNames plant={plant} most={8} />}</span>
+        <span>{(e.id !== 'setup' || current === 'setup' || progress.setup.state !== 'ok') && <System state={progress[e.id].state}>{progress[e.id].text}</System>}{e.id === 'setup' && current !== 'setup' && <SubstanceNames plant={plant} most={8} />}</span>
       </button>))}</nav>
   );
 }

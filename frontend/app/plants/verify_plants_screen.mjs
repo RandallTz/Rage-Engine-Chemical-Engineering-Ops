@@ -18,10 +18,10 @@ const until = async (f, text) => { const end = Date.now() + 6000; let v; do { v 
 const plant = (test, text) => until(async () => { const p = (await stored())[0]; return p && test(p) ? p : null; }, text);
 const button = (name, exact = true) => page.getByRole('button', { name, exact });
 const diagram = page.locator('.react-flow'), nodeOf = (name) => diagram.locator('.react-flow__node').filter({ hasText: name }).first();
-const tray = async (id) => { const b = page.locator(`#plant-${id}-toggle`); if (await b.getAttribute('aria-expanded') !== 'true') await b.click(); await page.locator('#plant-tray').waitFor(); };
+const tray = async (id) => { const b = page.locator(`#plant-${id}-toggle`); if (await b.getAttribute('aria-expanded') !== 'true') await b.click(); await page.locator(id === 'add' ? '[data-item]' : '#plant-tray').first().waitFor(); };
 const add = async (item) => { await tray('add'); await page.locator(`[data-item="${item}"]`).click(); };
 const shut = async () => { if (await button('Close data').count()) { await button('Close data').click(); await page.waitForTimeout(350); } }, pick = async (name) => { await shut(); await nodeOf(name).click(); await button('Close data').waitFor(); await page.waitForTimeout(550); };
-const sheet = (name) => page.locator('[data-depth] > header h2', { hasText: name }).waitFor(), linked = async (from, to, test) => { if (!(await stored())[0].streams.some(test)) await drag(from, to); };
+const sheet = (name) => page.locator('[data-depth] header h2', { hasText: name }).waitFor(), linked = async (from, to, test) => { if (!(await stored())[0].streams.some(test)) await drag(from, to); };
 const portOf = (id, p) => page.locator(`[data-port="${id}:${p}"]`);
 async function drag(from, to) {
   const a = await from.boundingBox(), b = await to.boundingBox(); assert.ok(a && b, 'both ends are visible');

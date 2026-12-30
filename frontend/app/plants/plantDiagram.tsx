@@ -69,7 +69,7 @@ export function nextMaterialPosition(plant: Plant, role: 'raw_material' | 'produ
   return role === 'raw_material' ? [0, 181] : [right, 181];
 }
 
-export function plantDiagram(plant: Plant, level: string | null, findings: Finding[], values: (id: string) => MaterialValues | null = () => null, calculated = false): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
+export function plantDiagram(plant: Plant, level: string | null, findings: Finding[], values: (id: string) => MaterialValues | null = () => null, calculated = false, reading: { stream: (id: string) => string[] | undefined; equipment: (id: string) => string | null } | null = null): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
   const nodes: DiagramNode[] = [];
   const marks = (id: string) => findings.filter((f) => f.select === id && isPending(f));
   const mark = (id: string) => { const rows = marks(id); return rows.length ? <span className={styles.mark} data-severity={rows.some((f) => f.severity === 'wrong') ? 'wrong' : 'missing'} title={rows.map((f) => f.message).join('\n')}>{rows.length}</span> : null; };
@@ -85,7 +85,7 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
   // The shares in words beside their colours, or what is wrong with them.
   const saidOf = (m: Material | undefined, otherwise: string) => { if (m?.role !== 'raw_material') return otherwise; const problem = compositionProblem(m.composition); return problem?.severity === 'wrong' ? problem.short : compositionText(plant, m) || otherwise; };
   // A calculated stream: how much leaves, and its colours.
-  const amountOf = (v: MaterialValues | null, otherwise: string) => (v && v.total !== null ? `${number(v.total)} ${v.unit}` : otherwise), barOf = (v: MaterialValues | null) => (v ? <MaterialBar plant={plant} values={v} /> : null);
+  const amountOf = (v: MaterialValues | null, otherwise: string) => (v && v.total !== null && !reading ? `${number(v.total)} ${v.unit}` : otherwise), barOf = (v: MaterialValues | null) => (v ? <MaterialBar plant={plant} values={v} /> : null);
   const source = (s: Stream) => { const { from } = rootStream(plant, s); return 'material' in from ? plant.materials.find((m) => m.id === from.material) : undefined; };
   if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? amountOf(values(m.id), 'Leaves the plant') : saidOf(m, m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material'), m.role === 'product' ? 'in' : 'out', at(plant.layout, m.id) ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`, m.role === 'product' ? barOf(values(m.id)) : matterOf(m));
   else {
@@ -100,7 +100,7 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
       nodes.push({
         id: b.id, position, ...size, label: `${kind} ${b.name}`, canEnter: false,
         ports: equipmentPorts(b.kind).map((p) => ({ id: p.id, direction: p.direction, ...anchors[p.anchor], label: `${p.label} (${p.direction === 'in' ? 'inlet' : 'outlet'}${p.kind === 'material' ? '' : `, ${p.kind}`})`, kind: p.kind })),
-        content: <div className={styles.equipment} data-aside={equipmentPorts(b.kind).some((p) => p.anchor === 'bottom' && plant.streams.some((s) => [s.from, s.to].some((e) => 'port' in e && e.block === b.id && e.port === p.id)))}><ProcessSymbol name={symbol} /><div><strong>{b.name}{mark(b.id)}</strong><small>{kind}</small></div></div>,
+        content: <div className={styles.equipment} data-aside={equipmentPorts(b.kind).some((p) => p.anchor === 'bottom' && plant.streams.some((s) => [s.from, s.to].some((e) => 'port' in e && e.block === b.id && e.port === p.id)))}><ProcessSymbol name={symbol} /><div><strong>{b.name}{mark(b.id)}</strong><small>{reading?.equipment(b.id) ?? kind}</small></div></div>,
       });
       continue;
     }
@@ -115,7 +115,7 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
   }
   const edges = streamsIn(plant, level).map((s): DiagramEdge => {
     const from = s.from, port = 'port' in from ? equipmentPorts(findBlock(plant, from.block)!.kind).find((p) => p.id === from.port) : null;
-    return { id: s.id, from: endOf(s.from, 'out'), to: endOf(s.to, 'in'), label: streamName(plant, s), spoken: `Stream ${streamName(plant, s)}`, kind: port?.kind ?? 'material' };
+    return { id: s.id, from: endOf(s.from, 'out'), to: endOf(s.to, 'in'), label: streamName(plant, s), spoken: `Stream ${streamName(plant, s)}`, kind: port?.kind ?? 'material', note: reading?.stream(rootStream(plant, s).id) };
   });
   return { nodes, edges };
 }

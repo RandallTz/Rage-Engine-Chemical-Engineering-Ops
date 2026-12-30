@@ -69,7 +69,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const showBlock = (id: string) => { setView({ level: (findBlock(plant, id) ?? plant.streams.find((s) => s.id === id))?.parent ?? null, selection: [id], data: true }); if (phase !== 'plant') go('plant'); };
   const label = phase === 'plant' ? path.at(-1)?.name ?? 'Stages' : { cover: plant.name, setup: 'Setup', results: 'Results' }[phase];
   return (
-    <div className={styles.workspace} data-plant-environment={phase === 'cover' ? undefined : phase}>
+    <div className={styles.workspace} data-environment={phase} data-plant-environment={phase === 'cover' ? undefined : phase}>
       <header className={styles.bar}>
         <Link href="/plants" className={styles.back}>All plants</Link>
         {phase !== 'cover' && <h1 title={plant.name}><button type="button" onClick={() => go('cover')}>{plant.name}</button></h1>}
@@ -90,7 +90,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
         {phase === 'cover' && <PlantCover plant={plant} progress={progressOf} onOpen={go} />}
         {phase === 'setup' && <SetupPhase plant={plant} edit={edit} units={units} engine={engine} calculation={calculation} findings={findings} onNext={() => go('plant')} />}
         {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={undo} redo={redo} findings={findings} engine={calculation} onShow={showBlock} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
-        {phase === 'results' && <ResultsPhase plant={plant} edit={edit} units={units} study={study} step={sheet} setStep={setSheet} findings={findings} engine={calculation} onShow={showBlock} onOpen={go} />}
+        {phase === 'results' && <ResultsPhase plant={plant} edit={edit} units={units} study={study} step={sheet} setStep={setSheet} level={level} onLevel={(id) => setView({ level: id, selection: [], data: false })} findings={findings} engine={calculation} onShow={showBlock} onOpen={go} />}
       </Deck>
     </div>
   );

@@ -36,3 +36,4 @@
 .empty { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; pointer-events: none; padding: 32px; text-align: center; }
 /* A page may outline every child of a selected node; only the drawing is outlined here. */
 .canvas :global(.react-flow__node.selected) > .port { outline: none; }
+.note { position: absolute; display: flex; flex-direction: column; align-items: center; padding: 1px 4px; background: var(--diagram-bar, #181c22); color: var(--diagram-text, #e7e9ed); font-size: 11px; line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }

@@ -7,6 +7,7 @@ import { resultCsv } from './engine/csv';
 import { UNIT_SETS, type DisplayUnits, type UnitSet } from './engine/displayUnits';
 import type { StudyControl } from './engine/useStudy';
 import MaterialTable from './MaterialTable';
+import PlantMap, { type Picked } from './PlantMap';
 import { plantFileName } from './plantStore';
 import { BalanceTables, EquipmentTable, Products, ResultNotices, StreamTables } from './ResultTables';
 import StudyStep from './StudyStep';
@@ -37,16 +38,19 @@ function Verdict({ plant, findings, engine, onOpen, onShow }: { plant: Plant; fi
   );
 }
 
-type Props = { plant: Plant; edit: EditPlant; findings: Finding[]; engine: Calculation; units: DisplayUnits; study: StudyControl; step: ResultStep; setStep: (step: ResultStep) => void; onOpen: (phase: 'setup' | 'plant') => void; onShow: (block: string) => void };
+type Props = { plant: Plant; edit: EditPlant; findings: Finding[]; engine: Calculation; units: DisplayUnits; study: StudyControl; step: ResultStep; setStep: (step: ResultStep) => void; level: string | null; onLevel: (id: string | null) => void; onOpen: (phase: 'setup' | 'plant') => void; onShow: (block: string) => void };
 /** What was calculated, in sheets, or why there is nothing yet. A result of the plant before an edit is always marked. */
-export default function ResultsPhase({ plant, edit, findings, engine, units, study, step, setStep, onOpen, onShow }: Props) {
+export default function ResultsPhase({ plant, edit, findings, engine, units, study, step, setStep, level, onLevel, onOpen, onShow }: Props) {
+  const [map, setMap] = useState(true), [picked, setPicked] = useState<Picked | null>(null), chosen = (kind: Picked['kind']) => (picked?.kind === kind ? picked.id : undefined);
+  const pick = (p: Picked) => { setPicked(p); setStep(p.kind === 'stream' ? 'streams' : 'equipment'); };
   const { result } = engine, current = isCurrent(engine), [basis, setBasis] = useState<'mass' | 'mole'>('mass'), versions = useKept(plant.id).kept?.versions.length ?? 0, run = study.study, at = STEPS.find((s) => s.id === step)!, tables = step !== 'study' && step !== 'versions';
   const calculated: { state: State; text: string } = !result ? { state: 'idle', text: 'Not calculated' } : current ? { state: 'ok', text: 'Calculated' } : { state: 'todo', text: 'Outdated' };
   const state = (id: ResultStep): { state: State; text: string } => (id === 'summary' ? says(engine) : id === 'versions' ? { state: 'idle', text: versions ? `${versions} kept` : 'None kept' }
     : id !== 'study' ? calculated : !run ? { state: 'idle', text: 'Optional' } : run.status === 'running' ? { state: 'idle', text: `${run.points.length} of ${run.texts.length}` } : study.outdated ? { state: 'todo', text: 'Outdated' } : run.status === 'done' ? (run.points.some((p) => !p.result) ? { state: 'todo', text: `${run.points.filter((p) => p.result).length} of ${run.points.length} points` } : { state: 'ok', text: `${run.points.length} points` }) : { state: 'todo', text: 'Stopped' });
   return (
-    <div className={styles.setup} data-steps="many">
-      <nav className={styles.steps} aria-label="Result sheets">{STEPS.map((s) => <button key={s.id} type="button" aria-current={s.id === step ? 'true' : undefined} onClick={() => setStep(s.id)}><strong>{s.title}</strong><System state={state(s.id).state}>{state(s.id).text}</System></button>)}</nav>
+    <div className={styles.reading}>
+      {map && <PlantMap plant={plant} level={level} engine={engine} units={units} onLevel={onLevel} onPick={pick} />}
+      <div className={styles.tabs}><nav aria-label="Result sheets">{STEPS.map((s) => <button key={s.id} type="button" aria-current={s.id === step ? 'true' : undefined} onClick={() => setStep(s.id)}><strong>{s.title}</strong><System state={state(s.id).state}>{state(s.id).text}</System></button>)}</nav><button type="button" className={styles.mapToggle} aria-expanded={map} onClick={() => setMap(!map)}>{map ? 'Hide the plant' : 'Show the plant'}</button></div>
       <section className={styles.step} aria-label={`Sheet: ${at.title}`}>
         <header className={styles.stepHead}><div><h2>{at.title}</h2><p>{at.about}</p></div>
           {(result || run) && <div>{step === 'streams' && <div className={styles.switch} role="group" aria-label="Composition by">{(['mass', 'mole'] as const).map((b) => <button key={b} type="button" aria-pressed={basis === b} onClick={() => setBasis(b)}>{b === 'mass' ? 'Mass' : 'Moles'}</button>)}</div>}
@@ -57,8 +61,8 @@ export default function ResultsPhase({ plant, edit, findings, engine, units, stu
           {step === 'summary' && <Verdict plant={plant} findings={findings} engine={engine} onOpen={onOpen} onShow={onShow} />}
           {tables && step !== 'summary' && !result && <p className={styles.quiet}>Nothing has been calculated yet.</p>}
           {tables && result && <div data-old={!current} className={styles.numbers}>{!current && <System state="todo" block>Outdated: before the last edit</System>}
-            {step === 'summary' && <><Products plant={plant} result={result} units={units} /><ResultNotices plant={plant} result={result} /></>}{step === 'streams' && <StreamTables plant={plant} result={result} units={units} basis={basis} />}
-            {step === 'equipment' && <EquipmentTable plant={plant} result={result} units={units} onShow={onShow} />}{step === 'balances' && <BalanceTables plant={plant} result={result} units={units} />}</div>}
+            {step === 'summary' && <><Products plant={plant} result={result} units={units} /><ResultNotices plant={plant} result={result} /></>}{step === 'streams' && <StreamTables plant={plant} result={result} units={units} basis={basis} chosen={chosen('stream')} />}
+            {step === 'equipment' && <EquipmentTable chosen={chosen('equipment')} plant={plant} result={result} units={units} onShow={onShow} />}{step === 'balances' && <BalanceTables plant={plant} result={result} units={units} />}</div>}
           {step === 'summary' && <section className={styles.resultSection} aria-label="Materials">{result && <h3>Materials</h3>}<MaterialTable plant={plant} level={null} engine={engine} /></section>}
           {step === 'study' && <StudyStep plant={plant} edit={edit} engine={engine} units={units} control={study} />}
           {step === 'versions' && <VersionsStep plant={plant} edit={edit} engine={engine} units={units} />}

@@ -12,7 +12,7 @@ One level of a hierarchical diagram: blocks with connection points, orthogonal l
 - `setDiagramItem(event, text)` starts a drag from a list; `onDropItem` receives that text and the position.
 - Undo and redo are callbacks: pair the diagram with `edit-history`.
 - Each level opens fitted to the window. While the whole drawing is in view it stays in view when something is added or the window changes.
-- `hidePath` leaves the level path to the page. `covered` is the width that a panel of the page covers on the right. `onActivate` reports every click on a node, and Enter on a selected node that cannot be opened.
+- `hidePath` leaves the level path to the page. `covered` is the width that a panel of the page covers on the right. `headroom` is the height covered at the top. `ground` chooses dots or lines and their distance; they move and scale with the drawing. The `note` of an edge writes lines above its label, for example the values of a stream. `onActivate` reports every click on a node, and Enter on a selected node that cannot be opened.
 
 | Action | Mouse | Keyboard |
 |---|---|---|

@@ -40,6 +40,13 @@ try {
   const [file] = await Promise.all([page.waitForEvent('download'), button('Download table').click()]), csv = fs.readFileSync(await file.path(), 'utf8'); assert.equal(file.suggestedFilename(), 'warm-wine-results.csv'); assert.match(csv, /Temperature \(°C\)/); assert.ok(csv.includes(String(out.temperature - 273.15)));
   await sheet(/Equipment/); await region('Equipment').getByRole('cell', { name: '25', exact: true }).waitFor(); await sheet(/Balances/); await region('Balance of each substance').waitFor(); await shot('4-balances');
 
+  // The drawing stays above the tables with the values on it: what is picked there is found in its table.
+  const map = region('The plant with its results'), brief = (x) => Number(x.toPrecision(4)).toLocaleString('en', { maximumFractionDigits: 6 }); await map.getByText(`${brief(out.temperature - 273.15)} °C`, { exact: true }).waitFor(); assert.equal(await map.locator('.react-flow__node.draggable').count(), 0, 'only to read');
+  await map.locator('.react-flow__node').filter({ hasText: 'Warm wine out' }).click(); await region('Streams').locator('tr[data-on=true]').getByRole('rowheader', { name: '2', exact: true }).waitFor();
+  await map.locator('.react-flow__node').filter({ hasText: 'Heating' }).dblclick(); await map.getByRole('navigation', { name: 'Level' }).getByText('Heating').waitFor(); await map.locator('.react-flow__node').filter({ hasText: 'Heat' }).nth(0).waitFor(); await map.locator('.react-flow__node').filter({ hasText: '1 unit' }).dblclick();
+  await map.getByText(`${brief(one.equipment[0].heat / 1000)} kW, ${brief(one.equipment[0].temperature - 273.15)} °C`).waitFor(); await map.locator('.react-flow__node').filter({ hasText: 'H-101' }).click(); await region('Equipment').locator('tr[data-on=true]').getByText('H-101').waitFor(); await shot('9-map-equipment');
+  await button('Hide the plant').click(); assert.equal(await map.count(), 0); await button('Show the plant').click(); await map.getByRole('button', { name: 'Stages' }).click(); await sheet(/Summary/);
+
   // It is there after a reload, and a version of it can be compared and brought back.
   assert.equal((await kept()).last.result.sourceSignature, one.sourceSignature); await page.reload(); await said(/^Calculated$/); await card.waitFor(); assert.equal(answers.length, 1, 'nothing was calculated again');
   await sheet(/Versions/); await page.getByLabel('Name', { exact: true }).fill('First'); await button('Keep this version').click(); await page.getByText('The plant is now the version “First”.').waitFor();
