@@ -13,13 +13,16 @@ import copy
 import mpmath as mp
 import numpy as np
 import pytest
+import sympy as sp
 from sympy.core.function import AppliedUndef
 from chemicals.elements import simple_formula_parser
 from chemicals.identifiers import search_chemical
 from core.compilador.derived import DerivedSystem, resolve_system
 from core.compilador.derived_graph import LoweringError, source_signature
 from core.modelo import leer_modelo_comun
-from equilibrium_reaction_liquid_inputs import (SPECIES, NU, ACETONE, TEMPERATURE, PRESSURE, esterification,
+from derived_closure_inputs import _datum
+from equilibrium_reaction_inputs import author
+from equilibrium_reaction_liquid_inputs import (SPECIES, NU, ACETONE, TEMPERATURE, PRESSURE, esterification, _SharedAuthor,
                                                 reference_extent)
 
 OWNER = 'liquid'
@@ -127,6 +130,90 @@ def test_ideal_solution_package_accepts_only_the_ideal_relation(model, ideal_for
     diagnostic = _rejected(_with_package(model, 'mezcla-ideal'))
     assert diagnostic['code'] == 'reaction_chemical_potential_provider_mismatch'
     assert diagnostic['path'].startswith('operation.')
+
+
+# --- the relations of the state functions at prescribed T and P (review of the rigid regions, second round) -----
+def _with_rows(model, owner, rows, constants=None, select=True, phase_volume=None):
+    """The model with recorded relations (left, right), each selected as a reconstruction; constants: values of mu_i0 at the datum T and P."""
+    changed = copy.deepcopy(model); t = sp.Symbol('t', real=True)
+    a = _SharedAuthor(changed); a.definition = copy.deepcopy(changed['motores']['equationWorkbench']); a.refresh()
+    execution = changed['motores']['derivedExecution']
+    known = {str(q.func): q for q in a.result.introduced.values() if isinstance(q, sp.core.function.AppliedUndef)}
+    ids = {n: a.quantity(sp.Function(n + '__' + owner)(t)) for n in ('T', 'P', 'V', 'U', 'H', 'S', 'G', *(q + str(i) for q in ('n_', 'mu_') for i in range(1, 5)))}
+    ids.update({'mu0_' + str(i): a.quantity(known.get('pureLiquidPotential' + str(i), known.get('standardPotential' + str(i)))) for i in range(1, 5)})
+    ids['N'] = '(' + '+'.join(ids['n_' + str(i)] for i in range(1, 5)) + ')'
+    ids['EULER'] = '+'.join(ids['n_' + str(i)] + '*' + ids['mu_' + str(i)] for i in range(1, 5))
+    if 'activityCoefficient1' in known:
+        ids['gamma'] = a.quantity(known['activityCoefficient1'])
+    rows = list(rows)
+    if constants is not None:
+        a.append('declare_symbol', family='thermodynamics', name='molarEnergyUnit', unit='J/mol')
+        execution['parameters']['molarEnergyUnit'] = _datum(changed, 'molarEnergyUnit', 1, 'J/mol')
+        rows = [('{mu0_' + str(i) + '}', repr(float(v)) + '*molarEnergyUnit') for i, v in enumerate(constants, 1)] + rows
+        for i, key in DerivedSystem(copy.deepcopy(model)).algebraic_block.potential_rows.items():
+            execution['reconstructions'].append({'quantityId': ids['mu_' + str(i + 1)], 'equationId': key})
+    if phase_volume:
+        del execution['parameters'][ids['V']]
+        rows = [('{V}', phase_volume)] + rows
+    for left, right in rows:
+        key = a.relation(left.format(**ids), right.format(**ids), 'One more relation', 'thermodynamics', 'constitutive')
+        if select:
+            execution['reconstructions'].append({'quantityId': left.format(**ids), 'equationId': key})
+    changed['motores']['equationWorkbench'] = a.definition
+    return _resign(changed)
+
+
+@pytest.fixture(scope='module', params=['gas', 'liquid'])
+def isothermal(request, model):
+    return (author(), 'gas') if request.param == 'gas' else (model, OWNER)
+
+
+@pytest.mark.parametrize('select', [False, True])
+@pytest.mark.parametrize('left, right', [
+    ('{U}', '3*{N}*gasConstant*{T}'), ('{H}', '3*{N}*gasConstant*{T}'), ('{G}', '3*{N}*gasConstant*{T}'), ('{S}', '{N}*gasConstant'),
+    ('{S}', '({H}-2*{G})/{T}'), ('{mu0_1}', '{mu0_2}'), ('{mu0_1}', '-3*gasConstant*{T}'),
+])
+def test_a_false_state_relation_is_refused_at_prescribed_temperature_and_pressure(isothermal, left, right, select):
+    changed = _with_rows(*isothermal, [(left, right)], select=select)
+    row = _rejected(changed)
+    assert (row['code'], row['equationId']) == ('package_relation_mismatch', 'operation.' + str(changed['motores']['equationWorkbench']['cursor']))
+
+
+def test_a_false_activity_coefficient_is_refused(model):
+    assert _rejected(_with_rows(model, OWNER, [('{gamma}', '1')]))['code'] == 'package_relation_mismatch'
+
+
+@pytest.mark.parametrize('left, right', [('{G}', '{EULER}'), ('{H}', '{G}+{T}*{S}'), ('{S}', '({H}-{G})/{T}')])
+def test_a_true_state_relation_is_admitted_at_prescribed_temperature_and_pressure(isothermal, left, right):
+    DerivedSystem(_with_rows(*isothermal, [(left, right)], select=False))
+
+
+def test_a_relation_with_the_vessel_volume_is_refused_and_one_with_the_phase_volume_is_proved(isothermal):
+    """The datum V is the volume of the vessel (1 m3), so U = H - P V would not be the internal energy of the phase."""
+    assert _rejected(_with_rows(*isothermal, [('{U}', '{H}-{P}*{V}')], select=False))['code'] == 'package_relation_volume_mismatch'
+    base, owner = isothermal
+    if owner == 'gas':
+        DerivedSystem(_with_rows(base, owner, [('{U}', '{H}-{N}*gasConstant*{T}')], select=False))
+        row = _rejected(_with_rows(base, owner, [('{U}', '{H}-{P}*{V}')], phase_volume='2*{N}*gasConstant*{T}/{P}'))
+        assert row['code'] == 'package_relation_mismatch'
+
+
+@pytest.mark.parametrize('case', ['gas', 'ideal solution'])
+def test_a_published_gibbs_energy_is_that_of_the_phase(ideal_form, case):
+    """G = sum n_i mu_i with the four mu_i0 recorded as their values at the datum T and P: every row is true and the
+    run publishes G; one value off by 1 % is refused."""
+    base, owner = (author(), 'gas') if case == 'gas' else (_with_package(ideal_form, 'mezcla-ideal'), OWNER)
+    block = DerivedSystem(copy.deepcopy(base)).algebraic_block
+    T, P = float(block.temperature), float(block.pressure)
+    standard = [float(v) for v in block.provider.mu_standard(T, P)]
+    result = resolve_system(DerivedSystem(_with_rows(base, owner, [('{G}', '{EULER}')], constants=standard)))
+    assert result['estado'] == 'resuelto'
+    last = {r['nombre']: r['valores'][-1] for r in result['series']}
+    n = np.array([last[f'n_{i}__{owner}(t)'] for i in range(1, 5)])
+    expected = float(n @ (np.array(standard) + 8.314462618 * T * np.log(n / n.sum() * (P / 1e5 if case == 'gas' else 1.))))
+    assert abs(last[f'G__{owner}(t)'] / expected - 1) < 1e-12
+    standard[1] *= 1.01
+    assert _rejected(_with_rows(base, owner, [('{G}', '{EULER}')], constants=standard))['code'] == 'package_relation_mismatch'
 
 
 def test_relation_without_activity_coefficient_is_rejected_for_unifac(ideal_form):
