@@ -2018,8 +2018,8 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
         partial = partial or document['termination']['reason'] != 'completed'
     from .premise_margins import dynamic_margins
     margins = dynamic_margins(system, physical_times, values, runtime, trajectory, time_scale)  # last: it evaluates the guards again
-    from .result_notices import boiling, document
-    notices = document(boiling(getattr(system, 'closures', None), physical_times, values))
+    from .result_notices import boiling, document as notice_document
+    notices = notice_document(boiling(getattr(system, 'closures', None), physical_times, values))
     return conjunto(system.model['id'], system.model['nombre'], 'fallido' if not values else 'parcial' if partial else 'resuelto',
         {'motor': 'rage.compilador.derived', 'metodo': system.method, 'firma': signature,
          'compilation': system.report, 'pasos': trajectory.pasos, 'rechazos': trajectory.rechazos,

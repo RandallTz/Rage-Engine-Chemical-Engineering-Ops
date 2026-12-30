@@ -202,12 +202,18 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
             for key_id in (variable if isinstance(variable,list) else [variable]):
                 groups.setdefault(display[key_id][2],{})[published['stage']-1] = key_id
     if not dynamic:
+        named = set()
         for group,members in groups.items():
             sources = [members.get(j) for j in range(len(stages))]
             first = by_id[next(k for k in sources if k)]
             if any(by_id[k]['unidadSI']!=first['unidadSI'] or by_id[k]['dimension']!=first['dimension'] for k in sources if k):
                 continue
             target = identity+'.profile.'+first['id'].split('.stage.',1)[1].split('.',1)[1]
+            # A profile is named after its first member. Two templates may give one name to two quantities (species 2 is
+            # water in one and acetic acid in the other): the later profile also names the stage of its first member.
+            if target in named:
+                target += f'.from_stage.{next(j for j,k in enumerate(sources) if k)+1}'
+            named.add(target)
             label,rank,_ = display[first['id']]
             rows.append(serie(target,label,first['unidadSI'],['j'],[by_id[k]['valores'] if k else None for k in sources],propietarioId=identity))
             display[target] = (label,rank,group)

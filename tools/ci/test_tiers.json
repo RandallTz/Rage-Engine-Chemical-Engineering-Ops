@@ -101,6 +101,7 @@
     "group-8": [
       "test_published_templates.py",
       "test_result_notices.py",
+      "test_mixed_templates.py",
       "test_common_phase_window.py",
       "test_composition_slices.py",
       "test_demo01_reactor.py",
@@ -447,6 +448,7 @@
     "test_flowsheet_work.py": 130.0,
     "test_published_templates.py": 320.0,
     "test_result_notices.py": 215.0,
+    "test_mixed_templates.py": 115.0,
     "test_shaft_connections.py": 200.0,
     "test_rotor_dynamics.py": 660.0,
     "test_reversing_network.py": 260.0,
