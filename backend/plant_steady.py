@@ -1,64 +1,80 @@
-"""What is known of a drawn plant before it is solved: refuse a unit that has no steady state, and say why.
+"""What is known of a drawn plant before it is solved.
 
-It follows the liquid from the raw materials down. A liquid tank keeps the substances of its feed and leaves with its
-enthalpy plus the heat; a drum separates its feed at its pressure with that heat; a reactor changes it only within its
-stoichiometry. That fixes the liquid that must leave each unit, exactly for tanks and drums and as a largest volume for
-reactors. The recorded equation of the outlet of the unit (`_outlet`), read from the published deduction and not written
-here, then says whether that flow leaves with a positive liquid level. Whatever is not known is not checked: the solver
-still decides, so a plant is refused only for a shown reason.
+It follows the liquid from the raw materials down, with the property package that the units use:
+
+- a mixer adds what enters; a splitter divides it; both keep the enthalpy;
+- a liquid tank keeps the substances of its feed and leaves with its enthalpy plus the heat;
+- a drum separates its feed at its pressure with that heat;
+- a reactor has the steady state of its own recorded balances (`plant_recorded.Reactor`). It is only solved when something
+  after it needs it; otherwise the largest volume that its reactions can make is enough for the check of the level.
+
+A recycle is followed around until what comes back is what went in. That gives four things: a refusal of a unit that has no
+steady state, with its reason; the heat duty that gives a wanted temperature; a refusal of a recycle that accumulates; and
+the values where the solver starts. The solver still decides: whatever is not known is not checked, and the result is always
+the one of the Engine.
 """
-import functools
+from dataclasses import dataclass
 import math
 
-from backend.plant_units import DISCHARGE, EQUIPMENT, OUTFLOW, parameter, show
+import numpy as np
+
+from backend import plant_recorded as recorded
+from backend.plant_units import DISCHARGE, EQUIPMENT, OUTFLOW, discharge, feed, parameter, show
+from core.compilador.derived_graph import LoweringError
 from core.modelo import published_templates as library
 from core.termodinamica import derived_bridge as bridge
 
 
-THIN = 200.     # Pa: about 2 cm of liquid. Closer to the edge than this the solver may fail although a steady state exists.
+THIN = 200.          # Pa: about 2 cm of liquid. Closer to the edge than this the solver may fail although a steady state exists.
+FAR = 2.             # times outside the published flow range
+ROUNDS = 80          # times around the recycles
+CLOSED = 1e-11       # relative change around the recycles that is a converged one; ACCEPTED when the rounding of the flash allows no better
+ACCEPTED = 1e-8
 
 
-@functools.lru_cache(maxsize=32)
-def _outlet(identity, version, mark):
-    """f(data, F, v) of the recorded momentum equation of the outlet path: dF/dt of a vessel without liquid level.
+@dataclass(frozen=True)
+class Liquid:
+    """kg/s, {cas: mol/s} or None, m3/s or None, W or None. The enthalpy is in the reference of the property package."""
+    flow: float
+    moles: dict | None = None
+    volume: float | None = None
+    enthalpy: float | None = None
 
-    `F` kg/s leaves and `v` m3/kg is its specific volume. The equation grows with the level, so a steady state with a
-    positive level exists exactly when f < 0. `mark` is the fingerprint of the publication."""
-    import sympy as sp
-    from core.mathematics.dimensions import catalog
-    from core.modelo.equation_workbench import build
-    model = library.install(identity, version)['model']
-    replayed, selection = build(model), model['motores']['derivedExecution']
-    quantities = {**catalog(replayed.graph, replayed.units), **replayed.introduced}
-    state = next(row for row in selection['states'] if selection['initialValues'].get(row['quantityId']) == OUTFLOW)
-    flow, rate = quantities[state['quantityId']], replayed.graph.nodes[state['equationId']].equation.rhs
-    closure = {name: next(q for q in rate.atoms(sp.core.function.AppliedUndef) if q.func.__name__.startswith(name))
-               for name in ('liquid_volume__', 'phase_v__', 'phase_M__')}
-    data = {quantities[q]: sp.Symbol('d_' + str(i)) for i, q in enumerate(selection['parameters'])}
-    keys = list(selection['parameters'].values())
-    F, v = sp.symbols('F v', positive=True)
-    level = sp.diff(rate, closure['liquid_volume__'])
-    if sp.diff(level, closure['liquid_volume__']) != 0 or level.is_zero:
-        raise ValueError(f'{identity}: the outlet does not depend on the level as expected.')
-    empty = rate.subs(closure['liquid_volume__'], 0).subs({flow: F, closure['phase_v__']: v * closure['phase_M__']}).xreplace(data)
-    symbols = [data[quantities[q]] for q in selection['parameters']]
-    if sp.simplify(empty).free_symbols - {F, v, *symbols}:
-        raise ValueError(f'{identity}: the outlet depends on more than its flow, its density and its data.')
-    call = sp.lambdify([*symbols, F, v], sp.simplify(empty), 'math')
-    # Two keys can name the same datum (gravity of the vessel and of the path).
-    return lambda values, flow, volume: call(*[values[k] for k in keys], flow, volume)
+
+class _Draft(list):
+    """The findings of one round of a recycle that is not closed yet."""
+    def add(self, *a, **k): pass
+
+    def of_block(self, *row):
+        self.append(row)
+
+
+class _Unknown(Exception):
+    pass
+
+
+class _NoState(ValueError):
+    """A unit without a steady state, with a reason for the person."""
+
+
+def _plain(error):
+    """Why a unit has no state, without the words of the package."""
+    if isinstance(error, _NoState):
+        return str(error)
+    if isinstance(error, bridge.DerivedThermoError) and error.code == 'OUT_OF_DOMAIN':
+        return 'Its temperature would leave the range of the property package.'
+    return 'No steady state of it was found with these data.'
 
 
 def _edge(rate, values, key, flow, volume):
-    """The pressure at which `rate` is zero: the recorded equation is linear in it."""
-    at = lambda p: rate({**values, key: p}, flow, volume)
+    """The pressure at which the outlet is still without a level: the recorded equation is linear in it."""
+    at = lambda p: rate({**values, key: p}, flow, 0., volume)
     a, b = values[key], values[key] + 1000.
     return a - at(a) * (b - a) / (at(b) - at(a))
 
 
 def _largest_volume(unit, moles, volumes):
     """The largest liquid volume that the reactions of the unit can make of `moles`, m3/s."""
-    import numpy as np
     from scipy.optimize import linprog
     entry = next(iter(unit['model']['motores']['kineticReactions']['volumes'].values()))
     from core.modelo.reaction_definition import coefficient
@@ -70,89 +86,418 @@ def _largest_volume(unit, moles, volumes):
     return float(np.dot(volumes, moles) - found.fun * scale * max(volumes)) if found.status == 0 else None
 
 
-def check(plant, chosen, values, raws, findings):
-    known = {}
+class _Walk:
+    def __init__(self, plant, chosen, values, wanted, raws, recycles):
+        self.plant, self.chosen, self.values, self.wanted, self.raws = plant, chosen, values, wanted, raws
+        self.recycles = [row['id'] for row in recycles]
+        # Only then the composition after a reactor matters; otherwise a bound is enough and costs nothing.
+        self.exact = bool(recycles or wanted) or any(plant.blocks[b]['kind'] in ('mixer', 'splitter') for b in chosen)
+        self.streams, self.duty, self.inside, self.memory, self.trouble, self.reactors, self.last = {}, {}, {}, {}, {}, {}, {}
+        self.order = self._order()
 
-    def feed(sources, species):
-        """The entering liquid: flow kg/s, volume m3/s, moles mol/s or None, enthalpy W or None."""
-        end = sources[0]['from']
-        if 'block' in end:
-            return leaving(end['block']) if EQUIPMENT.get(plant.blocks[end['block']]['kind'], {}).get('ports', {}).get(end['port']) != 'vapour' else None
-        raw = raws[end['material']]
+    def _order(self):
+        """The blocks from the raw materials down, with the recycles cut."""
+        before = {b: {row['from']['block'] for row in self.plant.upstream.get(b, []) if 'block' in row['from'] and row['id'] not in self.recycles} for b in self.chosen}
+        order, done = [], set()
+        while len(order) < len(before):
+            ready = [b for b in before if b not in done and not (before[b] & before.keys()) - done]
+            if not ready:
+                return order
+            order += ready
+            done |= set(ready)
+        return order
+
+    def raw(self, material, species, package, liquid_only):
+        raw = self.raws[material]
         if None in (raw['moles'], raw['flow'], raw['temperature'], raw['pressure'], raw.get('molarMass')) or set(raw['moles']) - set(species):
             return None
         total = raw['flow'] / raw['molarMass']
-        return {'flow': raw['flow'], 'moles': [total * raw['moles'].get(cas, 0.) for cas in species], 'state': (raw['temperature'], raw['pressure'])}
+        moles = {cas: total * raw['moles'].get(cas, 0.) for cas in species}
+        return Liquid(raw['flow'], moles, None, bridge.phase_caloric(package, species, raw['temperature'], raw['pressure'], list(moles.values()), liquid_only=liquid_only)['H'])
 
-    def leaving(identity):
-        """The liquid that leaves an equipment in steady state, or None when it is not known. Its reasons are added on the way."""
-        if identity not in known:
-            known[identity] = None          # also for a loop, which has its own finding
-            block, unit, sources = plant.blocks[identity], chosen.get(identity), plant.upstream.get(identity, [])
-            if unit is not None and len(sources) == 1 and identity in values:
-                try:
-                    known[identity] = _leaving(block, unit, sources)
-                except (bridge.DerivedThermoError, library.PublishedTemplateError):
-                    pass                    # no state of the package or no stored deduction: nothing is shown
-        return known[identity]
-
-    def _leaving(block, unit, sources):
-        species, package = tuple(c['cas'] for c in unit['components']), unit['packages'][0]['id']
-        entering = feed(sources, species)
-        if entering is None:
+    def entering(self, block, unit, species, package):
+        """The liquid that enters a block, all its inlets together, or None."""
+        parts = []
+        for row in self.plant.upstream.get(block['id'], []):
+            liquid = (self.raw(row['from']['material'], species, package, unit['unit'] != 'two-phase-drum') if 'material' in row['from'] else self.streams.get(row['id']))
+            if liquid is None or liquid.moles is not None and set(liquid.moles) != set(species):
+                return None
+            parts.append(liquid)
+        if not parts:
             return None
-        vessel = parameter(unit, EQUIPMENT[block['kind']]['conditions']['pressure'])
-        data = {**{key: float(row['declaracion']['texto']) for key, row in unit['model']['datos'].items()}, **values[block['id']]}
-        moles, flow, pressure = entering['moles'], entering['flow'], data[vessel['id']]
-        enthalpy = entering.get('enthalpy')
-        reference = bridge.phase_caloric(package, species, *entering.get('state', (320., pressure)), moles or [1.] * len(species), liquid_only=unit['unit'] != 'two-phase-drum')
-        if 'state' in entering:
-            enthalpy = reference['H']
-        volumes = reference['v_partial']      # constant liquid volumes of the substances, whatever the temperature
-        volume = entering.get('volume') if moles is None else math.fsum(v * n for v, n in zip(volumes, moles))
-        out = {'flow': flow, 'moles': moles, 'volume': volume, 'enthalpy': None}
-        duty = EQUIPMENT[block['kind']]['conditions'].get('duty')
-        if unit['unit'] == 'two-phase-drum':
-            if moles is None or enthalpy is None or duty not in values[block['id']]:
-                return None
-            state = bridge.close_state(package, species, moles, 'PH', pressure, enthalpy + data[duty])
-            liquid = [p for p in state.phases if p.kind == 'liquid']
-            if len(liquid) != 1:
-                return None
-            out = {'flow': liquid[0].amount * liquid[0].M, 'moles': [liquid[0].amount * x for x in liquid[0].x], 'volume': state.liquid_volume,
-                   'enthalpy': liquid[0].amount * liquid[0].h}
-        elif unit['unit'] == 'jacketed-cstr':
-            out.update(moles=None, volume=None if moles is None else _largest_volume(unit, moles, volumes))
-        elif enthalpy is not None and duty in values[block['id']]:
-            out['enthalpy'] = enthalpy + data[duty]
-            try:
-                bridge.phase_temperature(package, species, moles, pressure, out['enthalpy'], quantity='H', liquid_only=True, check_stability=False)
-            except bridge.DerivedThermoError as error:
-                if error.code == 'OUT_OF_DOMAIN':
-                    lo, hi = bridge.temperature_range(package, species, True)
-                    findings.of_block(block, 'wrong', 'outside_package_range', 'conditions.duty',
-                                      f'With a heat duty of {show(data[duty], "W")} its liquid would leave the range of the property package, '
-                                      f'{show(lo, "K")} to {show(hi, "K")}, so its temperature cannot be calculated. Change the heat duty or the flow.')
-                out['enthalpy'] = None
-        if out['volume'] is not None and vessel['minimum'] <= pressure <= vessel['maximum']:
-            _level(block, unit, vessel, data, out)
+        total = lambda values: None if None in values else math.fsum(values)
+        moles = None if any(p.moles is None for p in parts) else {cas: math.fsum(p.moles[cas] for p in parts) for cas in species}
+        return Liquid(math.fsum(p.flow for p in parts), moles, total([p.volume for p in parts]), total([p.enthalpy for p in parts]))
+
+    def leaving(self, identity, findings):
+        """{port of the unit: liquid} of a block in steady state; empty when it is not known. Its reasons are added on the way."""
+        block, unit = self.plant.blocks[identity], self.chosen[identity]
+        species, package = tuple(c['cas'] for c in unit['components']), unit['packages'][0]['id']
+        self.trouble.pop(identity, None)
+        try:
+            liquid = self.entering(block, unit, species, package)
+            if liquid is None:
+                return {}
+            key = (liquid.flow, liquid.enthalpy, tuple((liquid.moles or {}).values()))
+            if isinstance(findings, _Draft) and self.memory.get(identity, (None,))[0] == key:
+                return self.memory[identity][1]
+            out = self._leaving(block, unit, species, package, liquid, findings)
+            if identity not in self.trouble:
+                self.memory[identity] = key, out
+            return out
+        except (bridge.DerivedThermoError, library.PublishedTemplateError, LoweringError, ValueError) as error:
+            self.trouble[identity] = _plain(error)      # no state of the package, no stored deduction or no steady state found
+        return {}
+
+    def _leaving(self, block, unit, species, package, liquid, findings):
+        identity, drawn, kind = block['id'], EQUIPMENT[block['kind']], unit['unit']
+        ports = {'jacketed-cstr': ('product',), 'liquid-splitter': ('liquid', 'second')}.get(kind, ('liquid',))
+        if liquid.flow <= 0:        # nothing has come around yet
+            return {port: Liquid(0., {cas: 0. for cas in species}, 0., 0.) for port in ports}
+        vessel = parameter(unit, drawn['conditions']['pressure'])
+        data = {**{key: float(row['declaracion']['texto']) for key, row in unit['model']['datos'].items()}, **self.values[identity]}
+        moles, pressure = None if liquid.moles is None else list(liquid.moles.values()), data[vessel['id']]
+        # Constant liquid volumes of the substances, whatever the temperature.
+        volumes = bridge.phase_caloric(package, species, 320., pressure, moles or [1.] * len(species), liquid_only=kind != 'two-phase-drum')['v_partial']
+        amount = lambda n: math.fsum(v * x for v, x in zip(volumes, n))
+        volume = liquid.volume if moles is None else amount(moles)
+        named = lambda n: dict(zip(species, n))
+        out, temperature, inventory = Liquid(liquid.flow, liquid.moles, volume, liquid.enthalpy), None, None
+        if kind == 'two-phase-drum':
+            if moles is None or liquid.enthalpy is None:
+                return {}
+            if identity in self.wanted:
+                self._found(block, unit, self._drum_heat(block, package, species, moles, pressure, liquid.enthalpy, findings), data, findings)
+            elif drawn['conditions']['duty'] not in self.values[identity]:
+                return {}
+            if identity in self.wanted and identity not in self.duty:
+                return {}
+            state = bridge.close_state(package, species, moles, 'PH', pressure, liquid.enthalpy + data[drawn['conditions']['duty']])
+            drawn_off = [p for p in state.phases if p.kind == 'liquid']
+            if len(drawn_off) != 1:
+                self.trouble[identity] = 'No single liquid remains in it.'
+                return {}
+            leaves = drawn_off[0]
+            out = Liquid(leaves.amount * leaves.M, named([leaves.amount * x for x in leaves.x]), state.liquid_volume, leaves.amount * leaves.h)
+            temperature = state.T
+        elif kind == 'jacketed-cstr':
+            if self.exact and moles is not None and liquid.enthalpy is not None and not {'jacket.T', 'jacket.UA'} - self.values[identity].keys():
+                if identity not in self.reactors:
+                    self.reactors[identity] = recorded.reactor(unit, self.values[identity])
+                made, enthalpy, inventory, self.last[identity] = self.reactors[identity].solve(moles, liquid.enthalpy, pressure, self.last.get(identity))
+                out = Liquid(liquid.flow, named(map(float, made)), amount(made), enthalpy)
+            else:
+                out = Liquid(liquid.flow, None, None if moles is None else _largest_volume(unit, moles, volumes))
+        elif kind == 'heated-tank':
+            out = self._tank(block, unit, package, species, moles, pressure, liquid, volume, data, findings)
+        elif kind == 'liquid-mixer' and moles is not None:
+            absent = [c['name'] for c in unit['components'] if not liquid.moles[c['cas']] > 0]
+            if absent:
+                findings.of_block(block, 'wrong', 'missing_substance', 'connections', f'No {" or ".join(absent)} enters it. The published units need at least a trace of every substance '
+                                  'that they work with: write a small fraction of it in one raw material.')
+        if out.volume is None:
+            return {ports[0]: out}
+        if kind == 'liquid-splitter':
+            return self._split(block, unit, vessel, data, liquid, volume, findings, temperature)
+        if vessel['minimum'] <= pressure <= vessel['maximum']:
+            self._remember(block, unit, out, self._level(block, unit, vessel, data, out, findings), package, species, pressure, temperature, inventory)
+        return {ports[0]: out}
+
+    def _tank(self, block, unit, package, species, moles, pressure, liquid, volume, data, findings):
+        identity, duty = block['id'], EQUIPMENT[block['kind']]['conditions']['duty']
+        out = Liquid(liquid.flow, liquid.moles, volume)
+        if liquid.enthalpy is None or moles is None:
+            return out
+        if identity in self.wanted:
+            boiling = bridge.bubble_temperature(package, species, moles, pressure)
+            # Only the mixture that really comes around is judged: that of the first rounds may boil lower.
+            if boiling is not None and self.wanted[identity] > boiling and not isinstance(findings, _Draft):
+                findings.of_block(block, 'wrong', 'boiling', 'conditions.temperature', f'Its liquid boils at {show(boiling, "K")} at {show(pressure, "Pa")}, below the wanted '
+                                  f'{show(self.wanted[identity], "K")}. This unit holds liquid only: ask for a lower temperature, or use a flash drum.')
+                raise _NoState('The wanted temperature is above its boiling point.')
+            heat = bridge.phase_caloric(package, species, self.wanted[identity], pressure, moles, liquid_only=True)['H'] - liquid.enthalpy
+            self._found(block, unit, heat, data, findings)
+            return Liquid(liquid.flow, liquid.moles, volume, liquid.enthalpy + heat)
+        if duty not in self.values[identity]:
+            return out
+        enthalpy = liquid.enthalpy + data[duty]
+        try:
+            bridge.phase_temperature(package, species, moles, pressure, enthalpy, quantity='H', liquid_only=True, check_stability=False)
+        except bridge.DerivedThermoError as error:
+            if error.code == 'OUT_OF_DOMAIN':
+                lo, hi = bridge.temperature_range(package, species, True)
+                findings.of_block(block, 'wrong', 'outside_package_range', 'conditions.duty',
+                                  f'With a heat duty of {show(data[duty], "W")} its liquid would leave the range of the property package, '
+                                  f'{show(lo, "K")} to {show(hi, "K")}, so its temperature cannot be calculated. Change the heat duty or the flow.')
+            self.trouble[block['id']] = _plain(error)
+            return out
+        return Liquid(liquid.flow, liquid.moles, volume, enthalpy)
+
+    def _drum_heat(self, block, package, species, moles, pressure, enthalpy, findings):
+        """The heat that brings a drum to the wanted temperature at its pressure."""
+        from scipy.optimize import brentq
+        T = self.wanted[block['id']]
+        bubble = bridge.bubble_temperature(package, species, moles, pressure)
+        if bubble is None:
+            raise _NoState('The property package gives no boiling point at its pressure.')
+        liquid = lambda at: bridge.phase_caloric(package, species, at, pressure, moles)['H']
+        if T <= bubble:
+            return liquid(T) - enthalpy
+        steam = bridge.phase_caloric(package, species, T, pressure, moles, phase='vapor')['H']
+        low = liquid(bubble)
+        reached = lambda H: bridge.close_state(package, species, moles, 'PH', pressure, H).T - T
+        high = steam - 1e-6 * (steam - low)
+        if reached(high) <= 0:
+            findings.of_block(block, 'wrong', 'no_liquid', 'conditions.temperature', f'At {show(T, "K")} and {show(pressure, "Pa")} its feed is all vapour. The drum needs a liquid: '
+                              f'ask for a temperature closer to its boiling point, {show(bubble, "K")}.')
+            raise _NoState('No liquid remains at the wanted temperature.')
+        return float(brentq(reached, low, high, xtol=1e-7, rtol=1e-14)) - enthalpy
+
+    def _found(self, block, unit, heat, data, findings):
+        """A heat duty found for a wanted temperature, as a datum of the unit."""
+        row = parameter(unit, EQUIPMENT[block['kind']]['conditions']['duty'])
+        data[row['id']] = heat
+        self.duty[block['id']] = heat
+        if not row['minimum'] <= heat <= row['maximum']:
+            findings.of_block(block, 'wrong', 'out_of_range', 'conditions.temperature', f'{show(self.wanted[block["id"]], "K")} needs a heat duty of {show(heat, "W")}. The published unit covers '
+                              f'{show(row["minimum"], "W")} to {show(row["maximum"], "W")}. ' + ('Ask for a temperature closer to that of its feed, or put two units one after the other.'
+                              if heat > row['maximum'] else 'Ask for a higher temperature.'))
+        else:
+            findings.of_block(block, 'note', 'duty_found', 'conditions.temperature', f'A heat duty of {show(heat, "W")} gives {show(self.wanted[block["id"]], "K")}.')
+
+    def _split(self, block, unit, vessel, data, liquid, volume, findings, temperature):
+        key = EQUIPMENT[block['kind']]['conditions']['split_fraction']
+        if key not in self.values[block['id']]:
+            return {}
+        part, species, package = data[key], tuple(c['cas'] for c in unit['components']), unit['packages'][0]['id']
+        share = lambda x: Liquid(x * liquid.flow, liquid.moles and {k: x * v for k, v in liquid.moles.items()}, x * volume, None if liquid.enthalpy is None else x * liquid.enthalpy)
+        out = {'liquid': share(1 - part), 'second': share(part)}
+        if vessel['minimum'] <= data[vessel['id']] <= vessel['maximum']:
+            level = self._level(block, unit, vessel, data, out['liquid'], findings)
+            self._remember(block, unit, out['liquid'], level, package, species, data[vessel['id']], temperature, None, out['second'].flow)
+            if level is not None:
+                drop = recorded.valve(unit['id'], unit['templateVersion'], unit['certificate']['fingerprint'])(
+                    data, out['liquid'].flow, out['second'].flow, level, volume / liquid.flow)
+                if not drop > 0:
+                    against = self._below(block, 'outlet2')
+                    findings.of_block(block, 'wrong', 'split_not_possible', 'conditions.split_fraction',
+                                      f'Its liquid cannot push {show(out["second"].flow, "kg/s")} through outlet 2 against {show(data[discharge("second")], "Pa")}{" in " + against if against else ""}: '
+                                      f'{show(-drop, "Pa")} are missing. Lower the pressure there, raise the pressure where outlet 1 goes, or connect the two outlets the other way round.')
         return out
 
-    def _level(block, unit, vessel, data, out):
-        rate = _outlet(unit['id'], unit['templateVersion'], unit['certificate']['fingerprint'])
-        specific = out['volume'] / out['flow']
-        most = _edge(rate, data, vessel['id'], out['flow'], specific)
-        if rate(data, out['flow'], specific) < 0:
+    def _below(self, block, *ports):
+        """The name of the equipment that receives the liquid of a block, or None."""
+        return next((self.plant.blocks[row['to']['block']]['name'] for row in self.plant.connections if row['from']['block'] == block['id']
+                     and (row['from']['port'] in ports if ports else row['from']['port'] not in ('vapour', 'outlet2'))), None)
+
+    def _level(self, block, unit, vessel, data, out, findings):
+        """The liquid volume with which `out` leaves, m3, or None when there is none. The reason is a finding."""
+        rate = recorded.outlet(unit['id'], unit['templateVersion'], unit['certificate']['fingerprint'])
+        specific = out.volume / out.flow
+        most, empty = _edge(rate, data, vessel['id'], out.flow, specific), rate(data, out.flow, 0., specific)
+        if empty < 0:
             if most - data[vessel['id']] < THIN:
                 findings.of_block(block, 'note', 'thin_liquid_level', 'conditions.pressure',
                                   f'Its liquid level would be very low, because {show(data[vessel["id"]], "Pa")} is close to the {most / 1e5:.4f} bar that would empty it. '
                                   'The calculation may not find it. A lower pressure or a larger flow gives a normal level.')
-            return
-        below = next((plant.blocks[row['to']['block']]['name'] for row in plant.connections if row['from']['block'] == block['id'] and row['from']['port'] != 'vapour'), None)
+            step = 1e-3
+            return -empty * step / (rate(data, out.flow, step, specific) - empty)
+        below = self._below(block)
         findings.of_block(block, 'wrong', 'no_liquid_level', 'conditions.pressure',
-                          f'Its {show(data[vessel["id"]], "Pa")} would push out more liquid than the {show(out["flow"], "kg/s")} that must leave, against '
+                          f'Its {show(data[vessel["id"]], "Pa")} would push out more liquid than the {show(out.flow, "kg/s")} that must leave, against '
                           f'{show(data[DISCHARGE], "Pa")} at the discharge{" into " + below if below else ""}, so it would empty and has no steady state. Lower its pressure to '
                           f'{math.floor((most - THIN) / 100.) / 1e3:.3f} bar or less{", raise the pressure of " + below if below else ""} or feed more.')
+        return None
 
-    for identity in chosen:
-        leaving(identity)
+    def _remember(self, block, unit, out, level, package, species, pressure, temperature, inventory, second=None):
+        """The steady state of a vessel, as initial values of its unit."""
+        if not self.exact or level is None or out.moles is None or out.enthalpy is None:
+            return
+        n = list(out.moles.values())
+        if temperature is None:
+            temperature = bridge.phase_temperature(package, species, n, pressure, out.enthalpy, quantity='H', liquid_only=True, check_stability=False)['T']
+        masses = np.array(n) * bridge.molar_masses(package, species, True) * level / out.volume
+        self.inside[block['id']] = (masses if inventory is None else inventory), temperature, out.flow, second
+
+    def follow(self, findings, back=None):
+        """One pass from the raw materials to the products, with the given liquids in the recycles."""
+        self.streams = dict(back or {})
+        for identity in self.order:
+            self.streams.update(self._out(identity, self.leaving(identity, findings), back))
+
+    def _out(self, identity, out, back):
+        ports = EQUIPMENT[self.plant.blocks[identity]['kind']]['ports']
+        return {('back:' if row['id'] in self.recycles else '') + row['id']: out.get(ports.get(row['from']['port'])) for row in self.plant.connections if row['from']['block'] == identity}
+
+    # --- recycles ------------------------------------------------------------------------------------------
+
+    def close(self):
+        """The liquids in the recycles that come back as they went in, or why there are none, a text or the findings of a unit: (streams, reason)."""
+        rows = {row['id']: row for row in self.plant.connections}
+        species = [tuple(c['cas'] for c in self.chosen[rows[i]['to']['block']]['components']) for i in self.recycles]
+        fresh = math.fsum(r['flow'] / r['molarMass'] for r in self.raws.values() if r['flow'] and r.get('molarMass'))
+        if not fresh:
+            return None, None       # the missing raw material has its own finding
+        size, energy = [len(s) + 1 for s in species], 2e4      # J/mol, of the order of the enthalpies that matter
+        cut = np.cumsum([0, *size])
+
+        def around(x):
+            back = {}
+            for i, identity in enumerate(self.recycles):
+                part = x[cut[i]:cut[i + 1]] * fresh
+                moles = dict(zip(species[i], map(float, part[:-1])))
+                weights = bridge.molar_masses(self.chosen[rows[identity]['to']['block']]['packages'][0]['id'], species[i], True)
+                back[identity] = Liquid(float(part[:-1] @ np.asarray(weights)), moles, None, float(part[-1]) * energy)
+            self.draft = _Draft()
+            self.follow(self.draft, back)
+            out = []
+            for i, identity in enumerate(self.recycles):
+                liquid = self.streams.get('back:' + identity)
+                if liquid is None or liquid.moles is None or liquid.enthalpy is None:
+                    raise _Unknown
+                out += [*(liquid.moles[cas] / fresh for cas in species[i]), liquid.enthalpy / energy / fresh]
+            return np.array(out)
+
+        moles = np.concatenate([np.arange(a, b - 1) for a, b in zip(cut, cut[1:])])
+        # From empty recycles first. A unit without a state then can have one with more liquid, so all that enters the plant is tried too.
+        stuck = None
+        for start in (lambda: np.zeros(cut[-1]), lambda: self._everything(rows, species, fresh, energy)):
+            x = start()
+            if x is None:
+                break
+            found, reason = self._rounds(around, x, moles, species, cut)
+            if found is not None or reason:
+                return found, reason
+            stuck = stuck or self._stuck()
+        return None, stuck
+
+    def _everything(self, rows, species, fresh, energy):
+        """Each recycle as large as all the raw materials together, or None when they are not known."""
+        x = []
+        for identity, own in zip(self.recycles, species):
+            package = self.chosen[rows[identity]['to']['block']]['packages'][0]['id']
+            liquids = [self.raw(material, own, package, True) for material in self.raws]
+            if None in liquids:
+                return None
+            x += [*(math.fsum(l.moles[cas] for l in liquids) / fresh for cas in own), math.fsum(l.enthalpy for l in liquids) / energy / fresh]
+        return np.array(x)
+
+    def _rounds(self, around, x, moles, species, cut):
+        """(streams, None) when what comes back is what went in; (None, reason) when it never is; (None, None) when a unit has no state on the way."""
+        plain, points, changes, best, away = None, [], [], (math.inf, None), 0.
+        for _ in range(ROUNDS):
+            try:
+                reached = around(x)
+            except _Unknown:
+                if plain is None or np.array_equal(plain, x):
+                    return None, None
+                x, points, changes = plain, [], []      # the accelerated step left the range of the package: take the one around
+                continue
+            change = reached - x
+            error = np.max(np.abs(change)) / max(1., np.max(np.abs(x)))
+            if error < best[0]:
+                best = error, dict(self._tears())
+            if error < CLOSED:
+                break
+            if np.sum(reached[moles]) > 1e4:
+                break
+            plain, points, changes = reached, [*points, x][-cut[-1] - 2:], [*changes, change][-cut[-1] - 2:]
+            x = reached
+            if len(points) > 1:         # Anderson acceleration: exact for a linear recycle after as many rounds as unknowns
+                dF, dG = np.diff(np.array(changes), axis=0).T, np.diff(np.array(points) + np.array(changes), axis=0).T
+                x = reached - dG @ np.linalg.lstsq(dF, change, rcond=1e-12)[0]
+                # A recycle that accumulates has no solution, and the accelerated step then goes far away.
+                if np.any(x[moles] < 0) or not np.all(np.isfinite(x)) or np.sum(x[moles]) > 1e4:
+                    x, points, changes, grown = reached, [], [], float(np.sum(change[moles]))
+                    if away > 1e-6 and grown > 0.98 * away and self._beyond():
+                        break       # each round still adds as much as before, and the units cannot take what goes around already
+                    away = grown
+        if best[0] < ACCEPTED:
+            return best[1], None
+        names = [self.plant.by_cas[cas]['name'] if cas in self.plant.by_cas else cas for s in species for cas in s]
+        growing = list(dict.fromkeys(name for name, c in zip(names, change[moles]) if c > 1e-6))
+        return None, ('It does not reach a steady state that its units can hold: in each round more ' + (' and '.join(growing) if growing else 'liquid') + ' goes around than in the one before, because it enters and hardly leaves. '
+                      'Take a part of the recycle out of the plant: connect a splitter in it, with one outlet to a product, and send back a smaller fraction.' if growing else
+                      'What comes back does not settle after ' + str(ROUNDS) + ' rounds. Send back a smaller fraction, or change the heat duties inside the recycle.')
+
+    def _beyond(self):
+        """Whether a recycle brings more than the unit that receives it can take."""
+        for row in self.plant.connections:
+            if row['id'] in self.recycles:
+                block = self.plant.blocks[row['to']['block']]
+                key = feed(EQUIPMENT[block['kind']]['ports'][row['to']['port']])['flow']
+                if self.streams['back:' + row['id']].flow > FAR * parameter(self.chosen[block['id']], key)['maximum']:
+                    return True
+        return False
+
+    def _tears(self):
+        return ((i, self.streams[i]) for i in self.recycles)
+
+    def _stuck(self):
+        for identity in self.order:
+            if identity in self.trouble:
+                own = [row for row in self.draft if row[0]['id'] == identity and row[1] in ('wrong', 'unavailable')]
+                return own or (f'{self.plant.blocks[identity]["name"]} has no state that can be calculated with what comes back. {self.trouble[identity]} '
+                               'Change its conditions, or the part that is sent back.')
+        return None         # something else is missing, which has its own finding
+
+
+def check(plant, chosen, values, wanted, raws, recycles, findings):
+    """Adds the findings of the steady state, the heat duties found for the wanted temperatures and the initial values to `values`."""
+    walk = _Walk(plant, chosen, values, wanted, raws, recycles)
+    back = None
+    if recycles and len(walk.order) == len(chosen) == len(plant.equipment) and not findings.stop:
+        back, reason = walk.close()
+        if back is None and isinstance(reason, list):
+            for row in reason:
+                findings.of_block(*row)
+        elif back is None and reason:
+            stream = plant.streams[recycles[0]['id']]
+            findings.add('wrong', 'recycle', reason, stream=stream['id'], subject=f'Recycle {stream["name"]}')
+    walk.follow(findings, back)
+    for block in plant.equipment:
+        identity = block['id']
+        unit = chosen.get(identity)
+        if unit is None:
+            continue
+        _flow(plant, walk, block, unit, findings)
+        if identity in walk.duty:
+            values[identity][EQUIPMENT[block['kind']]['conditions']['duty']] = float(f'{walk.duty[identity]:.13g}')
+    for identity in wanted:
+        if identity not in walk.duty and not findings.stop:
+            findings.of_block(plant.blocks[identity], 'unavailable', 'duty_not_found', 'conditions.temperature', 'The heat duty for this temperature cannot be found. '
+                              + walk.trouble.get(identity, 'The liquid that reaches it is not known before the calculation.') + ' Give its heat duty instead.')
+    if recycles or any(plant.blocks[b]['kind'] in ('mixer', 'splitter') for b in chosen):
+        for identity, state in walk.inside.items():
+            values[identity].update(_start(chosen[identity], *state))
+
+
+def _flow(plant, walk, block, unit, findings):
+    """The flows that reach a unit through connections, compared with the published ranges. That of a raw material is checked with it."""
+    rows = [row for row in plant.upstream.get(block['id'], []) if 'material' not in row['from']]
+    if not walk.exact or unit['unit'] != 'liquid-mixer' and len(rows) != 1:
+        return
+    ports = EQUIPMENT[block['kind']]['ports']
+    for connection in rows:
+        liquid, row = walk.streams.get(connection['id']), parameter(unit, feed(ports[connection['to']['port']])['flow'])
+        if liquid is None or not liquid.flow or row['minimum'] * (1 - 1e-9) <= liquid.flow <= row['maximum'] * (1 + 1e-9):
+            continue
+        # The Engine solves a little outside and says so beside the result; far outside its answer would mean nothing.
+        far = not row['minimum'] / FAR <= liquid.flow <= row['maximum'] * FAR
+        findings.of_block(block, 'wrong' if far else 'note', 'out_of_range' if far else 'outside_tested_flow', 'connections',
+                          f'{show(liquid.flow, "kg/s")} reach it{" through " + connection["to"]["port"] if unit["unit"] == "liquid-mixer" else ""}. The published unit covers '
+                          f'{show(row["minimum"], "kg/s")} to {show(row["maximum"], "kg/s")}{"" if far else ", and it was not tested outside"}. '
+                          + ('Change the split fractions or the raw materials.' if any(b['kind'] == 'splitter' for b in plant.equipment) else 'Change the raw materials or the conditions before it.'))
+
+
+def _start(unit, masses, temperature, flow, second):
+    """The steady state of a vessel in the initial data of its unit, inside their published ranges."""
+    rows = {p['id']: p for p in unit['parameters'] if p['group'] == 'initial'}
+    held = [key for key in rows if key.rpartition('.')[2].startswith('mass')]
+    held.sort(key=lambda key: int(key.rpartition('.')[2][4:] or 1))
+    masses = np.asarray(masses, float)
+    masses = masses * min(1., min(rows[key]['maximum'] / m for key, m in zip(held, masses) if m > 0))
+    out = {**dict(zip(held, masses)), next(k for k in rows if k.endswith('.temperature')): temperature, OUTFLOW: flow}
+    if second is not None:
+        out[OUTFLOW + '2'] = second
+    return {key: float(f'{min(max(value, rows[key]["minimum"]), rows[key]["maximum"]):.6g}') for key, value in out.items()}

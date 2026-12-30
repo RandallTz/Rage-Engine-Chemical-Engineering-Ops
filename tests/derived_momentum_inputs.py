@@ -100,7 +100,10 @@ def outlet_source(data=OUTLET, prepare=None, *, source_factory=drum_source, owne
 
 def author_outlet(data=OUTLET, prepare=None, *, source_factory=drum_source, owner=OWNER,
                   vapour=True, heat_builder=None, reactive=False):
-    """Feed, vapour vent and heat as in Demo 0.1; the liquid outlet flow is the path momentum state."""
+    """Feed, vapour vent and heat as in Demo 0.1; the liquid outlet flow is the path momentum state.
+
+    data['adiabatic']: the energy journal of the volume records an adiabatic boundary, so no heat rate is left to close.
+    """
     author = SharedAuthor(outlet_source(data, prepare, source_factory=source_factory, owner=owner))
     add, q = author.append, author.quantity
     o, p = owner, PIPE
@@ -109,7 +112,7 @@ def author_outlet(data=OUTLET, prepare=None, *, source_factory=drum_source, owne
     m = [f(f'm__{o}__{i}') for i in components]
     H = f('H__' + o)
     friction = data['friction']
-    for name, unit in [('feedRate', 'kg/s'), ('withdrawalCoefficient', '1/s'), ('heatDuty', 'W'), ('crossSectionArea', 'm2'),
+    for name, unit in [('feedRate', 'kg/s'), *([] if data.get('adiabatic') else [('withdrawalCoefficient', '1/s'), ('heatDuty', 'W')]), ('crossSectionArea', 'm2'),
                        ('floorElevation', 'm'), ('outletPressure', 'Pa'),
                        *([('darcyFriction', '1')] if 'darcyFriction' in friction else [])]:
         add('declare_symbol', name=name, unit=unit)
@@ -191,9 +194,12 @@ def author_outlet(data=OUTLET, prepare=None, *, source_factory=drum_source, owne
             relation = author.relation(q(average), right, 'Inlet stream specific enthalpy at its declared exterior state (package)', 'energy', 'constitutive')
         out['enthalpy.'+stream] = relation
         current = author.substitute(current, relation, average, 'energy')
-    heat = (heat_builder(author, o) if heat_builder else
-            author.relation(q(f('energy_heat_rate__' + o)), 'heatDuty', 'Prescribed heat duty', 'energy'))
-    out['energy'] = author.substitute(current, heat, f('energy_heat_rate__' + o), 'energy')
+    if data.get('adiabatic'):
+        out['energy'] = current
+    else:
+        heat = (heat_builder(author, o) if heat_builder else
+                author.relation(q(f('energy_heat_rate__' + o)), 'heatDuty', 'Prescribed heat duty', 'energy'))
+        out['energy'] = author.substitute(current, heat, f('energy_heat_rate__' + o), 'energy')
     # Storage: hydrostatic pressure of the liquid column at the floor port, referenced to the vapour-space pressure.
     pressure = f'momentum.{o}.storage.pressure'
     z, zr, pr, rho = sp.Symbol('z__' + o, real=True), f('z_r__' + o), f('p_r__' + o), sp.Symbol('rho__' + o, real=True)
@@ -233,7 +239,7 @@ def author_outlet(data=OUTLET, prepare=None, *, source_factory=drum_source, owne
             reason='Distributed wall friction with a constant Darcy factor over the operating range', source=friction['source'])
     else:
         coefficient = author.append('declare_relation', 'momentum', left=q(fD), right='0', relationKind='constitutive',
-            reason='Distributed wall friction is negligible against the local loss; the irreversible loss is the local-loss term',
+            reason=friction.get('reason', 'Distributed wall friction is negligible against the local loss; the irreversible loss is the local-loss term'),
             source=friction['source'])
     loss = author.substitute(loss, coefficient, fD, 'momentum')
     out['loss'] = loss
@@ -316,7 +322,7 @@ def select_outlet(author, out, data=OUTLET, method='rk45', *, owner=OWNER):
         q_id = next(k for k,v in quantities.items() if v==quantity)
         sel['reconstructions'].append({'quantityId':q_id,'equationId':row})
     for name, key, value, unit in [(f'P__{o}(t)', o + '.pressure', None, None), ('feedRate', 'solve.F', data['feed'], 'kg/s'),
-                                   ('withdrawalCoefficient', 'solve.kV', data['vent'], '1/s'), ('heatDuty', 'solve.Q', data['Q'], 'W'),
+                                   *([] if data.get('adiabatic') else [('withdrawalCoefficient', 'solve.kV', data['vent'], '1/s'), ('heatDuty', 'solve.Q', data['Q'], 'W')]),
                                    ('crossSectionArea', 'solve.A', data['area'], 'm2'), ('floorElevation', 'solve.z0', data['floor'], 'm'),
                                    ('outletPressure', 'solve.Pout', data['Pout'], 'Pa'), (f'K__{p}', 'solve.K', data['loss'], '1'),
                                    *([('darcyFriction', 'solve.fD', data['friction']['darcyFriction'], '1')] if 'darcyFriction' in data['friction'] else []),

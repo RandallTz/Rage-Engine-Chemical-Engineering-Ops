@@ -1,8 +1,9 @@
 'use client';
-import type { ReactNode } from 'react';
-import { CONDITIONS, conditionsOf, equipmentPorts, kindsOf, PURPOSES, STATES, type MaterialState, type PurposeId } from './document/kinds';
+import { useState, type ReactNode } from 'react';
+import { CONDITIONS, conditionsOf, DUTY_OR_TEMPERATURE, equipmentPorts, kindsOf, PURPOSES, STATES, type ConditionId, type MaterialState, type PurposeId } from './document/kinds';
 import { at, type Block, type Declaration, type Endpoint, type Plant, type Quantity, type RawMaterial, type Stream } from './document/contract';
-import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, remove, renamePlant, renameStream, rootStream, setBehaviour, streamName, updateBlock, updateMaterial } from './document/edit';
+import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, offeredPorts, remove, renamePlant, renameStream, rootStream, setBehaviour, streamName, updateBlock, updateMaterial } from './document/edit';
+import { printed } from './engine/displayUnits';
 import { MaterialBar } from './matter';
 import { MaterialNotes, UnitSection, type Calculation } from './Calculation';
 import { Choice, QuantityField, Section, SelectField, TextField } from './fields';
@@ -28,7 +29,7 @@ function StreamRow({ plant, edit, stream, side, label }: Props & { stream: Strea
 }
 function Connections({ plant, edit, block }: Props & { block: Block }) {
   const { entering, leaving } = boundaryStreams(plant, block.id);
-  if (block.level === 'equipment') return <Section title="Connections">{equipmentPorts(block.kind).map((p) => {
+  if (block.level === 'equipment') return <Section title="Connections">{offeredPorts(plant, block).map((p) => {
     const side = p.direction === 'out' ? 'from' : 'to', end = { block: block.id, port: p.id }, stream = [...entering, ...leaving].find((s) => key(s[side]) === key(end)), label = p.kind === 'material' ? p.label : `${p.label} (${p.kind})`;
     return stream ? <StreamRow key={p.id} plant={plant} edit={edit} stream={stream} side={side} label={label} /> : <ConnectList key={p.id} plant={plant} edit={edit} level={block.parent} side={side} end={end} label={label} />;
   })}</Section>;
@@ -59,14 +60,32 @@ function Declarations({ plant, edit, block }: Props & { block: Block }) {
     <div className={styles.addRow}><span>Declare</span>{(Object.keys(DECLARATIONS) as Declaration['kind'][]).map((k) => <button key={k} className={styles.button} onClick={() => add(k)}>{DECLARATIONS[k]}</button>)}</div>
   </>;
 }
+const OTHER: Record<string, 'duty' | 'temperature'> = { duty: 'temperature', temperature: 'duty' }, PAIR = { duty: 'Heat duty', temperature: 'Outlet temperature' } as const;
+/** Heat duty or outlet temperature: one is the result of the other. The value kept is used until the other one is written. */
+function DutyOrTemperature({ block, field, drop }: { block: Block; field: (c: ConditionId, label: string) => ReactNode; drop: (c: ConditionId) => void }) {
+  const { duty, temperature } = block.conditions, both = !!duty && !!temperature, held = both ? null : temperature ? 'temperature' : duty ? 'duty' : null;
+  const [asked, setAsked] = useState<'duty' | 'temperature' | null>(null), [seen, setSeen] = useState(held);
+  if (seen !== held) { setSeen(held); setAsked(null); }
+  const shown = asked ?? held ?? 'duty', kept = held && held !== shown ? block.conditions[held]! : null;
+  return <>
+    <Choice label="Set by its" value={both ? null : shown} options={(['duty', 'temperature'] as const).map((value) => ({ value, label: value === 'duty' ? 'Heat' : 'Temperature' }))} onChange={(next) => { if (both) drop(OTHER[next]); else setAsked(next); }} />
+    {(both ? (['duty', 'temperature'] as const) : [shown]).map((c) => field(c, PAIR[c]))}
+    {kept && <p className={styles.note}>The {PAIR[held!].toLowerCase()} of {kept.text} {printed(kept.unit)} is used until you write the other one.</p>}
+    {!both && !kept && shown === 'temperature' && <p className={styles.note}>The Engine finds the heat duty that gives it.</p>}
+  </>;
+}
 function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDeleted, inside }: WithEngine & { notices: ReactNode; block: Block; inside: boolean; onEnter: (id: string) => void; onDeleted: () => void }) {
   const kind = kindsOf(block.level)[block.kind].label, conditions = conditionsOf(block.level, block.kind);
-  const setCondition = (id: string, q: Quantity | null) => edit((p) => { const next: Record<string, Quantity> = { ...findBlock(p, block.id)!.conditions as Record<string, Quantity> }; if (q) next[id] = q; else delete next[id]; return updateBlock(p, block.id, { conditions: next }); });
+  const either = block.level === 'equipment' && DUTY_OR_TEMPERATURE.includes(block.kind);
+  const write = (change: (next: Record<string, Quantity>) => void) => edit((p) => { const next: Record<string, Quantity> = { ...findBlock(p, block.id)!.conditions as Record<string, Quantity> }; change(next); return updateBlock(p, block.id, { conditions: next }); });
+  // Of the pair, writing one replaces the other in the same edit.
+  const setCondition = (id: string, q: Quantity | null) => write((next) => { if (!q) delete next[id]; else { next[id] = q; if (either && OTHER[id]) delete next[OTHER[id]]; } });
+  const field = (c: ConditionId, label: string = CONDITIONS[c].label) => <QuantityField key={`${block.id}:${c}`} label={label} quantity={CONDITIONS[c].quantity} value={block.conditions[c] ?? null} onCommit={(q) => setCondition(c, q)}
+    field={`conditions.${c}`} refusal={engine.check === 'ready' ? engine.findings.find((f) => f.block === block.id && f.severity === 'wrong' && f.field === `conditions.${c}`)?.message : undefined} />;
   return <>
     <div className={styles.propertiesHead}><span>{block.level === 'stage' ? 'Stage' : block.level === 'operation' ? 'Operation' : 'Equipment'}</span><h2>{kind}</h2>{block.level === 'stage' && <p>{PURPOSES[block.kind as PurposeId].hint}</p>}{notices}</div>
     {block.level === 'equipment' && <UnitSection edit={edit} engine={engine} block={block} />}
-    {conditions.length > 0 && <Section title="Conditions">{conditions.map((c) => <QuantityField key={`${block.id}:${c}`} label={CONDITIONS[c].label} quantity={CONDITIONS[c].quantity} value={block.conditions[c] ?? null} onCommit={(q) => setCondition(c, q)}
-      field={`conditions.${c}`} refusal={engine.check === 'ready' ? engine.findings.find((f) => f.block === block.id && f.severity === 'wrong' && f.field === `conditions.${c}`)?.message : undefined} />)}</Section>}
+    {conditions.length > 0 && <Section title="Conditions">{either && <DutyOrTemperature key={block.id} block={block} field={field} drop={(c) => setCondition(c, null)} />}{conditions.filter((c) => !either || !OTHER[c]).map((c) => field(c))}</Section>}
     <Section title="General"><TextField label="Name" value={block.name} onCommit={(name) => edit((p) => updateBlock(p, block.id, { name }))} />
       {block.level !== 'equipment' && !inside && <button className={styles.wide} onClick={() => onEnter(block.id)}>Open {block.level === 'stage' ? 'its operations' : 'its equipment'}</button>}</Section>
     <Section title="Where its behaviour comes from">

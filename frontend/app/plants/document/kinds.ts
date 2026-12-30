@@ -30,6 +30,7 @@ export const CONDITIONS = {
   power: { label: 'Shaft power', quantity: 'power' },
   volume: { label: 'Volume', quantity: 'volume' },
   area: { label: 'Area', quantity: 'area' },
+  split_fraction: { label: 'Fraction to outlet 2', quantity: 'fraction' },
   cross_section: { label: 'Vessel cross-section', quantity: 'area' },
   jacket_temperature: { label: 'Jacket temperature', quantity: 'temperature' },
   heat_transfer: { label: 'Jacket heat transfer (UA)', quantity: 'heat_transfer' },
@@ -48,15 +49,15 @@ export type PurposeId = keyof typeof PURPOSES;
 
 export type PortKind = 'material' | 'heat' | 'work';
 /** Heat and work ports are drawn with a direction (positive into the unit for `in`); the Engine's port has none. */
-export type Port = { id: string; label: string; direction: 'in' | 'out'; kind: PortKind; required: boolean; anchor: string };
+export type Port = { id: string; label: string; direction: 'in' | 'out'; kind: PortKind; required: boolean; anchor: string; /** The Engine refuses it, so it is offered only where a kept plant already uses it. */ closed?: true };
 const material = (id: string, label: string, direction: 'in' | 'out', anchor: string, required = true): Port => ({ id, label, direction, kind: 'material', required, anchor });
 const energy = (id: 'heat' | 'work', label: string, direction: 'in' | 'out', anchor: string): Port => ({ id, label, direction, kind: id, required: false, anchor });
 const through = (inlet = 'Inlet', outlet = 'Outlet'): Port[] => [material('inlet', inlet, 'in', 'left'), material('outlet', outlet, 'out', 'right')];
 
 /** `tag` is the letter of the equipment name (P-101); `symbol` is a name of the process-symbols module. */
 export const EQUIPMENT = {
-  mixer: { label: 'Mixer', tag: 'M', symbol: 'mixer', ports: [material('inlet1', 'Inlet 1', 'in', 'leftTop'), material('inlet2', 'Inlet 2', 'in', 'leftBottom'), material('inlet3', 'Inlet 3', 'in', 'left', false), material('outlet', 'Outlet', 'out', 'right')], conditions: ['pressure'] },
-  splitter: { label: 'Splitter', tag: 'X', symbol: 'splitter', ports: [material('inlet', 'Inlet', 'in', 'left'), material('outlet1', 'Outlet 1', 'out', 'rightTop'), material('outlet2', 'Outlet 2', 'out', 'rightBottom'), material('outlet3', 'Outlet 3', 'out', 'right', false)], conditions: [] },
+  mixer: { label: 'Mixer', tag: 'M', symbol: 'mixer', ports: [material('inlet1', 'Inlet 1', 'in', 'leftTop', false), material('inlet2', 'Inlet 2', 'in', 'leftBottom', false), material('inlet3', 'Inlet 3', 'in', 'left', false), material('outlet', 'Outlet', 'out', 'right')], conditions: ['pressure', 'cross_section'] },
+  splitter: { label: 'Splitter', tag: 'X', symbol: 'splitter', ports: [material('inlet', 'Inlet', 'in', 'left'), material('outlet1', 'Outlet 1', 'out', 'rightTop'), material('outlet2', 'Outlet 2', 'out', 'rightBottom'), { ...material('outlet3', 'Outlet 3', 'out', 'right', false), closed: true }], conditions: ['split_fraction', 'pressure', 'cross_section'] },
   tank: { label: 'Storage tank', tag: 'TK', symbol: 'tank', ports: through(), conditions: ['temperature', 'volume', 'time'] },
   pump: { label: 'Pump', tag: 'P', symbol: 'pump', ports: [...through('Suction', 'Discharge'), energy('work', 'Shaft work', 'in', 'bottom')], conditions: ['outlet_pressure', 'power'] },
   valve: { label: 'Valve', tag: 'V', symbol: 'valve', ports: through(), conditions: ['outlet_pressure', 'pressure_drop'] },
@@ -88,6 +89,10 @@ export const EQUIPMENT = {
   cyclone: { label: 'Cyclone', tag: 'CY', symbol: 'cyclone', ports: [material('feed', 'Feed', 'in', 'left'), material('gas', 'Gas', 'out', 'top'), material('solids', 'Solids', 'out', 'bottom')], conditions: ['pressure_drop'] },
 } as const satisfies Record<string, { label: string; tag: string; symbol: string; ports: Port[]; conditions: ConditionId[] }>;
 export type EquipmentId = keyof typeof EQUIPMENT;
+/** Equipment that takes one of the two: Python finds the heat duty of a wanted outlet temperature. */
+export const DUTY_OR_TEMPERATURE: readonly string[] = ['heater', 'cooker', 'flash_drum'] satisfies EquipmentId[];
+/** A mixer joins two or three streams, by any of its inlets. */
+export const LEAST_MIXED = 2;
 
 /** `purposes` and `equipment` order the palette; they never forbid a choice. */
 export const OPERATIONS = {
