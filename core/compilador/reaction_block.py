@@ -174,7 +174,7 @@ class ReactionBlock(NonlinearBlock):
             self.virtual_rows|=set(self.phase.rows);self.closure.pressure_relation=self.phase.pressure_relation
         else:
             self._pressure_rows(system,mu,expected_amounts,located)
-            if self.closure is not None and not self.rigid:
+            if not self.rigid:
                 self._isobaric_rows(system,mu,expected_amounts,located)
         self._matter_relations(system,expected_amounts)
         # Reuse the common settings, damped Newton, guards and diagnostics.
@@ -368,12 +368,16 @@ class ReactionBlock(NonlinearBlock):
                      or bool(standard) and node.equation.has(*standard))]
 
     def _isobaric_rows(self, system, mu, amounts, located):
-        """Prove the relations of `_state_rows` in a region at fixed H and P.
+        """Prove the relations of `_state_rows` in a region at fixed H and P, or at prescribed T and P.
 
         H, V and U = H - P V come from the package closure that the region executes; mu_i, mu_i0 and the activity
         coefficients from its reaction provider; G = sum mu_i n_i and S = (H - G)/T. Both sides are compared at three
         temperatures of the recorded interval and three compositions, at the prescribed pressure (relative 1e-9): a
-        relation that holds only for the inventory or the energy of this run is not accepted."""
+        relation that holds only for the inventory or the energy of this run is not accepted.
+
+        Without an energy closure T and P are data, so the comparison is at that T, and a constant standard potential is
+        accepted when it has the value of the provider there. The recorded volume is then the volume of the vessel: a
+        relation that reads it needs a recorded relation of V that is the volume of the phase, which is proved as well."""
         rows=self._state_rows(system,mu)
         if not rows:
             return
@@ -381,33 +385,40 @@ class ReactionBlock(NonlinearBlock):
         potentials={**self.potential_rows,**(self._potential_closures(system,inert,mu,amounts,located) if inert else {})}
         rows=[k for k in rows if k not in potentials.values()]
         self.system=system      # the shared block sets it later; the messages below name the package from it
-        closure=self.closure;P=self.mechanical;R=float(chemistry.R)
+        closure=self.closure;P=float(self.pressure);R=float(chemistry.R)
         q=lambda name:sp.Function(name+'__'+self.owner)(system.time)
-        lo,hi=self.temperature_box();points=[]
+        temperature,pressure=(system._quantity(self.declaration[f]) for f in ('temperatureId','pressureId'))
+        lo,hi=self.temperature_box() if closure is not None else [float(self.temperature)]*2;points=[]
+        if closure is None:
+            rows+=self._volume_rows(system,rows,{*amounts,*mu,temperature,pressure,q('V'),*(q(name) for name in ('U','H','S','G'))})
         from core import mezclas
         from core.solvers import Detencion
+        from core.termodinamica import derived_bridge as bridge
         for k,fraction in enumerate((.21,.52,.83)):
             T=lo+fraction*(hi-lo);n=[.4+((3*i+2*k)%5)*.31+.07*i for i in range(len(amounts))]
             try:
-                energy=closure.initial_energy(n,P,T)
-                outputs=dict(zip(closure.outputs,closure.outputs_at(n,energy,P,'initialization')))
-                T=float(outputs[closure.T])
+                if closure is None:
+                    energy,V=self._phase_enthalpy(T,P,n);outputs={temperature:T,q('V'):V}
+                else:
+                    energy=closure.initial_energy(n,P,T)
+                    outputs=dict(zip(closure.outputs,closure.outputs_at(n,energy,P,'initialization')))
+                    T=float(outputs[closure.T])
                 potential=np.asarray(self.provider.mu(T,P,n),dtype=float);standard=np.asarray(self.provider.mu_standard(T,P),dtype=float)
-            except (Detencion,LoweringError,mezclas.FueraDeAlcance,ValueError) as error:
+            except (Detencion,LoweringError,bridge.DerivedThermoError,chemistry.ChemicalEquilibriumError,mezclas.FueraDeAlcance,ValueError) as error:
                 raise LoweringError('package_relation_unsupported','Volume '+self.owner+': the relations recorded for U, S, G or a chemical potential cannot be compared '
-                                    'with the package at '+repr(T)+' K, inside the recorded temperature interval: '+str(error)+' Narrow the interval.',rows[0] if rows else None) from error
-            G=float(np.dot(potential,n));V=float(outputs[closure.V])
-            state={**outputs,closure.H:energy,closure.P:P,q('U'):energy-P*V,q('G'):G,q('S'):(energy-G)/T,**dict(zip(amounts,n)),**dict(zip(mu,potential))}
+                                    'with the package at '+repr(T)+' K: '+str(error)+(' Narrow the recorded temperature interval.' if closure is not None else ''),rows[0] if rows else None) from error
+            G=float(np.dot(potential,n));V=float(outputs[q('V')])
+            state={**outputs,q('H'):energy,pressure:P,q('U'):energy-P*V,q('G'):G,q('S'):(energy-G)/T,**dict(zip(amounts,n)),**dict(zip(mu,potential))}
             for i,key in potentials.items():
                 functions=self.standard_functions.get(key)
                 functions=functions if isinstance(functions,tuple) else (functions,)
                 gamma=math.exp((potential[i]-standard[i])/(R*T))*sum(n)/n[i]
                 state.update({f:v for f,v in zip(functions,(standard[i],gamma)) if f is not None})
             state={f:sp.Float(float(v),30) for f,v in state.items()}
-            state[sp.Function('G_package__'+self.owner)(*(state[f] for f in (closure.T,closure.P,*amounts)))]=state[q('G')]
+            state[sp.Function('G_package__'+self.owner)(*(state[f] for f in (temperature,pressure,*amounts)))]=state[q('G')]
             points.append(state)
         data={**{s:sp.Float(float(system.parameter_values[p]),30) for s,p in system.parameter_symbols.items() if s not in points[0]},
-              **{s:sp.Float(float(v),30) for s,v in closure.constants.items()}}
+              **{s:sp.Float(float(v),30) for s,v in (closure.constants if closure is not None else {}).items()}}
         definitions=introduced_definitions(system,set(points[0]))
         def value(term,state):
             term=si_magnitude(term)
@@ -425,8 +436,35 @@ class ReactionBlock(NonlinearBlock):
                                         'other relations could read a value that nothing checks. Undo that operation or state it in those quantities.',key)
                 if abs(sum(terms))>1e-9*max(abs(t) for t in terms):
                     raise LoweringError('package_relation_mismatch','Volume '+self.owner+': the recorded relation '+key+' is false for the executed '+self._provider_text()
-                                        +' at T = %.6g K and P = %.6g Pa.'%(float(state[closure.T]),P),key)
+                                        +' at T = %.6g K and P = %.6g Pa.'%(float(state[temperature]),P),key)
         self.virtual_rows|=set(rows)|set(potentials.values())
+
+    def _volume_rows(self, system, rows, known):
+        """The recorded relation of V, when a row reads V in a region at prescribed T and P."""
+        volume=sp.Function('V__'+self.owner)(system.time);constant=sp.Symbol('V__'+self.owner,positive=True)
+        definitions=introduced_definitions(system,known)
+        def reads(expression):
+            for name in reversed(list(definitions)):
+                expression=expression.xreplace({name:definitions[name]})
+            return expression.has(volume,constant)
+        reading=[k for k in rows if reads(system.graph.nodes[k].equation)]
+        if not reading:
+            return []
+        found=[k for k,node in system.graph.nodes.items() if node.rule=='declared_relation' and isinstance(node.equation,sp.Equality) and node.equation.lhs==volume]
+        if not found or volume in system.parameter_symbols:
+            raise LoweringError('package_relation_volume_mismatch','Volume '+self.owner+': the recorded relation '+reading[0]+' reads V, which this region binds to the volume of the '
+                                'vessel, not to the volume of the reacting phase. Write the relation without V, or record V as the volume of the phase.',reading[0])
+        return found
+
+    def _phase_enthalpy(self, T, P, n):
+        """(H, V) of the provider's phase at (T, P, n), with the formation reference of its chemical potentials."""
+        from core.termodinamica import derived_bridge as bridge
+        provider=self.provider
+        if isinstance(provider,chemistry.PackagePhase):
+            H,V,_,_=bridge._phase_props(provider.sistema,'vapor' if provider.tipo=='vapor' else 'liquid',T,P,np.asarray(n,dtype=float),provider.Hf)
+            return float(H),float(V)
+        molar=np.array([e.h_ig(T) for e in provider.especies])+provider.Hf
+        return float(np.dot(molar,n)),float(sum(n)*chemistry.R*T/P)
 
     def _pressure_rows(self, system, mu, amounts, located):
         """Admit the recorded deduction of the pressure that a rigid vapour closure executes.
