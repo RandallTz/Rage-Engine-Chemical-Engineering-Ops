@@ -196,6 +196,11 @@ class BoundedNumbers(unittest.TestCase):
             self.assertIn('cannot be calculated', str(caught.exception))
             self.assertIn(part, str(caught.exception))
 
+    def test_an_exponential_keeps_its_law_when_one_of_its_factors_is_not_representable(self):
+        u = {'u': sp.Symbol('u', real=True)}
+        for text in ('exp(50*u-15000)', 'exp(50*u)*exp(-15000)'):
+            self.assertAlmostEqual(float(parse_expression(text, u).subs(u['u'], sp.Rational(3001, 10)).evalf()), 148.4131591025766, places=9)
+
     def test_ordinary_numbers_keep_their_exact_value(self):
         x = {'x': sp.Symbol('x', positive=True)}
         for text, value in (('2^10', 1024), ('9^(1/2)', 3), ('1.5e-12', sp.Rational('1.5e-12')), ('1.05^60', sp.Rational('1.05')**60), ('0^2', 0),

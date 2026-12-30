@@ -3,7 +3,7 @@
 `BodyLimit(app, {'/prefix/': bytes})` reads the body of a matching request up to its limit and answers 413 beyond it,
 also when the client declares no length or a false one. The admitted body is then given to the application as it came.
 An oversized body is read and thrown away before the answer, because a client that is still sending when the server
-closes sees a broken connection and not the 413. Beyond `DISCARD` bytes it is not read, and the client can see that.
+closes sees a broken connection and not the 413. Beyond `DISCARD` bytes the answer is given without waiting for the rest.
 """
 from starlette.responses import JSONResponse
 

@@ -109,7 +109,9 @@ def admit_exponential(argument):
         factor, rest = term.as_coeff_Mul()
         for logarithm in rest.atoms(sp.log):
             admit_power(logarithm.args[0], factor)
-        if term.is_number:
+        # A plain number is no danger: SymPy keeps exp(-15000) as it is written, and the other factors of the law can
+        # give it an ordinary size, as in exp(50*u-15000). An exponential inside an exponential can grow without limit.
+        if term.is_number and not term.is_Rational:
             size = abs(term.evalf(15))
             if size.is_Float and size > MAX_DECADES*math.log(10):
                 raise NumberBoundError('it is too large or too small')
