@@ -66,7 +66,7 @@ function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDelet
     <div className={styles.propertiesHead}><span>{block.level === 'stage' ? 'Stage' : block.level === 'operation' ? 'Operation' : 'Equipment'}</span><h2>{kind}</h2>{block.level === 'stage' && <p>{PURPOSES[block.kind as PurposeId].hint}</p>}{notices}</div>
     {block.level === 'equipment' && <UnitSection edit={edit} engine={engine} block={block} />}
     {conditions.length > 0 && <Section title="Conditions">{conditions.map((c) => <QuantityField key={`${block.id}:${c}`} label={CONDITIONS[c].label} quantity={CONDITIONS[c].quantity} value={block.conditions[c] ?? null} onCommit={(q) => setCondition(c, q)}
-      field={`conditions.${c}`} refusal={engine.findings.find((f) => f.block === block.id && f.severity === 'wrong' && f.field === `conditions.${c}`)?.message} />)}</Section>}
+      field={`conditions.${c}`} refusal={engine.check === 'ready' ? engine.findings.find((f) => f.block === block.id && f.severity === 'wrong' && f.field === `conditions.${c}`)?.message : undefined} />)}</Section>}
     <Section title="General"><TextField label="Name" value={block.name} onCommit={(name) => edit((p) => updateBlock(p, block.id, { name }))} />
       {block.level !== 'equipment' && !inside && <button className={styles.wide} onClick={() => onEnter(block.id)}>Open {block.level === 'stage' ? 'its operations' : 'its equipment'}</button>}</Section>
     <Section title="Where its behaviour comes from">
