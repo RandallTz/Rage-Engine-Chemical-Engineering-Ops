@@ -79,7 +79,6 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
       const used = new Set([...entering.map((s) => ('port' in s.to ? s.to.port : '')), ...leaving.map((s) => ('port' in s.from ? s.from.port : ''))]);
       const open = equipmentPorts(b.kind).filter((p) => p.required && !used.has(p.id)).map((p) => p.label.toLowerCase());
       if (open.length) say('missing', `Not connected: ${open.join(', ')}.`);
-      if (!b.template && b.basis.type === 'calculated') say('unavailable', 'The Engine has no published template for it, so it cannot be calculated.');
     } else {
       if (!entering.length) say('missing', 'Nothing enters it.');
       if (!leaving.length) say('missing', 'Nothing leaves it.');

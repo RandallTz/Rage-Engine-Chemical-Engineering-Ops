@@ -279,6 +279,9 @@ class SteadySystem(DerivedGraph):
                 self.invariant_records.append({'quantityId': qid, 'equationId': key, 'dataId': data, 'value': float(value), 'unit': self._unit(q)})
             elif remainder == 0:
                 self.fail('steady_unbound_invariant', 'Bind this individual invariant explicitly; temporal initial values and seeds are not constraints.', key)
+        from .rotor_admission import check_steady, rigid_rotors
+        self.rotors = rigid_rotors(self)
+        self.flow_notices += ''.join(' Notice: '+row['message'] for row in check_steady(self))
         self.rows = []; self.identities = []
         for row in [*self.selection['states'], *self.selection['algebraic']]:
             key = row['equationId']; equation = self._equation(key).equation
@@ -290,7 +293,10 @@ class SteadySystem(DerivedGraph):
                 self.identities.append(key)
                 continue
             if expression.is_number:
-                self.fail('steady_constraint_conflict', 'A specialized physical law is a nonzero constant.', key)
+                rotor = next((q.func.__name__.split('__', 1)[1] for r, q in zip(self.selection['states'], self.states) if r['equationId'] == key and str(q).startswith('omega__')), None)
+                self.fail('steady_constraint_conflict', 'A specialized physical law is a nonzero constant.' if rotor is None else
+                    f'The torque balance of the rotor {rotor} is a nonzero constant at every speed ({float(expression):.6g} N*m left over), so it has no steady speed. '
+                    'At least one of its torques must depend on the speed; an instance of a flowsheet is checked with its own data, before its connections.', key)
             self.rows.append((key, expression, self._unit(equation.lhs-equation.rhs)))
         if not self.rows or len(self.rows) != len(self.unknowns):
             message = 'The independent residual block must be nonempty and square.'
@@ -776,6 +782,21 @@ class SteadySystem(DerivedGraph):
                     if c.owner in self.model['motores']['kineticReactions']['volumes']]}}
                    if self.closures and self.model['motores'].get('kineticReactions',{}).get('volumes') else {})}
 
+    def _stability(self, jacobian):
+        """Eigenvalues of the rates of a dynamic run at the root, for a model with rigid rotors."""
+        from .steady_stability import assess, eliminated
+        rows, unknown = [key for key, _, _ in self.rows], {}
+        for row, q in zip(self.selection['states'], self.states):
+            if row['equationId'] in rows:
+                equation = self._equation(row['equationId']).equation
+                unknown[row['equationId']] = q, sp.diff(self._expand(equation.lhs-equation.rhs).doit(), sp.Derivative(q, self.time))
+        first = [i for i, key in enumerate(rows) if key in unknown]
+        columns = [self.unknowns.index(unknown[rows[i]][0]) for i in first]
+        matrix = np.asarray(jacobian.toarray() if hasattr(jacobian, 'toarray') else jacobian, dtype=float)
+        matrix = matrix[[*first, *(i for i in range(len(rows)) if i not in first)], :][:, [*columns, *(i for i in range(len(rows)) if i not in columns)]]
+        rates = eliminated(matrix, [float(unknown[rows[i]][1]) for i in first], len(first))
+        return assess(rates, [self.scales[i] for i in columns], [str(self.unknowns[i]) for i in columns])
+
     def final_check(self, root):
         if not self.admissible(root):
             self.fail_domain('steady_domain', 'Final candidate violates an original domain guard.', root)
@@ -840,6 +861,10 @@ class SteadySystem(DerivedGraph):
                 'inverseAmplification': float(np.finfo(float).eps/smallest), 'solver': detail,
                 'initialResidualNorm': float(np.max(np.abs(self.residual(self.seed))/self.residual_scales)),
                 'scope': 'Iteration/backtrack counters describe the primary solve; evaluations include attempted probes. completedProbes counts converged probes only; failed probes prove nothing. No dynamic stability or physical certificate.'}
+            if self.rotors:
+                message = self._stability(jacobian(root))['message']
+                evidence['scope'] = evidence['scope'].replace('No dynamic stability or physical certificate.', message+' No physical certificate.')
+                run_report['scope'] += ' '+message
             output = [serie('steady.'+qid, str(q), self._unit(q), [], float(value)) for qid, q, value in zip(self.selection['unknowns'], self.unknowns, root)]
             for row in self.invariant_records:
                 output.append(serie('steady.'+row['quantityId'], str(self._quantity(row['quantityId'])), row['unit'], [], row['value']))
@@ -866,9 +891,11 @@ class SteadySystem(DerivedGraph):
                         self.reaction_limits.append(detail)
             checks.append({'id': 'steady.scaled_residual', 'valor': max(abs(v)/s for v, s in zip(residuals, self.residual_scales)),
                            'tolerancia': self.config['residualTolerance'], 'descripcion': 'Maximum original scaled residual'})
+            from .result_notices import boiling, document
+            notices = document(boiling(self.closures.closures if self.closures else (), [0.], [root], dynamic=False))
             result = conjunto(self.model['id'], self.model['nombre'], 'resuelto',
                 {'motor': 'rage.compilador.steady', 'metodo': 'damped_newton', 'firma': None,
-                 'compilation': run_report, 'steadyDiagnostics': evidence, **steady_margins(self, substitutions)}, [], output, verificaciones=checks, modeloId=self.model['id'])
+                 'compilation': run_report, 'steadyDiagnostics': evidence, **steady_margins(self, substitutions), **notices}, [], output, verificaciones=checks, modeloId=self.model['id'])
             result['procedencia']['steadyDiagnostics']['resultSignature'] = steady_result_signature(result)
             return result
         except nonlinear.NonlinearError as error:

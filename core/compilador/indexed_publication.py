@@ -7,7 +7,7 @@ from core.resultados import conjunto, eje, evento, serie, leer_resultados
 from core.solvers import integrar
 from core.solvers.nonlinear import NonlinearError
 from .derived import premise_stop
-from .indexed_network import discharge, _failure
+from .indexed_network import discharge, port_of, shaft_port, _failure
 from .indexed_display import Namer, stage_display, port_display
 
 
@@ -52,8 +52,11 @@ def steady_result(system):
         failure = _failure(error.code, str(error), getattr(system.dynamic, 'location', 'indexSet'))
         failure.diagnostics = [{'path': failure.diagnostics[0]['path'], **error.diagnostic}]
         raise failure from error
-    return _publish(system.dynamic, [0.], [system.state(root)], 'steady',
-                    evidence={'solver':evidence,'balances':system.verifications})
+    result = _publish(system.dynamic, [0.], [system.state(root)], 'steady',
+                      evidence={'solver':evidence,'balances':system.verifications})
+    if evidence.get('stability',{}).get('verdict') in ('unstable','undecided'):
+        result['procedencia']['mensaje'] = 'Notice: '+evidence['stability']['message']
+    return result
 
 
 def _publish(system, times, samples, mode, *, events=(), status='resuelto', evidence=None, trajectory=None):
@@ -124,6 +127,20 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
                 residual = max(abs(v-initial-y[stage.size+k]) for v,y in zip(values,local))/float(scale)
                 checks.append({'id':owner+'.conservation.'+selection['equationId'],'valor':residual,'tolerancia':1e-9,
                                'descripcion':'Connected inventory change minus integrated net-rate budget, in declared physical scales.'})
+        def shaft(prefix, name, port):
+            # Speed and torque of the port; its power is their product, never a separate quantity.
+            speed,torque,_,_ = shaft_port(stage,port,getattr(system,'location','indexSet')+'.ports.'+port['id'])
+            bindings = {}
+            for role,label,unit,expression in [('speed','Shaft speed','1/s',speed),('torque','Shaft torque on the volume','N*m',torque),
+                                               ('power','Shaft power into the volume','W',speed*torque)]:
+                bindings[role] = add(prefix+role,label,unit,evaluate(j,expression))
+                display[bindings[role]] = port_display(name,role,unit)
+            return bindings
+        for connection in expansion['connections']:
+            for side in ('from','to'):
+                end = connection[side]
+                if end['stage'] == j+1 and connection.get('kind') == 'work' and 'shaft' in port_of(stage,end):
+                    shaft('shaft.'+connection['id']+'.',f'{end["port"]} (connection {connection["id"]})',port_of(stage,end))
         for published in expansion['ports']:
             if published['endpoint']['stage'] != j+1:
                 continue
@@ -150,6 +167,8 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
                               evaluate(j,stage._expand(sp.Function(symbol+'__'+donor.owner)(stage.time))) if donor is not None and port.get('donorPhase') else None)
                     bindings[role] = add(prefix+role,'Boundary '+role,unit,values)
                     display[bindings[role]] = port_display(template_port,role,unit)
+            elif 'shaft' in port:
+                bindings = shaft(prefix,template_port,port_of(stage,published['endpoint']))
             else:
                 volume = next(v for v in stage.model['volumenes'] if v['id']==port['volumeId'])
                 data_id = volume.get('terminos',{}).get(port['boundary']['id'])
@@ -183,12 +202,18 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
             for key_id in (variable if isinstance(variable,list) else [variable]):
                 groups.setdefault(display[key_id][2],{})[published['stage']-1] = key_id
     if not dynamic:
+        named = set()
         for group,members in groups.items():
             sources = [members.get(j) for j in range(len(stages))]
             first = by_id[next(k for k in sources if k)]
             if any(by_id[k]['unidadSI']!=first['unidadSI'] or by_id[k]['dimension']!=first['dimension'] for k in sources if k):
                 continue
             target = identity+'.profile.'+first['id'].split('.stage.',1)[1].split('.',1)[1]
+            # A profile is named after its first member. Two templates may give one name to two quantities (species 2 is
+            # water in one and acetic acid in the other): the later profile also names the stage of its first member.
+            if target in named:
+                target += f'.from_stage.{next(j for j,k in enumerate(sources) if k)+1}'
+            named.add(target)
             label,rank,_ = display[first['id']]
             rows.append(serie(target,label,first['unidadSI'],['j'],[by_id[k]['valores'] if k else None for k in sources],propietarioId=identity))
             display[target] = (label,rank,group)
@@ -205,6 +230,11 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
          'numerical':evidence,'unresolvedPortSeries':missing}},axes,rows,events,checks,modeloId=system.model['id'])
     from .premise_margins import network_margins
     result['procedencia'].update(network_margins(system, times, samples, trajectory=trajectory))
+    from .result_notices import document, network_notices
+    result['procedencia'].update(document(network_notices(system, times, samples, evaluate, dynamic=dynamic)))
+    if not dynamic:
+        from .network_streams import network_streams
+        result['procedencia'].update(network_streams(system, evaluate))
     result['indexedNetwork'] = {'version':3,'indexSetId':identity,'count':len(stages),'mode':mode,
         'stageAxisId':None if dynamic else 'j','stages':stages,
         'endPorts':[p for p in ports if p['stage'] in (1,len(stages))],

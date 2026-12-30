@@ -8,6 +8,8 @@ import { flowRanks } from './document/flow';
 import { compositionText, MaterialBar } from './matter';
 import { at, type Block, type Endpoint, type Material, type Plant, type Stream } from './document/contract';
 import { compositionProblem, isPending, type Finding } from './document/checks';
+import { number } from './Calculation';
+import type { MaterialValues } from './engine/usePlantEngine';
 import styles from './plants.module.css';
 
 const STAGE = { width: 200, height: 188 }, OPERATION = { width: 190, height: 84 }, FLAG = { width: 160, height: 66 }, GAP = 60;
@@ -67,7 +69,7 @@ export function nextMaterialPosition(plant: Plant, role: 'raw_material' | 'produ
   return role === 'raw_material' ? [0, 181] : [right, 181];
 }
 
-export function plantDiagram(plant: Plant, level: string | null, findings: Finding[]): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
+export function plantDiagram(plant: Plant, level: string | null, findings: Finding[], values: (id: string) => MaterialValues | null = () => null): { nodes: DiagramNode[]; edges: DiagramEdge[] } {
   const nodes: DiagramNode[] = [];
   const marks = (id: string) => findings.filter((f) => f.select === id && isPending(f));
   const mark = (id: string) => { const rows = marks(id); return rows.length ? <span className={styles.mark} data-severity={rows.some((f) => f.severity === 'wrong') ? 'wrong' : 'missing'} title={rows.map((f) => f.message).join('\n')}>{rows.length}</span> : null; };
@@ -77,15 +79,17 @@ export function plantDiagram(plant: Plant, level: string | null, findings: Findi
     content: <div className={styles.flag} data-direction={direction}><svg aria-hidden="true" viewBox={`0 0 ${FLAG.width} ${FLAG.height}`}><path d={direction === 'out' ? 'M1 1H138L159 33L138 65H1Z' : 'M1 33L22 1H159V65H22Z'} /></svg><strong>{name}</strong><small title={detail}>{detail}</small>{matter}{mark(canMark)}</div>,
   });
   const children = childrenOf(plant, level);
-  const matterOf = (m: Material | undefined) => (m?.role === 'raw_material' && plant.substances.length ? <MaterialBar plant={plant} material={m} /> : null);
+  const matterOf = (m: Material | undefined) => (m?.role === 'raw_material' && plant.substances.length ? <MaterialBar plant={plant} values={values(m.id)} /> : null);
   // The shares in words beside their colours, or what is wrong with them.
   const saidOf = (m: Material | undefined, otherwise: string) => { if (m?.role !== 'raw_material') return otherwise; const problem = compositionProblem(m.composition); return problem?.severity === 'wrong' ? problem.short : compositionText(plant, m) || otherwise; };
+  // A calculated stream: how much leaves, and its colours.
+  const amountOf = (v: MaterialValues | null, otherwise: string) => (v && v.total !== null ? `${number(v.total)} ${v.unit}` : otherwise), barOf = (v: MaterialValues | null) => (v ? <MaterialBar plant={plant} values={v} /> : null);
   const source = (s: Stream) => { const { from } = rootStream(plant, s); return 'material' in from ? plant.materials.find((m) => m.id === from.material) : undefined; };
-  if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? 'Leaves the plant' : saidOf(m, m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material'), m.role === 'product' ? 'in' : 'out', at(plant.layout, m.id) ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`, matterOf(m));
+  if (level === null) for (const m of plant.materials) flag(m.id, m.name, m.role === 'product' ? amountOf(values(m.id), 'Leaves the plant') : saidOf(m, m.state ? `Raw material, ${STATES[m.state].toLowerCase()}` : 'Raw material'), m.role === 'product' ? 'in' : 'out', at(plant.layout, m.id) ?? [0, 0], m.id, `${m.role === 'product' ? 'Product' : 'Raw material'} ${m.name}`, m.role === 'product' ? barOf(values(m.id)) : matterOf(m));
   else {
     const { entering, leaving } = boundaryStreams(plant, level), right = Math.max(420, ...children.map((b) => (at(plant.layout, b.id)?.[0] ?? 0) + (b.level === 'operation' ? OPERATION.width + GAP : 160)));
-    entering.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, saidOf(source(s), 'Enters here'), 'out', at(plant.layout, `${s.id}@${level}`) ?? [0, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, enters`, matterOf(source(s))));
-    leaving.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, 'Leaves here', 'in', at(plant.layout, `${s.id}@${level}`) ?? [right, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, leaves`));
+    entering.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, saidOf(source(s), amountOf(values(rootStream(plant, s).id), 'Enters here')), 'out', at(plant.layout, `${s.id}@${level}`) ?? [0, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, enters`, matterOf(source(s)) ?? barOf(values(rootStream(plant, s).id))));
+    leaving.forEach((s, i) => flag(terminalId(s.id), `Stream ${streamName(plant, s)}`, amountOf(values(rootStream(plant, s).id), 'Leaves here'), 'in', at(plant.layout, `${s.id}@${level}`) ?? [right, 129 + i * 100], s.id, `Stream ${streamName(plant, s)}, leaves`, barOf(values(rootStream(plant, s).id))));
   }
   for (const b of children) {
     const size = blockSize(b.level, b.kind), kind = kindsOf(b.level)[b.kind].label, position = at(plant.layout, b.id) ?? [190, 120];

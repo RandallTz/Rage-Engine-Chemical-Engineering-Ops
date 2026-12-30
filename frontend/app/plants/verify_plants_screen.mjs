@@ -66,8 +66,8 @@ try {
   await page.mouse.move(box.x + 90, box.y + 30); await page.mouse.down(); await page.mouse.move(box.x + 90, box.y + 110, { steps: 8 }); await page.mouse.up();
   const moved = (await plant((x) => x.layout[stage.reaction][1] !== before[1], 'the move is saved')).layout[stage.reaction]; await page.keyboard.press('Control+z'); await plant((x) => x.layout[stage.reaction][1] === before[1], 'undo returns the stage'); await page.keyboard.press('Control+y'); await plant((x) => x.layout[stage.reaction][1] === moved[1], 'redo'); await page.keyboard.press('Control+z');
   await shut();
-  // The materials: what the person gave, multiplied by nothing else, and no value after a stage.
-  await tray('materials'); const table = page.locator('#plant-tray table'), row = (name) => table.getByRole('row', { name: new RegExp(`^${name}`) }).innerText(); assert.match(await row('Water'), /\b400\b/); assert.match(await row('Starch'), /\b100\b/); assert.match(await row('Total'), /\b500\b/); assert.equal((await table.innerText()).match(/not calculated/g).length, 5);
+  // The materials: what the person gave, read by the Engine, and no value after a stage. A stage that only feeds a product is shown as that product.
+  await tray('materials'); await page.locator('#plant-tray').getByRole('cell', { name: '400', exact: true }).waitFor(); const table = page.locator('#plant-tray table'), row = (name) => table.getByRole('row', { name: new RegExp(`^${name}`) }).innerText(); assert.match(await row('Water'), /\b400\b/); assert.match(await row('Starch'), /\b100\b/); assert.match(await row('Total'), /\b500\b/); assert.equal((await table.innerText()).match(/not calculated/g).length, 4);
   await button('Percent').click(); assert.match(await row('Water'), /\b80\b/); await button('Fraction').click(); assert.match(await row('Water'), /0\.8/); assert.match(await row('Total'), /\b1\b/); await page.keyboard.press('Escape'); await page.locator('#plant-tray').waitFor({ state: 'detached' }); await shot('2-plant-stages');
 
   // Into a stage and an operation, by mouse and by keyboard.

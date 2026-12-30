@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { isPending, type Finding } from './document/checks';
 import type { Plant } from './document/contract';
 import { addMaterial, remove, updateMaterial } from './document/edit';
+import type { Calculation } from './Calculation';
 import { packageName } from './catalogText';
 import { TextField } from './fields';
 import { MaterialBar } from './matter';
@@ -18,7 +19,7 @@ type Step = 'substances' | 'package' | 'materials';
 export const Notices = ({ findings }: { findings: Finding[] }) => <>{findings.map((f) => <System key={f.id} block state={f.severity === 'wrong' ? 'wrong' : f.severity === 'missing' ? 'todo' : 'idle'}>{f.message}</System>)}</>;
 
 /** What enters and what leaves, before there is any stage. The same elements appear in the drawing of the plant. */
-function MaterialsStep({ plant, edit, findings }: { plant: Plant; edit: EditPlant; findings: Finding[] }) {
+function MaterialsStep({ plant, edit, calculation, findings }: { plant: Plant; calculation: Calculation; edit: EditPlant; findings: Finding[] }) {
   const add = (role: 'raw_material' | 'product') => edit((p) => addMaterial(p, role, nextMaterialPosition(p, role)).plant);
   return <div className={styles.inout}>{(['raw_material', 'product'] as const).map((role) => {
     const raw = role === 'raw_material', rows = plant.materials.filter((m) => m.role === role);
@@ -27,7 +28,7 @@ function MaterialsStep({ plant, edit, findings }: { plant: Plant; edit: EditPlan
       {!rows.length && <System state="todo" block>{raw ? 'No raw material yet.' : 'No product yet.'}</System>}
       {rows.map((m) => <article key={m.id} aria-label={m.name}>
         <div><TextField label="Name" value={m.name} onCommit={(name) => edit((p) => updateMaterial(p, m.id, { name }))} />
-          {m.role === 'raw_material' && plant.substances.length > 0 && <MaterialBar plant={plant} material={m} />}
+          {m.role === 'raw_material' && plant.substances.length > 0 && <MaterialBar plant={plant} values={calculation.material(m.id, m.composition.basis)} />}
           <Notices findings={findings.filter((f) => f.select === m.id && f.phase === 'materials')} />
           <button type="button" className={styles.textButton} onClick={() => edit((p) => remove(p, [m.id]))}>Delete {m.name}</button></div>
         {m.role === 'raw_material' && <RawMaterialProperties plant={plant} edit={edit} m={m} />}
@@ -36,7 +37,7 @@ function MaterialsStep({ plant, edit, findings }: { plant: Plant; edit: EditPlan
 }
 
 /** The first environment: everything that a simulation needs before the plant is drawn. */
-export default function SetupPhase({ plant, edit, engine, findings, onNext }: { plant: Plant; edit: EditPlant; engine: EngineCatalog; findings: Finding[]; onNext: () => void }) {
+export default function SetupPhase({ plant, edit, engine, calculation, findings, onNext }: { plant: Plant; edit: EditPlant; engine: EngineCatalog; calculation: Calculation; findings: Finding[]; onNext: () => void }) {
   const [step, setStep] = useState<Step>('substances');
   const open = (of: (f: Finding) => boolean) => findings.filter((f) => isPending(f) && of(f)), chosen = plant.substances.length, pkg = plant.propertyPackage;
   const refused = open((f) => f.phase === 'substances' && f.severity === 'wrong'), data = open((f) => f.phase === 'materials');
@@ -52,7 +53,7 @@ export default function SetupPhase({ plant, edit, engine, findings, onNext }: { 
         <header><h2>{steps[at].title}</h2><p>{steps[at].about}</p></header>
         {step === 'substances' && <SubstancesStep plant={plant} edit={edit} engine={engine} />}
         {step === 'package' && <PackageStep plant={plant} edit={edit} engine={engine} />}
-        {step === 'materials' && <div className={styles.page}><MaterialsStep plant={plant} edit={edit} findings={findings} /></div>}
+        {step === 'materials' && <div className={styles.page}><MaterialsStep plant={plant} edit={edit} calculation={calculation} findings={findings} /></div>}
       </section>
       <footer className={styles.foot}><div>{pending ? <System state="todo">{pending} to complete in Setup. You can come back at any time.</System> : <System state="ok">Setup is complete</System>}</div>
         <button type="button" className={styles.next} onClick={() => (next ? setStep(next.id) : onNext())}>{next ? `Next: ${next.title}` : 'Enter the plant'}</button></footer>

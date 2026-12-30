@@ -34,22 +34,43 @@ class TemplatePlan(DerivedSystem):
         self._admitted = [closure.describe() for closure in self.closures]
         return None
 
-    def _normalize(self, expression):
-        # Symbolic in the recorded laws: the data are still parameter symbols here, so another
-        # instance of the same template asks the same question.
-        if self.nonlinear or not proof_reuse() or not exact(expression) or not all(map(exact, (*self.replacements, *self.rates))):
-            return super()._normalize(expression)
-        key = (expression, structure(expression), exact_items(self.replacements), exact_items(self.rates), symbolic_context())
+    # The three symbolic questions of an explicit lowering. In the recorded laws the data are still
+    # parameter symbols, so another instance of the same template, or other data, asks the same ones.
+    # Each answer is a function of its complete key; every numerical check runs again for each data set.
+    def _answered(self, question, expressions, answer, replacements=MappingProxyType({}), rates=MappingProxyType({})):
+        if self.nonlinear or not proof_reuse() or not all(map(exact, (*expressions, *replacements, *rates))):
+            return answer()
+        key = (question, tuple(expressions), tuple(map(structure, expressions)), exact_items(replacements), exact_items(rates), symbolic_context())
+        asked = self.__dict__.setdefault('_asked', {})
         with _plan_lock:
             if key in _normalized:
                 _normalized.move_to_end(key)
-                return _normalized[key]
-        value = super()._normalize(expression)
-        with _plan_lock:
-            _normalized[key] = value
-            while len(_normalized) > 4096:
-                _normalized.popitem(last=False)
+                asked[key] = _normalized[key]
+                return asked[key]
+        value = answer()
+        asked[key] = value
+        _remember(key, value)
         return value
+
+    def _normalize(self, expression):
+        return self._answered('normal', (expression,), lambda: DerivedSystem._normalize(self, expression), self.replacements, self.rates)
+
+    def _reconstruction(self, equation, q):
+        return self._answered('reconstruction', (equation, q), lambda: DerivedSystem._reconstruction(self, equation, q))
+
+    def _explicit_rate(self, equation, derivative, key):
+        if self.is_dae:   # its rows are also rearranged by the retained rates, which are not in the key
+            return DerivedSystem._explicit_rate(self, equation, derivative, key)
+        return self._answered('rate', (equation, derivative), lambda: DerivedSystem._explicit_rate(self, equation, derivative, key),
+                              self.replacements)
+
+    def answers(self):
+        """The symbolic half of this lowering, grouped by what each answer depends on: no declared number is in it."""
+        groups = {}
+        for (question, expressions, _, replacements, rates, _), value in self._asked.items():
+            groups.setdefault((replacements, rates), []).append((question, expressions, value))
+        plain = lambda items: {k: v for k, v, _, _ in sorted(items, key=lambda item: item[2:])}
+        return [((plain(replacements), plain(rates)), rows) for (replacements, rates), rows in groups.items()]
 
     @property
     def report(self):
@@ -82,7 +103,7 @@ class TemplatePlan(DerivedSystem):
 
 
 # Compiled functions, evaluated closures and objects rebuilt from others never go to the store.
-_REBUILT = ('numeric', 'block_jacobian', 'jacobian', 'runtime_guards', 'replayed', 'graph', '_published', '_steady', '_bound')
+_REBUILT = ('numeric', 'block_jacobian', 'jacobian', 'runtime_guards', 'replayed', 'graph', '_published', '_steady', '_bound', '_asked')
 _CLOSURE_REBUILT = ('cache', 'seed', 'evaluations', 'system', 'inputs')
 
 
@@ -143,6 +164,38 @@ def _load_plan(model):
 _plans = OrderedDict()
 _normalized = OrderedDict()
 _plan_lock = RLock()
+
+
+def _remember(key, value):
+    with _plan_lock:
+        _normalized[key] = value
+        while len(_normalized) > 8192:
+            _normalized.popitem(last=False)
+
+
+_recalled = OrderedDict()   # publication -> the questions it answered
+
+
+def recalled(mark):
+    """Whether every answer of this publication is still in memory."""
+    with _plan_lock:
+        return mark in _recalled and all(key in _normalized for key in _recalled[mark])
+
+
+def recall(groups, mark):
+    """Put the answers of a published template in memory (`TemplatePlan.answers`)."""
+    keys = []
+    for (replacements, rates), rows in groups:
+        items = exact_items(replacements), exact_items(rates)
+        for question, expressions, value in rows:
+            if question not in ('normal', 'reconstruction', 'rate'):
+                raise ValueError('Unknown symbolic question.')
+            keys.append((question, tuple(expressions), tuple(map(structure, expressions)), *items, symbolic_context()))
+            _remember(keys[-1], value)
+    with _plan_lock:
+        _recalled[mark] = keys
+        while len(_recalled) > 64:
+            _recalled.popitem(last=False)
 
 
 def compile_template(model):
@@ -339,7 +392,7 @@ def _bind(source, instance):
     binder = IdentityBinding(source, instance)
     stage = DerivedSystem.__new__(DerivedSystem)
     binder.memo[id(source)] = stage
-    excluded = {'model','selection','numeric','block_jacobian','jacobian','report','runtime_guards','closures','replayed','graph','_published','_admitted','_steady','_bound'}
+    excluded = {'model','selection','numeric','block_jacobian','jacobian','report','runtime_guards','closures','replayed','graph','_published','_admitted','_steady','_bound','_asked'}
     for key,value in source.__dict__.items():
         if key not in excluded:
             setattr(stage,key,binder.field(key,value))

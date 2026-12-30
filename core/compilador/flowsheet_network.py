@@ -34,6 +34,8 @@ class FlowsheetDerivedSystem(IndexedDerivedSystem):
         from core.mathematics.preparation import enabled
         from .template_lowering import bind_stage, compile_template
         self.expansion, plans = expand_flowsheet(model)
+        from core.modelo.published_templates import publications
+        self.published = publications(model)   # their ranges, for the notices beside the result
         record = model['flowsheet']
         templates = {key: compile_template(source) for key, source in plans.items()}
         # Locate a missing recorded transport law before assembling the graph.
@@ -135,8 +137,10 @@ def compilation(system, mode='dynamic'):
               # One row per heat connection: the exterior-datum replacements of each (empty without heat).
               'heatCouplings': deepcopy(dynamic.heat_couplings)}
     if dynamic.work_couplings:
-        # Present exactly when a row has kind `work`, so a compilation without shafts is unchanged.
+        # Each `work` row has one entry, in this list or in `shaftCouplings`; an empty list is absent, so a compilation without them is unchanged.
         report['workCouplings'] = deepcopy(dynamic.work_couplings)
+    if dynamic.shaft_couplings:
+        report['shaftCouplings'] = deepcopy(dynamic.shaft_couplings)
     report = json.loads(json.dumps(report, ensure_ascii=False, allow_nan=False))
     report['signature'] = digest(report)
     return read_compilation(report)
@@ -155,7 +159,7 @@ def read_compilation(value):
     if not isinstance(value, dict) or value.get('format') != COMPILATION or type(value.get('version')) is not int or value['version'] not in (1, 2):
         bad('Expected flowsheet compilation version 1 or 2.', '.version')
     version = value['version']
-    if (set(value) - {'heatCouplings'} != fields if version == 1 else set(value) - {'workCouplings'} != fields | {'heatCouplings'}):
+    if (set(value) - {'heatCouplings'} != fields if version == 1 else set(value) - {'workCouplings', 'shaftCouplings'} != fields | {'heatCouplings'}):
         bad('Unknown or missing fields.')
     mode = read_selection(value['selection'])['mode']
     if (value['specialization'] != ('original_rates' if mode == 'dynamic' else 'zero_accumulation')
@@ -246,15 +250,29 @@ def read_compilation(value):
 
 
 def _read_work_couplings(value, bad):
-    """`workCouplings` is present exactly when the compilation has work rows, with one coupling per row."""
+    """Each work row has exactly one coupling: `workCouplings` (power only) or `shaftCouplings` (speed and torque). An empty list is absent."""
     connections = {row['id']: row for row in value['connections'] if row.get('kind') == 'work'}
-    couplings = value.get('workCouplings')
-    if ('workCouplings' in value) != bool(connections) or connections and (
-            not isinstance(couplings, list) or any(not isinstance(row, dict) for row in couplings)
-            or sorted(str(row.get('connectionId')) for row in couplings) != sorted(connections)):
+    couplings, shafts = ([] if key not in value else value[key] for key in ('workCouplings', 'shaftCouplings'))
+    if (any(key in value and (not isinstance(value[key], list) or not value[key] or any(not isinstance(row, dict) for row in value[key])) for key in ('workCouplings', 'shaftCouplings'))
+            or sorted(str(row.get('connectionId')) for row in [*couplings, *shafts]) != sorted(connections)):
         bad('Each work connection has exactly one work coupling, and only work connections have one.', '.workCouplings')
+    ends = {'rotor': {'endpoint', 'stage', 'instanceId', 'port', 'speed', 'torque', 'replacedDatum'},
+            'law': {'endpoint', 'stage', 'instanceId', 'port', 'workRate', 'replacedDatum'}}
+    for i, row in enumerate(shafts):
+        where = f'.shaftCouplings[{i}]'
+        if (set(row) != {'connectionId', 'premise', 'orientation', 'rotor', 'law', 'identity', 'speedSI', 'torqueSI', 'powerSI'}
+                or not isinstance(row['connectionId'], str) or row['orientation'] != 'from_to' or row['identity'] != 'equal_speed_opposite_torque'):
+            bad('Invalid shaft coupling.', where)
+        connection = connections[row['connectionId']]
+        for role, keys in ends.items():
+            end = row[role]
+            if (not isinstance(end, dict) or set(end) != keys or end['endpoint'] not in ('from', 'to')
+                    or connection[end['endpoint']] != {k: end[k] for k in ('stage', 'instanceId', 'port')}):
+                bad('Shaft coupling endpoints must be the connection endpoints.', where + '.' + role)
+        if row['rotor']['endpoint'] == row['law']['endpoint']:
+            bad('Exactly one endpoint owns the rotor equation.', where)
     common = {'endpoint', 'stage', 'instanceId', 'port', 'workRate'}
-    for i, row in enumerate(couplings or []):
+    for i, row in enumerate(couplings):
         where = f'.workCouplings[{i}]'
         if (set(row) != {'connectionId', 'premise', 'orientation', 'law', 'prescribed', 'identity', 'powerSI'}
                 or not isinstance(row['connectionId'], str) or row['orientation'] != 'from_to' or row['identity'] != 'equal_and_opposite'):

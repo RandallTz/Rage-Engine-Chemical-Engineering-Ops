@@ -349,10 +349,10 @@ def _read_template(m):
     ports = _lista(t["ports"], "template.ports")
     if t["equipment"] and not ports:
         _fallo("template.ports", "Equipment requires at least one port")
-    seen, boundaries = set(), set()
+    seen, boundaries, shaft_torques = set(), set(), set()
     for i, value in enumerate(ports):
         r = f"template.ports[{i}]"
-        p = _claves(value, r, ["id", "volumeId", "direction", "kind", "boundary", "variables"], ["donorPhase", "exteriorState"])
+        p = _claves(value, r, ["id", "volumeId", "direction", "kind", "boundary", "variables"], ["donorPhase", "exteriorState", "shaft"])
         _identidad(p["id"], r + ".id")
         if p["id"] in seen:
             _fallo(r + ".id", "Duplicate port identity")
@@ -365,12 +365,14 @@ def _read_template(m):
         _opcion(p["kind"], r + ".kind", ["material", "heat", "work"])
         b = _claves(p["boundary"], r + ".boundary", ["type", "id"])
         _texto(b["id"], r + ".boundary.id")
-        _opcion(b["type"], r + ".boundary.type", ["stream", "exchange", "term"])
-        identity = (b["type"], p["volumeId"] if b["type"] == "term" else "", b["id"])
+        _opcion(b["type"], r + ".boundary.type", ["stream", "exchange", "term", "torque"])
+        identity = (b["type"], p["volumeId"] if b["type"] in ("term", "torque") else "", b["id"])
         if identity in boundaries:
             _fallo(r + ".boundary", "Boundary already has a port")
         boundaries.add(identity)
-        if p["kind"] == "material":
+        if "shaft" in p:
+            units = _shaft_port(m, p, volume, r, shaft_torques)
+        elif p["kind"] == "material":
             stream = next((s for s in m["corrientes"] if s["id"] == b["id"]), None)
             if b["type"] != "stream" or stream is None:
                 _fallo(r + ".boundary", "Material port requires an existing stream")
@@ -422,6 +424,48 @@ def retains_boundary_work(volume):
             and energy.get("separarPresion") is True and energy.get("sinTrabajoViscoso") is False)
 
 
+CONTACT_TORQUES = ("motor_torque", "fluid_torque", "bearing_torque", "other_torque")
+
+
+def rigid_rotor(m, volume):
+    """The recorded momentum journal deduces the rotor equation of this volume (contact torques split, up to the cursor)."""
+    entry = (m["motores"].get("momentumDerivation") or {}).get("volumes", {}).get(volume["id"])
+    if volume["balances"].get("momento") is not True or not isinstance(entry, dict):
+        return False
+    split = False
+    for operation in entry["operations"][:entry.get("cursor", len(entry["operations"]))]:
+        split = operation["changes"].get("contactTorques", split)
+    return split is True
+
+
+def _shaft_port(m, p, volume, r, torques):
+    """A work port with the optional key `shaft`: it exchanges speed (1/s) and torque (N m); power is their product.
+
+    Boundary {type: torque, id: <contact torque>} is a contact of a rigid rotor, which owns the rotor equation;
+    `shaft.torque` is the datum bound to that contact torque. Boundary {type: term, id: trabajo_viscoso} is a volume
+    that receives the speed: `shaft.speed` is the datum of the speed in its recorded torque law. A connection
+    replaces the datum.
+    """
+    b = p["boundary"]
+    if p["kind"] != "work" or "donorPhase" in p or "exteriorState" in p:
+        _fallo(r + ".shaft", "Only a work port exchanges speed and torque")
+    if b["type"] == "torque" and b["id"] in CONTACT_TORQUES and rigid_rotor(m, volume):
+        role, unit = "torque", "N*m"
+    elif b["type"] == "term" and b["id"] == "trabajo_viscoso" and retains_boundary_work(volume):
+        role, unit = "speed", "1/s"
+    else:
+        _fallo(r + ".boundary", "A shaft port names a contact torque of a recorded rigid rotor or a retained boundary shear-work term")
+    shaft = _claves(p["shaft"], r + ".shaft", [role])
+    datum = m["datos"].get(shaft[role]) if isinstance(shaft[role], str) else None
+    if datum is None or datum["declaracion"]["unidad"] != unit:
+        _fallo(r + ".shaft." + role, "Expected a declared datum in " + unit)
+    if role == "torque":
+        if shaft[role] in torques:
+            _fallo(r + ".shaft.torque", "Each contact torque needs its own datum")
+        torques.add(shaft[role])
+    return {"speed": "1/s", "torque": "N*m"}
+
+
 MOMENTUM_PREMISES = ("prescribed_flows",)
 
 
@@ -445,14 +489,8 @@ def _momentum_premise(m):
     return premise
 
 
-def _check_prescribed_flows(m):
-    """A prescribed-flow premise covers every stream crossing the template (exactly one exterior endpoint).
-
-    Each component flow q__<stream>__<component>(t) of such a stream is given either by the stream's own
-    declared flow data, or by a recorded workbench operation up to the cursor that declares a relation for
-    it or isolates it from a recorded row (a return flow that follows from a mass balance). Structural: the
-    reader names the quantity by its workbench identity and does not judge the content of the relation.
-    """
+def recorded_relations(m):
+    """Workbench identities that an active operation declares a relation for or isolates."""
     workbench = m["motores"].get("equationWorkbench")
     workbench = workbench if isinstance(workbench, dict) else {}
     operations, cursor = workbench.get("operations"), workbench.get("cursor")
@@ -463,6 +501,18 @@ def _check_prescribed_flows(m):
             target = {"declare_relation": "left", "isolate": "symbol"}.get(str(operation.get("kind")))
             if target and isinstance(operation.get(target), str):
                 given.add(operation[target].strip())
+    return given
+
+
+def _check_prescribed_flows(m):
+    """A prescribed-flow premise covers every stream crossing the template (exactly one exterior endpoint).
+
+    Each component flow q__<stream>__<component>(t) of such a stream is given either by the stream's own
+    declared flow data, or by a recorded workbench operation up to the cursor that declares a relation for
+    it or isolates it from a recorded row (a return flow that follows from a mass balance). Structural: the
+    reader names the quantity by its workbench identity and does not judge the content of the relation.
+    """
+    given = recorded_relations(m)
     for i, stream in enumerate(m["corrientes"]):
         if (stream["desde"] is None) == (stream["hasta"] is None):
             continue
@@ -477,8 +527,12 @@ def _check_prescribed_flows(m):
 
 
 def _flow_identity(stream_id, component):
-    # The workbench identity of q__<stream>__<component>(t); equals core.mathematics.dimensions.catalog.
-    text = f"Function({'q__' + str(stream_id) + '__' + str(component)!r})(Symbol('t', real=True))"
+    return time_quantity_identity('q__' + str(stream_id) + '__' + str(component))
+
+
+def time_quantity_identity(name):
+    # The workbench identity of <name>(t); equals core.mathematics.dimensions.catalog.
+    text = f"Function({name!r})(Symbol('t', real=True))"
     return "x" + hashlib.sha256(text.encode()).hexdigest()[:10]
 
 

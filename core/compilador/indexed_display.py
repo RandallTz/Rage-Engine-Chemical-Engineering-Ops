@@ -105,6 +105,6 @@ def port_display(port_id, role, unit, species=None):
     """port_id is the stage-agnostic port name, so one boundary quantity of every stage that publishes it shares a
     label and a group."""
     names = {'flow': 'flow', 'enthalpy': 'specific enthalpy', 'temperature': 'temperature', 'pressure': 'pressure',
-             'power': 'power', 'fraction': 'mass fraction'}
+             'power': 'power', 'speed': 'speed', 'torque': 'torque', 'fraction': 'mass fraction'}
     label = f'Port {port_id}: {names[role]}' + (f' of {species}' if species else '')
     return label, 8, f'{label}|{unit}'

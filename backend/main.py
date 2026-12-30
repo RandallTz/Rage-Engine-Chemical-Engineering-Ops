@@ -15,6 +15,7 @@ from backend.origins import OriginGuard, allowed_hosts, allowed_pattern
 from backend.api_adimensionalizacion import router as router_adimensionalizacion
 from backend.api_unidades import router as router_unidades
 from backend.api_modelo import router as router_modelo
+from backend.api_plants import router as router_plants
 from backend.routes_engine import router as router_engine
 
 
@@ -35,6 +36,7 @@ app = FastAPI(
 app.include_router(router_adimensionalizacion)
 app.include_router(router_unidades)
 app.include_router(router_modelo)
+app.include_router(router_plants)
 
 # Only the application's own pages may call this API (backend/origins.py). The guard is added last, so it runs first.
 app.add_middleware(

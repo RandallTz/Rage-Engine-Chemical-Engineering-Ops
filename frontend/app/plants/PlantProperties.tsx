@@ -4,12 +4,13 @@ import { CONDITIONS, conditionsOf, equipmentPorts, kindsOf, PURPOSES, STATES, ty
 import { at, type Block, type Declaration, type Endpoint, type Plant, type Quantity, type RawMaterial, type Stream } from './document/contract';
 import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, remove, renamePlant, renameStream, rootStream, setBehaviour, streamName, updateBlock, updateMaterial } from './document/edit';
 import { MaterialBar } from './matter';
-import System from './System';
+import { UnitSection, type Calculation } from './Calculation';
 import { Choice, QuantityField, Section, SelectField, TextField } from './fields';
 import type { EditPlant } from './usePlantDocument';
 import styles from './plants.module.css';
 
 type Props = { plant: Plant; edit: EditPlant };
+type WithEngine = Props & { engine: Calculation };
 const key = (e: Endpoint) => JSON.stringify(e);
 const sameNode = (a: Endpoint, b: Endpoint) => ('block' in a && 'block' in b && a.block === b.block);
 
@@ -58,20 +59,20 @@ function Declarations({ plant, edit, block }: Props & { block: Block }) {
     <div className={styles.addRow}><span>Declare</span>{(Object.keys(DECLARATIONS) as Declaration['kind'][]).map((k) => <button key={k} className={styles.button} onClick={() => add(k)}>{DECLARATIONS[k]}</button>)}</div>
   </>;
 }
-function BlockProperties({ plant, edit, block, notices, onEnter, onDeleted, inside }: Props & { notices: ReactNode; block: Block; inside: boolean; onEnter: (id: string) => void; onDeleted: () => void }) {
+function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDeleted, inside }: WithEngine & { notices: ReactNode; block: Block; inside: boolean; onEnter: (id: string) => void; onDeleted: () => void }) {
   const kind = kindsOf(block.level)[block.kind].label, conditions = conditionsOf(block.level, block.kind);
   const setCondition = (id: string, q: Quantity | null) => edit((p) => { const next: Record<string, Quantity> = { ...findBlock(p, block.id)!.conditions as Record<string, Quantity> }; if (q) next[id] = q; else delete next[id]; return updateBlock(p, block.id, { conditions: next }); });
   return <>
-    <div className={styles.propertiesHead}><span>{block.level === 'stage' ? 'Stage' : block.level === 'operation' ? 'Operation' : 'Equipment'}</span><h2>{kind}</h2>{block.level === 'stage' && <p>{PURPOSES[block.kind as PurposeId].hint}</p>}
-      {block.level === 'equipment' && !block.template && <System block>Not available yet. The Engine has no published template for this equipment, so it can be drawn and connected but not calculated.</System>}{notices}</div>
+    <div className={styles.propertiesHead}><span>{block.level === 'stage' ? 'Stage' : block.level === 'operation' ? 'Operation' : 'Equipment'}</span><h2>{kind}</h2>{block.level === 'stage' && <p>{PURPOSES[block.kind as PurposeId].hint}</p>}{notices}</div>
+    {block.level === 'equipment' && <UnitSection edit={edit} engine={engine} block={block} />}
+    {conditions.length > 0 && <Section title="Conditions">{conditions.map((c) => <QuantityField key={`${block.id}:${c}`} label={CONDITIONS[c].label} quantity={CONDITIONS[c].quantity} value={block.conditions[c] ?? null} onCommit={(q) => setCondition(c, q)} />)}</Section>}
     <Section title="General"><TextField label="Name" value={block.name} onCommit={(name) => edit((p) => updateBlock(p, block.id, { name }))} />
       {block.level !== 'equipment' && !inside && <button className={styles.wide} onClick={() => onEnter(block.id)}>Open {block.level === 'stage' ? 'its operations' : 'its equipment'}</button>}</Section>
     <Section title="Where its behaviour comes from">
       <Choice label="Behaviour" value={block.basis.type} options={[{ value: 'assumed', label: 'Assumed' }, { value: 'calculated', label: 'Calculated' }]} onChange={(type) => { if (type !== block.basis.type) edit((p) => setBehaviour(p, block.id, type)); }} />
-      <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? 'The Engine will calculate it from the laws in its template.' : 'It will be calculated by the equipment inside it.'}</p>
+      <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? 'The Engine calculates it from the laws in its published unit.' : 'It will be calculated by the equipment inside it.'}</p>
       {block.basis.type === 'calculated' && !!block.basis.declarations?.length && <p className={styles.note}>{block.basis.declarations.length === 1 ? 'Its declared value is' : `Its ${block.basis.declarations.length} declared values are`} kept but not used. Choose Assumed to see {block.basis.declarations.length === 1 ? 'it' : 'them'} again.</p>}
       <Declarations plant={plant} edit={edit} block={block} /></Section>
-    {conditions.length > 0 && <Section title="Conditions">{conditions.map((c) => <QuantityField key={`${block.id}:${c}`} label={CONDITIONS[c].label} quantity={CONDITIONS[c].quantity} value={block.conditions[c] ?? null} onCommit={(q) => setCondition(c, q)} />)}</Section>}
     <Connections plant={plant} edit={edit} block={block} />
     <div className={styles.deleteRow}><button className={styles.danger} onClick={() => { if (!edit((p) => remove(p, [block.id]))) onDeleted(); }}>Delete {block.name}</button></div>
   </>;
@@ -94,12 +95,12 @@ export function RawMaterialProperties({ plant, edit, m }: Props & { m: RawMateri
 }
 
 /** Properties of the selected element. `selected` is an id of the document, already without the terminal mark. */
-export default function PlantProperties({ plant, edit, level, selected, count, notices, onEnter, onDeleted }: Props & { notices: ReactNode; level: string | null; selected: string | null; count: number; onEnter: (id: string) => void; onDeleted: () => void }) {
+export default function PlantProperties({ plant, edit, engine, level, selected, count, notices, onEnter, onDeleted }: WithEngine & { notices: ReactNode; level: string | null; selected: string | null; count: number; onEnter: (id: string) => void; onDeleted: () => void }) {
   const block = findBlock(plant, selected), material = plant.materials.find((m) => m.id === selected), stream = plant.streams.find((s) => s.id === selected), around = findBlock(plant, level);
   if (count > 1) return <div className={styles.propertiesHead}><span>Selection</span><h2>{count} elements</h2><p>Drag to move them together, or press Delete to remove them.</p></div>;
   if (material) {
     const side = material.role === 'raw_material' ? 'from' : 'to', used = plant.streams.find((s) => key(s[side]) === key({ material: material.id }));
-    return <div key={material.id}><div className={styles.propertiesHead}><span>{material.role === 'product' ? 'Leaves the plant' : 'Enters the plant'}</span><h2>{material.role === 'product' ? 'Product' : 'Raw material'}</h2>{material.role === 'raw_material' && plant.substances.length > 0 && <MaterialBar plant={plant} material={material} />}{notices}</div>
+    return <div key={material.id}><div className={styles.propertiesHead}><span>{material.role === 'product' ? 'Leaves the plant' : 'Enters the plant'}</span><h2>{material.role === 'product' ? 'Product' : 'Raw material'}</h2>{material.role === 'raw_material' && plant.substances.length > 0 && <MaterialBar plant={plant} values={engine.material(material.id, material.composition.basis)} />}{notices}</div>
       <Section title="General"><TextField label="Name" value={material.name} onCommit={(name) => edit((p) => updateMaterial(p, material.id, { name }))} /></Section>
       {material.role === 'raw_material' && <RawMaterialProperties plant={plant} edit={edit} m={material} />}
       <Section title="Connection">{used ? <StreamRow plant={plant} edit={edit} stream={used} side={side} /> : <ConnectList plant={plant} edit={edit} level={null} side={side} end={{ material: material.id }} label={side === 'from' ? 'Send to' : 'Receive from'} />}</Section>
@@ -108,12 +109,12 @@ export default function PlantProperties({ plant, edit, level, selected, count, n
   if (stream) {
     const root = rootStream(plant, stream), outer = around !== null && stream.parent !== level, end = { boundary: stream.id }, side = 'block' in stream.to && stream.to.block === level ? 'from' : 'to';
     const inner = outer ? plant.streams.find((s) => s.parent === level && key(s[side]) === key(end)) : undefined;
-    return <div key={stream.id}><div className={styles.propertiesHead}><span>Stream</span><h2>{root.name}</h2><p>{outer ? `It ${side === 'from' ? 'enters' : 'leaves'} ${around!.name}. Inside, it must ${side === 'from' ? 'go to' : 'come from'} one ${around!.level === 'stage' ? 'operation' : 'unit'}.` : root !== stream ? 'It continues a stream of the level above.' : 'Its flow and composition appear in Results once the plant is calculated.'}</p></div>
+    return <div key={stream.id}><div className={styles.propertiesHead}><span>Stream</span><h2>{root.name}</h2><p>{outer ? `It ${side === 'from' ? 'enters' : 'leaves'} ${around!.name}. Inside, it must ${side === 'from' ? 'go to' : 'come from'} one ${around!.level === 'stage' ? 'operation' : 'unit'}.` : root !== stream ? 'It continues a stream of the level above.' : 'Its flow, state and composition appear in Results once the plant is calculated.'}</p></div>
       <Section title="General"><TextField label="Name" value={root.name!} onCommit={(name) => edit((p) => renameStream(p, stream.id, name))} /></Section>
       {outer && <Section title="Inside">{inner ? <StreamRow plant={plant} edit={edit} stream={inner} side={side} /> : <ConnectList plant={plant} edit={edit} level={level} side={side} end={end} label={side === 'from' ? 'Send to' : 'Receive from'} />}</Section>}
       {!outer && <div className={styles.deleteRow}><button className={styles.danger} onClick={() => { if (!edit((p) => remove(p, [stream.id]))) onDeleted(); }}>{root === stream ? 'Delete' : 'Disconnect'} stream {root.name}</button></div>}</div>;
   }
-  if (block || around) { const b = (block ?? around)!; return <BlockProperties key={b.id} notices={notices} plant={plant} edit={edit} block={b} inside={!block} onEnter={onEnter} onDeleted={onDeleted} />; }
+  if (block || around) { const b = (block ?? around)!; return <BlockProperties key={b.id} engine={engine} notices={notices} plant={plant} edit={edit} block={b} inside={!block} onEnter={onEnter} onDeleted={onDeleted} />; }
   return <><div className={styles.propertiesHead}><span>Plant</span><h2>{plant.name}</h2><p>Select an element of the diagram to see and change its data.</p></div>
     <Section title="General"><TextField label="Name" value={plant.name} onCommit={(name) => edit((p) => renamePlant(p, name))} /></Section>
     <Section title="Contents"><dl className={styles.facts}><div><dt>Stages</dt><dd>{plant.blocks.filter((b) => b.level === 'stage').length}</dd></div><div><dt>Operations</dt><dd>{plant.blocks.filter((b) => b.level === 'operation').length}</dd></div><div><dt>Equipment</dt><dd>{plant.blocks.filter((b) => b.level === 'equipment').length}</dd></div></dl></Section></>;

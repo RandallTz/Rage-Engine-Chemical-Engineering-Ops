@@ -39,6 +39,7 @@ verify_eos_diagrams.mjs                # ~40 s; spawns Python for the package op
 verificar_second_law.mjs              # 64; authors one history in Python, starts no server
 verify_sle_diagrams.mjs                # ~5 s; spawns Python for the service, starts no server
 verificar_flowsheet_work.mjs :: ../tests/test_flowsheet_work.py   # ~130 s with authoring; a missing publication fails
+verificar_flowsheet_shaft.mjs :: ../tests/test_shaft_connections.py   # ~200 s with authoring; a missing publication fails
 # Left the quarantine on 27 December 2026:
 verificar_compilador_explicito.mjs    # 17; RK45 and BDF, and implicit Euler rejected as an unsupported method
 verificar_bateria_multifisica.mjs     # 810 (one worker, loaded machine); network sheets identical to a parity archive are checked for identity and equal compilation
@@ -50,4 +51,6 @@ verify_three_liquid_diagrams.mjs       # ~90 s; spawns Python for actual route p
 verificar_source_edit.mjs :: ../tests/test_source_edit.py   # ~25 s; a missing publication fails
 verificar_source_range.mjs :: ../tests/test_source_range.py   # ~6 s; a missing publication fails
 verificar_domain_margins.mjs :: ../tests/test_domain_margins.py   # ~22 s; a missing publication fails
+verificar_result_notices.mjs :: ../tests/test_result_notices.py   # ~215 s; a missing publication fails
 app/plants/verify_plant_units.mjs     # 1; units offered by the plant forms against core/unidades
+app/plants/engine/verify_plant_engine.mjs :: ../tests/test_plant_calculation.py   # ~200 s; a missing publication fails

@@ -5,7 +5,8 @@ import ResultDomainMargins from './ResultDomainMargins';
 import {steadyCSV} from '../../motores/modelo/steadyContract';
 import {validateSavedSteady} from './resultadosMotor';
 import {validateSavedIndexedResult} from '../models/indexedSelection';
-import {readFlowsheetResult} from '../../motores/modelo/flowsheet';
+import {instanceNotices,readFlowsheetResult} from '../../motores/modelo/flowsheet';
+import {InstanceNotices,SteadyRoot} from './PublishedNotice';
 import { englishLabel } from '../models/english';
 import CompilationSummary from '../models/CompilationSummary';
 import {useEffect,useState} from 'react';
@@ -52,10 +53,10 @@ export default function ResultadosHoja({id}:{id:string}){
   if(r.version===3){
     try{validateSavedIndexedResult(r,id,signature);}catch(failure){return <p role="alert">{(failure as Error).message}</p>;}
     const common=r.commonResult!,network=common.indexedNetwork!;
-    const flowsheet=common.procedencia.motor==='rage.compilador.flowsheet_network'?readFlowsheetResult(common).compilation:undefined;
+    const flowsheet=common.procedencia.motor==='rage.compilador.flowsheet_network'?readFlowsheetResult(common).compilation:undefined,notices=flowsheet?instanceNotices(flowsheet):[];
     return <div className={styles.page}><NavegacionHoja id={id} actual="resultados"/><h1>{flowsheet?'Flowsheet results':'Indexed network results'}</h1>
-      <p>{network.count} stages · {network.mode} · {r.estado}</p>{flowsheet&&<p>{flowsheet.stages.map(stage=>`j=${stage.index}: ${stage.instanceId}`).join(' · ')}</p>}{rejection}<ResultCharts model={h} result={common}/><ResultEvents result={common}/><ResultDomainMargins result={common}/>
-      {network.mode==='steady'&&<p>Local steady root; global uniqueness and dynamic stability are not proved.</p>}
+      <p>{network.count} stages · {network.mode} · {r.estado}</p>{flowsheet&&<p>{flowsheet.stages.map(stage=>`j=${stage.index}: ${stage.instanceId}`).join(' · ')}</p>}{rejection}{network.mode==='steady'&&<SteadyRoot result={common}/>}<ResultCharts model={h} result={common}/><ResultEvents result={common}/><ResultDomainMargins result={common}/>
+      {!!notices.length&&<details><summary>Compilation notices · {notices.length}</summary><InstanceNotices rows={notices}/></details>}
       <details><summary>Published series and profiles</summary><table><thead><tr><th>Quantity</th><th>SI unit</th><th>Published values</th></tr></thead><tbody>{common.series.map(row=><tr key={row.id}><td>{row.id}</td><td>{row.unidadSI}</td><td>{Array.isArray(row.valores)?row.valores.map(v=>v===null?'Not defined':String(v)).join(', '):row.valores===null?'Not defined':num(row.valores)}</td></tr>)}</tbody></table></details>
       <PublishedChecks checks={common.verificaciones}/>
     </div>;
@@ -64,7 +65,7 @@ export default function ResultadosHoja({id}:{id:string}){
     try{validateSavedSteady(r,id,signature);}catch(failure){return <p role="alert">{(failure as Error).message}</p>;}
     const common=r.commonResult!,e=common.procedencia.steadyDiagnostics!;
     const download=()=>{const url=URL.createObjectURL(new Blob([steadyCSV(common)],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download='steady-state.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
-    return <div className={styles.page}><NavegacionHoja id={id} actual="resultados"/><h1>Steady-state results</h1><ResultCharts model={h} result={common}/><p>Regular local root - global uniqueness not proved. No dynamic stability claim.</p><button onClick={download}>Download CSV</button>{rejection}<table><thead><tr><th>Quantity</th><th>SI unit</th><th>Value</th></tr></thead><tbody>{common.series.map(row=><tr key={row.id}><td>{row.nombre}</td><td>{row.unidadSI}</td><td>{num(Number(row.valores))}</td></tr>)}</tbody></table><ResultDomainMargins result={common}/><PublishedChecks checks={common.verificaciones}/><h2>Newton and conditioning diagnostics</h2><p>{e.scope}</p><dl>{Object.entries(e.solver).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{String(v)}</dd></div>)}<dt>Smallest scaled singular value</dt><dd>{e.smallestSingularValue}</dd><dt>Relative amplification</dt><dd>{e.relativeAmplification}</dd><dt>Inverse amplification</dt><dd>{e.inverseAmplification}</dd><dt>Initial scaled residual</dt><dd>{e.initialResidualNorm}</dd></dl><AssessmentText assessment={common.procedencia.assessment}/><CompilationSummary report={r.compilation!}/></div>;
+    return <div className={styles.page}><NavegacionHoja id={id} actual="resultados"/><h1>Steady-state results</h1><SteadyRoot result={common}/><ResultCharts model={h} result={common}/><button onClick={download}>Download CSV</button>{rejection}<table><thead><tr><th>Quantity</th><th>SI unit</th><th>Value</th></tr></thead><tbody>{common.series.map(row=><tr key={row.id}><td>{row.nombre}</td><td>{row.unidadSI}</td><td>{num(Number(row.valores))}</td></tr>)}</tbody></table><ResultDomainMargins result={common}/><PublishedChecks checks={common.verificaciones}/><h2>Newton and conditioning diagnostics</h2><p>{e.scope}</p><dl>{Object.entries(e.solver).map(([k,v])=><div key={k}><dt>{k}</dt><dd>{String(v)}</dd></div>)}<dt>Smallest scaled singular value</dt><dd>{e.smallestSingularValue}</dd><dt>Relative amplification</dt><dd>{e.relativeAmplification}</dd><dt>Inverse amplification</dt><dd>{e.inverseAmplification}</dd><dt>Initial scaled residual</dt><dd>{e.initialResidualNorm}</dd></dl><AssessmentText assessment={common.procedencia.assessment}/><CompilationSummary report={r.compilation!}/></div>;
   }
   const datos=datosGraficasMotor(h,r,'tiempo'),columnas=datos.variables.filter(v=>!!r.seriesEvaluadas||v.id==='t'||v.id.startsWith('m_')||v.id.startsWith('rho_')||v.id.startsWith('prom_')||v.id.startsWith('carga_')||v.id==='V');
   function exportar(){if(!r)return;let csv='';if(r.modo==='1d'){csv='t [s],x [m],component,rho [kg/m3]\n';r.tiempos.forEach((t,k)=>r.x.forEach((x,j)=>r.componentes.forEach((s,i)=>{csv+=`${t},${x},"${s.nombre.replaceAll('"','""')}",${r.valores[k][i][j]}\n`;})));}else{csv=columnas.map(v=>`"${v.nombre.replaceAll('"','""')} [${nombreUnidad(v.unidad)}]"`).join(',')+'\n'+datos.filas.map(f=>columnas.map(v=>Number.isFinite(f[v.id])?f[v.id]:'').join(',')).join('\n');}const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='resultado-motor.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}

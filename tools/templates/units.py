@@ -1,0 +1,222 @@
+"""The units that `tools/templates/publish.py` publishes, one entry for each component set.
+
+An entry names an accepted recorded deduction and says what its declared numbers mean. It adds no
+equation and no assumption: the document comes from the shared authoring tools, and the assumptions
+that the publication lists are read from its journals. How the number of components varies: the same
+recipe is run again for each component set and each result is published under its own id, grouped by
+`unit`. Every range below is an engineering choice, checked at both ends by the publishing command.
+"""
+from copy import deepcopy
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+for folder in (ROOT, ROOT / 'tests'):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+
+
+def parameter(key, name, minimum, maximum, group, description=''):
+    return {'id': key, 'name': name, 'minimum': minimum, 'maximum': maximum, 'group': group, 'description': description}
+
+
+LIQUID_TEMPERATURE = 'The deduction assumes that the volume holds only liquid: keep it below the bubble temperature.'
+
+
+def liquid_vessel(owner, species, initial_mass, feed_T, initial_T, largest_section):
+    """A small liquid vessel fed at about 1 g/s that drains through a local loss."""
+    return [
+        parameter('solve.F', 'Feed flow rate', 5e-4, 2e-3, 'operation'),
+        parameter('feed.T', 'Feed temperature', *feed_T, 'operation', LIQUID_TEMPERATURE),
+        parameter('feed.P', 'Feed pressure', 9e4, 5e5, 'operation', 'Fixes the state of the entering liquid.'),
+        parameter(owner + '.pressure', 'Vessel pressure', 9.8e4, 1.05e5, 'operation'),
+        parameter('solve.Pout', 'Pressure at the discharge', 9.8e4, 1.05e5, 'operation'),
+        parameter('solve.A', 'Vessel cross-section', 1e-3, largest_section, 'geometry'),
+        parameter('solve.pipeArea', 'Outlet cross-section', 8e-6, 2e-5, 'geometry'),
+        parameter('solve.length', 'Outlet length', 0.1, 0.5, 'geometry', 'Sets the inertia of the outlet liquid. Wall friction is neglected against the local loss.'),
+        parameter('solve.K', 'Outlet loss coefficient', 800., 5000., 'geometry'),
+        *[parameter(owner + '.mass' + ('' if i == 1 else str(i)), f'Initial mass of {name}', *initial_mass, 'initial') for i, name in enumerate(species, 1)],
+        parameter(owner + '.temperature', 'Initial temperature', *initial_T, 'initial', LIQUID_TEMPERATURE),
+        parameter('solve.F0', 'Initial outlet flow rate', 1e-4, 2e-3, 'initial')]
+
+
+HORIZON = {'solve.tf': ('study', 'The time horizon belongs to the study that all units of a flowsheet share.')}
+COMMON = {**HORIZON, 'solve.g': ('constant', 'Standard acceleration of gravity.'),
+          'solve.z0': ('reference', 'Elevation of the vessel floor. It only shifts the reported elevation of the liquid surface: the vessel drains at its floor.'),
+          'scale.mass': ('numerical', 'Scale of the total-mass check; it is no property of the unit.')}
+UNUSED = 'Declared by the starting document; no equation of this unit uses it.'
+
+
+def unused(owner, *more):
+    return {key: ('unused', UNUSED) for key in (*(owner + '.' + name for name in (
+        'capacity', 'referenceEnergy', 'referenceTemperature', 'minimumTemperature', 'maximumTemperature', 'volume')), 'path.volume', *more)}
+
+
+LIQUID_LIMITS = ['The unit holds liquid only and forms no vapour. A notice beside the result says when the liquid is above its bubble point; the result is not physical there.',
+                 'Constant pure-component liquid volumes with ideal mixing.',
+                 'Friction of the outlet wall is neglected; at the ends of the published ranges it reaches a few percent of the local loss.']
+RANGE_LIMIT = ('Each end of each range has a tested steady solution with the other values at their defaults. Combinations were not tested; '
+               'every data set still passes the complete numerical admission, which may refuse it.')
+
+
+
+
+def dynamic_stop(ends):
+    """The liquid level of the default initial state cannot drive the outlet at these ends."""
+    return ('A dynamic run that starts from the default initial masses stops in its first second with ' + ends + ': the level is too low '
+            'to drive the liquid out against that pressure, and the unit does not represent reverse flow. The steady state exists.')
+
+
+def heated_tank(names, cas, masses, fractions, feed_T=335., initial_T=335., **more):
+    def build():
+        import flowsheet_inputs as inputs
+        return inputs.author_drum4({**inputs.DRUM4, 'names': names, 'species': cas, 'm0': masses, 'zF': fractions, 'TF': feed_T, 'T0': initial_T, **more})[0]
+    return build
+
+
+def tank(title, names, cas, masses, feed, minimum, maximum):
+    return {
+        'unit': 'heated-tank', 'title': title, 'build': heated_tank(names, cas, masses, feed),
+        'summary': 'A stirred liquid holdup with a given heating or cooling duty and a level-driven outlet. No reaction.',
+        'portNames': {'feed': 'Feed', 'liquid': 'Liquid outlet', 'heat': 'Heat duty'},
+        'parameters': [*liquid_vessel('drum', names, (0., 2.), (300., 340.), (300., 340.), 5e-2),
+                       parameter('solve.Q', 'Heat duty', -60., 30., 'operation', 'Positive heats the liquid; negative cools it.')],
+        'feeds': {'feed': (minimum, maximum)},
+        'fixed': {**COMMON, **unused('drum', 'solve.kV')},
+        'limits': [*LIQUID_LIMITS, 'The feed needs a trace of every substance: the steady solver does not converge when one of them is absent.', RANGE_LIMIT, dynamic_stop('the lowest vessel pressure or the highest discharge pressure')],
+        'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
+        'review': 'The same recipe was accepted for four species inside the reactor, drum and reactor flowsheet (F3).'}
+
+
+def process_tank():
+    """The same recorded unit at the size of the two-phase drum, with that drum's energy reference, so that it can feed it."""
+    names, both = ('ethanol', 'water'), {'1': 0.05, '2': 0.05}
+    small = tank('Heated tank, process size: ethanol and water', names, ('64-17-5', '7732-18-5'), (50., 50.), (0.3, 0.7), both, {'1': 0.95, '2': 0.95})
+    small['build'] = heated_tank(names, ('64-17-5', '7732-18-5'), (50., 50.), (0.3, 0.7), 320., 335., feed=0.5, Q=2.5e4, area=0.5, length=1.,
+                                 pipeArea=7e-4, loss=16., F0=0.5, formationReference=False)
+    changed = {'solve.F': (0.35, 1.), 'feed.T': (300., 335.), 'solve.A': (0.2, 2.), 'solve.pipeArea': (5e-4, 1.2e-3), 'solve.length': (0.5, 5.),
+               'solve.K': (10., 30.), 'drum.mass': (0., 400.), 'drum.mass2': (0., 400.), 'solve.F0': (0.05, 1.), 'solve.Q': (-3e4, 5.5e4)}
+    for row in small['parameters']:
+        if row['id'] in changed:
+            row['minimum'], row['maximum'] = changed[row['id']]
+    return small
+
+
+def cstr():
+    from demo02_cstr import frozen_model
+    return frozen_model()
+
+
+def flash():
+    from demo02_drum import frozen_model
+    return frozen_model()
+
+
+ESTERIFICATION = ('ethanol', 'acetic acid', 'ethyl acetate', 'water')
+CAS4 = ('64-17-5', '64-19-7', '141-78-6', '7732-18-5')
+KINETICS = 'Forward and reverse constants were calibrated together against the equilibrium of the package; changing one alone breaks it.'
+
+UNITS = {
+    'heated-tank-ethanol-water': tank('Heated tank: ethanol and water', ('ethanol', 'water'), ('64-17-5', '7732-18-5'), (0.2, 0.2), (0.3, 0.7),
+                                      {'1': 0.05, '2': 0.05}, {'1': 0.95, '2': 0.95}),
+    'heated-tank-ethanol-water-process': process_tank(),
+    'heated-tank-esterification': tank('Heated tank: ethanol, acetic acid, ethyl acetate and water', ESTERIFICATION, CAS4,
+                                       (0.12, 0.15, 0.12, 0.025), (0.33, 0.33, 0.17, 0.17),
+                                       {'1': 0.02, '2': 0.02, '3': 0.001, '4': 0.001}, {k: 0.9 for k in '1234'}),
+    'cstr-esterification': {
+        'unit': 'jacketed-cstr', 'title': 'Jacketed stirred reactor: ethanol and acetic acid to ethyl acetate and water', 'build': cstr,
+        'summary': 'A continuous stirred liquid reactor with reversible esterification, a jacket at a given temperature and a level-driven outlet.',
+        'portNames': {'feed': 'Feed', 'product': 'Product', 'jacket': 'Jacket heat'},
+        'parameters': [*liquid_vessel('cell', ESTERIFICATION, (0., 2.), (300., 340.), (300., 340.), 2e-2),
+                       parameter('jacket.T', 'Jacket temperature', 300., 345., 'operation'),
+                       parameter('jacket.UA', 'Jacket conductance (UA)', 0.5, 50., 'operation')],
+        'feeds': {'feed': ({'1': 0.125, '2': 0.125, '3': 0., '4': 0.}, {'1': 0.875, '2': 0.875, '3': 0.5, '4': 0.5})},
+        'fixed': {**COMMON, **unused('cell', 'solve.kV', 'solve.Q', 'reactingVolume', 'initial1', 'initial2', 'initial3', 'initial4'),
+                  **{'molarMass%d' % i: ('constant', 'Molar mass of the species, read by the recorded reaction.') for i in (1, 2, 3, 4)},
+                  **{k: ('kinetics', KINETICS) for k in ('forwardRate', 'reverseRate', 'activation', 'reverseActivation', 'rateTemperature')}},
+        'limits': [*LIQUID_LIMITS, 'The rate constants are a demonstration calibration, not measured kinetics.', RANGE_LIMIT,
+                   dynamic_stop('the lowest vessel pressure or the highest discharge pressure')],
+        'dynamicStops': ('cell.pressure minimum', 'solve.Pout maximum'),
+        'review': 'The deduction was accepted as the continuous reactor of Demo 0.2.'},
+    'two-phase-drum-ethanol-water': {
+        'unit': 'two-phase-drum', 'title': 'Two-phase drum: ethanol and water', 'build': flash,
+        'summary': 'A heated drum with vapour and liquid in equilibrium, a vapour withdrawal proportional to the vapour holdup and a level-driven liquid outlet.',
+        'portNames': {'feed': 'Feed', 'vapour': 'Vapour outlet', 'liquid': 'Liquid outlet', 'heat': 'Heat duty'},
+        'parameters': [
+            parameter('solve.F', 'Feed flow rate', 0.35, 1., 'operation'),
+            parameter('feed.T', 'Feed temperature', 300., 350., 'operation'),
+            parameter('feed.P', 'Feed pressure', 1.5e5, 5e5, 'operation', 'Fixes the state of the entering stream.'),
+            parameter('drum.pressure', 'Drum pressure', 9.5e4, 1.03e5, 'operation'),
+            parameter('solve.Pout', 'Pressure at the liquid discharge', 1e5, 1.08e5, 'operation'),
+            parameter('solve.Q', 'Heat duty', 1e5, 5e5, 'operation'),
+            parameter('solve.kV', 'Vapour withdrawal coefficient', 0.1, 2., 'operation', 'Molar vapour outflow for each mole of vapour in the drum.'),
+            parameter('solve.A', 'Drum cross-section', 0.2, 2., 'geometry'),
+            parameter('solve.pipeArea', 'Outlet cross-section', 5e-4, 1.2e-3, 'geometry'),
+            parameter('solve.length', 'Outlet length', 1., 20., 'geometry'),
+            parameter('solve.K', 'Outlet loss coefficient', 2., 30., 'geometry'),
+            parameter('solve.fD', 'Darcy friction factor of the outlet', 0.01, 0.05, 'geometry'),
+            parameter('drum.mass', 'Initial mass of ethanol', 1., 200., 'initial'),
+            parameter('drum.mass2', 'Initial mass of water', 10., 400., 'initial'),
+            parameter('drum.temperature', 'Initial temperature', 295., 345., 'initial'),
+            parameter('solve.F0', 'Initial liquid outlet flow rate', 0.05, 1., 'initial')],
+        'feeds': {'feed': ({'1': 0.02, '2': 0.4}, {'1': 0.6, '2': 0.98})},
+        'fixed': {**COMMON, **unused('drum')},
+        'limits': ['The vapour leaves through a proportional withdrawal at the given drum pressure; there is no valve or pressure control.', RANGE_LIMIT,
+                   dynamic_stop('the lowest drum pressure or the highest discharge pressure')],
+        'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
+        'review': 'The deduction was accepted as the flash drum of Demo 0.2.'},
+}
+
+INITIALIZATION = {'dynamic': 'Starts from the parameters of the group "initial"; the enthalpy follows from the package at the initial temperature, pressure and masses.',
+                  'steady': 'Damped Newton with continuation from that initial state, on the same equations with their accumulation set to zero.'}
+
+
+def _assumptions(model):
+    """What the journals record, in their own words: titles of the operations and reasons of the relations and premises."""
+    rows = []
+
+    def add(family, volume, text):
+        row = {'family': family, 'volume': volume, 'text': text}
+        if text and row not in rows:
+            rows.append(row)
+    engines = model['motores']
+    for name, family in (('materialDerivation', 'matter'), ('energyDerivation', 'energy'), ('momentumDerivation', 'momentum'), ('thermodynamicDerivation', 'thermodynamics')):
+        for volume, entry in engines[name]['volumes'].items():
+            for operation in entry['operations']:
+                add(family, volume, operation.get('title'))
+    for operation in engines['equationWorkbench']['operations']:
+        if operation['kind'] in ('declare_relation', 'declare_domain'):
+            add(operation.get('family'), None, operation.get('reason'))
+    return rows
+
+
+def content(identity, version='1'):
+    """The publication of one unit, before its certificate."""
+    from core.compilador.derived import source_signature
+    from core.modelo.equation_workbench import build
+    spec = UNITS[identity]
+    model = deepcopy(spec['build']())
+    model.update(id=identity, nombre=spec['title'])
+    model['template'].update(id=identity, templateVersion=version)
+    selection = model['motores']['derivedExecution']
+    if source_signature(model, build(model)) != selection['sourceSignature']:
+        raise SystemExit(f'{identity}: the deduction no longer has the signature that its selection was made for.')
+    data = model['datos']
+    streams = {s['id']: s for s in model['corrientes']}
+    ports = {p['id']: p for p in model['template']['ports']}
+    return {
+        'id': identity, 'templateVersion': version, 'unit': spec['unit'], 'title': spec['title'], 'summary': spec['summary'], 'model': model,
+        'components': [{'id': str(c['id']), 'name': c['nombre'], 'cas': c['identidadQuimica']['cas']} for c in model['componentes']],
+        'packages': [deepcopy(p['modelo']) for p in model['termodinamica']['paquetes']],
+        'phaseSets': [{'volume': v['id'], 'policy': deepcopy(v['termodinamica']['politica'])} for v in model['volumenes'] if v['termodinamica']['tipo'] == 'equilibrio'],
+        'modes': ['dynamic', 'steady'],
+        'ports': [{'id': p['id'], 'name': spec['portNames'][p['id']], 'kind': p['kind'], 'direction': p['direction'],
+                   'phase': {'liquido': 'liquid', 'vapor': 'vapour'}.get(p.get('donorPhase')), 'variables': deepcopy(p['variables'])} for p in ports.values()],
+        'parameters': [{**row, 'unit': data[row['id']]['declaracion']['unidad'], 'default': float(data[row['id']]['declaracion']['texto'])} for row in spec['parameters']],
+        'feeds': [{'port': key, 'name': spec['portNames'][key], 'minimum': low, 'maximum': high,
+                   'basis': streams[ports[key]['boundary']['id']]['estadoExterior']['composicion']['base'],
+                   'default': deepcopy(streams[ports[key]['boundary']['id']]['estadoExterior']['composicion']['fracciones'])}
+                  for key, (low, high) in spec['feeds'].items()],
+        'fixedData': [{'id': key, 'value': data[key]['declaracion']['texto'], 'unit': data[key]['declaracion']['unidad'], 'kind': kind, 'reason': reason}
+                      for key, (kind, reason) in spec['fixed'].items()],
+        'assumptions': _assumptions(model), 'initialization': dict(INITIALIZATION), 'limits': list(spec['limits'])}

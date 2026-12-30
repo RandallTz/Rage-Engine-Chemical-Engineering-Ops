@@ -204,7 +204,7 @@ class DerivedSystem(DerivedGraph):
         self.guards = []
         for row in self.selection['reconstructions']:
             q = self._quantity(row['quantityId']); node = self._equation(row['equationId'])
-            value, conditions = solve_unique(node.equation, q, self.graph.names)
+            value, conditions = self._reconstruction(node.equation, q)
             self.replacements[q] = value
             self.guards.extend((condition, row['equationId']) for condition in conditions)
         # Declared, oriented definitions/closures are expressions in the source,
@@ -303,22 +303,7 @@ class DerivedSystem(DerivedGraph):
             # Apply the selected algebraic reconstructions and product rule
             # before isolating a regular, first-order scalar rate. This admits
             # density-volume balances without inserting a replacement law.
-            expanded = sp.Eq(self._expand(equation.lhs).doit(),
-                             self._expand(equation.rhs).doit(), evaluate=False)
-            if self.is_dae:
-                expanded = cancel_rates(expanded, derivative)
-            if expanded.atoms(sp.Derivative) != {derivative}:
-                raise LoweringError('unsupported_rate', 'The selected row must determine one first time derivative; coupled derivative constraints need another lowering.', row['equationId'])
-            if expanded.lhs == derivative:
-                self.rates[derivative] = expanded.rhs
-                continue
-            try:
-                residual = expanded.lhs-expanded.rhs
-                if sp.Poly(residual, derivative).degree() != 1:
-                    raise ValueError('The selected rate is not linear in its first derivative.')
-                rate, guards = solve_unique(expanded, derivative, self.graph.names)
-            except (ValueError, sp.PolynomialError) as error:
-                raise LoweringError('unsupported_rate', str(error), row['equationId']) from error
+            rate, guards = self._explicit_rate(equation, derivative, row['equationId'])
             self.rates[derivative] = rate
             self.guards.extend((guard, row['equationId']) for guard in guards)
         for q in self.time_input_quantities:
@@ -384,6 +369,27 @@ class DerivedSystem(DerivedGraph):
         self.report = self._report()
         if self.dae:
             self.validate_accepted = self._validate_dae_accepted
+
+    def _reconstruction(self, equation, q):
+        return solve_unique(equation, q, self.graph.names)
+
+    def _explicit_rate(self, equation, derivative, key):
+        """The selected row solved for its first time derivative, with the conditions of that inversion."""
+        expanded = sp.Eq(self._expand(equation.lhs).doit(), self._expand(equation.rhs).doit(), evaluate=False)
+        if self.is_dae:
+            from .dae import cancel_rates
+            expanded = cancel_rates(expanded, derivative)
+        if expanded.atoms(sp.Derivative) != {derivative}:
+            raise LoweringError('unsupported_rate', 'The selected row must determine one first time derivative; coupled derivative constraints need another lowering.', key)
+        if expanded.lhs == derivative:
+            return expanded.rhs, ()
+        try:
+            residual = expanded.lhs-expanded.rhs
+            if sp.Poly(residual, derivative).degree() != 1:
+                raise ValueError('The selected rate is not linear in its first derivative.')
+            return solve_unique(expanded, derivative, self.graph.names)
+        except (ValueError, sp.PolynomialError) as error:
+            raise LoweringError('unsupported_rate', str(error), key) from error
 
     def configure_jacobian(self, requested='auto'):
         """Assemble the lowered explicit RHS incidence, including budget rows."""
@@ -2012,6 +2018,8 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
         partial = partial or document['termination']['reason'] != 'completed'
     from .premise_margins import dynamic_margins
     margins = dynamic_margins(system, physical_times, values, runtime, trajectory, time_scale)  # last: it evaluates the guards again
+    from .result_notices import boiling, document as notice_document
+    notices = notice_document(boiling(getattr(system, 'closures', None), physical_times, values))
     return conjunto(system.model['id'], system.model['nombre'], 'fallido' if not values else 'parcial' if partial else 'resuelto',
         {'motor': 'rage.compilador.derived', 'metodo': system.method, 'firma': signature,
          'compilation': system.report, 'pasos': trajectory.pasos, 'rechazos': trajectory.rechazos,
@@ -2026,7 +2034,7 @@ def publish_trajectory(system, trajectory, requested_times, stop=None, timeline=
              'reactionEquilibrium': getattr(system, 'reaction_limits', [])} if getattr(system, 'closures', None) else {}),
          **({'regimes': system.regime_publication()} if getattr(system, 'regimes', None) else {}),
          **({'stop': stop} if stop is not None else {}),
-         **margins,
+         **margins, **notices,
          **({'mensaje': str(trajectory.detenida)} if trajectory.detenida else
             {'mensaje': 'The operator stopped the run.'} if partial else {})},
         [eje('t', 'Physical time', 'tiempo', 's', physical_times)], series, events, verifications, modeloId=system.model['id'])

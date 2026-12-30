@@ -10,7 +10,12 @@ A flowsheet is a common-model shell (no volumes, streams, exchanges or
 journals of its own) carrying an optional `flowsheet` record and an optional,
 presentation-only `flowsheetLayout` record. Each instance references one
 embedded, equipment-marked recorded template, keeps its own identity and may
-override declared data values of that template. Connections are explicit
+override declared data values of that template. The additive optional key
+`compositions` of an instance gives the fractions of its exposed feeds
+(`{port: {component: fraction}}`), in the basis and for the species that the
+template declares. A template that carries a published identity
+(`procedencia.publishedTemplate`) must still be that publication, and its
+instances stay inside the published ranges (`published_templates.admit`). Connections are explicit
 endpoint pairs `instance.port -> instance.port`. Python replays every instance
 through the existing template-instance service; it never appends authoring
 operations. Numerical lowering lives in core/compilador/flowsheet_network.py.
@@ -28,7 +33,7 @@ import re
 import struct
 from core.mathematics.preparation import reused
 
-from .lector import ErrorModelo, retains_boundary_work
+from .lector import ErrorModelo, recorded_relations, retains_boundary_work, time_quantity_identity
 
 FORMAT = 'rage.flowsheet'
 LAYOUT_FORMAT = 'rage.flowsheet-layout'
@@ -36,6 +41,7 @@ EXPANSION_FORMAT = 'rage.flowsheet-expansion'
 IDENTITY = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,63}')
 NUMBER = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 MAX_INSTANCES = 64
+FRACTION_SUM_TOLERANCE = 1e-10
 HEAT_LAWS = ('from', 'to')
 
 
@@ -134,6 +140,32 @@ def _thermodynamic_identity(template, volume_id):
     return None
 
 
+def _feed(template, port_id):
+    """The declared exterior composition behind a material inlet port, or None."""
+    port = next((p for p in template['template']['ports'] if p['id'] == port_id), None)
+    if port is None or port['kind'] != 'material' or port['direction'] != 'inlet' or port.get('exteriorState') != 'estadoExterior':
+        return None
+    stream = next((s for s in template['corrientes'] if s['id'] == port['boundary']['id']), None)
+    return ((stream or {}).get('estadoExterior') or {}).get('composicion')
+
+
+def _read_compositions(value, source, path):
+    """Fractions of the declared species of each named feed; whether the port is exposed is checked with the topology."""
+    if not isinstance(value, dict):
+        fail('flowsheet_invalid', path, 'Expected an object keyed by feed port.')
+    for port, fractions in value.items():
+        where = path + '.' + str(port)
+        declared = (_feed(source, port) or {}).get('fracciones')
+        if not declared:
+            fail('flowsheet_unknown_feed', where, 'Only a material inlet with a declared exterior composition can be given fractions.')
+        if not isinstance(fractions, dict) or set(fractions) != set(declared):
+            fail('flowsheet_invalid_composition', where, 'Give one fraction for each species that the template declares in this feed.')
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 for v in fractions.values()):
+            fail('flowsheet_invalid_composition', where, 'Fractions are finite numbers that are not negative.')
+        if abs(math.fsum(fractions.values()) - 1) > FRACTION_SUM_TOLERANCE:
+            fail('flowsheet_invalid_composition', where, 'The fractions of a feed add up to 1.')
+
+
 def _effective_template(template, instance, model):
     """The recorded template with this instance's data values and the shared study.
 
@@ -143,6 +175,9 @@ def _effective_template(template, instance, model):
     effective = deepcopy(template)
     for key, declaration in instance['data'].items():
         effective['datos'][key]['declaracion'] = deepcopy(declaration)
+    for port, fractions in instance.get('compositions', {}).items():
+        declared = _feed(effective, port)['fracciones']
+        declared.update({key: fractions[key] for key in declared})   # in the declared order
     study = model['estudio']
     local = effective['estudio']
     horizon = model['datos'][study['tiempoId']]['declaracion']
@@ -195,7 +230,7 @@ def read_flowsheet(model):
     by_id = {}
     for i, row in enumerate(instances):
         path = f'flowsheet.instances[{i}]'
-        _exact(row, path, ['id', 'template', 'data'])
+        _exact(row, path, ['id', 'template', 'data'], ['compositions'])
         _identity(row['id'], path + '.id')
         if row['id'] in by_id:
             fail('flowsheet_duplicate_instance', path + '.id', 'Duplicate instance identity.')
@@ -218,6 +253,8 @@ def read_flowsheet(model):
                 fail('flowsheet_datum_unit', where, 'An instance value keeps the declared unit of its template datum.')
             if key == source['estudio']['tiempoId']:
                 fail('flowsheet_study', where, 'The horizon is the shared flowsheet study, not an instance datum.')
+        if 'compositions' in row:
+            _read_compositions(row['compositions'], source, path + '.compositions')
         by_id[row['id']] = row
     ports = {}
     for row in instances:
@@ -248,7 +285,7 @@ def read_flowsheet(model):
         return port
 
     connections = _list(record['connections'], 'flowsheet.connections')
-    edges = []
+    edges, shafts = [], {}
     for i, row in enumerate(connections):
         path = f'flowsheet.connections[{i}]'
         _exact(row, path, ['id', 'from', 'to'], ['heat', 'work'])
@@ -278,6 +315,9 @@ def read_flowsheet(model):
             fail('flowsheet_invalid', path + '.work', 'Only a work connection declares a work coupling.')
         if heat:
             _heat_connection(row, a, b, path, by_id, templates)
+            continue
+        if work and ('shaft' in a or 'shaft' in b):
+            _shaft_connection(row, a, b, path, by_id, templates, shafts)
             continue
         if work:
             _work_connection(row, a, b, path, by_id, templates)
@@ -315,11 +355,21 @@ def read_flowsheet(model):
         if key in used:
             fail('flowsheet_port_reused', path, 'This instance port is already bound at ' + used[key] + '.')
         used[key] = path
+        speed = ports[key].get('shaft', {}).get('speed')
+        if (row['instance'], speed) in shafts:
+            fail('flowsheet_shaft_open_port', path + '.port', f'The speed {speed} of this instance is that of a connected shaft '
+                 f'({shafts[row["instance"], speed][1]}); the torque of an exposed port on it would act on no rotor. Connect the port or give it its own speed.')
         exposed.append(row)
     for key in ports:
         if key not in used:
             fail('flowsheet_dangling_port', 'flowsheet.instances[' + str(list(by_id).index(key[0])) + ']',
                  f'Port {key[1]} of instance {key[0]} must be connected or explicitly exposed.')
+    outside = {(row['instance'], row['port']) for row in exposed}
+    for i, row in enumerate(instances):
+        for port in row.get('compositions', {}):
+            if (row['id'], port) not in outside:
+                fail('flowsheet_connected_feed', f'flowsheet.instances[{i}].compositions.{port}',
+                     'A connected feed takes its composition from the donor; only an exposed feed can be given fractions.')
     recycles = _list(record['recycles'], 'flowsheet.recycles')
     material = {key for key, _, _ in edges}
     if (any(not isinstance(r, str) for r in recycles) or len(set(recycles)) != len(recycles)
@@ -393,6 +443,39 @@ def _work_connection(row, a, b, path, by_id, templates):
     if coupling['prescribedPower'] in instance['data']:
         fail('flowsheet_work_coupling_invalid', path + '.work.prescribedPower',
              'The connection replaces this prescribed power; it cannot also carry an instance value.')
+
+
+def _shaft_connection(row, a, b, path, by_id, templates, shafts):
+    """Admission of a work connection between two shaft ports: one rigid, massless, loss-free shaft with one speed.
+
+    The endpoint whose port names a contact torque of a rigid rotor owns the rotor equation. The other endpoint,
+    `work.law`, receives its speed and returns a torque through its recorded boundary shear work. Each port names
+    the datum that the connection replaces. The torque of a port is positive when it acts on its own volume, so the
+    two are opposite; the power is speed times torque and is never declared. `shafts` maps the speed datum of each
+    law instance to its rotor: volumes that share one speed cannot turn with two rotors.
+    """
+    coupling = _exact(row['work'], path + '.work', ['law'])
+    ends = {'from': a, 'to': b}
+    rotors = [side for side in ends if ends[side]['boundary']['type'] == 'torque']
+    if len(rotors) == 2:
+        fail('flowsheet_shaft_two_rotors', path, 'Both ends own a rotor equation, but one rigid shaft has one speed. Model one rotor with the summed inertia, or connect them through an elastic or slipping coupling.')
+    if not rotors:
+        fail('flowsheet_shaft_no_rotor', path, 'No end owns a rotor equation, so nothing determines the speed of this shaft. One end must be a contact torque of a rigid rotor.')
+    if coupling['law'] not in HEAT_LAWS or coupling['law'] in rotors:
+        fail('flowsheet_work_coupling_invalid', path + '.work.law', 'Expected the end that returns the torque law: the one without the rotor equation.')
+    for side, port in ends.items():
+        [(role, datum)] = port['shaft'].items()
+        if datum in by_id[row[side]['instance']]['data']:
+            fail('flowsheet_work_coupling_invalid', path + '.' + side + '.port',
+                 f'The connection replaces the {role} {datum}; it cannot also carry an instance value.')
+    law, port = row[coupling['law']], ends[coupling['law']]
+    if time_quantity_identity('energy_viscous_rate__' + port['volumeId']) not in recorded_relations(templates[by_id[law['instance']]['template']]):
+        fail('flowsheet_shaft_law_missing', path + '.' + coupling['law'] + '.port',
+             'The torque-law end records no relation for its boundary shear-work rate, so it returns no torque.')
+    rotor = (row[rotors[0]]['instance'], ends[rotors[0]]['volumeId'])
+    known = shafts.setdefault((law['instance'], port['shaft']['speed']), (rotor, row['id']))
+    if known[0] != rotor:
+        fail('flowsheet_shaft_two_rotors', path, f'The speed {port["shaft"]["speed"]} of instance {law["instance"]} already follows the rotor of connection {known[1]}; one speed cannot follow two rotors.')
 
 
 def _check_cycles(edges, recycles, order):
@@ -486,7 +569,9 @@ def expand_flowsheet(model):
     model = leer_modelo_comun(model)
     if 'flowsheet' not in model:
         fail('flowsheet_missing', 'flowsheet', 'A flowsheet record is required.')
+    from .published_templates import admit
     record = model['flowsheet']
+    record = {**record, 'templates': admit(model)}   # a published template is used as installed, once proved unchanged
     stages, plans = [], {}
     for j, row in enumerate(record['instances'], 1):
         effective = _effective_template(record['templates'][row['template']], row, model)

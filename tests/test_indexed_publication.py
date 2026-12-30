@@ -48,5 +48,7 @@ def test_connected_steady_publication_has_profiles_from_actual_stage_roots():
     for profile in metadata['profiles']:
         assert by_id[profile['seriesId']]['valores'] == [by_id[key]['valores'] if key else None for key in profile['stageSeriesIds']]
     assert any(by_id[row['seriesId']]['unidadSI'] == 'K' for row in metadata['profiles'])
+    streams = result['procedencia']['networkStreams']['rows']
+    assert {row['kind'] for row in streams} == {'connection', 'inlet', 'outlet'} and all(row['temperature'] > 0 for row in streams)
     Path('.tmp').mkdir(exist_ok=True)
     Path('.tmp/indexed-steady-result.json').write_text(json.dumps(result),encoding='utf-8')

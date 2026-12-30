@@ -111,6 +111,8 @@ def read_indexed_network(result):
         if port['kind'] not in ('material','heat','work') or port['direction'] not in ('inlet','outlet'):
             fail(path, 'Invalid typed end port.')
         roles = ['flow','composition','temperature','pressure','specificEnthalpy'] if port['kind']=='material' else ['power']
+        if port['kind']=='work' and isinstance(port['variables'], dict) and 'speed' in port['variables']:
+            roles = ['speed','torque','power']   # a shaft port; the power is the product of the other two
         obj(port['variables'], roles, path+'.variables')
         ids = []
         for role, binding in port['variables'].items():
@@ -125,7 +127,7 @@ def read_indexed_network(result):
         if any(not isinstance(k,str) or k not in stage['seriesIds'] for k in ids) or len(set(ids)) != len(ids):
             fail(path+'.variables', 'End-port variables must reference distinct series of their stage.')
         units = {'temperature':('K',),'pressure':('Pa',),'specificEnthalpy':('J/kg','J/mol'),
-                 'flow':('kg/s','mol/s'),'power':('W',),'composition':('1',)}
+                 'flow':('kg/s','mol/s'),'power':('W',),'composition':('1',),'speed':('1/s',),'torque':('N*m',)}
         for role,binding in port['variables'].items():
             for key in binding if role=='composition' else [binding]:
                 if series[key]['unidadSI'] not in units[role]:

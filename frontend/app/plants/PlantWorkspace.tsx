@@ -6,9 +6,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { downloadText } from '../../modules/document-store';
 import { useBrowserReady } from '../models/useBrowserReady';
 import { isTextEditing } from '../../modules/unsaved-changes';
+import { says, type Calculation } from './Calculation';
+import { usePlantEngine } from './engine/usePlantEngine';
+import { allFindings } from './findings';
 import { isPending, plantChecks, unitsOf } from './document/checks';
 import Deck, { type SheetBelow } from './Deck';
-import { childrenOf, pathTo } from './document/edit';
+import { childrenOf, findBlock, pathTo } from './document/edit';
 import PlantCover from './PlantCover';
 import LeaveDialog from './LeaveDialog';
 import { plantFileName, plantStore, unsavedPlants } from './plantStore';
@@ -32,7 +35,10 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const asking = leaving !== null, engine = useEngineCatalog(), { readings, unchecked } = useUnitReadings(useMemo(() => unitsOf(plant), [plant]));
   const [phase, setPhase] = useState(initial), [view, setView] = useState<PlantView>({ level: null, selection: [], data: false });
   const packages = useMemo(() => engine.catalog?.paquetes.map((p) => ({ id: p.modelo.id, version: p.modelo.version, admitted: p.especies.filter((e) => e.admitida).map((e) => e.cas) })) ?? null, [engine.catalog]);
-  const findings = useMemo(() => plantChecks(plant, { units: readings, packages }), [plant, readings, packages]);
+  // The calculation lives here, so it goes on while the person visits another environment. A failure belongs to the plant that was tried.
+  const hook = usePlantEngine(plant), [tried, setTried] = useState<typeof plant | null>(null), told = hook.findings;
+  const calculation: Calculation = { ...hook, run: () => { setTried(plant); hook.run(); }, failed: hook.status === 'failed' && tried === plant };
+  const findings = useMemo(() => allFindings(plant, plantChecks(plant, { units: readings, packages }), told), [plant, readings, packages, told]);
   // Each environment is a sheet that covers the last one; going back takes it away.
   const go = (next: Phase) => {
     const turn = () => setPhase(next), root = document.documentElement;
@@ -59,6 +65,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const enter = useCallback((id: string) => setView({ level: id, selection: [], data: false }), []);
   const leave = (id: string | null) => setView({ level: id, selection: path.filter((b) => b.parent === id).map((b) => b.id), data: false });
   const below: SheetBelow[] = phase !== 'plant' ? [] : path.map((b) => ({ id: b.parent ?? 'stages', title: b.parent ? path.find((x) => x.id === b.parent)!.name : 'Stages', detail: many(childrenOf(plant, b.parent).length, b.parent ? 'operation' : 'stage'), onOpen: () => leave(b.parent) }));
+  const showBlock = (id: string) => { setView({ level: findBlock(plant, id)?.parent ?? null, selection: [id], data: true }); if (phase !== 'plant') go('plant'); };
   const label = phase === 'plant' ? path.at(-1)?.name ?? 'Stages' : { cover: plant.name, setup: 'Setup', results: 'Results' }[phase];
   return (
     <div className={styles.workspace} data-plant-environment={phase === 'cover' ? undefined : phase}>
@@ -77,12 +84,12 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
             : state.code === 'invalid' ? <><button className={styles.button} onClick={() => save(true)}>Replace it with this version</button><button className={styles.button} onClick={exportOther}>Export the damaged copy</button></>
               : <button className={styles.button} onClick={() => save()}>Save again</button>}<button className={styles.button} onClick={exportCopy}>Export a copy</button></div>}
       {leaving !== null && <LeaveDialog name={plant.name} reason={state.message} onExport={exportCopy} onStay={() => setLeaving(null)} onLeave={() => { discard(); router.push(leaving); }} />}
-      {phase !== 'cover' && <Environments plant={plant} current={phase} count={count} onOpen={go} />}
+      {phase !== 'cover' && <Environments plant={plant} current={phase} count={count} result={says(calculation)} onOpen={go} />}
       <Deck key={phase} below={below} depth={path.length} label={label}>
-        {phase === 'cover' && <PlantCover plant={plant} count={count} onOpen={go} />}
-        {phase === 'setup' && <SetupPhase plant={plant} edit={edit} engine={engine} findings={findings} onNext={() => go('plant')} />}
-        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={undo} redo={redo} findings={findings} units={readings} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
-        {phase === 'results' && <ResultsPhase plant={plant} findings={findings} units={readings} onOpen={go} />}
+        {phase === 'cover' && <PlantCover plant={plant} count={count} result={says(calculation)} onOpen={go} />}
+        {phase === 'setup' && <SetupPhase plant={plant} edit={edit} engine={engine} calculation={calculation} findings={findings} onNext={() => go('plant')} />}
+        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={undo} redo={redo} findings={findings} engine={calculation} onShow={showBlock} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
+        {phase === 'results' && <ResultsPhase plant={plant} findings={findings} engine={calculation} onShow={showBlock} onOpen={go} />}
       </Deck>
     </div>
   );
