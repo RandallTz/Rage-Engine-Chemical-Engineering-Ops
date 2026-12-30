@@ -116,10 +116,11 @@ def pot_source(data=POT, *, outlet=True, drain=False, name='Heated vessel (test)
     return leer_modelo_comun(model)
 
 
-def author_pot(data=POT, *, outlet=True, prescribed=(), drain=False, wrong=None):
+def author_pot(data=POT, *, outlet=True, prescribed=(), drain=False, wrong=None, substituted=False):
     """`prescribed` names the families ('matter', 'energy') whose balances take a declared flow instead of the deduced one.
     Such a model is wrong on purpose: the admission must refuse it. `wrong` changes one recorded law (see `law`), also to
-    write a correct law in another form. `drain` adds a liquid outlet with a declared flow."""
+    write a correct law in another form. `drain` adds a liquid outlet with a declared flow.
+    `substituted` replaces the outlet flow and the flux by their laws in the balances."""
     wrong = wrong or {}
     law = lambda name, text: wrong.get(name, '{}').replace('{}', text)  # noqa: E731
     author = SharedAuthor(pot_source(data, outlet=outlet, drain=drain))
@@ -134,11 +135,13 @@ def author_pot(data=POT, *, outlet=True, prescribed=(), drain=False, wrong=None)
         of = lambda label: {k: q(f(f'phase_{k}__{o}__{label}')) for k in ('h', 'v', 'M', 'amount')}  # noqa: E731
         molar = of(gas)
         mean = '+'.join(q(f(f'phase_x_{i}__{o}__V')) + '*' + q(sp.Symbol(f'molar_mass_{i}__{o}', real=True)) for i in COMPONENTS)
-        wrong = {k: v.replace('<sum x M>', '(' + mean + ')').replace('<v>', molar['v']) for k, v in wrong.items()}
+        wrong = {k: v.replace('<sum x M>', '(' + mean + ')').replace('<v>', molar['v'])
+                 .replace('<x3>', q(f(f'phase_x_3__{o}__V'))).replace('<m1>', q(f(f'm__{o}__1'))).replace('<m>', q(f(f'm_total__{o}')))
+                 .replace('<U>', q(f(f'U__{o}'))).replace('<V>', q(f(f'V__{o}'))).replace('<G>', q(f(f'G_outlet__{o}'))) for k, v in wrong.items()}
         for symbol, right, reason, kind in [
                 (f(f'p_r__{o}'), law('p_r', q(f(f'P__{o}'))), 'The stagnant interior has the uniform pressure of the volume', 'constitutive'),
                 (f(f'rho_r__{o}'), law('rho_r', f"{molar['M']}/{molar['v']}"), 'The stream is drawn from the gas phase of the volume', 'constitutive'),
-                (f(f'p_exterior__{o}'), 'exteriorPressure', 'Prescribed pressure outside the volume', 'constitutive')]:
+                (f(f'p_exterior__{o}'), law('p_exterior', 'exteriorPressure'), 'Prescribed pressure outside the volume', 'constitutive')]:
             relation = author.relation(q(symbol), right, reason, 'momentum', kind)
             out.setdefault('interior', []).append((symbol, relation))
         add('declare_function', name='outletMassFlow', unit='kg/s', dependencies=[q(T)])
@@ -161,6 +164,9 @@ def author_pot(data=POT, *, outlet=True, prescribed=(), drain=False, wrong=None)
         if key not in out:
             M = q(sp.Symbol(f'molar_mass_{i}__{o}', real=True))
             out[key] = author.relation(q(f(f'q__outlet__{i}')), f"{rate}*{law('x', q(f(f'phase_x_{i}__{o}__{gas}')))}*{M}/{molar['M']}", reason, kind='constitutive')
+            if substituted:
+                out[key] = author.substitute(out[key], out['flow'], f('outletMassFlow'))
+                out[key] = author.substitute(out[key], f'momentum.{o}.expansion.mass-flux', G)
         return out[key]
     for i in COMPONENTS:
         mass = f(f'm__{o}__{i}')
