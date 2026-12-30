@@ -227,6 +227,9 @@ class DerivedSystem(DerivedGraph):
             if isinstance(target, (sp.Symbol, sp.core.function.AppliedUndef)) and target not in self.states and target not in self.replacements and target not in self.algebraic_quantities:
                 self.replacements[target] = equation.rhs
         self._kinetic_declarations()
+        if self.closures and not self.thermal_reaction:      # the equilibrium block compares its own regions
+            from .stream_relations import check_package_streams
+            check_package_streams(self)
         for q in self.closure_quantities:
             if q in self.replacements or q in self.states or q in self.algebraic_quantities:
                 raise LoweringError('competing_closure', 'A package closure output cannot also be a state, datum or authored reconstruction: ' + str(q))
@@ -601,8 +604,6 @@ class DerivedSystem(DerivedGraph):
                     if sp.simplify(self.replacements[target]-node.equation.rhs) != 0:
                         raise LoweringError('kinetic_competing_closure', 'A second relation competes with the declared kinetic definition.', key)
                 else:self.replacements[target] = node.equation.rhs
-        from .stream_relations import check_kinetic_streams
-        check_kinetic_streams(self)
 
     def _initial_conditions(self):
         feeds = self._feed_temperatures()
@@ -1361,7 +1362,7 @@ class DerivedSystem(DerivedGraph):
                                 'and a prescribed pressure or rigid volume. Phase-set changes are located by the shared signature events.')
         if getattr(self, 'contact_powers', None):
             report['derivedExecution']['contactPowers'] = self.contact_powers
-        if getattr(self, 'flow_laws', None):
+        if getattr(self, 'flow_laws', None) or getattr(self, 'unverified_streams', None):
             from .provider_admission import notices
             report['derivedExecution']['flowLaws'] = notices(self)
         if self.feed_initialization:

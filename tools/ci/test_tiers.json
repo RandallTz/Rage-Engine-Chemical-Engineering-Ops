@@ -73,7 +73,8 @@
     "group-6": [
       "test_demo02_drum.py",
       "test_f5_second_law_execution.py",
-      "test_f5_stream_relations.py"
+      "test_f5_stream_relations.py",
+      "test_package_stream_relations.py"
     ],
     "group-7": [
       "test_compiled_templates.py",
@@ -340,7 +341,8 @@
     "test_f5_rigid_region.py": 1322,
     "test_f5_second_law_execution.py": 300,
     "test_f5_standard_potential.py": 717.51,
-    "test_f5_stream_relations.py": 185,
+    "test_f5_stream_relations.py": 520,
+    "test_package_stream_relations.py": 19,
     "test_flowsheet_network.py": 1221.72,
     "test_hydraulic_execution.py": 71.67,
     "test_iapws95_critical_reliability.py": 22.95,

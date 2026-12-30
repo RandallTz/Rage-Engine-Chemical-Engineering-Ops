@@ -370,6 +370,10 @@ def notices(system):
         names = names if entry['kind'] == 'range' else sorted(names)
         text = NOTICES[entry['kind']].format(path=entry['ownerId'], row=entry['equationId'], q=names[0] if entry['kind'] == 'range' else ', '.join(names), on=names[-1])
         found.append({'code': entry['code'], 'ownerId': entry['ownerId'], 'equationId': entry['equationId'], 'message': text})
+    for stream, owner in getattr(system, 'unverified_streams', ()):
+        found.append({'code': 'stream_state_unverified', 'ownerId': owner, 'equationId': None, 'message':
+                      f'Stream {stream} of volume {owner} has no declared exterior state and no donor with a thermodynamic package. '
+                      'Its recorded composition and enthalpy were not checked.'})
     return found
 
 

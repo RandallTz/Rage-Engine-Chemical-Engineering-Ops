@@ -250,6 +250,9 @@ class SteadySystem(DerivedGraph):
         from .derived import DerivedSystem
         self.algebraic_quantities = [self._quantity(row['quantityId']) for row in self.selection['algebraic']]
         DerivedSystem._kinetic_declarations(self)
+        if self.closures:
+            from .stream_relations import check_package_streams
+            check_package_streams(self)
         if not self.closures:
             self._record_signs()
         from . import provider_admission

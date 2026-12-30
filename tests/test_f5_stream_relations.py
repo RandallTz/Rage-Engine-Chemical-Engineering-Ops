@@ -242,6 +242,25 @@ def test_a_feed_that_would_return_with_the_state_of_the_region_is_admitted(opene
     compiled(with_law(opened, law, rA, rB))
 
 
+def fraction_of(shift=0):
+    return lambda q, i: q(C.f(f'inlet_mass_fraction_{(i - 1 + shift) % 4 + 1}__feed2'))
+
+
+# A regime that needs a large ratio of the data: also when the bound data do not select it, because the data can change.
+@pytest.mark.parametrize('rA, rB', [(.05, .01), (.05, .04)])
+def test_a_wrong_part_of_a_law_with_several_regimes_is_refused(opened, rA, rB):
+    right, wrong = fraction_of(), fraction_of(1)
+    for second in ('max(rA-4*rB,0*rA)', '((rA-4*rB)+((rA-4*rB)^2)^(1/2))'):
+        law = lambda q, i: f'max(rA-rB,0*rA)*{right(q, i)}+{second}*{wrong(q, i)}'
+        assert refusal(with_law(opened, law, rA, rB))['code'] == 'stream_composition_mismatch'
+
+
+@pytest.mark.parametrize('rate', ['max(rA-4*rB,0*rA)', '(rA-4*rB)', '(max(rA-rB,0*rA)+max(rA-4*rB,0*rA))'])
+def test_a_correct_law_that_needs_a_large_ratio_of_the_data_is_admitted(opened, rate):
+    assert np.isfinite(rates(with_law(opened, lambda q, i: rate + '*' + fraction_of()(q, i), .05, .01))).all()
+    assert refusal(with_law(opened, lambda q, i: rate + '*' + fraction_of(1)(q, i), .05, .01))['code'] == 'stream_composition_mismatch'
+
+
 def test_a_feed_that_never_flows_is_not_admitted_unchecked(opened):
     law = lambda q, i: '((rA+rB)-abs(rA+rB))*' + q(C.f(f'inlet_mass_fraction_{i}__feed2'))
     assert refusal(with_law(opened, law, .05, .02))['code'] == 'stream_law_unverified'
@@ -419,7 +438,7 @@ def test_the_steady_route_makes_the_same_comparison(monkeypatch):
     altered(monkeypatch, SharedAuthor, KINETIC_ENTHALPY, 1, lambda s, _: '1.001*' + s)
     model, _ = author_demo_cstr()
     with monkeypatch.context() as patch:
-        patch.setattr(stream_relations, 'check_kinetic_streams', lambda system: None)
+        patch.setattr(stream_relations, 'check_package_streams', lambda system: None)
         steady = prepare_steady_transform(model)
         steady = steady.get('model', steady) if isinstance(steady, dict) else steady
         SteadySystem(copy.deepcopy(steady))
