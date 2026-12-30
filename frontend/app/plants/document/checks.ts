@@ -5,7 +5,7 @@ import { equipmentFlowsheet, FLOWSHEET_INSTANCES } from './flowsheet';
 import type { Plant, Quantity, RawMaterial } from './contract';
 
 /** `level` is the block whose contents show the item (null: the whole plant); `select` is what to select there. */
-export type Finding = { id: string; severity: 'missing' | 'wrong' | 'unchecked' | 'unavailable'; phase: 'substances' | 'materials' | 'plant'; level: string | null; select: string | null; subject: string; message: string };
+export type Finding = { id: string; severity: 'missing' | 'wrong' | 'unchecked' | 'unavailable'; phase: 'substances' | 'materials' | 'plant'; level: string | null; select: string | null; subject: string; message: string; /** The field that the Engine refuses, for example `conditions.pressure`. */ field?: string };
 /** Something to complete or correct. The rest is information. */
 export const isPending = (f: Finding) => f.severity === 'missing' || f.severity === 'wrong';
 /** Answer of the units service for one spelling. */

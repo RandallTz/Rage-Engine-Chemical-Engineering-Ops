@@ -92,11 +92,14 @@ export function UnitSection({ edit, engine, block }: { edit: EditPlant; engine: 
   const row = engine.availability(block.id), choose = (reference: UnitOption['reference'] | null) => edit((p) => withUnit(p, block.id, reference));
   if (!row) return <Section title="Calculation">{engine.check === 'loading' ? <System block>Asking the Engine</System> : <CheckProblem engine={engine} />}</Section>;
   const chosen = row.options.find((o) => same(o.reference, row.chosen)), notes = engine.findings.filter((f: EngineFinding) => f.block === block.id && f.severity === 'note');
+  // A note about one declared value is advice to act on. The others say what the unit takes for granted.
+  const advice = notes.filter((n) => n.field?.startsWith('conditions.')), assumed = notes.filter((n) => !advice.includes(n));
   const options = [...row.options].sort((a, b) => Number(b.fits) - Number(a.fits));
   return <Section title="Calculation">
     {row.status === 'chosen' ? <System state="ok" block>The Engine takes it as {row.calculatedAs}</System> : row.status === 'choose' ? <System state="todo" block>{row.reason ?? 'Choose the published unit that calculates it.'}</System> : <System block>{row.reason}</System>}
+    {engine.check === 'ready' && advice.map((n) => <System key={n.message} state="todo" block>{n.message}</System>)}
     {chosen ? <div className={styles.unit} data-on="true"><h4>{chosen.title}</h4><p>{range(chosen)}</p>
-      <details><summary>What it assumes</summary><ul>{chosen.limits.map((t) => <li key={t}>{t}</li>)}{notes.map((n) => <li key={n.message}>{n.message}</li>)}</ul></details>
+      <details><summary>What it assumes</summary><ul>{chosen.limits.map((t) => <li key={t}>{t}</li>)}{assumed.map((n) => <li key={n.message}>{n.message}</li>)}</ul></details>
       <button type="button" className={styles.button} onClick={() => choose(null)}>Use another unit</button></div>
       : <>{block.template && <button type="button" className={styles.button} onClick={() => choose(null)}>Remove the unit chosen before</button>}{options.map((o) => <div key={`${o.reference.id}:${o.reference.version}`} className={styles.unit} data-fits={o.fits}><h4>{o.title}</h4><p>{o.summary}</p><p>{range(o)}</p>
         {o.fits ? <>{same(o.reference, row.proposed) && <System block>Proposed by the Engine</System>}<button type="button" className={same(o.reference, row.proposed) ? styles.primary : styles.button} disabled={engine.check !== 'ready'} aria-label={`Use ${o.title}`} onClick={() => choose(o.reference)}>Use this unit</button></> : row.status === 'choose' && o.reasons.map((r) => <System key={r} block>{r}</System>)}</div>)}</>}

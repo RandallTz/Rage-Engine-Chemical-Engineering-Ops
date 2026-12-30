@@ -20,9 +20,9 @@ export function TextField({ label, value, onCommit, placeholder, required = true
   );
 }
 /** A number and its unit. Text that is not a number stays in the field with its error and never enters the document. */
-export function QuantityField({ label, quantity, value, onCommit, shortLabel }: { label: string; shortLabel?: string; quantity: QuantityId; value: Quantity | null; onCommit: Commit<Quantity | null> }) {
+export function QuantityField({ label, quantity, value, onCommit, shortLabel, field, refusal }: { label: string; shortLabel?: string; /** Its place in the document, so that a finding can lead to it. */ field?: string; /** Why the value kept in the document is refused. */ refusal?: string; quantity: QuantityId; value: Quantity | null; onCommit: Commit<Quantity | null> }) {
   const id = useId(), units = QUANTITIES[quantity].suggested, written = JSON.stringify(value);
-  const [text, setText] = useState(value?.text ?? ''), [unit, setUnit] = useState<string>(value?.unit ?? units[0]), [seen, setSeen] = useState(written), [error, setError] = useState<string | null>(null);
+  const [text, setText] = useState(value?.text ?? ''), [unit, setUnit] = useState<string>(value?.unit ?? units[0]), [seen, setSeen] = useState(written), [wrong, setError] = useState<string | null>(null), error = wrong ?? (text.trim() === (value?.text ?? '') && unit.trim() === (value?.unit ?? unit.trim()) ? refusal : null);
   if (seen !== written) { setSeen(written); setText(value?.text ?? ''); setUnit(value?.unit ?? unit); setError(null); }
   const commit = () => {
     const t = text.trim(), u = unit.trim();
@@ -34,7 +34,7 @@ export function QuantityField({ label, quantity, value, onCommit, shortLabel }: 
   };
   const shared = { onBlur: commit, onKeyDown: (e: { key: string }) => { if (e.key === 'Enter') commit(); }, 'aria-invalid': !!error, 'aria-describedby': error ? `${id}e` : undefined };
   return (
-    <div className={styles.field}><label htmlFor={id}>{shortLabel ?? label}</label>
+    <div className={styles.field} data-field={field}><label htmlFor={id}>{shortLabel ?? label}</label>
       <div className={styles.quantity}>
         <input id={id} inputMode="decimal" autoComplete="off" value={text} placeholder="–" onChange={(e) => setText(e.target.value)} {...shared} aria-label={label} />
         <input aria-label={`${label}, unit`} list={`${id}u`} autoComplete="off" value={unit} onChange={(e) => setUnit(e.target.value)} {...shared} />

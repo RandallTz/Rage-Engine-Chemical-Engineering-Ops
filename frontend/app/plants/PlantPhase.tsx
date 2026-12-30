@@ -28,8 +28,10 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, engine, 
   const [said, setSaid] = useState<{ level: string | null; text: string } | null>(null), [tray, setTray] = useState<Tray | null>(bare ? 'add' : null), [seen, setSeen] = useState(level);
   if (seen !== level) { setSeen(level); setTray(bare ? 'add' : tray === 'add' ? null : tray); }
   const setNotice = useCallback((text: string | null) => setSaid(text === null ? null : { level, text }), [level]), notice = said?.level === level ? said.text : null;
-  const design = useRef<HTMLDivElement>(null), byHand = useRef(false), keyed = useRef(false);
+  const design = useRef<HTMLDivElement>(null), byHand = useRef(false), keyed = useRef(false), wanted = useRef<string | null>(null);
   useEffect(() => { if (view.data && keyed.current) document.getElementById('plant-data')?.focus({ preventScroll: true }); keyed.current = false; }, [view]); // Opened with Enter: the focus goes to the data.
+  // A finding about one field leads to that field.
+  useEffect(() => { const field = wanted.current; wanted.current = null; if (field) document.querySelector<HTMLElement>(`#plant-data [data-field="${CSS.escape(field)}"] input`)?.focus(); }, [view]);
   // A drawer opened by its button takes the focus, and returns it to the button when it closes.
   const shown = useRef(tray);
   useEffect(() => {
@@ -72,6 +74,7 @@ export default function PlantPhase({ plant, edit, undo, redo, findings, engine, 
   const place = (f: Finding) => ['Stages', ...pathTo(plant, f.level).map((b) => b.name)].join(' › ');
   function show(f: Finding) {
     const stream = f.select && plant.streams.find((s) => s.id === f.select);
+    wanted.current = f.field ?? null;
     setView({ level: f.level, selection: f.select ? [stream && stream.parent !== f.level ? terminalId(f.select) : f.select] : [], data: f.select !== null });
   }
   const trays: { id: Tray; label: string; count?: number }[] = [{ id: 'add', label: `Add ${INSIDE[inside].toLowerCase()}` }, { id: 'materials', label: `Materials by ${{ stage: 'stage', operation: 'operation', equipment: 'unit' }[inside]}` }, { id: 'missing', label: 'To complete', count: pending }];

@@ -32,7 +32,7 @@ export function allFindings(plant: Plant, document: Finding[], engine: readonly 
     // An answer about the plant before the last edit can name an element that no longer exists.
     if (f.severity === 'note' || (hide && said(f, target)) || (f.block && !findBlock(plant, f.block)) || (f.material && !plant.materials.some((m) => m.id === f.material)) || (f.stream && !stream)) return [];
     const phase = f.material ? (f.field === 'connections' ? 'plant' : 'materials') : f.code === 'substances' || (f.code === 'property_package' && !target) ? 'substances' : f.code === 'raw_material' ? 'materials' : 'plant';
-    return [{ id: `engine:${i}`, severity: f.severity === 'wrong' && LIMITS.includes(f.code) ? 'unavailable' : f.severity as Finding['severity'], phase, level: f.block ? findBlock(plant, f.block)!.parent : stream?.parent ?? null, select: target, subject: f.subject, message: f.message }];
+    return [{ id: `engine:${i}`, severity: f.severity === 'wrong' && LIMITS.includes(f.code) ? 'unavailable' : f.severity as Finding['severity'], phase, level: f.block ? findBlock(plant, f.block)!.parent : stream?.parent ?? null, select: target, subject: f.subject, message: f.message, ...(f.field && { field: f.field }) }];
   });
   const all = [...own, ...read(true)];
   // A refusal always has a visible reason, also when the document was thought to say it already.
