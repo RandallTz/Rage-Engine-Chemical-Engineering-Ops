@@ -24,6 +24,7 @@ import sympy as sp
 from sympy.core.function import AppliedUndef
 
 from core.mathematics.constants import si_magnitude
+from core.mathematics.numeric_lowering import lambdify_checked
 from core.reactions import chemical_equilibrium as chemistry
 from core.reactions import helmholtz_bounds as helmholtz
 from core.termodinamica import cubic_eos
@@ -191,7 +192,7 @@ class RecordedPhase:
         if any(t.free_symbols - set(symbols) or t.has(sp.Derivative) or t.atoms(AppliedUndef) for t in terms):
             raise LoweringError('package_relation_unsupported', 'Volume ' + self.owner + ': the recorded relation ' + key + ' contains a quantity outside the state '
                                 '(T, P, V, the amounts, U, H, S, G and the chemical potentials) of the equation-of-state phase, so this rigid region cannot prove it.', key)
-        function = sp.lambdify(symbols, terms, modules='mpmath', cse=True)
+        function = lambdify_checked(symbols, terms, modules='mpmath', cse=True)
         with mpmath.workdps(DIGITS):
             number = lambda v: mpmath.mpf(v.p) / v.q if isinstance(v, sp.Rational) else mpmath.mpf(sp.Float(v, DIGITS)._mpf_)
             return [function(*(number(sp.nsimplify(point[s], rational=True)) for s in symbols)) for point in self.points]
