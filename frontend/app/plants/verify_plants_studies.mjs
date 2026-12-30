@@ -61,6 +61,13 @@ try {
   const hot = table.getByRole('row', { name: /^H-101, temperature/ }); for (const p of [one, points[2]]) assert.ok((await hot.innerText()).includes(number(p.equipment[0].temperature - 273.15))); await shot('6-versions');
   await button('Go back to First').click(); await page.getByText('The plant is now the version “First”.').waitFor(); await said(/^Calculated$/); await page.waitForTimeout(500); assert.equal((await doc()).blocks[2].conditions.duty.text, '25'); await button('Undo').click(); await page.getByText('The plant is now the version “More heat”.').waitFor(); await said(/^Calculated$/);
 
+  // A value of the study goes to the plant only while the datum exists in the unit of the study: 40 kW is never written as 40 W, and a cleared datum is not invented.
+  const open = async () => { await phase(/Results/); await sheet(/Equipment/); await region('Equipment').getByRole('button', { name: 'H-101' }).click(); }, data = page.locator('#plant-data'), offered = () => study.getByRole('button', { name: /in the plant$/ }).count();
+  const put = async (label, text, held) => { await open(); await data.getByLabel(label, { exact: true }).fill(text); await page.keyboard.press('Enter'); await page.waitForTimeout(500); assert.deepEqual((await doc()).blocks[2].conditions.duty ?? null, held); await phase(/Results/); await sheet(/Study/); };
+  await sheet(/Study/); assert.equal(await offered(), 2);
+  for (const [label, text, held] of [['Heat duty, unit', 'W', q('40', 'W')], ['Heat duty', '', null]]) { await put(label, text, held); await study.getByText(/no longer has this value in the unit of the study/).waitFor(); assert.equal(await offered(), 0); assert.equal(await study.getByText('In the plant', { exact: true }).count(), 0); }
+  await open(); await data.getByLabel('Heat duty, unit', { exact: true }).fill('kW'); await put('Heat duty', '40', q('40', 'kW')); assert.equal(await offered(), 2);
+
   // Other data outdate the study; a stopped study keeps its points; a point that cannot be calculated says why.
   await sheet(/Study/); await page.getByLabel('Change', { exact: true }).selectOption({ label: 'H-101: heat duty' }); await page.getByLabel('From', { exact: true }).fill('20'); await page.getByLabel('To', { exact: true }).fill('4000'); await page.getByLabel('Points', { exact: true }).fill('4'); await button('Calculate the study').click();
   await said('1 of 4 points have a result'); const refusals = await study.locator('tbody td[colspan]').allInnerTexts(); assert.ok(refusals.length >= 2 && refusals.every((t) => t.length > 20 && !/not complete/.test(t)), 'each one with its own reason'); await study.locator('tbody tr').last().scrollIntoViewIfNeeded(); await shot('7-refused');

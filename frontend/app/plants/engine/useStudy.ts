@@ -4,7 +4,7 @@ import type { Plant } from '../document/contract';
 import { calculatePlant, describeError } from './client';
 import { runStudy, spaced, studyRevision, variables, type Study, type Variable } from './study';
 
-export type StudyControl = { study: Study | null; outdated: boolean; start: (variable: Variable, from: number, to: number, count: number) => void; stop: () => void; clear: () => void };
+export type StudyControl = { study: Study | null; outdated: boolean; /** The plant still has the datum of the study, in the same unit: only then a value of the study can go to it. */ applies: boolean; start: (variable: Variable, from: number, to: number, count: number) => void; stop: () => void; clear: () => void };
 /** One study at a time. It goes on while the person visits another part of the plant, and stops when the plant is closed. */
 export function useStudy(plant: Plant): StudyControl {
   const [study, setStudy] = useState<Study | null>(null), control = useRef<AbortController | null>(null);
@@ -17,5 +17,5 @@ export function useStudy(plant: Plant): StudyControl {
       (next) => setStudy((old) => (control.current === own || old?.texts === next.texts ? next : old)));
   };
   const there = !!study && variables(plant).some((v) => v.id === study.variable.id && v.value.unit === study.variable.value.unit);
-  return { study, outdated: !!study && (!there || studyRevision(plant, study.variable.id) !== study.revision), start, stop, clear: () => { stop(); setStudy(null); } };
+  return { study, applies: there, outdated: !!study && (!there || studyRevision(plant, study.variable.id) !== study.revision), start, stop, clear: () => { stop(); setStudy(null); } };
 }
