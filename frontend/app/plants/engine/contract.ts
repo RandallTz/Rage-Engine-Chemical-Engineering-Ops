@@ -38,15 +38,16 @@ export type PlantCalculation = {
 
 export type StreamShare = { substance: string; massFlow: number; molarFlow: number; massFraction: number | null; moleFraction: number | null };
 type Place = { block: string | null; material: string | null };
-/** `id` is the outermost stream of the plant (`rootStream`). `reason` is present when the package gives no state for it. */
+/** `id` is the outermost stream of the plant (`rootStream`). `reason` is present when the package gives no state for it, or when nothing flows: then the enthalpy is null. */
 export type ResultStream = {
   id: string; name: string; from: Place; to: Place; massFlow: number; molarFlow: number; temperature: number | null; pressure: number;
-  phase: 'liquid' | 'vapour' | 'mixed' | null; vapourFraction: number | null; specificEnthalpy: number; reason: string | null; substances: StreamShare[];
+  phase: 'liquid' | 'vapour' | 'mixed' | null; vapourFraction: number | null; specificEnthalpy: number | null; reason: string | null; substances: StreamShare[];
 };
 /** `heat` in W, positive into the equipment. `work` is null: no published unit of a plant has a shaft. */
 export type ResultEquipment = {
   block: string; unit: TemplateReference; calculatedAs: string; heat: number; work: number | null; temperature: number | null; liquidVolume: number | null;
-  outletPhase: 'liquid' | 'vapour' | 'mixed' | null;
+  /** Only for reading: an answer may leave it out, because a drum has one phase for each outlet. See the phase of its streams. */
+  outletPhase?: 'liquid' | 'vapour' | 'mixed' | null;
 };
 /** `difference` = entering + exchanged - leaving. `relative` compares it with the total feed (mass) or with the heat exchanged (energy).
  *  The energy of a stream has an arbitrary reference: only differences have a meaning. */
@@ -80,8 +81,8 @@ export function readPlantCalculation(value: unknown, plant: string): PlantCalcul
 export function readPlantResult(value: unknown, plant: string): PlantResult {
   if (!has(value, 'format version plant mode sourceSignature streams materials equipment balance notices limits') || value.format !== 'rage.plant-result' || value.version !== 1 || value.plant !== plant || value.mode !== 'steady' || !columns(value.materials, 'calculated')
     || !rows(value.streams, 'id name from to massFlow molarFlow temperature pressure phase vapourFraction specificEnthalpy reason substances')
-    || !value.streams.every((row) => numbers(row, 'massFlow molarFlow pressure specificEnthalpy') && rows(row.substances, 'substance massFlow molarFlow massFraction moleFraction') && row.substances.every((s) => numbers(s, 'massFlow molarFlow')))
-    || !rows(value.equipment, 'block unit calculatedAs heat work temperature liquidVolume outletPhase') || !value.equipment.every((row) => numbers(row, 'heat'))
+    || !value.streams.every((row) => numbers(row, 'massFlow molarFlow pressure') && known(row.specificEnthalpy) && rows(row.substances, 'substance massFlow molarFlow massFraction moleFraction') && row.substances.every((s) => numbers(s, 'massFlow molarFlow')))
+    || !Array.isArray(value.equipment) || !rows(value.equipment.map((row) => (object(row) ? { outletPhase: null, ...row } : row)), 'block unit calculatedAs heat work temperature liquidVolume outletPhase') || !value.equipment.every((row) => numbers(row, 'heat'))
     || !has(value.balance, 'mass energy substances') || !has(value.balance.mass, 'entering leaving difference relative') || !numbers(value.balance.mass, 'entering leaving difference relative')
     || !has(value.balance.energy, 'entering leaving difference relative heat work') || !numbers(value.balance.energy, 'entering leaving difference relative heat work')
     || !rows(value.balance.substances, 'substance entering leaving formed') || !rows(value.notices, 'code block stream message') || !rows(value.limits, 'block texts')) fail();

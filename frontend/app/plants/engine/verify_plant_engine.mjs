@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { load } from '../../../modules/load-module.mjs';
 const { readPlant } = load('app/plants/document/contract'), { equipmentFlowsheet } = load('app/plants/document/flowsheet');
 const { readPlantCalculation, readPlantResult } = load('app/plants/engine/contract'), { leerResultados } = load('motores/resultados/lector');
-const { calculatePlant, describeError, PlantNotReady } = load('app/plants/engine/client'), { createCalculationRun, isOutdated } = load('app/plants/engine/calculationRun');
+const { answerFor, calculatePlant, describeError, placeOf, PlantNotReady } = load('app/plants/engine/client'), { createCalculationRun, isOutdated } = load('app/plants/engine/calculationRun');
 const { numericRevision, describedRevision, withUnit, withProposedUnits } = load('app/plants/engine/revision'), { ModelDiagnosticError } = load('motores/modelo/assessment');
 let checks = 0; const ok = (v, text) => { assert.ok(v, text); checks++; }, eq = (a, b, text) => { assert.deepEqual(a, b, text); checks++; }, refused = (f, text) => { assert.throws(f, undefined, text); checks++; };
 const root = path.resolve('..'), read = (name) => JSON.parse(fs.readFileSync(path.join(root, '.tmp/plant-calculation', `${name}.json`), 'utf8'));
@@ -64,6 +64,14 @@ answers['/plants/calculation'] = calculation;
 status = 422; const located = describeError(await calculatePlant(plant, new AbortController().signal, () => {}).catch((e) => e), plant); eq([located.message, located.block], ['H-101: refused.', 'H']); status = 200;
 eq(describeError(new TypeError('Failed to fetch'), plant).code, 'offline'); ok(!/undefined|null/.test(describeError(new ModelDiagnosticError('No.', 500, {}), plant).message));
 
+// The place of a refusal by its path, and never the answer of another plant.
+{ const at = (path) => Object.values(placeOf(path, plant)); eq([at('flowsheet.connections.hot'), at('flowsheet.connections.hot.from'), at('flowsheet.connections[0].to'), at('flowsheet.exposures.top'), at('flowsheet.instances[1].data'), at('flowsheet.instances.H')], [[null, 'hot'], [null, 'hot'], [null, 'hot'], [null, 'top'], ['D', null], ['H', null]]);
+  eq([at('flowsheet.connections.gone'), at('flowsheet.exposures[0]'), at('flowsheet.recycles'), at('modelo'), at(undefined)], Array(5).fill([null, null]), 'no invented place');
+  const refusal = (detail) => describeError(new ModelDiagnosticError('No.', 422, detail), plant); eq([refusal({ path: 'flowsheet.connections.hot' }).stream, refusal({ diagnostics: [{ code: 'x', message: 'No.', path: 'flowsheet.connections.hot.from' }] }).stream, refusal({ path: 'flowsheet.instances[0]' }).block], ['hot', 'hot', 'H']);
+  eq([answerFor(calculation, plant), answerFor(calculation, { ...plant, id: 'other' }), answerFor(null, plant)], [calculation, null, null]); }
+// A drum without vapour: a null enthalpy, and an equipment without one phase for all its outlets.
+{ const copy = structuredClone(summary); copy.streams[0].specificEnthalpy = null; delete copy.equipment[1].outletPhase; ok(readPlantResult(copy, plant.id)); copy.equipment[1].extra = 1; refused(() => readPlantResult(copy, plant.id)); }
+
 // The run keeps the last result, says when it is outdated, and never listens to a cancelled answer.
 const now = numericRevision(plant), run = createCalculationRun(() => 7), seen = []; run.subscribe(() => seen.push(run.current().status));
 await run.start(now, (signal, report) => calculatePlant(plant, signal, report)); eq([run.current().status, run.current().revision === now, isOutdated(run.current(), now)], ['done', true, false]);
@@ -72,6 +80,13 @@ while (run.current().phase !== 'solving' || asked.at(-1)[0] !== hang) await new 
 run.cancel(); ok(asked.at(-1)[2].aborted, 'the Engine receives the cancellation'); await pending; eq([run.current().status, run.current().result === null], ['cancelled', false], 'a cancelled run keeps the earlier result'); hang = null;
 let release; const slow = run.start('a', () => new Promise((r) => { release = r; })), fast = run.start('b', async () => 'second'); await fast; release('first'); await slow; eq([run.current().result, run.current().revision], ['second', 'b'], 'a replaced run is not heard');
 await run.start('c', async () => { throw new Error('no'); }); eq([run.current().status, run.current().result, isOutdated(run.current(), 'c')], ['failed', 'second', true]); run.clear(); eq(run.current().status, 'idle'); ok(seen.includes('running'));
+
+// A failure belongs to the numbers that were tried, also under a new name.
+{ const own = createCalculationRun(() => 7), renamed = structuredClone(plant); await own.start(now, async () => { throw new Error('no'); }); renamed.blocks[0].name = 'Renamed'; eq([own.current().attempt === numericRevision(renamed), own.current().revision], [true, null]); }
+// A service that is older, or that does not answer in this format, is named as such.
+{ const usual = globalThis.fetch, tried = (fetch) => { globalThis.fetch = fetch; return calculatePlant(plant, new AbortController().signal, () => {}).then(() => null, (e) => describeError(e, plant).message); };
+  ok(/older than this screen/.test(await tried(async () => ({ ok: false, status: 404, json: async () => ({ detail: 'Not Found' }) })))); ok(/cannot read/.test(await tried(async () => ({ ok: true, status: 200, json: async () => JSON.parse('<html>') })))); ok(/does not answer/.test(await tried(async () => { throw new TypeError('Failed to fetch'); }))); globalThis.fetch = usual;
+  const { materialTable } = load('app/plants/engine/materials'); eq(materialTable(plant, null, 'mass', { calculation: null, calculationIsCurrent: true, calculationFailed: true, result: null, resultIsCurrent: false })[0].state, 'not_checked', 'no endless checking'); }
 
 // What outdates a result.
 const change = (f) => { const p = structuredClone(plant); f(p); return p; }, heater = (p) => p.blocks.find((b) => b.id === 'H');

@@ -4,7 +4,7 @@ import { CONDITIONS, conditionsOf, equipmentPorts, kindsOf, PURPOSES, STATES, ty
 import { at, type Block, type Declaration, type Endpoint, type Plant, type Quantity, type RawMaterial, type Stream } from './document/contract';
 import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, remove, renamePlant, renameStream, rootStream, setBehaviour, streamName, updateBlock, updateMaterial } from './document/edit';
 import { MaterialBar } from './matter';
-import { UnitSection, type Calculation } from './Calculation';
+import { MaterialNotes, UnitSection, type Calculation } from './Calculation';
 import { Choice, QuantityField, Section, SelectField, TextField } from './fields';
 import type { EditPlant } from './usePlantDocument';
 import styles from './plants.module.css';
@@ -69,7 +69,7 @@ function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDelet
     <Section title="General"><TextField label="Name" value={block.name} onCommit={(name) => edit((p) => updateBlock(p, block.id, { name }))} />
       {block.level !== 'equipment' && !inside && <button className={styles.wide} onClick={() => onEnter(block.id)}>Open {block.level === 'stage' ? 'its operations' : 'its equipment'}</button>}</Section>
     <Section title="Where its behaviour comes from">
-      <Choice label="Behaviour" value={block.basis.type} options={[{ value: 'assumed', label: 'Assumed' }, { value: 'calculated', label: 'Calculated' }]} onChange={(type) => { if (type !== block.basis.type) edit((p) => setBehaviour(p, block.id, type)); }} />
+      <Choice label="Behaviour" value={block.basis.type} options={[{ value: 'assumed', label: 'Assumed' }, { value: 'calculated', label: 'To calculate' }]} onChange={(type) => { if (type !== block.basis.type) edit((p) => setBehaviour(p, block.id, type)); }} />
       <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? 'The Engine calculates it from the laws in its published unit.' : 'It will be calculated by the equipment inside it.'}</p>
       {block.basis.type === 'calculated' && !!block.basis.declarations?.length && <p className={styles.note}>{block.basis.declarations.length === 1 ? 'Its declared value is' : `Its ${block.basis.declarations.length} declared values are`} kept but not used. Choose Assumed to see {block.basis.declarations.length === 1 ? 'it' : 'them'} again.</p>}
       <Declarations plant={plant} edit={edit} block={block} /></Section>
@@ -102,6 +102,7 @@ export default function PlantProperties({ plant, edit, engine, level, selected, 
     const side = material.role === 'raw_material' ? 'from' : 'to', used = plant.streams.find((s) => key(s[side]) === key({ material: material.id }));
     return <div key={material.id}><div className={styles.propertiesHead}><span>{material.role === 'product' ? 'Leaves the plant' : 'Enters the plant'}</span><h2>{material.role === 'product' ? 'Product' : 'Raw material'}</h2>{material.role === 'raw_material' && plant.substances.length > 0 && <MaterialBar plant={plant} values={engine.material(material.id, material.composition.basis)} />}{notices}</div>
       <Section title="General"><TextField label="Name" value={material.name} onCommit={(name) => edit((p) => updateMaterial(p, material.id, { name }))} /></Section>
+      <MaterialNotes engine={engine} id={material.id} />
       {material.role === 'raw_material' && <RawMaterialProperties plant={plant} edit={edit} m={material} />}
       <Section title="Connection">{used ? <StreamRow plant={plant} edit={edit} stream={used} side={side} /> : <ConnectList plant={plant} edit={edit} level={null} side={side} end={{ material: material.id }} label={side === 'from' ? 'Send to' : 'Receive from'} />}</Section>
       <div className={styles.deleteRow}><button className={styles.danger} onClick={() => { if (!edit((p) => remove(p, [material.id]))) onDeleted(); }}>Delete {material.name}</button></div></div>;

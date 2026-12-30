@@ -24,7 +24,7 @@ export default function PlantPalette({ level, parent, onAdd }: { level: Level; p
       : [group(`For ${OPERATIONS[parent!.kind as OperationId].label.toLowerCase()}`, wanted.map((id) => eq([id, EQUIPMENT[id]] as (typeof equipment)[number]))), group('Other equipment', equipment.filter(([id]) => !wanted.includes(id as EquipmentId)).map(eq))];
   return (
     <div className={styles.palette} data-level={level}>
-      <div className={styles.paletteHead}><p>Click to add it after the selected element, or drag it to its place.{level === 'equipment' && ' Equipment can be drawn and connected; none can be calculated yet.'}</p>
+      <div className={styles.paletteHead}><p>Click to add it after the selected element, or drag it to its place.{level === 'equipment' && ' All of it can be drawn; once added, each one says whether it can be calculated.'}</p>
         {level !== 'stage' && <input type="search" aria-label="Find" placeholder="Find" value={filter} onChange={(e) => setFilter(e.target.value)} />}</div>
       {groups}{groups.every((g) => !g) && <p className={styles.quiet}>Nothing matches “{filter}”.</p>}
     </div>

@@ -9,9 +9,6 @@ import { equipmentPorts } from './kinds';
  *  `detail` names the stream when a block has several outlets. `id` is the material or block, or the stream when a block has several. */
 export type Step = { id: string; title: string; detail: string | null; kind: 'enters' | 'after' | 'leaves'; block: string | null; material: string | null; stream: string | null };
 
-/** Only for the width of the coloured bars until they take `engine.material(id, basis).shares`; remove it then. Never show it as a number. */
-export type Share = { substance: string; fraction: number | null; amount: number | null };
-
 export function materialSteps(plant: Plant, level: string | null): Step[] {
   const raws = plant.materials.filter((m) => m.role === 'raw_material'), products = plant.materials.filter((m) => m.role === 'product');
   const enters = level === null

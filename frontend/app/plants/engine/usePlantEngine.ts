@@ -16,6 +16,7 @@
  *    engine.run()               starts it; engine.cancel() stops it, also in the Engine
  *    engine.status              'idle' | 'running' | 'done' | 'failed' | 'cancelled'
  *    engine.phase               'checking' | 'preparing' | 'solving' | 'reading' while it runs; engine.startedAt for a clock
+ *    engine.failed, .cancelled  the last run ended so, and its numbers are still those of the plant shown (a new name keeps it)
  *    engine.error               message in words and, when it is known, the block it belongs to
  *
  *  THE RESULT (SI; see contract.ts)
@@ -31,7 +32,7 @@
  *  The result lives in memory only. It is never written into the plant document. */
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Plant } from '../document/contract';
-import { calculatePlant, describeError, requestCalculation, type EngineError, type RunPhase } from './client';
+import { calculatePlant, answerFor, describeError, requestCalculation, type EngineError, type RunPhase } from './client';
 import { createCalculationRun, idleRun, isOutdated, type RunState } from './calculationRun';
 import type { Availability, EngineFinding, MaterialValues, PlantCalculation, PlantResult } from './contract';
 import { materialTable, type Basis, type MaterialColumn } from './materials';
@@ -46,6 +47,7 @@ export type PlantEngine = {
   check: 'loading' | 'ready' | 'offline' | 'failed'; checkMessage: string | null; recheck: () => void;
   calculation: PlantCalculation | null; availability: (block: string) => Availability | null; findings: EngineFinding[]; ready: boolean;
   run: () => void; cancel: () => void; status: RunState<PlantResult>['status']; phase: RunPhase | null; startedAt: number | null; finishedAt: number | null; error: EngineError | null;
+  failed: boolean; cancelled: boolean;
   result: PlantResult | null; outdated: boolean;
   materials: (level: string | null, basis: Basis) => MaterialColumn[]; material: (id: string, basis: Basis) => MaterialValues | null;
 };
@@ -74,15 +76,16 @@ export function usePlantEngine(plant: Plant, delay = 400): PlantEngine {
   // Another plant in the same screen starts without the result of the previous one.
   useEffect(() => () => calculation.clear(), [calculation, plant.id]);
 
-  const current = checked?.revision === described ? checked : null, known = checked?.calculation ?? null, outdated = isOutdated(state, numeric);
+  const current = checked?.revision === described ? checked : null, known = answerFor(checked?.calculation, plant), result = answerFor(state.result, plant), outdated = !!result && isOutdated(state, numeric);
   return {
     check: !current ? 'loading' : current.calculation ? 'ready' : current.error?.code === 'offline' ? 'offline' : 'failed', checkMessage: current?.error?.message ?? null, recheck,
     calculation: known, availability: (block) => known?.availability.find((row) => row.block === block) ?? null,
     findings: known?.findings ?? [], ready: !!current?.calculation?.ready,
     run: () => { void calculation.start(numeric, (signal, report) => calculatePlant(plant, signal, report)); }, cancel: calculation.cancel,
     status: state.status, phase: state.phase, startedAt: state.startedAt, finishedAt: state.finishedAt, error: state.status === 'failed' ? describeError(state.error, plant) : null,
-    result: state.result, outdated,
-    materials: (level, basis) => materialTable(plant, level, basis, { calculation: known, calculationIsCurrent: !!current, result: state.result, resultIsCurrent: !!state.result && !outdated }),
+    failed: state.status === 'failed' && state.attempt === numeric, cancelled: state.status === 'cancelled' && state.attempt === numeric,
+    result, outdated,
+    materials: (level, basis) => materialTable(plant, level, basis, { calculation: known, calculationIsCurrent: !!current, calculationFailed: !!current && !current.calculation, result, resultIsCurrent: !!result && !outdated }),
     material: (id, basis) => known?.materials[basis].find((c) => c.id === id) ?? null,
   };
 }
