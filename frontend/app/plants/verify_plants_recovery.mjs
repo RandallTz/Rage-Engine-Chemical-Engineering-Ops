@@ -16,9 +16,9 @@ const noise = [], shot = async (page, name) => { if (shots) { fs.mkdirSync(shots
 async function open(id, phase, ids, viewport = { width: 1440, height: 900 }) {
   const context = await browser.newContext({ viewport, acceptDownloads: true }), page = await context.newPage(); page.setDefaultTimeout(8000);
   page.on('pageerror', (e) => noise.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') noise.push(m.text()); });
-  await page.goto(`${base}/plants`);
+  page.setDefaultTimeout(40000); await page.goto(`${base}/plants`); // Every case opens its page at the same moment.
   await page.evaluate(([k, v]) => localStorage.setItem(k, v), [KEY + id, JSON.stringify({ savedAt: new Date().toISOString(), document: plantOf(id, ids) })]);
-  await page.reload(); await page.getByRole('link', { name: 'Trial' }).click(); await page.getByRole('heading', { level: 1, name: 'Trial' }).waitFor();
+  await page.reload(); await page.getByRole('link', { name: 'Trial' }).click(); await page.getByRole('heading', { level: 1, name: 'Trial' }).waitFor(); page.setDefaultTimeout(8000);
   if (phase === 'substances') await phaseButton(page, /Setup/).click();
   if (phase === 'plant') { await phaseButton(page, /Plant/).click(); await page.locator('.react-flow__node').first().waitFor(); }
   return { context, page };

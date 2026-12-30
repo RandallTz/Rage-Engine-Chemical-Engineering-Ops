@@ -9,6 +9,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import styles from './blockDiagram.module.css';
+import { below, returnPath, returns, type Return } from './returns';
 
 export type DiagramSide = 'left' | 'right' | 'top' | 'bottom';
 export type DiagramPort = {
@@ -68,7 +69,7 @@ export function setDiagramItem(event: DragEvent, item: string) { event.dataTrans
 const POSITIONS: Record<DiagramSide, Position> = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
 const PORT = 9;
 type BlockNode = Node<{ block: DiagramNode }, 'block'>;
-type LabelledEdge = Edge<{ kind?: string; note?: string[] }, 'stream'>;
+type LabelledEdge = Edge<{ kind?: string; note?: string[]; back?: Return }, 'stream'>;
 
 function BlockView({ data }: NodeProps<BlockNode>) {
   const { block } = data;
@@ -83,9 +84,9 @@ function BlockView({ data }: NodeProps<BlockNode>) {
   );
 }
 function StreamView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, label, markerEnd, data }: EdgeProps<LabelledEdge>) {
-  const [path, labelX, labelY] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 3, offset: 22 });
+  const [path, labelX, labelY] = data?.back ? returnPath(sourceX, sourceY, targetX, targetY, data.back) : getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 3, offset: 22 });
   return <><BaseEdge id={id} path={path} markerEnd={markerEnd} label={label} labelX={labelX} labelY={labelY} labelShowBg labelBgPadding={[6, 3]} labelBgBorderRadius={2} interactionWidth={18} />
-    {!!data?.note?.length && <EdgeLabelRenderer><div className={styles.note} style={{ transform: `translate(-50%, -100%) translate(${labelX}px, ${labelY - 12}px)` }}>{data.note.map((line) => <span key={line}>{line}</span>)}</div></EdgeLabelRenderer>}</>;
+    {!!data?.note?.length && <EdgeLabelRenderer><div className={styles.note} style={{ transform: data.back ? `translate(-50%, 0) translate(${labelX}px, ${labelY + 12}px)` : `translate(-50%, -100%) translate(${labelX}px, ${labelY - 12}px)` }}>{data.note.map((line) => <span key={line}>{line}</span>)}</div></EdgeLabelRenderer>}</>;
 }
 const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const fitting = (covered: number, headroom = 0, footroom = 0) => ({ padding: { top: headroom ? `${headroom}px` as const : '7%' as const, bottom: footroom ? `${footroom}px` as const : '7%' as const, left: '5%', right: covered ? `${covered + 24}px` as const : '5%' as const }, maxZoom: 1 }) as const;
@@ -126,7 +127,7 @@ function Tools({ covered, headroom, footroom }: { covered: number; headroom: num
 }
 
 function Level(props: BlockDiagramProps) {
-  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label, covered = 0, headroom = 0, footroom = 0, ground = { pattern: 'lines', gap: 24 }, onActivate } = props;
+  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label, covered = 0, headroom = 0, footroom: names = 0, ground = { pattern: 'lines', gap: 24 }, onActivate } = props;
   const flow = useRef<ReactFlowInstance<BlockNode, LabelledEdge> | null>(null);
   const [dragged, setDragged] = useState<Record<string, [number, number]>>({});
   const [startFitted] = useState(nodes.length > 0);
@@ -140,11 +141,13 @@ function Level(props: BlockDiagramProps) {
       handles: block.ports.map((p) => ({ id: p.id, type: p.direction === 'out' ? 'source' as const : 'target' as const, position: POSITIONS[p.side], x: p.x - PORT / 2, y: p.y - PORT / 2, width: PORT, height: PORT })),
     };
   }), [nodes, dragged, chosen, onMove]);
+  const back = useMemo(() => returns(nodes.map((n) => (Object.hasOwn(dragged, n.id) ? { ...n, position: dragged[n.id] } : n)), edges), [nodes, edges, dragged]);
+  const footroom = Math.max(names, back.size ? below(nodes, back) : 0); // The drawing is never fitted larger than its own size, so this is enough at any zoom.
   const drawn = useMemo<LabelledEdge[]>(() => edges.map((e) => ({
-    id: e.id, type: 'stream', source: e.from.node, sourceHandle: e.from.port, target: e.to.node, targetHandle: e.to.port, label: e.label, data: { kind: e.kind, note: e.note },
+    id: e.id, type: 'stream', source: e.from.node, sourceHandle: e.from.port, target: e.to.node, targetHandle: e.to.port, label: e.label, data: { kind: e.kind, note: e.note, back: back.get(e.id) },
     selected: chosen.has(e.id), ariaLabel: e.spoken ?? e.label, className: `${styles.edge} ${e.kind ? `kind-${e.kind}` : ''}`,
     markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: chosen.has(e.id) ? 'var(--diagram-accent, #6ee7b7)' : 'var(--diagram-line, #9aa7b4)' },
-  })), [edges, chosen]);
+  })), [edges, chosen, back]);
 
   // Nodes and edges report their selection separately within one gesture; the ref joins both reports.
   const pending = useRef<Set<string> | null>(null);
