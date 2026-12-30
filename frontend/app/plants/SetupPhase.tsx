@@ -6,6 +6,8 @@ import { addMaterial, remove, updateMaterial } from './document/edit';
 import { CheckProblem, MaterialNotes, progress, type Calculation } from './Calculation';
 import { packageName } from './catalogText';
 import { TextField } from './fields';
+import MixtureStep from './MixtureStep';
+import type { DisplayUnits } from './engine/displayUnits';
 import { MaterialBar } from './matter';
 import { nextMaterialPosition } from './plantDiagram';
 import { RawMaterialProperties } from './PlantProperties';
@@ -15,7 +17,7 @@ import type { EngineCatalog } from './useEngine';
 import type { EditPlant } from './usePlantDocument';
 import styles from './plants.module.css';
 
-type Step = 'substances' | 'package' | 'materials';
+type Step = 'substances' | 'package' | 'mixture' | 'materials';
 export const Notices = ({ findings }: { findings: Finding[] }) => <>{findings.map((f) => <System key={f.id} block state={f.severity === 'wrong' ? 'wrong' : f.severity === 'missing' ? 'todo' : 'idle'}>{f.message}</System>)}</>;
 
 /** What enters and what leaves, before there is any stage. The same elements appear in the drawing of the plant. */
@@ -38,13 +40,14 @@ function MaterialsStep({ plant, edit, calculation, findings }: { plant: Plant; c
 }
 
 /** The first environment: everything that a simulation needs before the plant is drawn. */
-export default function SetupPhase({ plant, edit, engine, calculation, findings, onNext }: { plant: Plant; edit: EditPlant; engine: EngineCatalog; calculation: Calculation; findings: Finding[]; onNext: () => void }) {
+export default function SetupPhase({ plant, edit, engine, calculation, findings, units, onNext }: { plant: Plant; units: DisplayUnits; edit: EditPlant; engine: EngineCatalog; calculation: Calculation; findings: Finding[]; onNext: () => void }) {
   const [step, setStep] = useState<Step>('substances');
   const open = (of: (f: Finding) => boolean) => findings.filter((f) => isPending(f) && of(f)), chosen = plant.substances.length, pkg = plant.propertyPackage;
   const refused = open((f) => f.phase === 'substances' && f.severity === 'wrong'), fed = progress(findings.filter((f) => f.phase === 'materials'), calculation);
   const steps: { id: Step; title: string; about: string; state: State; says: string }[] = [
     { id: 'substances', title: 'Substances', about: 'Everything that goes through the plant. Each one has the same colour in every sheet.', state: chosen ? 'ok' : 'todo', says: chosen ? `${chosen} chosen` : 'Choose them' },
     { id: 'package', title: 'Properties', about: 'The method that calculates the properties of these substances.', state: !pkg ? 'todo' : refused.length ? 'wrong' : 'ok', says: !pkg ? 'Choose a method' : refused.length ? 'Does not fit' : packageName(pkg.id) },
+    { id: 'mixture', title: 'Behaviour', about: 'How two of the substances boil together with this method.', state: 'idle', says: 'Optional' },
     { id: 'materials', title: 'Feed and product', about: 'What enters the plant, with its condition and composition, and what leaves it.', state: fed.state, says: fed.text }];
   const at = steps.findIndex((s) => s.id === step), next = steps[at + 1], pending = open((f) => f.phase !== 'plant').length, whole = progress(findings.filter((f) => f.phase !== 'plant'), calculation);
   return (
@@ -54,6 +57,7 @@ export default function SetupPhase({ plant, edit, engine, calculation, findings,
         <header><h2>{steps[at].title}</h2><p>{steps[at].about}</p></header>
         {step === 'substances' && <SubstancesStep plant={plant} edit={edit} engine={engine} />}
         {step === 'package' && <PackageStep plant={plant} edit={edit} engine={engine} />}
+        {step === 'mixture' && <MixtureStep key={`${pkg?.id}:${pkg?.version}`} plant={plant} units={units} />}
         {step === 'materials' && <div className={styles.page}><CheckProblem engine={calculation} /><MaterialsStep plant={plant} edit={edit} calculation={calculation} findings={findings} /></div>}
       </section>
       <footer className={styles.foot}><div>{pending ? <System state="todo">{pending} to complete in Setup. You can come back at any time.</System> : <System state={whole.state}>{whole.state === 'ok' ? 'Setup is complete' : whole.text}</System>}</div>

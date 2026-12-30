@@ -7,7 +7,9 @@ import { downloadText } from '../../modules/document-store';
 import { useBrowserReady } from '../models/useBrowserReady';
 import { isTextEditing } from '../../modules/unsaved-changes';
 import { progress, says } from './Calculation';
+import { useDisplayUnits } from './engine/displayUnits';
 import { usePlantEngine } from './engine/usePlantEngine';
+import { useStudy } from './engine/useStudy';
 import { allFindings } from './findings';
 import { plantChecks, unitsOf } from './document/checks';
 import Deck, { type SheetBelow } from './Deck';
@@ -16,7 +18,7 @@ import PlantCover from './PlantCover';
 import LeaveDialog from './LeaveDialog';
 import { plantFileName, plantStore, unsavedPlants } from './plantStore';
 import PlantPhase, { type PlantView } from './PlantPhase';
-import ResultsPhase from './ResultsPhase';
+import ResultsPhase, { type ResultStep } from './ResultsPhase';
 import SetupPhase from './SetupPhase';
 import Environments from './Environments';
 import System from './System';
@@ -36,7 +38,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const [phase, setPhase] = useState(initial), [view, setView] = useState<PlantView>({ level: null, selection: [], data: false });
   const packages = useMemo(() => engine.catalog?.paquetes.map((p) => ({ id: p.modelo.id, version: p.modelo.version, admitted: p.especies.filter((e) => e.admitida).map((e) => e.cas) })) ?? null, [engine.catalog]);
   // The calculation lives here, so it goes on while the person visits another environment.
-  const calculation = usePlantEngine(plant), told = calculation.findings, answered = calculation.check === 'ready';
+  const calculation = usePlantEngine(plant), study = useStudy(plant), units = useDisplayUnits(), [sheet, setSheet] = useState<ResultStep>('summary'), told = calculation.findings, answered = calculation.check === 'ready';
   const findings = useMemo(() => allFindings(plant, plantChecks(plant, { units: readings, packages }), told, answered), [plant, readings, packages, told, answered]);
   // Each environment is a sheet that covers the last one; going back takes it away.
   const go = (next: Phase) => {
@@ -86,9 +88,9 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
       {phase !== 'cover' && <Environments plant={plant} current={phase} progress={progressOf} onOpen={go} />}
       <Deck key={phase} below={below} depth={path.length} label={label}>
         {phase === 'cover' && <PlantCover plant={plant} progress={progressOf} onOpen={go} />}
-        {phase === 'setup' && <SetupPhase plant={plant} edit={edit} engine={engine} calculation={calculation} findings={findings} onNext={() => go('plant')} />}
+        {phase === 'setup' && <SetupPhase plant={plant} edit={edit} units={units} engine={engine} calculation={calculation} findings={findings} onNext={() => go('plant')} />}
         {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={undo} redo={redo} findings={findings} engine={calculation} onShow={showBlock} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
-        {phase === 'results' && <ResultsPhase plant={plant} findings={findings} engine={calculation} onShow={showBlock} onOpen={go} />}
+        {phase === 'results' && <ResultsPhase plant={plant} edit={edit} units={units} study={study} step={sheet} setStep={setSheet} findings={findings} engine={calculation} onShow={showBlock} onOpen={go} />}
       </Deck>
     </div>
   );

@@ -25,6 +25,8 @@ export type CalculationRun<Result, Phase extends string = string> = {
   start: (revision: string, work: (signal: AbortSignal, report: (phase: Phase) => void) => Promise<Result>) => Promise<void>;
   cancel: () => void;
   clear: () => void;
+  /** Takes a result obtained before for this revision, for example a kept one. It ends the calculation in course. */
+  adopt: (result: Result, revision: string, finishedAt: number) => void;
 };
 export const idleRun = <Result, Phase extends string>(): RunState<Result, Phase> => ({ status: 'idle', phase: null, startedAt: null, finishedAt: null, result: null, revision: null, attempt: null, error: null });
 export const isOutdated = (state: Pick<RunState<unknown>, 'result' | 'revision'>, revision: string) => state.result !== null && state.revision !== revision;
@@ -39,6 +41,7 @@ export function createCalculationRun<Result, Phase extends string = string>(now:
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     cancel,
     clear: () => { stop?.abort(); stop = null; set(idleRun()); },
+    adopt: (result, revision, finishedAt) => { stop?.abort(); stop = null; set({ ...idleRun(), status: 'done', finishedAt, result, revision, attempt: revision }); },
     start: async (revision, work) => {
       stop?.abort();
       const own = new AbortController(); stop = own;

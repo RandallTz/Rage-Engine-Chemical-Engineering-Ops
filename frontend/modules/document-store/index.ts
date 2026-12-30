@@ -92,8 +92,8 @@ export function createDocumentStore<T>({ storage, prefix, noun, read, id, name, 
 export type DocumentStore<T> = ReturnType<typeof createDocumentStore<T>>;
 
 /** Offers a text as a file download. */
-export function downloadText(fileName: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' })), link = document.createElement('a');
+export function downloadText(fileName: string, text: string, type = 'application/json') {
+  const url = URL.createObjectURL(new Blob([text], { type })), link = document.createElement('a');
   link.href = url; link.download = fileName; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

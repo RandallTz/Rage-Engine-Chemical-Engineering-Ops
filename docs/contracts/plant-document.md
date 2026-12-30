@@ -62,6 +62,16 @@ A vessel whose pressure would empty it is refused before the run too (`no_liquid
 
 The remaining values are those of the published unit, listed in a note. A result is never written into the plant document. Any edit outdates it, except a new name or position.
 
+## Kept results, versions and studies
+
+`rage.plant-results` v1 is another entry of the browser, `rage.plant-results.v1.<plant id>`: `{format, version, plant, last, versions}`. The reader is `frontend/app/plants/engine/keptResults.ts`.
+
+- `last` is the last result: `{result, revision, finishedAt}`. `revision` is the plant without names and positions; the result is current only while the plant has that revision, and it is shown as outdated otherwise.
+- `versions` holds at most 12 named results, each with the whole plant (`id`, `name`, `plant`). Going back to one is an ordinary edit that can be undone. A plant that is again equal to a version shows its result without a new calculation.
+- It is not exported with the plant, and it is deleted with it. An entry that cannot be read is said and never overwritten.
+- A study gives one datum 2 to 15 equally spaced values. Each point is a complete calculation; nothing between points is estimated, and a refused point keeps its reason. A study lives in memory only; one of its points can be taken to the plant with its result.
+- Results are shown in plant units or SI. Python answers in SI; the factors are those of the [units service](units-service.md), and without its answer everything stays in SI and says so.
+
 ## Limits
 
 - Steady state only. No recycle (each published unit has one feed, so it needs a published mixer), no specification such as a wanted temperature, no assumed blocks, no heat or work connection between equipment.

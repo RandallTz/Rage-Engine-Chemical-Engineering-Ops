@@ -188,12 +188,30 @@ p.system { margin-top: 8px; padding-left: 18px; text-indent: -18px; max-width: 6
 .materials td[data-old='true'], .numbers[data-old='true'] table { color: var(--muted); }
 .problems { margin-top: 12px; }
 .resultSection { margin-top: 34px; } .resultSection h3 { margin-bottom: 10px; font-size: 28px; line-height: 1; font-weight: 700; font-stretch: 72%; }
-.verdict + .resultSection { margin-top: 0; }
+.verdict + .resultSection, .resultSection[data-first='true'] { margin-top: 0; }
 .verdict[data-done='true'] { display: block; margin: 0 0 18px; }
 .materials table[data-plain] thead th { min-width: 0; font-weight: 700; text-align: right; } .materials table[data-plain] thead th:first-child { min-width: 130px; text-align: left; }
 .materials table[data-plain] [data-text] { text-align: left; }
 .link { font-weight: 700; text-decoration: underline; text-underline-offset: .2em; }
 .stops li { margin-top: 4px; }
+
+/* Diagrams, studies and versions */
+.ask { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 18px; margin: 8px 0 18px; }
+.ask > :is(.field, .choice) { display: block; margin: 0; flex: 0 1 190px; min-width: 130px; } .ask > .field > label { display: block; margin-bottom: 4px; font-weight: 600; }
+.ask > .choice { position: relative; flex: 0 0 auto; } .ask > .choice legend { float: none; padding: 0; margin-bottom: 4px; font-weight: 600; } .ask > .choice label { padding: 7px 14px; }
+.ask .fieldError { position: absolute; } .ask .quantity span { align-self: center; padding-left: 9px; white-space: nowrap; } .ask .quantity select { border-left: 0; }
+.ask > .quiet { flex-basis: 100%; padding: 0; } .ask button[data-quiet] { background: #fff; color: #000; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 26px 44px; margin: 22px 0 14px; } .charts > section { min-width: 0; }
+.charts h3 { margin-bottom: 10px; font-size: 28px; line-height: 1; font-weight: 700; font-stretch: 72%; }
+.stepHead { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; } .stepHead > div:last-child:not(:first-child) { display: flex; flex-wrap: wrap; gap: 10px; }
+.setup[data-steps='many'] .steps button { padding-block: 12px 11px; } .setup[data-steps='many'] .steps strong { font-size: clamp(22px, 2.1vw, 30px); margin-bottom: 4px; }
+.products { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 22px 34px; } .products li { border-top: 4px solid #000; padding-top: 10px; min-width: 0; }
+.products h4 { font-size: 18px; font-weight: 700; overflow-wrap: anywhere; } .products .big { font-size: clamp(34px, 3.6vw, 54px); line-height: 1.05; letter-spacing: -.04em; font-weight: 700; font-stretch: 85%; font-variant-numeric: tabular-nums; } .products .big small { font-size: 17px; letter-spacing: 0; font-weight: 500; font-stretch: 100%; }
+.products .composition { height: 16px; margin: 6px 0 9px; }
+.headName { display: inline-flex; align-items: center; gap: 7px; }
+.materials td.reason { white-space: normal; min-width: 260px; } .materials th small { font-weight: 400; color: var(--muted); }
+.materials table[data-compare] thead th > span { display: flex; justify-content: flex-end; gap: 12px; margin-top: 6px; font-size: 14px; } .materials table[data-compare] thead strong { margin-left: auto; }
+.materials tr[data-group] th { padding-top: 18px; max-width: none; font-weight: 700; border-bottom: 2px solid #000; }
 
 /* The pile of sheets */
 .deck { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -428,6 +446,7 @@ p.system { margin-top: 8px; padding-left: 18px; text-indent: -18px; max-width: 6
   .cover h1 { margin-bottom: 0; padding-bottom: 12px; font-size: clamp(54px, min(10vw, 19vh), 170px); }
 }
 @media (max-width: 760px) {
+  .setup[data-steps='many'] .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden; } .setup[data-steps='many'] .steps button { margin: 0 -2px -2px 0; padding: 9px 10px; border: solid #000; border-width: 0 2px 2px 0; } .setup[data-steps='many'] .steps strong { margin: 0; font-size: 18px; } .setup[data-steps='many'] .steps .system { display: none; }
   .foot > .runState { padding: 6px var(--edge); margin: 0; }
   .setup { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
   .steps { flex-direction: row; border: 0; border-bottom: 2px solid #000; } .steps button { flex: 1; padding: 10px; border: 0; } .steps button + button { border-left: 2px solid #000; } .steps strong { font-size: 20px; } .steps [aria-current] { box-shadow: inset 0 6px #000; }

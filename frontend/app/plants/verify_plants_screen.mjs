@@ -41,7 +41,7 @@ try {
   // Setup is the first environment and says what it still needs, in the type of the system.
   const phases = page.getByRole('navigation', { name: 'Phases' }); assert.match(await phases.locator('[aria-current=step]').innerText(), /Setup/); assert.match(await phases.innerText(), /Setup[\s\S]*Plant[\s\S]*Results/);
   const type = (l) => l.evaluate((e) => getComputedStyle(e).fontFamily.split(',')[0]); assert.notEqual(await type(page.getByText(/^Saved in this browser/)), await type(page.getByRole('heading', { level: 2 }).first()), 'the system has its own type');
-  await button('Next: Properties').click(); await button('Next: Feed and product').click(); await page.getByText('No raw material yet.').waitFor(); await button('Enter the plant').waitFor(); assert.equal(await page.getByRole('navigation', { name: 'Main navigation' }).isVisible(), false, 'the plant has its own bar');
+  await button('Next: Properties').click(); await button('Next: Behaviour').click(); await button('Next: Feed and product').click(); await page.getByText('No raw material yet.').waitFor(); await button('Enter the plant').waitFor(); assert.equal(await page.getByRole('navigation', { name: 'Main navigation' }).isVisible(), false, 'the plant has its own bar');
 
   // Plant: raw material, two stages by click, one dropped, and a product.
   await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Plant/ }).click();
