@@ -58,9 +58,16 @@ export type BlockDiagramProps = {
   footroom?: number;
   /** The ground of the canvas. It moves and scales with the drawing; its colour is `--diagram-grid`. */
   ground?: { pattern: 'dots' | 'lines'; gap: number };
+  /** Drawn under and over the diagram, with its position and scale. An element of `over` can take the pointer. */
+  under?: (view: DiagramView) => ReactNode; over?: (view: DiagramView) => ReactNode;
   /** A click on a node, also on one that was already selected. */
   onActivate?: (id: string, byKey?: boolean) => void;
 };
+
+/** Drawing coordinates are at `x + zoom * drawing`, in pixels from the corner of the canvas. */
+export type DiagramView = { x: number; y: number; zoom: number; pan: (dx: number, dy: number) => void; zoomAt: (factor: number, clientX: number, clientY: number) => void;
+  /** Brings a part of the drawing into view. */ show: (part: { x: number; y: number; width: number; height: number }) => void;
+  toDrawing: (clientX: number, clientY: number) => [number, number] };
 
 const ITEM = 'application/x-block-diagram-item';
 export function setDiagramItem(event: DragEvent, item: string) { event.dataTransfer.setData(ITEM, item); event.dataTransfer.effectAllowed = 'copy'; }
@@ -110,6 +117,16 @@ function KeepInView({ nodes, selection, covered, headroom, footroom, still }: { 
     return () => clearTimeout(timer);
   }, [chosen, covered, width, flow]);
   return null;
+}
+function Around({ under, over }: Pick<BlockDiagramProps, 'under' | 'over'>) {
+  const flow = useReactFlow(), [x, y, zoom] = useStore((s) => s.transform), frame = useStore((s) => s.domNode);
+  const view = useMemo<DiagramView>(() => ({ x, y, zoom,
+    pan: (dx, dy) => { const v = flow.getViewport(); void flow.setViewport({ ...v, x: v.x + dx, y: v.y + dy }); },
+    zoomAt: (factor, clientX, clientY) => { const v = flow.getViewport(), r = frame?.getBoundingClientRect(), next = Math.min(3, Math.max(0.2, v.zoom * factor)), px = clientX - (r?.left ?? 0), py = clientY - (r?.top ?? 0); void flow.setViewport({ zoom: next, x: px - (px - v.x) * next / v.zoom, y: py - (py - v.y) * next / v.zoom }); },
+    show: (part) => { void flow.fitBounds(part, { padding: 0.06, duration: calm() ? 0 : 260 }); },
+    toDrawing: (clientX, clientY) => { const p = flow.screenToFlowPosition({ x: clientX, y: clientY }); return [Math.round(p.x), Math.round(p.y)]; },
+  }), [x, y, zoom, flow, frame]);
+  return <>{under && <div className={styles.under}>{under(view)}</div>}{over && <div className={styles.over}>{over(view)}</div>}</>;
 }
 const nodeTypes = { block: BlockView }, edgeTypes = { stream: StreamView };
 
@@ -181,6 +198,7 @@ function Level(props: BlockDiagramProps) {
       fitView={startFitted} fitViewOptions={fitting(covered, headroom, footroom)} minZoom={0.2} maxZoom={3} multiSelectionKeyCode={['Control', 'Meta', 'Shift']} selectionKeyCode="Shift" elevateNodesOnSelect={false} selectNodesOnDrag={false}
     >
       <Background variant={ground.pattern === 'dots' ? BackgroundVariant.Dots : BackgroundVariant.Lines} gap={ground.gap} size={ground.pattern === 'dots' ? 2.6 : undefined} color="var(--diagram-grid, #1b2027)" />
+      {(props.under || props.over) && <Around under={props.under} over={props.over} />}
       <Tools covered={covered} headroom={headroom} footroom={footroom} />
       <KeepInView nodes={nodes} selection={selection} covered={covered} headroom={headroom} footroom={footroom} still={!Object.keys(dragged).length} />
       {!nodes.length && empty && <div className={styles.empty}>{empty}</div>}

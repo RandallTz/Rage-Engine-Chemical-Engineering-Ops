@@ -63,9 +63,9 @@ function Declarations({ plant, edit, block }: Props & { block: Block }) {
 const OTHER: Record<string, 'duty' | 'temperature'> = { duty: 'temperature', temperature: 'duty' }, PAIR = { duty: 'Heat duty', temperature: 'Outlet temperature' } as const;
 /** Heat duty or outlet temperature: one is the result of the other. The value kept is used until the other one is written. */
 function DutyOrTemperature({ block, field, drop }: { block: Block; field: (c: ConditionId, label: string) => ReactNode; drop: (c: ConditionId) => void }) {
-  const { duty, temperature } = block.conditions, both = !!duty && !!temperature, held = both ? null : temperature ? 'temperature' : duty ? 'duty' : null;
+  const { duty, temperature } = block.conditions, both = !!duty && !!temperature, held: 'duty' | 'temperature' | null = both ? null : temperature ? 'temperature' : duty ? 'duty' : null;
   const [asked, setAsked] = useState<'duty' | 'temperature' | null>(null), [seen, setSeen] = useState(held);
-  if (seen !== held) { setSeen(held); setAsked(null); }
+  if (seen !== held) { setSeen(held); setAsked(held ? null : seen); } // A cleared field stays, to write another value.
   const shown = asked ?? held ?? 'duty', kept = held && held !== shown ? block.conditions[held]! : null;
   return <>
     <Choice label="Set by its" value={both ? null : shown} options={(['duty', 'temperature'] as const).map((value) => ({ value, label: value === 'duty' ? 'Heat' : 'Temperature' }))} onChange={(next) => { if (both) drop(OTHER[next]); else setAsked(next); }} />
@@ -130,7 +130,7 @@ export default function PlantProperties({ plant, edit, engine, level, selected, 
   if (stream) {
     const root = rootStream(plant, stream), outer = around !== null && stream.parent !== level, end = { boundary: stream.id }, side = 'block' in stream.to && stream.to.block === level ? 'from' : 'to';
     const inner = outer ? plant.streams.find((s) => s.parent === level && key(s[side]) === key(end)) : undefined;
-    return <div key={stream.id}><div className={styles.propertiesHead}><span>Stream</span><h2>{root.name}</h2><p>{outer ? `It ${side === 'from' ? 'enters' : 'leaves'} ${around!.name}. Inside, it must ${side === 'from' ? 'go to' : 'come from'} one ${around!.level === 'stage' ? 'operation' : 'unit'}.` : root !== stream ? 'It continues a stream of the level above.' : 'Its flow, state and composition appear in Results once the plant is calculated.'}</p></div>
+    return <div key={stream.id}><div className={styles.propertiesHead}><span>Stream</span><h2>{root.name}</h2><p>{outer ? `It ${side === 'from' ? 'enters' : 'leaves'} ${around!.name}. Inside, it must ${side === 'from' ? 'go to' : 'come from'} one ${around!.level === 'stage' ? 'operation' : 'unit'}.` : root !== stream ? 'It continues a stream of the level above.' : 'Its flow, state and composition appear in Results once the plant is calculated.'}</p>{notices}</div>
       <Section title="General"><TextField label="Name" value={root.name!} onCommit={(name) => edit((p) => renameStream(p, stream.id, name))} /></Section>
       {outer && <Section title="Inside">{inner ? <StreamRow plant={plant} edit={edit} stream={inner} side={side} /> : <ConnectList plant={plant} edit={edit} level={level} side={side} end={end} label={side === 'from' ? 'Send to' : 'Receive from'} />}</Section>}
       {!outer && <div className={styles.deleteRow}><button className={styles.danger} onClick={() => { if (!edit((p) => remove(p, [stream.id]))) onDeleted(); }}>{root === stream ? 'Delete' : 'Disconnect'} stream {root.name}</button></div>}</div>;

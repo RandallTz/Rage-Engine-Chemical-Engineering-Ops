@@ -13,7 +13,9 @@ import { useStudy } from './engine/useStudy';
 import { allFindings } from './findings';
 import { plantChecks, unitsOf } from './document/checks';
 import Deck, { type SheetBelow } from './Deck';
-import { childrenOf, findBlock, pathTo } from './document/edit';
+import { findBlock, pathTo } from './document/edit';
+import { blocksInOrder } from './document/flow';
+import { MODEL_SHEET, PLANT_SHEET, useBoard } from './useBoard';
 import PlantCover from './PlantCover';
 import LeaveDialog from './LeaveDialog';
 import { plantFileName, plantStore, unsavedPlants } from './plantStore';
@@ -36,6 +38,9 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   if (leaving !== null && state.status === 'saved') setLeaving(null); // A later save succeeded: there is nothing to ask.
   const asking = leaving !== null, engine = useEngineCatalog(), { readings, unchecked } = useUnitReadings(useMemo(() => unitsOf(plant), [plant]));
   const [phase, setPhase] = useState(initial), [view, setView] = useState<PlantView>({ level: null, selection: [], data: false });
+  // The sheets over the drawing keep an undo of their own: it is the one of the sheet in front.
+  const board = useBoard(plant.id), [frontSheet, setFront] = useState(PLANT_SHEET), front = board.ready && board.board.sheets.some((s) => s.id === frontSheet) ? frontSheet : PLANT_SHEET, onBoard = phase === 'plant' && front !== PLANT_SHEET && front !== MODEL_SHEET;
+  const back = onBoard ? board.undo : undo, again = onBoard ? board.redo : redo;
   const packages = useMemo(() => engine.catalog?.paquetes.map((p) => ({ id: p.modelo.id, version: p.modelo.version, admitted: p.especies.filter((e) => e.admitida).map((e) => e.cas) })) ?? null, [engine.catalog]);
   // The calculation lives here, so it goes on while the person visits another environment.
   const calculation = usePlantEngine(plant), study = useStudy(plant), units = useDisplayUnits(), [sheet, setSheet] = useState<ResultStep>('summary'), told = calculation.findings, answered = calculation.check === 'ready';
@@ -54,18 +59,24 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
       if (e.defaultPrevented || !(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase(), field = document.activeElement as HTMLElement | null;
       if (key !== 's' && (asking || isTextEditing(e.target))) return; // The dialog is open, or the browser undoes the typing.
-      const action = key === 'z' ? (e.shiftKey ? redo : undo) : key === 'y' ? redo : key === 's' ? () => { settle(); field?.focus(); } : null;
+      const action = key === 'z' ? (e.shiftKey ? again : back) : key === 'y' ? again : key === 's' ? () => { settle(); field?.focus(); } : null;
       if (action) { e.preventDefault(); action(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo, settle, asking]);
+  }, [back, again, settle, asking]);
   const inSetup = findings.filter((f) => f.phase !== 'plant'), progressOf = { setup: progress(inSetup, calculation), plant: progress(findings.filter((f) => f.phase === 'plant'), calculation, inSetup), results: says(calculation) };
   // Undo can remove the level shown.
   const level = plant.blocks.some((b) => b.id === view.level) ? view.level : null, path = pathTo(plant, level);
   const enter = useCallback((id: string) => setView({ level: id, selection: [], data: false }), []);
   const leave = (id: string | null) => setView({ level: id, selection: path.filter((b) => b.parent === id).map((b) => b.id), data: false });
-  const below: SheetBelow[] = phase !== 'plant' ? [] : path.map((b) => ({ id: b.parent ?? 'stages', title: b.parent ? path.find((x) => x.id === b.parent)!.name : 'Stages', detail: many(childrenOf(plant, b.parent).length, b.parent ? 'operation' : 'stage'), onOpen: () => leave(b.parent) }));
+  // The way back, what is beside each level and what follows, so that a person inside a stage can go on without going out.
+  const following = (depth: number): SheetBelow['next'] => {
+    const b = path[depth]; if (!b) return null;
+    const row = blocksInOrder(plant, b.parent), next = row[row.findIndex((x) => x.id === b.id) + 1]; return next ? { id: next.id, title: next.name, onOpen: () => enter(next.id) } : following(depth - 1);
+  };
+  const below: SheetBelow[] = phase !== 'plant' ? [] : path.map((b, i) => ({ id: b.parent ?? 'stages', title: b.parent ? path[i - 1].name : 'Stages', onOpen: () => leave(b.parent), next: i === path.length - 1 ? following(i) : null,
+    beside: blocksInOrder(plant, b.parent).map((x) => ({ id: x.id, title: x.name, current: x.id === b.id, onOpen: () => enter(x.id) })) }));
   const showBlock = (id: string) => { setView({ level: (findBlock(plant, id) ?? plant.streams.find((s) => s.id === id))?.parent ?? null, selection: [id], data: true }); if (phase !== 'plant') go('plant'); };
   const label = phase === 'plant' ? path.at(-1)?.name ?? 'Stages' : { cover: plant.name, setup: 'Setup', results: 'Results' }[phase];
   return (
@@ -76,7 +87,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
         <div className={styles.commands}>
           <System role="status" state={state.status === 'failed' ? 'wrong' : 'ok'}>{state.status === 'failed' ? 'Not saved' : `Saved in this browser at ${new Date(state.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`}</System>
           {unchecked > 0 && <System>{many(unchecked, 'unit')} not checked yet</System>}{phase !== 'cover' && engine.status === 'offline' && <System state="wrong">Engine does not answer</System>}
-          <button disabled={!canUndo} onClick={undo} title="Undo (Ctrl+Z)">Undo</button><button disabled={!canRedo} onClick={redo} title="Redo (Ctrl+Y)">Redo</button><button onClick={exportCopy}>Export</button>
+          <button disabled={onBoard ? !board.canUndo : !canUndo} onClick={back} title="Undo (Ctrl+Z)">Undo</button><button disabled={onBoard ? !board.canRedo : !canRedo} onClick={again} title="Redo (Ctrl+Y)">Redo</button><button onClick={exportCopy}>Export</button>
         </div>
       </header>
       {state.status === 'failed' && <div className={styles.saveError} role="alert"><p><strong>Not saved.</strong> {state.message}</p>
@@ -89,7 +100,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
       <Deck key={phase} below={below} depth={path.length} label={label}>
         {phase === 'cover' && <PlantCover plant={plant} progress={progressOf} onOpen={go} />}
         {phase === 'setup' && <SetupPhase plant={plant} edit={edit} units={units} engine={engine} calculation={calculation} findings={findings} onNext={() => go('plant')} />}
-        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={undo} redo={redo} findings={findings} engine={calculation} onShow={showBlock} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
+        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={back} redo={again} board={board} front={front} setFront={setFront} findings={findings} engine={calculation} onShow={showBlock} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
         {phase === 'results' && <ResultsPhase plant={plant} edit={edit} units={units} study={study} step={sheet} setStep={setSheet} level={level} onLevel={(id) => setView({ level: id, selection: [], data: false })} findings={findings} engine={calculation} onShow={showBlock} onOpen={go} />}
       </Deck>
     </div>

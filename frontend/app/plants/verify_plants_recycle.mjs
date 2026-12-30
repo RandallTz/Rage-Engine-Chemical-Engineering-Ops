@@ -38,15 +38,15 @@ try {
 
   // Heat duty or outlet temperature. Choosing keeps the value until the other one is written; then it takes its place, also in Undo.
   await pick('H-101'); assert.equal(await field('Heat duty').inputValue(), '50'); await choose('Temperature'); await data.getByText('The heat duty of 50 kW is used until you write the other one.').waitFor(); assert.equal(await field('Heat duty').count(), 0); assert.deepEqual(of(await doc(), 'h'), { duty: q('50', 'kW') });
-  await fill('Outlet temperature', '75'); assert.deepEqual(of(await doc(), 'h'), { temperature: q('75', 'degC') }); await data.getByText(/A heat duty of .+ gives 75 °C\./).waitFor(); await shot('2-temperature');
-  await button('Undo').click(); assert.equal(await field('Heat duty').inputValue(), '50'); await button('Redo').click(); assert.equal(await field('Outlet temperature').inputValue(), '75'); await said(/^Ready to calculate$/);
+  await fill('Outlet temperature', '75'); await fill('Outlet temperature', ''); assert.equal(await field('Heat duty').count(), 0, 'a cleared temperature waits for another one'); await fill('Outlet temperature', '75'); assert.deepEqual(of(await doc(), 'h'), { temperature: q('75', 'degC') }); await data.getByText(/A heat duty of .+ gives 75 °C\./).waitFor(); await shot('2-temperature');
+  for (let i = 0; i < 3; i += 1) await button('Undo').click(); assert.equal(await field('Heat duty').inputValue(), '50'); for (let i = 0; i < 3; i += 1) await button('Redo').click(); assert.equal(await field('Outlet temperature').inputValue(), '75'); await said(/^Ready to calculate$/);
 
   // The run, and the recycle closed in it.
   await phase(/Results/); await button('Calculate').click(); await said(/^Calculated$/); const flow = (id) => answer.streams.find((s) => s.id === id), heat = (id) => answer.equipment.find((e) => e.block === id).heat, back = (await doc()).streams.find((s) => s.from.port === 'outlet2');
   assert.ok(Math.abs(flow('e3').temperature - 348.15) < 0.01, 'the wanted temperature'); assert.ok(Math.abs(flow(back.id).massFlow / flow('e5').massFlow - 0.5) < 1e-6, 'the given fraction'); assert.ok(Math.abs(flow('e2').massFlow - flow('s1').massFlow - flow(back.id).massFlow) < 1e-6 * flow('e2').massFlow, 'feed and recycle are mixed');
   assert.ok(Math.abs(answer.balance.mass.relative) < 1e-8 && Math.abs(answer.balance.energy.relative) < 1e-6); assert.deepEqual([heat('m'), heat('x')], [0, 0]); assert.ok(heat('h') > 0);
   const map = page.getByRole('region', { name: 'The plant with its results', exact: true }); for (const name of ['Separation', 'Flash']) if (await map.locator('.react-flow__node').filter({ hasText: 'X-101' }).count() === 0) await map.locator('.react-flow__node').filter({ hasText: name }).first().dblclick();
-  await map.locator('.react-flow__node').filter({ hasText: 'X-101' }).waitFor(); await page.getByRole('navigation', { name: 'Result sheets' }).getByRole('button', { name: /Streams/ }).click(); await shot('3-results');
+  await map.locator('.react-flow__node').filter({ hasText: 'X-101' }).waitFor(); await page.getByRole('navigation', { name: 'Result sheets' }).getByRole('button', { name: /Equipment/ }).click(); await page.getByText(/heat found for its outlet temperature/).waitFor(); await page.getByRole('navigation', { name: 'Result sheets' }).getByRole('button', { name: /Streams/ }).click(); await shot('3-results');
 
   // A plant kept before with both data, or with outlet 3 in use, still opens and shows them.
   const old = await doc(); of(old, 'h').duty = q('50', 'kW'); old.streams.find((s) => s.from.port === 'outlet2').from.port = 'outlet3';

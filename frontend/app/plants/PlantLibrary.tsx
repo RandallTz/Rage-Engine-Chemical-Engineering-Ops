@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { downloadText, type StoredEntry } from '../../modules/document-store';
+import { deleteBoard } from '../../modules/whiteboard';
 import { forgetKept } from './engine/keptResults';
 import { StageLine, SubstanceNames } from './matter';
 import { importPlant, newPlant, plantFileName, plantStore, unsavedPlants } from './plantStore';
@@ -48,7 +49,7 @@ export default function PlantLibrary() {
           <li key={row.id} data-damaged={!!row.error}>
             {row.error ? <div><strong>{row.name}</strong><p className={styles.fieldError}>{row.error}</p></div> : <><Link href={`/plants/${encodeURIComponent(row.id)}`}>{row.name}</Link><Glimpse id={row.id} savedAt={row.savedAt} /></>}
             <footer><small>{when(row.savedAt)}</small>{asking === row.id
-              ? <div><span>Delete it for good?</span><button className={styles.danger} onClick={() => { attempt(() => { plantStore.remove(row.id); forgetKept(row.id); return `Deleted "${row.name}".`; }); setAsking(null); }}>Delete</button><button className={styles.button} autoFocus onClick={() => setAsking(null)}>Keep</button></div>
+              ? <div><span>Delete it for good?</span><button className={styles.danger} onClick={() => { attempt(() => { plantStore.remove(row.id); forgetKept(row.id); void deleteBoard(row.id).catch(() => {}); return `Deleted "${row.name}".`; }); setAsking(null); }}>Delete</button><button className={styles.button} autoFocus onClick={() => setAsking(null)}>Keep</button></div>
               : <div><button aria-label={`Export ${row.name}`} onClick={() => attempt(() => { if (row.error) downloadText(`${row.id}.json`, plantStore.raw(row.id) ?? ''); else { const { document } = plantStore.load(row.id); downloadText(plantFileName(document), plantStore.exportText(document)); } })}>Export</button><button aria-label={`Delete ${row.name}`} onClick={() => setAsking(row.id)}>Delete</button></div>}</footer>
           </li>))}</ul>)}
       <p className={styles.footnote}>Plants are saved only in this browser. Export a plant to keep a copy or to open it on another computer.</p>

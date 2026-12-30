@@ -3,6 +3,7 @@
 import type { Plant } from '../document/contract';
 import type { PlantResult } from './contract';
 import type { DisplayUnits, Measure } from './displayUnits';
+import { calculatedAs } from './study';
 
 export type Decimal = '.' | ',';
 /** A name that starts like a formula would be run by a spreadsheet, so it gets an apostrophe. */
@@ -21,7 +22,7 @@ export function resultCsv(plant: Plant, result: PlantResult, units: DisplayUnits
     ...result.streams.map((s) => [plant.streams.find((x) => x.id === s.id)?.name ?? s.name, end(s.from), end(s.to), show('massFlow', s.massFlow), show('molarFlow', s.molarFlow), show('temperature', s.temperature), show('pressure', s.pressure), s.phase, s.vapourFraction,
       ...plant.substances.flatMap((x) => { const share = s.substances.find((y) => y.substance === x.id); return [share?.massFraction ?? null, share?.moleFraction ?? null]; })]), [],
     ['Equipment', 'Calculated as', name('Heat received', 'heat'), name('Temperature', 'temperature'), name('Liquid volume', 'volume')],
-    ...result.equipment.map((e) => [block(e.block) ?? e.block, e.calculatedAs, show('heat', e.heat), show('temperature', e.temperature), show('volume', e.liquidVolume)]),
+    ...result.equipment.map((e) => [block(e.block) ?? e.block, calculatedAs(plant, e), show('heat', e.heat), show('temperature', e.temperature), show('volume', e.liquidVolume)]),
   ];
   // The mark at the start tells spreadsheets that the text is UTF-8.
   return `\uFEFF${rows.map((r) => r.map((v) => cell(v, decimal)).join(decimal === ',' ? ';' : ',')).join('\r\n')}\r\n`;

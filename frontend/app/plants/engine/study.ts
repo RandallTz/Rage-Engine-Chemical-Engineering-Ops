@@ -1,7 +1,7 @@
 /** A study: the same plant calculated again for several values of one of its data. Each point is a complete calculation of
  *  the Engine; nothing between two points is estimated. */
 import { at, type Plant, type Quantity } from '../document/contract';
-import { CONDITIONS, QUANTITIES, type ConditionId, type QuantityId } from '../document/kinds';
+import { CONDITIONS, DUTY_OR_TEMPERATURE, QUANTITIES, type ConditionId, type QuantityId } from '../document/kinds';
 import type { PlantResult } from './contract';
 import type { Measure } from './displayUnits';
 import { numericRevision } from './revision';
@@ -12,7 +12,7 @@ const OF_MATERIAL = { amount: 'Amount', temperature: 'Temperature', pressure: 'P
 export function variables(plant: Plant): Variable[] {
   return [
     ...plant.materials.flatMap((m) => (m.role !== 'raw_material' ? [] : (Object.keys(OF_MATERIAL) as (keyof typeof OF_MATERIAL)[]).flatMap((k) => (m[k] ? [{ id: `material:${m.id}:${k}`, place: m.name, label: OF_MATERIAL[k], quantity: k, value: m[k] }] : [])))),
-    ...plant.blocks.flatMap((b) => (b.level !== 'equipment' || !b.template ? [] : (Object.keys(CONDITIONS) as ConditionId[]).flatMap((k) => { const value = at(b.conditions, k); return value ? [{ id: `block:${b.id}:${k}`, place: b.name, label: CONDITIONS[k].label, quantity: CONDITIONS[k].quantity, value }] : []; }))),
+    ...plant.blocks.flatMap((b) => (b.level !== 'equipment' || !b.template ? [] : (Object.keys(CONDITIONS) as ConditionId[]).flatMap((k) => { const value = at(b.conditions, k); return value ? [{ id: `block:${b.id}:${k}`, place: b.name, label: k === 'temperature' && DUTY_OR_TEMPERATURE.includes(b.kind) ? 'Outlet temperature' : CONDITIONS[k].label, quantity: CONDITIONS[k].quantity, value }] : []; }))),
   ];
 }
 /** The plant with another number for one datum, in the unit that it already has. */
@@ -32,6 +32,9 @@ export function rangeProblem(from: string, to: string, count: number, quantity: 
   if (Math.min(a, b) < 0 && quantity !== 'temperature' && quantity !== 'power') return `${QUANTITIES[quantity].label} cannot be negative.`;
   return Number.isInteger(count) && count >= LEAST && count <= MOST ? null : `Choose ${LEAST} to ${MOST} points.`;
 }
+
+/** How an equipment was calculated, saying when its heat was not given but found for a wanted temperature. */
+export const calculatedAs = (plant: Plant, e: PlantResult['equipment'][number]) => { const c = plant.blocks.find((b) => b.id === e.block)?.conditions; return c?.temperature && !c.duty && plant.blocks.some((b) => b.id === e.block && DUTY_OR_TEMPERATURE.includes(b.kind)) ? `${e.calculatedAs}, heat found for its outlet temperature` : e.calculatedAs; };
 
 /** What can be read of a result: `stream:<id>:<measure>`, `equipment:<id>:<measure>`, or a mass fraction `share:<stream>:<substance>`. */
 export type Output = { id: string; place: string; label: string; measure: Measure };

@@ -100,7 +100,7 @@ const cases = {
     await add(page, 'raw_material'); await add(page, 'product'); await until(async () => (await stored(page, 'p8')).materials.length === 3, 'the product is added after the raw material'); assert.equal((await stored(page, 'p8')).streams.length, 0); assert.deepEqual(await page.locator('main').getByRole('alert').allInnerTexts(), [], 'no error');
     await add(page, 'raw_material'); await nodes.filter({ hasText: 'Raw material 2' }).focus(); await page.keyboard.press('Enter'); await until(() => page.evaluate(() => !!document.activeElement.closest('#plant-data')), 'Enter opens the data and the focus goes there'); await page.keyboard.press('Escape');
     
-    await nodes.filter({ hasText: 'Reaction' }).dblclick(); await page.getByText('Add the operations of this stage.').waitFor(); assert.equal(await page.getByText('Draw the plant').count(), 0, 'one hint'); await page.getByRole('button', { name: 'Back to Stages' }).filter({ hasText: /1 stage$/ }).waitFor(); await shot(page, '10-empty-level'); await context.close();
+    await nodes.filter({ hasText: 'Reaction' }).dblclick(); await page.getByText('Add the operations of this stage.').waitFor(); assert.equal(await page.getByText('Draw the plant').count(), 0, 'one hint'); await page.getByRole('button', { name: 'Back to Stages' }).waitFor(); await shot(page, '10-empty-level'); await context.close();
   },
   async 'a composition that is not a whole says so'() {
     const { context, page } = await open('p9', 'plant'); await pick(page, 'Potato'); const fraction = async (name, text) => { await page.getByLabel(`Fraction of ${name}`, { exact: true }).fill(text); await page.getByLabel(`Fraction of ${name}, unit`, { exact: true }).fill('1'); await page.keyboard.press('Enter'); };

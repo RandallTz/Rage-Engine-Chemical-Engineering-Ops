@@ -47,6 +47,7 @@ modules/verify_modules.mjs   # reusable modules import nothing from outside fron
 modules/block-diagram/verify_block_diagram.mjs
 modules/document-store/verify_document_store.mjs
 modules/edit-history/verify_edit_history.mjs
+modules/whiteboard/verify_whiteboard.mjs
 modules/line-chart/verify_line_chart.mjs
 modules/process-symbols/verify_process_symbols.mjs
 app/plants/verify_plant_contract.mjs

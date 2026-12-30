@@ -1,7 +1,7 @@
 /* The plant simulator as printed sheets: white paper, black ink and large type. Colour belongs to the matter (data-tone);
    red is only for something wrong. The type narrows as the sheets go deeper. */
 .theme {
-  --ink: #000; --paper: #fff; --soft: #f1f1f0; --hair: #c8c9c6; --muted: #565956; --bad: #b3261e; --edge: clamp(16px, 2.6vw, 40px); --step: 14px;
+  --ink: #000; --paper: #fff; --soft: #f1f1f0; --hair: #c8c9c6; --muted: #565956; --bad: #b3261e; --chrome: #dcdfda; --board-font: var(--font-archivo), Archivo, Arial, sans-serif; --edge: clamp(16px, 2.6vw, 40px); --step: 14px;
   --diagram-paper: #fff; --diagram-bar: #fff; --diagram-border: var(--hair); --diagram-border-strong: #000; --diagram-raised: var(--soft); --diagram-text: #000; --diagram-muted: var(--muted); --diagram-accent: #000; --diagram-line: #000; --diagram-grid: transparent; --diagram-heat: #000; --diagram-work: #000;
   --symbol-fill: #fff; --symbol-hot: #000; --symbol-cold: #000;
   flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--paper); color: var(--ink); color-scheme: light; font-family: var(--font-archivo), Archivo, Arial, sans-serif; font-size: 15px; line-height: 1.4; scrollbar-color: #000 transparent; scrollbar-width: thin;
@@ -227,14 +227,17 @@ p.system { margin-top: 8px; padding-left: 18px; text-indent: -18px; max-width: 6
 
 /* The pile of sheets */
 .deck { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.below { flex-shrink: 0; }
-.below button { display: flex; align-items: center; gap: 20px; width: auto; min-width: 0; height: 34px; padding: 0 18px; text-align: left; background: #fff; border: solid #000; border-width: 2px 2px 0; transition: height .15s; }
-.below button { width: -moz-available; width: -webkit-fill-available; }
-.below button:hover { background: #000; color: #fff; }
+/* Where the person is in the plant: the way back, what is beside it, and what follows. */
+.below { flex-shrink: 0; background: var(--chrome); }
+.below > div { display: flex; align-items: flex-end; gap: 14px; min-height: 40px; padding: 5px var(--edge) 0 12px; border-top: 2px solid #000; }
+.below ol { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; margin-bottom: -4px; padding-bottom: 0; }
+.below li { flex-shrink: 0; } .below li button { display: block; height: 35px; max-width: 220px; padding: 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: #eceeea; border: 2px solid #000; border-bottom: 0; font-weight: 500; }
+.below li button:hover { background: #fff; } .below li [aria-current] { background: #fff; font-weight: 700; cursor: default; }
+.below > div:not([data-last='true']) li [aria-current] { background: #fff; }
+.up, .onward { display: flex; align-items: center; gap: 9px; flex-shrink: 0; height: 30px; margin-bottom: 5px; padding: 0 12px; background: #fff; border: 2px solid #000; font-weight: 700; white-space: nowrap; } .up span, .onward span { max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
+.up:hover, .onward:hover { background: #000; color: #fff; } .onward { margin-left: auto; }
+.up svg, .onward svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; }
 .below button:focus-visible { outline-offset: -5px; }
-.below strong { line-height: 1.4; flex-shrink: 0; font-weight: 700; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.below button > span { min-width: 0; font-size: 14px; overflow: hidden; white-space: nowrap; }
-.below .names { flex-wrap: nowrap; }
 .sheet { position: relative; flex: 1; min-height: 0; display: flex; background: #fff; outline: 0; } .below + .sheet { border-top: 4px solid #000; }
 .sheetHead { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 32px; flex-shrink: 0; padding: clamp(14px, 2.4vh, 26px) var(--edge) clamp(10px, 1.8vh, 18px); }
 .sheetHead h2 { font-size: clamp(40px, min(6vw, 9.5vh), 92px); line-height: .84; letter-spacing: -.045em; font-weight: 800; font-stretch: 125%; margin-left: -.03em; padding-bottom: .06em; overflow-wrap: anywhere; }
@@ -300,7 +303,7 @@ p.system { margin-top: 8px; padding-left: 18px; text-indent: -18px; max-width: 6
 .property dt, .facts dt { color: var(--muted); }
 
 /* One level of the plant */
-.design { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto / auto minmax(0, 1fr); }
+.design { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto / auto minmax(0, 1fr) auto; }
 .design > .foot { grid-column: 1 / -1; } .design > .work { grid-column: 2; }
 .canvas { position: relative; flex: 1; min-height: 120px; display: flex; flex-direction: column; border-top: 2px solid #000; overflow: hidden; }
 .canvas > [role='group'] { flex: 1; min-height: 0; height: auto; }
@@ -455,6 +458,35 @@ p.system { margin-top: 8px; padding-left: 18px; text-indent: -18px; max-width: 6
 .dock .palette ul { grid-template-columns: minmax(0, 1fr) !important; gap: 6px; }
 .theme .dock .palette li button { grid-template: auto / 44px minmax(0, 1fr); align-items: center; gap: 1px 12px; min-height: 50px; padding: 6px 10px; cursor: grab; } .dock .palette li svg { grid-row: 1 / span 2; justify-self: center; max-height: 44px; } .dock .palette li strong:last-child { grid-row: 1 / span 2; } .dock .palette li small { font-size: 12px; }
 
+/* The program is grey and stays still around the board; the board is white and is all that belongs to the plant. */
+.workspace:not([data-environment='cover']) .bar { padding-top: 4px; background: var(--chrome); } .environments button:not([aria-current]) { background: var(--chrome); }
+.foot { background: var(--chrome); } .foot > div button[aria-expanded='true'] { background: #fff; } .foot > div button + button { border-left: 1px solid #8a8d8a; } .dock, .rack { background: var(--chrome); }
+.rack { grid-column: 3; grid-row: 1; width: 250px; min-height: 0; overflow: hidden auto; padding: 14px 14px 20px 18px; border-left: 2px solid #000; }
+.sheets h3 { font-size: 17px; font-weight: 700; } .sheets [role='alert'] { margin: 6px 0 10px; }
+.sheetFiles { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 18px; padding-top: 12px; border-top: 1px solid #8a8d8a; font-size: 13px; } .sheetFiles button { min-height: 26px; font-weight: 600; text-decoration: underline; text-underline-offset: .2em; } .sheetFiles small { font-size: 12.5px; }
+.tray[data-tray='sheets'] .sheets { max-width: 340px; } .tray[data-tray='add'] > div:not(.palette) { max-width: 420px; }
+/* A sheet in front brings its paper; the plant is seen through it. */
+.design[data-paper] .canvas > [role='group'] { --diagram-paper: var(--paper-color); }
+.design[data-front='model'] { --diagram-grid: #cfe2f6; }
+.design:not([data-front='plant']) .canvas :global(.react-flow__renderer) { opacity: .34; } .design[data-front='model'] .canvas :global(.react-flow__renderer) { opacity: .62; }
+.design[data-plant-hidden='true'] .canvas :global(.react-flow__viewport) { visibility: hidden; }
+.design:not([data-front='plant']) .canvas::after { content: ''; position: absolute; z-index: 5; inset: 0; border: 5px solid var(--paper-edge); pointer-events: none; }
+.design:not([data-front='plant']) .plate { background: var(--paper-color); border-color: var(--paper-edge); }
+.onSheet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; pointer-events: auto; } .onSheet button { font-weight: 700; text-decoration: underline; text-underline-offset: .2em; }
+/* The mathematics under each unit */
+.modelLayer { position: absolute; top: 0; left: 0; width: 0; height: 0; transform-origin: 0 0; }
+.modelLayer > svg { position: absolute; overflow: visible; width: 1px; height: 1px; } .modelLayer path { fill: none; stroke: #1f5fa8; stroke-width: 1.6; stroke-dasharray: 2 5; stroke-linecap: round; }
+.modelLayer article { position: absolute; padding: 14px 18px 18px; background: #fff; border: 2px solid #1f5fa8; box-shadow: 5px 5px 0 #b9d5f1; font-size: 15px; pointer-events: auto; }
+.modelLayer h3 { font-size: 26px; line-height: 1; font-weight: 700; font-stretch: 72%; } .modelLayer h4 { margin: 14px 0 6px; font-weight: 700; color: #1f5fa8; } .modelLayer article > p { margin-top: 5px; }
+.modelLayer article > .button { margin-top: 16px; } .equation + .equation { margin-top: 10px; } .equation { font-size: 16px; line-height: 2.6; overflow-x: auto; } .equation :global(.katex) { white-space: normal; }
+.modelLayer dl { display: grid; gap: 3px; margin-top: 14px; padding-top: 10px; border-top: 1px solid #b9d5f1; font-size: 14px; } .modelLayer dl div { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: baseline; }
+.modelLayer li { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid #b9d5f1; }
+.modelIndex { font-size: 14px; } .modelIndex li { margin-top: 10px; padding-top: 10px; border-top: 1px solid #000; } .modelIndex li > button:first-child { display: block; width: 100%; text-align: left; } .modelIndex strong { display: block; font-size: 18px; line-height: 1.1; font-stretch: 85%; } .modelIndex li > button:first-child:hover strong { text-decoration: underline; } .modelIndex .link { margin-top: 5px; }
+.reader { position: absolute; z-index: 25; inset: 0; display: flex; flex-direction: column; background-color: var(--paper-color); background-image: var(--paper-rule); background-size: 20px 20px; outline: 0; animation: rise .26s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes rise { from { transform: translateY(40%); } }
+.reader > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 18px 26px 14px; background: #fff; border-bottom: 2px solid #1f5fa8; } .reader h2 { font-size: 40px; line-height: 1; font-weight: 700; font-stretch: 72%; } .reader header p { margin-top: 6px; max-width: 80ch; }
+.readerTabs { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 8px 20px; padding: 14px 26px 0; } .readerTabs nav { display: flex; gap: 5px; margin-bottom: -2px; } .readerTabs nav button { min-height: 38px; padding: 0 16px; background: #dbe9f8; border: 2px solid #1f5fa8; font-weight: 600; } .readerTabs nav [aria-current] { background: #fff; border-bottom-color: #fff; } .readerTabs label { display: flex; align-items: center; gap: 10px; padding-bottom: 6px; font-weight: 600; }
+.readerPage { flex: 1; min-height: 0; overflow-y: auto; margin: 0 26px 22px; padding: 6px 28px 30px; background: #fff; border: 2px solid #1f5fa8; } .readerPage > h3 { margin: 24px 0 10px; font-size: 27px; line-height: 1; font-weight: 700; font-stretch: 72%; } .readerPage > ul { columns: 2 320px; column-gap: 36px; } .readerPage > ul li { margin: 0 0 5px 18px; list-style: square; break-inside: avoid; }
 @media (min-width: 1001px) { /* The name of the level is a plate over the board; the dots go under it. */
   .design .sheetHead { position: absolute; z-index: 6; inset: 0 0 auto; padding: 0; align-items: flex-start; pointer-events: none; } .design .sheetHead > div:last-child { pointer-events: auto; }
   .work[data-data='true'] .sheetHead { right: 384px; }
@@ -482,7 +514,7 @@ p.system { margin-top: 8px; padding-left: 18px; text-indent: -18px; max-width: 6
   .environments button:not([aria-current]) .system { display: none; } .environments button:first-child:not([aria-current]) { flex: 0 1 auto; } .environments .system + .names { margin-left: 0; }
   .design { display: flex; flex-direction: column; }
   .theme { --step: 7px; font-size: 14px; }
-  .sheetHead p { display: none; }
+  .sheetHead p:not(.onSheet) { display: none; } .design:not([data-front='plant']) :is(.sheetHead, .plate) { background: var(--paper-color); }
   .palette[data-level='stage'] ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .missing li button { grid-template-columns: auto minmax(0, 1fr); gap: 1px 12px; }
   .missing li button > :nth-child(n + 3) { grid-column: 1 / -1; max-width: none; }
@@ -502,4 +534,4 @@ p.system { margin-top: 8px; padding-left: 18px; text-indent: -18px; max-width: 6
   .foot em { margin-left: 4px; }
   .startInside { white-space: normal; width: 90%; text-align: center; }
 }
-@media (prefers-reduced-motion: reduce) { .properties { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .properties, .reader { animation: none; } }
