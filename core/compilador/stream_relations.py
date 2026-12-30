@@ -169,7 +169,8 @@ class Probe:
             if closure.single:
                 self.set(outputs['amount', label], amount)
                 self.set(outputs['present', label], sp.Float(1, DIGITS))
-                if closure.V not in outputs.values():      # a rigid volume: V is given, so v = V/n
+                # A rigid vapour fills the declared V, so v = V/n. A liquid keeps the volume of the package beside it.
+                if closure.V not in outputs.values() and label == 'V':
                     self.set(outputs['v', label], self(closure.V) / amount)
             h, v = self.generic(outputs['h', label]), self.generic(outputs['v', label])
             self.set(outputs['u', label], h - P * v)
@@ -178,7 +179,7 @@ class Probe:
                 self.set(outputs['liquid_volume',], amount * v)
         self.define(closure.V, volume)
         self.define(closure.H, enthalpy)
-        self.define(closure.U, enthalpy - P * self(closure.V))
+        self.define(closure.U, enthalpy - P * volume)
         for inlet in closure.inlets.values():
             molar, mean, specific, *fractions = inlet['values']
             weights = [self.generic(w) for w in fractions]
