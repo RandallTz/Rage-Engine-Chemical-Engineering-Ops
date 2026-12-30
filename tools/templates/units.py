@@ -102,6 +102,72 @@ def process_tank():
     return small
 
 
+def mixing(kind, size):
+    """The recorded mixer or splitter (tests/mixing_inputs.py) with the data of one size."""
+    def build():
+        import mixing_inputs as inputs
+        base, author = (inputs.MIXER, inputs.author_mixer) if kind == 'mixer' else (inputs.SPLITTER, inputs.author_splitter)
+        if size == 'small':
+            return author(base)[0]
+        data = {**base, 'names': ('ethanol', 'water'), 'species': ('64-17-5', '7732-18-5'), 'm0': (50., 50.), 'zF': (0.3, 0.7), 'TF': 320., 'T0': 325., 'area': 0.5,
+                'length': 0.5, 'loss': 16., 'formationReference': False, 'friction': inputs.PROCESS_PATH}
+        if kind == 'mixer':
+            inlet = lambda rate, T: {'rate': rate, 'T': T, 'P': 101325., 'z': (0.3, 0.7)}
+            return author({**data, 'feed': 0.25, 'feed2': inlet(0.15, 330.), 'feed3': inlet(0.1, 325.), 'pipeArea': 7e-4, 'F0': 0.5})[0]
+        return author({**data, 'm0': (110., 110.), 'feed': 0.5, 'pipeArea': 5e-4, 'pipeArea2': 4.5e-3, 'length2': 0.5, 'loss2': 4., 'F0': 0.35, 'F02': 0.15})[0]
+    return build
+
+
+def liquid_unit(kind, size, names, traces):
+    """The publication of a mixer or splitter; `traces`: the smallest fraction of each substance in the feed of a splitter."""
+    small, count = size == 'small', len(names)
+    flow, held, start, section = ((1e-3, (0., 2.), (300., 340.), (1e-3, 5e-2)) if small else (0.5, (0., 400.), (300., 340.), (0.2, 2.)))
+    pressures = (9.8e4, 1.05e5)
+    row = lambda key, name, low, high, group, text='': parameter(key, name, low, high, group, text)
+    feed = lambda index, name: [row('solve.F' + index, f'{name} flow rate', 0. if kind == 'mixer' else 0.3 * flow, (2. if kind == 'mixer' else 3.) * flow, 'operation'),
+                                row(f'feed{index}.T', f'{name} temperature', 300., 345. if small else 370., 'operation', LIQUID_TEMPERATURE),
+                                row(f'feed{index}.P', f'{name} pressure', 9e4, 5e5, 'operation', 'Fixes the state of the entering liquid.')]
+    around = lambda value, low, high: (low * value, high * value)
+    common = [row('drum.pressure', 'Vessel pressure', *pressures, 'operation'),
+              row('solve.A', 'Vessel cross-section', *section, 'geometry'),
+              *[row('drum.mass' + ('' if i == 1 else str(i)), f'Initial mass of {name}', *held, 'initial') for i, name in enumerate(names, 1)],
+              row('drum.temperature', 'Initial temperature', *start, 'initial', LIQUID_TEMPERATURE)]
+    path = lambda index, name, area, loss, length: [
+        row('solve.Pout' + index, f'Pressure at the discharge{name}', *pressures, 'operation'),
+        row('solve.pipeArea' + index, f'Outlet cross-section{name}', *around(area, 0.7, 1.5), 'geometry'),
+        *([] if index else [row('solve.length' + index, f'Outlet length{name}', *around(length, 0.5, 2.), 'geometry', 'Sets the inertia of the outlet liquid. Wall friction is neglected against the local loss.')]),
+        row('solve.K' + index, f'Outlet loss coefficient{name}', *around(loss, 0.6, 2.), 'geometry'),
+        row('solve.F0' + index, f'Initial outlet flow rate{name}', 0.05 * flow, (2. if kind == 'mixer' else 1.4) * flow, 'initial')]
+    keys = [str(i) for i in range(1, count + 1)]
+    where = 'process size: ethanol and water' if not small else ', '.join(names[:-1]) + ' and ' + names[-1]
+    limits = [*LIQUID_LIMITS[:2], 'Friction of the outlet walls is neglected. With the default geometry it is at most 6 % of the local loss at the largest flows; its share grows at small flows, where both losses are small. '
+              'It changes the liquid level and the pressure that a control valve takes, not the streams of a steady state.']
+    shared = {'build': mixing(kind, size), 'fixed': {**COMMON, **unused('drum')}}
+    if kind == 'mixer':
+        return {**shared, 'unit': 'liquid-mixer', 'title': f'Mixer{", " if not small else ": "}{where}',
+                'summary': 'Two or three liquid streams join in a stirred vessel without heat exchange, with a level-driven outlet. No reaction.',
+                'portNames': {'feed': 'Inlet 1', 'feed2': 'Inlet 2', 'feed3': 'Inlet 3', 'liquid': 'Outlet'},
+                'parameters': [*feed('', 'Inlet 1'), *feed('2', 'Inlet 2'), *feed('3', 'Inlet 3'), *common,
+                               *path('', '', 1.25e-5 if small else 7e-4, 1250. if small else 16., 0.2 if small else 0.5)],
+                'feeds': {port: ({k: 0. for k in keys}, {k: 1. for k in keys}) for port in ('feed', 'feed2', 'feed3')},
+                'limits': [*limits, 'An inlet may be pure or empty, but the mixture needs a trace of every substance: the steady solver does not converge when one of them is absent.',
+                           RANGE_LIMIT, dynamic_stop('the lowest vessel pressure or the highest discharge pressure')],
+                'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
+                'review': 'pending'}
+    return {**shared, 'fixed': {**COMMON, **unused('drum', 'path2.volume'), 'solve.length2': ('constant', 'Outlet length of outlet 2. It only sets the pressure that the control valve takes while the flow changes, and no stream depends on it.')}, 'unit': 'liquid-splitter', 'title': f'Splitter{", " if not small else ": "}{where}',
+            'summary': 'Divides a liquid stream in two at a given fraction, without heat exchange. A control valve holds the fraction of the second outlet.',
+            'portNames': {'feed': 'Inlet', 'liquid': 'Outlet 1', 'second': 'Outlet 2'},
+            'parameters': [*feed('', 'Feed'),
+                           row('solve.split', 'Fraction to outlet 2', 0.02, 0.8, 'operation', 'Mass flow of outlet 2 divided by the mass flow of both outlets. For a larger fraction, exchange the outlets.'),
+                           row('solve.tau', 'Response time of the control valve', 5., 600., 'operation', 'It has no effect on a steady state.'), *common,
+                           *path('', ' of outlet 1', 8.5e-6 if small else 5e-4, 1250. if small else 16., 0.2 if small else 0.5),
+                           *path('2', ' of outlet 2', 7e-5 if small else 4.5e-3, 300. if small else 4., 0.1 if small else 0.5)],
+            'feeds': {'feed': (dict(zip(keys, traces)), {k: 0.95 if count == 2 else 0.9 for k in keys})},
+            'limits': [*limits, 'The vessel must push the liquid of outlet 2 through its control valve: a fraction that needs more pressure than the vessel has is refused.',
+                       'The feed needs a trace of every substance: the steady solver does not converge when one of them is absent.', RANGE_LIMIT],
+            'review': 'pending', 'dynamicStops': ()}
+
+
 def cstr():
     from demo02_cstr import frozen_model
     return frozen_model()
@@ -165,6 +231,10 @@ UNITS = {
                    dynamic_stop('the lowest drum pressure or the highest discharge pressure')],
         'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
         'review': 'The deduction was accepted as the flash drum of Demo 0.2.'},
+    'mixer-ethanol-water-process': liquid_unit('mixer', 'process', ('ethanol', 'water'), None),
+    'mixer-esterification': liquid_unit('mixer', 'small', ESTERIFICATION, None),
+    'splitter-ethanol-water-process': liquid_unit('splitter', 'process', ('ethanol', 'water'), (0.05, 0.05)),
+    'splitter-esterification': liquid_unit('splitter', 'small', ESTERIFICATION, (0.02, 0.02, 0.001, 0.001)),
 }
 
 INITIALIZATION = {'dynamic': 'Starts from the parameters of the group "initial"; the enthalpy follows from the package at the initial temperature, pressure and masses.',

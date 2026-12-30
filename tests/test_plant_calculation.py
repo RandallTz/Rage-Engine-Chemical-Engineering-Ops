@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 
 from backend import plant_calculation as plants  # noqa: E402
-from backend.plant_units import EQUIPMENT  # noqa: E402
+from backend.plant_units import DISCHARGE, EQUIPMENT, FEED  # noqa: E402
 from core.compilador.flowsheet_network import resolve, selection_for  # noqa: E402
 from core.modelo import published_templates as library  # noqa: E402
 from core.modelo.flowsheet import FlowsheetError  # noqa: E402
@@ -89,15 +89,19 @@ def reaction():
             .stream('feed', 'raw', ('H', 'inlet')).stream('warm', ('H', 'outlet'), ('R', 'inlet')).stream('out', ('R', 'outlet'), 'mixture')).units()
 
 
-@pytest.fixture(scope='module', autouse=True)
-def published(tmp_path_factory):
-    folder = tmp_path_factory.mktemp('published')
-    for identity in UNITS:
+def publish(folder, identities):
+    for identity in identities:
         value = content(identity)
         value['model']['procedencia']['publishedTemplate'] = library.pin(value)
         _, files = library.seal(value, results(value), date='2026-12-30', tests=[], review={'publication': 'test'})
         write(folder / identity / '1', files)
     library.configure(folder)
+
+
+@pytest.fixture(scope='module', autouse=True)
+def published(tmp_path_factory):
+    folder = tmp_path_factory.mktemp('published')
+    publish(folder, UNITS)
     yield folder
     library.configure()
 
@@ -222,7 +226,7 @@ REFUSALS = {
     'boiling feed': (lambda p: p['materials'][0].update(temperature=q(95, 'degC')), 'boiling', 'boils at'),
     'no duty': (lambda p: block(p, 'H')['conditions'].clear(), 'condition', 'Give its heat duty'),
     'large duty': (lambda p: block(p, 'H')['conditions'].update(duty=q(2, 'MW')), 'out_of_range', '-30 kW to 55 kW'),
-    'wanted temperature': (lambda p: block(p, 'H')['conditions'].update(temperature=q(60, 'degC')), 'condition_not_taken', 'result of the heat duty'),
+    'given twice': (lambda p: block(p, 'H')['conditions'].update(temperature=q(60, 'degC')), 'given_twice', 'not both'),
     'other equipment': (lambda p: block(p, 'H').update(kind='heat_exchanger'), 'no_published_unit', 'no published unit'),
     'assumed': (lambda p: block(p, 'H').update(basis={'type': 'assumed', 'declarations': []}), 'assumed', 'marked as assumed'),
     'no unit': (lambda p: block(p, 'D').update(template=None), 'choose_unit', 'Choose the published unit'),
@@ -349,10 +353,10 @@ def test_a_large_drawing_of_other_equipment_is_checked_in_a_moment():
     assert time.time() - started < 10 and made['availability'][-1]['proposed']['id'] == UNITS[1]
 
 
-def test_a_recycle_is_refused_because_no_mixer_is_published():
+def test_a_recycle_that_nothing_enters_is_refused():
     loop = (Drawing('ethanol', 'water').raw().equipment('A', 'heater', 'H-101', duty=(1, 'kW')).equipment('B', 'heater', 'H-102', duty=(1, 'kW'))
             .stream('go', ('A', 'outlet'), ('B', 'inlet')).stream('back', ('B', 'outlet'), ('A', 'inlet'))).units()
-    assert any(row[0] == 'recycle' and 'mixer' in row[3] for row in messages(loop))
+    assert any(row[0] == 'recycle' and 'Nothing enters' in row[3] and 'mixer' in row[3] for row in messages(loop))
 
 
 def test_a_result_belongs_to_the_plant_that_made_it(solved):
@@ -605,7 +609,9 @@ def test_the_table_names_ports_and_parameters_that_the_units_publish():
     published = [library.load(identity, '1') for identity in UNITS]
     for kind, row in EQUIPMENT.items():
         units = [u for u in published if u['unit'] == row['unit']]
+        if kind in ('mixer', 'splitter'):       # tests/test_plant_recycle.py
+            continue
         assert units, kind
         for unit in units:
             assert set(row['ports'].values()) | {row['heat']} == {p['id'] for p in unit['ports']}
-            assert set(row['conditions'].values()) | set(plants.FEED.values()) | {plants.DISCHARGE} <= {p['id'] for p in unit['parameters']}
+            assert set(row['conditions'].values()) | set(FEED.values()) | {DISCHARGE} <= {p['id'] for p in unit['parameters']}
