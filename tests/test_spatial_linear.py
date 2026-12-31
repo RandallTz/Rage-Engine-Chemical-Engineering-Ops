@@ -3,6 +3,7 @@
 The systems come from the finite volumes of random bodies or are written here; no answer is compared with the code under test.
 """
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -575,3 +576,59 @@ def test_cancelling_at_any_moment_of_a_solution_leaves_a_solver_that_answers():
 def test_many_solutions_with_one_matrix_favour_the_factorization():
     matrix = laplacian((32, 32, 32))
     assert factorize(matrix).report['method'] == ITERATIVE and factorize(matrix, solutions=100).report['method'] == DIRECT
+
+
+def test_what_is_not_a_number_is_never_a_good_solution():
+    one = sparse.identity(2, format='csr')
+    for wrong in (np.nan, np.inf, -np.inf):
+        errors = linear_multigrid.defect(one, np.array([wrong, 1.0]), np.ones(2))[1]
+        assert errors[0] == np.inf
+    assert np.array_equal(linear_multigrid.defect(one, np.ones(2), np.ones(2))[1], [0, 0])
+
+
+@pytest.mark.parametrize('method', [DIRECT, ITERATIVE])
+def test_a_solution_too_large_for_a_number_is_refused(method):
+    solver = factorize(sparse.diags([1e-200, 1.0], format='csc'), method)
+    with pytest.raises(SpatialError) as refused:
+        solver(np.array([1e200, 1.0]))
+    assert refused.value.code == 'not_finite'
+    assert np.allclose(solver(np.array([1e-200, 1.0])), [1.0, 1.0])
+
+
+def test_a_refused_refresh_keeps_nothing_of_the_choice_for_the_earlier_matrix(monkeypatch):
+    small, large = laplacian((10, 10, 10)), laplacian((30, 30, 30))
+    with monkeypatch.context() as patch:
+        patch.setattr(linear, 'MEMORY', 10)
+        solver = factorize(small)
+        assert solver.report['method'] == DIRECT
+        patch.setattr(linear, 'splu', None)
+        for attempt in (lambda: solver.refresh(large), lambda: solver(np.ones(27000)), lambda: solver.refresh(large)):
+            with pytest.raises(SpatialError) as refused:
+                attempt()
+            assert refused.value.code == 'too_large'
+    larger, solver = laplacian((36, 36, 36)), factorize(small)
+    broken = larger.copy()
+    broken.data[7] = np.nan
+    with pytest.raises(SpatialError) as refused:
+        solver.refresh(broken)
+    assert refused.value.code == 'not_finite'
+    assert solver.refresh(larger).report['method'] == factorize(larger).report['method'] == ITERATIVE
+
+
+def test_the_report_is_of_the_latest_matrix(monkeypatch):
+    monkeypatch.setattr(linear.Solver, '_choice', lambda self: ITERATIVE)
+    solver = factorize(indefinite(60))
+    solver(np.ones(3600))
+    assert solver.report['unknowns'] == 3600 and 'did not converge' in solver.report['reason']
+    monkeypatch.setattr(linear.Solver, '_choice', lambda self: DIRECT)
+    solver.refresh(laplacian((10, 10, 10)))
+    assert (solver.report['method'], solver.report['unknowns'], solver.report['reason'], solver.report['backwardError']) == (DIRECT, 1000, None, None)
+
+
+@pytest.mark.parametrize('method', [DIRECT, ITERATIVE])
+def test_threads_that_share_a_solver_wait_for_each_other(method):
+    solver, sides = factorize(laplacian((14, 14, 14)), method), np.random.default_rng(1).uniform(size=(12, 14 ** 3))
+    alone = [solver(side) for side in sides]
+    with ThreadPoolExecutor(4) as pool:
+        together = list(pool.map(solver, sides))
+    assert all(np.array_equal(one, other) for one, other in zip(alone, together))

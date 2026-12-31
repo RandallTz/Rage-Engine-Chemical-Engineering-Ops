@@ -363,11 +363,13 @@ def _in_order(matrix):
 
 
 def defect(matrix, found, right):
-    """(residual, componentwise backward error of each row) of a solution."""
+    """(residual, componentwise backward error of each row) of a solution. What is not a finite number has an infinite error."""
     rest = right - matrix @ found
     size = abs(matrix) @ np.abs(found) + np.abs(right)
     size = np.maximum(size, TINY * np.max(size, initial=0.0))
-    return rest, np.divide(np.abs(rest), size, out=np.zeros_like(rest), where=size > 0)
+    errors = np.divide(np.abs(rest), size, out=np.zeros_like(rest), where=size > 0)
+    errors[~(np.isfinite(found) & np.isfinite(rest) & np.isfinite(size))] = np.inf
+    return rest, errors
 
 
 class Iterative:
@@ -410,7 +412,10 @@ class Iterative:
         return found, count
 
     def solve(self, right, accuracy):
-        """(solution, iterations, componentwise backward error). Raises NotConverged when the error stays above ``accuracy``."""
+        """(solution, iterations, componentwise backward error). Raises NotConverged when the error stays above ``accuracy``.
+
+        The solution is checked in the scale of the right side; with a huge one, the caller must see that it is still finite.
+        """
         scale = float(np.max(np.abs(right), initial=0.0))
         if scale == 0:
             return np.zeros_like(right), 0, 0.0

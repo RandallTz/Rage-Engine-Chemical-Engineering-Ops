@@ -10,6 +10,8 @@ opened with ``observed``.
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
+from threading import RLock
 
 import numpy as np
 import scipy.sparse as sparse
@@ -89,6 +91,18 @@ def _walk(matrix, start):
     return area, volume
 
 
+def _alone(action):
+    @wraps(action)
+    def run(self, argument):
+        with self._lock:
+            return action(self, argument)
+    return run
+
+
+def _same_places(one, other):
+    return one.format == other.format and one.shape == other.shape and np.array_equal(one.indptr, other.indptr) and np.array_equal(one.indices, other.indices)
+
+
 class Solver:
     """``solver(right) -> solution`` for a vector. ``refresh(matrix)`` takes new values.
 
@@ -96,25 +110,34 @@ class Solver:
     The LU cannot be cancelled while it runs. ``solutions`` is how many are expected with each matrix: many favour the LU.
     A solution is accepted by its backward error. That cannot tell a singular matrix from one that is singular within
     rounding, so a problem without one solution must be refused before it comes here.
+
+    Use one solver per thread. A lock keeps two threads from mixing their work, but one of them waits for the other, and a
+    refresh in one changes the matrix that the other one solves. ``report`` counts since the solver was made; its method,
+    reason and backward error are those of the latest matrix.
     """
 
     def __init__(self, matrix, method=None, solutions=3):
         self.report = {'method': None, 'unknowns': matrix.shape[0], 'reason': None, 'solutions': 0, 'iterations': 0, 'backwardError': None}
         if _OBSERVED.get() is not None:
             _OBSERVED.get().append(self.report)
+        self._lock = RLock()
         self._asked, self._expected, self._choice_made, self._failures = method, solutions, None, 0
         self._ready, self._matrix, self._cost, self._solve, self._iterative = False, None, None, None, None
         self.refresh(matrix)
 
+    @_alone
     def refresh(self, matrix):
-        old, iterative = self._matrix, self._iterative
+        old, iterative, choice, predicted = self._matrix, self._iterative, self._choice_made, self._cost
         # Nothing of the earlier matrix answers if this one is refused or the preparation is cancelled.
         self._ready, self._matrix, self._solve, self._iterative = False, matrix, None, None
-        self.report['backwardError'] = None
+        self._choice_made = self._cost = None
+        self.report.update(method=None, unknowns=matrix.shape[0], reason=None, backwardError=None)
         if not np.all(np.isfinite(matrix.data)):
             raise SpatialError('not_finite', 'spatial', 'The data give coefficients that are not finite numbers.')
-        if old is None or old.shape != matrix.shape or old.nnz != matrix.nnz or self._choice_made is None:
-            self._cost, self._failures, iterative = None, 0, None
+        if choice is not None and _same_places(old, matrix):
+            self._choice_made, self._cost = choice, predicted
+        else:
+            self._failures, iterative = 0, None
             self._choice_made = self._asked or self._choice()
         if self._choice_made == ITERATIVE and (self._failures < ATTEMPTS or not self._replaceable()):
             try:
@@ -128,11 +151,14 @@ class Solver:
                 self._fall_back(error)
             except MemoryError as error:
                 raise self._too_large() from error
+        elif self._choice_made == ITERATIVE:
+            self.report['reason'] = 'The iterative solution failed ' + str(self._failures) + ' times in a row with the earlier values.'
         if self._iterative is None:
             self._factorize()
         self._ready = True
         return self
 
+    @_alone
     def __call__(self, right):
         """Solution of one right side, a vector."""
         right = np.asarray(right, dtype=float)
@@ -148,7 +174,7 @@ class Solver:
                 self.report['iterations'] += count
                 self.report['backwardError'] = max(error, self.report['backwardError'] or 0.0)
                 self._ready, self._failures = True, 0
-                return found
+                return self._representable(found)
             except NotConverged as error:
                 self._fall_back(error)
                 self._factorize()
@@ -206,6 +232,13 @@ class Solver:
         except MemoryError as error:
             raise self._too_large() from error
 
+    @staticmethod
+    def _representable(found):
+        """The solution back in the scale of the data, where it can be too large for a number."""
+        if not np.all(np.isfinite(found)):
+            raise SpatialError('not_finite', 'spatial', 'With these data the solution is too large to be represented; review their size and units.')
+        return found
+
     def _direct(self, right):
         """Solution by the factors, corrected where it is not accurate; other matrices than balances may need row exchanges."""
         largest = float(np.max(np.abs(right), initial=0.0))
@@ -221,7 +254,7 @@ class Solver:
                     error = float(np.max(errors, initial=0.0))
                     if error <= ACCURACY:
                         self.report['backwardError'] = max(error, self.report['backwardError'] or 0.0)
-                        return scale * found
+                        return self._representable(scale * found)
                     if turn < REFINEMENTS and np.isfinite(error):
                         found = found + self._solve(rest)
                 if self._pivots or EXCHANGES * self._predicted()[0][1] > MEMORY:
