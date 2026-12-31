@@ -26,4 +26,4 @@ function ethanolWater(id: string): Plant {
   return p;
 }
 const ETHANOL = 'Ethanol and water';
-export const TEMPLATES: readonly PlantTemplate[] = [{ id: 'ethanol-water', name: ETHANOL, summary: 'A flash drum separates a mixture of ethanol and water. Half of the liquid returns to the start.', build: ethanolWater }];
+export const TEMPLATES: readonly PlantTemplate[] = [{ id: 'ethanol-water', name: ETHANOL, summary: 'A flash drum separates a mixture of ethanol and water. Half of the liquid returns to the start. Its numbers are an example, not a design.', build: ethanolWater }];

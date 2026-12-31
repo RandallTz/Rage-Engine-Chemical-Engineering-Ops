@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { CONDITIONS, conditionsOf, OPERATIONS, type OperationId, DUTY_OR_TEMPERATURE, equipmentPorts, kindsOf, PURPOSES, STATES, type ConditionId, type MaterialState, type PurposeId } from './document/kinds';
 import { at, type Block, type Declaration, type Endpoint, type Plant, type Quantity, type RawMaterial, type Stream } from './document/contract';
 import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, offeredPorts, remove, renamePlant, renameStream, rootStream, setBehaviour, streamName, updateBlock, updateMaterial } from './document/edit';
-import { connectWhole, homeOf, moveUnit, removeWhole, sameSpot, saidEmptied, WHOLE, wholeSpots, wholeStreams, type Home, type Side, type Spot } from './document/whole';
+import { connectWhole, homeOf, joinable, moveUnit, removeWhole, sameSpot, saidEmptied, WHOLE, wholeSpots, wholeStreams, type Home, type Side, type Spot } from './document/whole';
 import { nextPosition } from './plantDiagram';
 import { printed } from './engine/displayUnits';
 import { MaterialBar } from './matter';
@@ -46,10 +46,10 @@ function WholeConnections({ plant, edit, at: own }: Props & { at: { spot: Spot; 
   const streams = wholeStreams(plant), spots = { from: wholeSpots(plant, 'from'), to: wholeSpots(plant, 'to') };
   const nameOf = (s: Spot, side: Side) => spots[side].find((o) => sameSpot(o.spot, s))?.label ?? ('block' in s ? findBlock(plant, s.block)?.name : '');
   return <>{own.map(({ spot, side, label }) => {
-    const other = side === 'from' ? 'to' : 'from', used = streams.filter((s) => sameSpot(s[side], spot)), single = 'material' in spot || spot.port !== undefined, kind = spots[side].find((o) => sameSpot(o.spot, spot))?.kind;
-    const free = spots[other].filter((o) => !o.stream && o.kind === kind && !('block' in o.spot && 'block' in spot && o.spot.block === spot.block) && !('material' in o.spot && 'material' in spot));
+    const other = side === 'from' ? 'to' : 'from', used = streams.filter((s) => sameSpot(s[side], spot)), single = 'material' in spot || spot.port !== undefined, open = !single || !used.length, { places: free, apart } = open ? joinable(plant, spot, side) : { places: [], apart: 0 };
     return <div key={side + label}>{used.map((s) => <div key={s.id} className={styles.streamRow}><span>{single && <em>{label}</em>}<strong>{s.name}</strong> {side === 'from' ? 'to' : 'from'} {nameOf(s[other], other)}</span><button className={styles.icon} aria-label={`Delete stream ${s.name}`} title="Delete stream" onClick={() => edit((p) => remove(p, [s.id]))}>×</button></div>)}
-      {(!single || !used.length) && <SelectField label={label} value="" empty={free.length ? 'Connect to' : 'Nothing free to connect'} options={free.map((o) => ({ value: JSON.stringify(o.spot), label: o.label }))} onChange={(v) => { if (v) edit((p) => connectWhole(p, ...(side === 'from' ? [spot, JSON.parse(v)] : [JSON.parse(v), spot]) as [Spot, Spot]).plant); }} />}</div>;
+      {open && <SelectField label={label} value="" empty={free.length ? 'Connect to' : 'Nothing free to connect'} options={free.map((o) => ({ value: JSON.stringify(o.spot), label: o.label }))} onChange={(v) => { if (v) edit((p) => connectWhole(p, ...(side === 'from' ? [spot, JSON.parse(v)] : [JSON.parse(v), spot]) as [Spot, Spot]).plant); }} />}
+      {apart > 0 && <p className={styles.note}>Heat and work join only units of the same operation. {apart === 1 ? 'One more place is' : `${apart} more places are`} in other operations: move one of the units in Belongs to.</p>}</div>;
   })}</>;
 }
 const portsOf = (plant: Plant, block: Block): { spot: Spot; side: Side; label: string }[] => (block.level !== 'equipment' ? [{ spot: { block: block.id }, side: 'to', label: 'Receive from' }, { spot: { block: block.id }, side: 'from', label: 'Send to' }]
@@ -90,6 +90,8 @@ function Declarations({ plant, edit, block }: Props & { block: Block }) {
   </>;
 }
 const OTHER: Record<string, 'duty' | 'temperature'> = { duty: 'temperature', temperature: 'duty' }, PAIR = { duty: 'Heat duty', temperature: 'Outlet temperature' } as const;
+/** What "To calculate" means for a unit, by what the Engine says of it. */
+const CALCULATED_BY = { chosen: 'The Engine calculates it from the laws in its published unit.', choose: 'A published unit calculates it. Choose it in Calculation.', unavailable: 'It needs a published unit, and none can calculate it now. It can stay in the drawing, or you can declare what it achieves.' } as const;
 /** Heat duty or outlet temperature: one is the result of the other. The value kept is used until the other one is written. */
 function DutyOrTemperature({ block, field, drop }: { block: Block; field: (c: ConditionId, label: string) => ReactNode; drop: (c: ConditionId) => void }) {
   const { duty, temperature } = block.conditions, both = !!duty && !!temperature, held: 'duty' | 'temperature' | null = both ? null : temperature ? 'temperature' : duty ? 'duty' : null;
@@ -119,7 +121,7 @@ function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDelet
       {block.level !== 'equipment' && !inside && <button className={styles.wide} onClick={() => onEnter(block.id)}>Open {block.level === 'stage' ? 'its operations' : 'its equipment'}</button>}</Section>
     <Section title="Where its behaviour comes from">
       <Choice label="Behaviour" value={block.basis.type} options={[{ value: 'assumed', label: 'Assumed' }, { value: 'calculated', label: 'To calculate' }]} onChange={(type) => { if (type !== block.basis.type) edit((p) => setBehaviour(p, block.id, type)); }} />
-      <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? 'The Engine calculates it from the laws in its published unit.' : 'It will be calculated by the equipment inside it.'}</p>
+      <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? CALCULATED_BY[engine.availability(block.id)?.status ?? 'choose'] : 'It will be calculated by the equipment inside it.'}</p>
       {block.basis.type === 'calculated' && !!block.basis.declarations?.length && <p className={styles.note}>{block.basis.declarations.length === 1 ? 'Its declared value is' : `Its ${block.basis.declarations.length} declared values are`} kept but not used. Choose Assumed to see {block.basis.declarations.length === 1 ? 'it' : 'them'} again.</p>}
       <Declarations plant={plant} edit={edit} block={block} /></Section>
     {block.level === 'equipment' && <Belongs plant={plant} edit={edit} block={block} onSay={onSay} />}

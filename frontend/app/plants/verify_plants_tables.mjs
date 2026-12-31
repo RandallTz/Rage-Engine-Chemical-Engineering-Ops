@@ -17,7 +17,7 @@ const plant = { format: 'rage.plant', version: 1, id: 'tables', name: 'Potato sp
 const browser = await chromium.launch({ headless: true }), page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage(); page.setDefaultTimeout(8000);
 const noise = [], shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.waitForTimeout(500); await page.screenshot({ path: path.join(shots, `tables-${name}.png`) }); } };
 page.on('pageerror', (e) => noise.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') noise.push(m.text()); });
-let given = null, answer = null; page.on('response', async (r) => { if (r.request().method() !== 'POST' || !r.ok()) return; const body = await r.json().catch(() => null); if (body?.format === 'rage.plant-calculation') given = body; if (body?.format === 'rage.plant-result') answer = body; });
+let given = null, answer = null; page.on('response', async (r) => { if (r.request().method() !== 'POST' || !r.ok()) return; const body = await r.json().catch(() => null); if (body?.format === 'rage.plant-calculation' && body.plant === 'tables') given = body; if (body?.format === 'rage.plant-result') answer = body; });
 const button = (name) => page.getByRole('button', { name, exact: true }), table = (n) => page.getByRole('group', { name: `Contents of stream ${n}`, exact: true }), view = (name) => page.getByRole('group', { name: 'See the plant as' }).getByRole('button', { name, exact: true });
 const cells = async (n) => (await table(n).locator('td').allInnerTexts()).map((t) => t.trim()), brief = (x) => Number(x.toPrecision(4)).toLocaleString('en', { maximumFractionDigits: 6 }), unit = (n, id) => table(n).locator('select').selectOption(id);
 const expected = (v, show) => [...v.shares.map((s) => brief(s[show])), brief(show === 'amount' ? v.total : v[show])], of = (basis, id) => answer.materials[basis].find((c) => c.id === id), near = (text, x) => assert.ok(Math.abs(Number(text.replace(/,/g, '')) - x) <= Math.abs(x) * 1e-3, `${text} is not ${x}`);
@@ -46,6 +46,6 @@ try {
 
   await page.getByRole('navigation', { name: 'Phases' }).getByRole('button', { name: /Results/ }).click(); await table('3').waitFor(); assert.deepEqual(await cells('3'), expected(of('mass', 's3'), 'amount')); await clear('Results'); await shot('4-results');
   await button('Hide tables').click(); assert.equal(await page.locator('[data-card]').count(), 0); await shot('5-hidden'); await page.reload(); await button('Show tables').click(); await table('3').waitFor();
-  await page.goto(`${base}/plants/tables?phase=plant`); await table('1').waitFor(); await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(500); await shot('6-narrow');
+  await page.goto(`${base}/plants/tables?phase=plant`); await table('1').waitFor(); await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(500); assert.equal(await page.locator('[data-card]').count(), 0, 'too small to be read'); await page.getByText('The amounts are in Materials').waitFor(); await shot('6-narrow');
   assert.deepEqual(noise.filter((t) => !/favicon|Download the React/.test(t)), []); console.log('plants tables: the contents of every stream on the drawing');
 } catch (e) { await shot('error'); console.log(noise); throw e; } finally { await browser.close(); }

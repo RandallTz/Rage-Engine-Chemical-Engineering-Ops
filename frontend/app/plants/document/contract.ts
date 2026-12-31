@@ -233,10 +233,12 @@ export function readPlant(value: unknown): Plant {
   });
 
   if (!isObject(r.layout)) fail('plant_invalid', 'layout', 'Expected an object keyed by drawing element.');
+  // Positions are only presentation: one that this version does not know, or that belongs to nothing, is left out and the plant opens.
+  const unknown = new Set<string>();
   for (const [key, point] of Object.entries(r.layout as Obj)) {
-    const [name, inside] = key.split('@');
-    if (inside === undefined || inside === '*' ? !blocks.has(name) && !materials.has(name) : !streamIds.has(name) || !blocks.has(inside)) fail('plant_layout', `layout.${key}`, 'The drawing position belongs to nothing in this plant.');
+    const [name, inside, ...more] = key.split('@');
+    if (more.length || (inside === undefined || inside === '*' ? !blocks.has(name) && !materials.has(name) : !streamIds.has(name) || !blocks.has(inside))) { unknown.add(key); continue; }
     if (!Array.isArray(point) || point.length !== 2 || point.some((x) => typeof x !== 'number' || !Number.isFinite(x))) fail('plant_layout', `layout.${key}`, 'Expected a finite [x, y] position.');
   }
-  return value as Plant;
+  return unknown.size ? { ...value as Plant, layout: Object.fromEntries(Object.entries((value as Plant).layout).filter(([key]) => !unknown.has(key))) } : value as Plant;
 }

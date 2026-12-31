@@ -15,7 +15,7 @@ The file of one plant in the process simulator (`/plants`): what is processed, h
 | `materials[]` | `raw_material`: `state` (`solid`, `liquid`, `gas`, `mixed`), `composition` (mass or mole fractions), `temperature`, `pressure`, `amount`, and `pieceSize` only for solid or mixed. `product`: a name |
 | `blocks[]` | `level` (`stage`, `operation`, `equipment`), `parent`, `kind`, `name`, `basis`, `conditions`, `template`. A parent comes before its contents |
 | `streams[]` | `parent` (the level where it is drawn), `name`, `from`, `to`. Outer streams come first |
-| `layout` | Positions of the drawing. Presentation only. Keys: a block, a material, `stream@block` inside a block, and `block@*` or `material@*` in the drawing of all the equipment (added on 30 December 2026; an earlier reader refuses a file that has them) |
+| `layout` | Positions of the drawing. Presentation only. Keys: a block, a material, `stream@block` inside a block, and `block@*` or `material@*` in the drawing of all the equipment (added on 30 December 2026). **A key that the reader does not know, or that belongs to nothing in the plant, is left out and the plant opens**; a known key still needs a finite `[x, y]`. So a later kind of position does not change the version. This rule is of 30 December 2026: a build of before it refuses a file with keys that it does not know, but no such build was released |
 
 A quantity is `{text, unit}`: the number as typed and its unit. Null means not given yet. **An incomplete plant is valid**; `plantChecks` lists what is missing.
 

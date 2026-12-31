@@ -51,11 +51,39 @@ refused(() => W.connectWhole(done, from(hot), to(hot)), 'plant_self_connection')
 // Positions: kept apart from those of the levels, and nothing drawn over another thing.
 { const g = D.plantDiagram(p, W.WHOLE, []), still = E.move(p, D.placesOf(g.nodes)); same(still); eq(D.plantDiagram(still, W.WHOLE, []).nodes.map((n) => n.position), g.nodes.map((n) => n.position)); eq(D.plantDiagram(still, null, []).nodes.map((n) => n.position), D.plantDiagram(p, null, []).nodes.map((n) => n.position), 'the stages do not move');
   let q = still; for (const kind of ['pump', 'valve', 'mixer', 'splitter', 'tank', 'cooler']) [q] = unit(q, kind, r); const { nodes } = D.plantDiagram(q, W.WHOLE, []); for (const m of nodes) for (const n of nodes) if (m.id < n.id) ok(m.position[0] >= n.position[0] + n.width || n.position[0] >= m.position[0] + m.width || m.position[1] >= n.position[1] + n.height || n.position[1] >= m.position[1] + m.height, `${m.label} over ${n.label}`);
-  refused(() => readPlant({ ...p, layout: { ...p.layout, 'ghost@*': [0, 0] } }), 'plant_layout'); eq(D.stageAreas(p, g.nodes).map((z) => z.name), ['Preparation', 'Reaction', 'Separation']); }
+  // A position that this version does not know is left out: the plant is never refused for it. A known one must still be a position.
+  const [some] = Object.keys(p.layout), odd = { ...p, layout: { ...p.layout, ghost: [0, 0], 'ghost@*': [0, 0], [`${some}@later`]: [1, 2], [`${some}@*@x`]: 'a later form', [`${p.streams[0].id}@ghost`]: null } }; eq(readPlant(odd), p); ok(Object.hasOwn(odd.layout, 'ghost'), 'the given document is not changed'); refused(() => readPlant({ ...p, layout: { ...p.layout, [some]: [0, null] } }), 'plant_layout');
+  eq(D.stageAreas(p, g.nodes).map((z) => z.name), ['Preparation', 'Reaction', 'Separation']); }
 // The finished plants of the list: valid, joined from end to end, with nothing missing in the document and nothing that only the Engine gives.
 for (const t of load('app/plants/templates').TEMPLATES) {
   const made = same(t.build('copy')), other = t.build('other'), drawn = equipmentFlowsheet(made); eq([made.id, made.name], ['copy', t.name]); eq({ ...other, id: 'copy' }, made, 'always the same plant');
   eq(drawn.unresolved, [], t.name); ok(drawn.recycles.length === 1 && drawn.connections.length + drawn.exposures.length === W.wholeStreams(made).length, `${t.name}: every stream has its two ends`); ok(made.blocks.every((b) => b.template === null));
   eq(plantChecks(made, none).filter((f) => f.severity !== 'note' && f.severity !== 'pending').map((f) => f.message), [], t.name);
 }
-console.log(`plant as equipment: ${checks} checks passed`);
+
+// Moving a unit to every place that the data offer: its streams keep their identities, names and ends, and nothing else changes.
+const { joinable } = W, spotsOf = (q) => W.wholeStreams(q).map((s) => [s.id, s.name, s.from, s.to]).sort((a, b) => (a[0] < b[0] ? -1 : 1)), data = (q) => [q.substances, q.materials, q.blocks.filter((b) => b.level === 'equipment').map(({ parent: _, ...b }) => b).sort((a, b) => (a.id < b.id ? -1 : 1))];
+const homes = (q, u) => { const stage = E.pathTo(q, u.id)[0]; return [...q.blocks.filter((b) => b.level === 'stage').map((s) => ({ stage: s.id })), ...Object.keys(K.PURPOSES).map((newStage) => ({ newStage })), ...q.blocks.filter((b) => b.level === 'operation').map((o) => ({ operation: o.id })), ...Object.keys(K.OPERATIONS).filter((o) => K.OPERATIONS[o].equipment.includes(u.kind) || o === W.homeOf(u.kind).operation).map((newOperation) => ({ stage: stage.id, newOperation }))]; };
+/** Heat and work cannot leave their operation, so only a unit joined by them can be refused. */
+const energised = (q, u) => W.wholeStreams(q).some((s) => [s.from, s.to].some((e) => e.block === u.id && K.equipmentPorts(u.kind).find((x) => x.id === e.port)?.kind !== 'material'));
+let moves = 0, joins = 0, refusals = 0;
+function everyMove(q, name) { for (const u of q.blocks.filter((b) => b.level === 'equipment')) for (const home of homes(q, u)) {
+  let made; try { made = W.moveUnit(q, u.id, home, D.nextPosition).plant; } catch (e) { ok(e instanceof PlantError && e.code === 'plant_port_kind' && energised(q, u), `${name}: ${u.name} to ${JSON.stringify(home)}: ${e.message}`); refusals += 1; continue; }
+  moves += 1; same(made); assert.deepEqual(spotsOf(made), spotsOf(q), `${name}: ${u.name} to ${JSON.stringify(home)}`); assert.deepEqual(data(made), data(q)); } }
+/** Everything offered can be joined, and what is held back could not be. */
+function everyJoin(q, name) { for (const side of ['from', 'to']) for (const o of W.wholeSpots(q, side)) { if (o.stream) continue; const { places, apart } = joinable(q, o.spot, side), all = W.wholeSpots(q, side === 'from' ? 'to' : 'from').filter((x) => !x.stream && x.kind === o.kind && 'block' in x.spot && 'block' in o.spot && x.spot.block !== o.spot.block);
+  const go = (x) => W.connectWhole(q, ...(side === 'from' ? [o.spot, x.spot] : [x.spot, o.spot])); for (const x of places) { try { go(x); } catch (e) { assert.fail(`${name}: ${o.label} offers ${x.label}: ${e.message}`); } joins += 1; }
+  if (o.kind !== 'material') { const held = all.filter((x) => !places.some((y) => W.sameSpot(y.spot, x.spot))); eq(held.length, apart, name); for (const x of held) refused(() => go(x), 'plant_port_kind'); } } }
+for (const t of load('app/plants/templates').TEMPLATES) { everyMove(t.build('t'), t.name); everyJoin(t.build('t'), t.name); }
+// Plants drawn at random, always the same ones.
+let seed = 20261230; const chance = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }, one = (rows) => rows[Math.floor(chance() * rows.length)];
+for (let n = 0; n < 12; n++) {
+  let q = E.addMaterial(E.addMaterial(E.emptyPlant('r', 'R'), 'raw_material', [0, 0]).plant, 'product', [0, 0]).plant;
+  for (let i = 0; i < 5; i++) { const units = q.blocks.filter((b) => b.level === 'equipment'); q = W.addUnit(q, one(Object.keys(K.EQUIPMENT)), units.length && chance() < 0.6 ? one(units).id : null, D.nextPosition).plant; }
+  if (n % 3 === 0) { const turbine = W.addUnit(q, 'turbine', null, D.nextPosition), pump = W.addUnit(turbine.plant, 'pump', turbine.id, D.nextPosition); q = W.connectWhole(pump.plant, { block: turbine.id, port: 'work' }, { block: pump.id, port: 'work' }).plant; q = W.addUnit(W.moveUnit(q, one(q.blocks.filter((b) => b.level === 'equipment' && ![turbine.id, pump.id].includes(b.id))).id, { newStage: 'finishing' }, D.nextPosition).plant, 'compressor', null, D.nextPosition).plant; }
+  everyJoin(q, `plant ${n}, units only`);
+  for (let i = 0; i < 9; i++) { const from = one(W.wholeSpots(q, 'from').filter((o) => !o.stream)); const to = from && joinable(q, from.spot, 'from').places; if (to?.length) q = W.connectWhole(q, from.spot, one(to).spot).plant; }
+  everyMove(q, `plant ${n}`); everyJoin(q, `plant ${n}`);
+}
+ok(moves > 400 && joins > 100 && refusals > 0, `${moves} moves, ${joins} joins, ${refusals} refusals`);
+console.log(`plant as equipment: ${moves} moves and ${joins} joins, ${checks} checks passed`);

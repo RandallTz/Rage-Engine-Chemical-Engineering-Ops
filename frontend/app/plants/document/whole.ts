@@ -44,15 +44,16 @@ function missing(plant: Plant, s: Stream, side: Side, target: Spot): number | nu
   const next = inside(plant, s, side); return next ? missing(plant, next, side, target) : way.length - 1 - at;
 }
 /** Continues a stream inwards, level by level, to a place that `missing` admits. */
-function reach(plant: Plant, id: string, side: Side, target: Spot): Plant {
+function reach(plant: Plant, id: string, side: Side, target: Spot, reserved: Iterable<string> = []): Plant {
   const s = plant.streams.find((x) => x.id === id)!, e = s[side]; if (!('block' in e) || 'material' in target || e.block === target.block) return plant;
-  const next = inside(plant, s, side); if (next) return reach(plant, next.id, side, target);
-  const way = wayTo(plant, target), end = endAt(target, way[way.indexOf(e.block) + 1]), made = side === 'to' ? connect(plant, e.block, { boundary: id }, end) : connect(plant, e.block, end, { boundary: id });
-  return reach(made.plant, made.id, side, target);
+  const next = inside(plant, s, side); if (next) return reach(plant, next.id, side, target, reserved);
+  const way = wayTo(plant, target), end = endAt(target, way[way.indexOf(e.block) + 1]), made = side === 'to' ? connect(plant, e.block, { boundary: id }, end, reserved) : connect(plant, e.block, end, { boundary: id }, reserved);
+  return reach(made.plant, made.id, side, target, reserved);
 }
 /** Joins two places of the plant, whatever their stages. A stream that already goes that way and waits for its equipment is
- *  completed instead of drawing another beside it. `keep`: the stream to write again, with its identity and name. */
-export function connectWhole(plant: Plant, from: Spot, to: Spot, keep?: { id: string; name: string }): { plant: Plant; id: string } {
+ *  completed instead of drawing another beside it. `keep`: the stream to write again, with its identity and name.
+ *  `reserved`: identities that no new part of a stream may take, because their streams are still to be written again. */
+export function connectWhole(plant: Plant, from: Spot, to: Spot, keep?: { id: string; name: string }, reserved: Iterable<string> = []): { plant: Plant; id: string } {
   const a = wayTo(plant, from), b = wayTo(plant, to);
   if (!a.length && !b.length) fail('plant_no_block', 'A stream touches at least one block of its level.');
   let shared = 0; while (shared < a.length && a[shared] === b[shared]) shared++;
@@ -63,9 +64,9 @@ export function connectWhole(plant: Plant, from: Spot, to: Spot, keep?: { id: st
     const m = missing(plant, s, 'from', from), n = missing(plant, s, 'to', to); if (m !== null && n !== null && m + n > 0) return { plant: reach(reach(plant, s.id, 'from', from), s.id, 'to', to), id: s.id };
   }
   const ends = ([[from, a], [to, b]] as const).map(([s, way]): Endpoint => ('material' in s ? s : endAt(s, way[shared])));
-  let made = connect(plant, parent, ends[0], ends[1]);
+  let made = connect(plant, parent, ends[0], ends[1], reserved);
   if (keep) { const { id } = made; made = { id: keep.id, plant: readPlant({ ...made.plant, streams: made.plant.streams.map((s) => (s.id === id ? { ...s, ...keep } : s)) }) }; }
-  return { plant: reach(reach(made.plant, made.id, 'from', from), made.id, 'to', to), id: made.id };
+  return { plant: reach(reach(made.plant, made.id, 'from', from, reserved), made.id, 'to', to, reserved), id: made.id };
 }
 /** Takes one side of a stream to a place: inwards when it waits there, otherwise by drawing it again with the same name. */
 export function sendWhole(plant: Plant, id: string, side: Side, target: Spot): Plant {
@@ -139,7 +140,7 @@ export function moveUnit(plant: Plant, unit: string, home: Home, place: Place): 
   // A block that receives contents and has no declared data is calculated by them, and a parent comes before its contents.
   const moved = { ...findBlock(next, unit)!, parent }, rest = next.blocks.filter((b) => b.id !== unit).map((b): Block => (b.id === parent && b.basis.type === 'assumed' && !b.basis.declarations.length ? { ...b, basis: { type: 'calculated' } } : b));
   next = readPlant({ ...next, blocks: [...rest, moved], layout: { ...next.layout, [unit]: place(next, parent) } });
-  for (const s of own) next = connectWhole(next, s.from, s.to, { id: s.id, name: s.name }).plant;
+  const reserved = own.map((s) => s.id); for (const s of own) next = connectWhole(next, s.from, s.to, { id: s.id, name: s.name }, reserved).plant;
   return tidyUp(withRecoveries(plant, next), old);
 }
 /** Every place where a stream can start or end, with the stream that uses it. */
@@ -150,6 +151,13 @@ export function wholeSpots(plant: Plant, side: Side): OpenSpot[] {
     ...plant.materials.filter((m) => (m.role === 'raw_material') === (side === 'from')).map((m) => ({ spot: { material: m.id }, label: m.name, kind: 'material' as const, stream: used({ material: m.id }) })),
     ...wholeBlocks(plant).flatMap((b): OpenSpot[] => (b.level !== 'equipment' ? [{ spot: { block: b.id }, label: b.name, kind: 'material' as const, stream: null }]
       : offeredPorts(plant, b).filter((p) => p.direction === (side === 'from' ? 'out' : 'in')).map((p) => ({ spot: { block: b.id, port: p.id }, label: `${b.name} · ${p.label}`, kind: p.kind, stream: used({ block: b.id, port: p.id }) }))))];
+}
+/** What the free place `spot` can be joined to at the other end. `apart`: how many other places carry the same heat or work, but
+ *  belong to another operation, where it cannot go. */
+export function joinable(plant: Plant, spot: Spot, side: Side): { places: OpenSpot[]; apart: number } {
+  const kind = 'block' in spot && spot.port !== undefined ? equipmentPorts(findBlock(plant, spot.block)!.kind).find((p) => p.id === spot.port)!.kind : 'material', operation = (s: Spot) => ('block' in s ? findBlock(plant, s.block)!.parent : null);
+  const free = wholeSpots(plant, opposite(side)).filter((o) => !o.stream && o.kind === kind && !('block' in o.spot && 'block' in spot && o.spot.block === spot.block) && !('material' in o.spot && 'material' in spot));
+  const places = kind === 'material' ? free : free.filter((o) => operation(o.spot) === operation(spot)); return { places, apart: free.length - places.length };
 }
 /** Joins a new element to the one it follows when there is only one way to do it, as `follow` does inside a level. */
 export function followWhole(plant: Plant, previous: string | null, added: string): Plant {

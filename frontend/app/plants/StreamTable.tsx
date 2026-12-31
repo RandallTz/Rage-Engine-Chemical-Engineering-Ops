@@ -10,6 +10,7 @@ import { printed } from './engine/displayUnits';
 import type { Basis, MaterialValues } from './engine/usePlantEngine';
 import { isCurrent, type Calculation } from './Calculation';
 import { Swatch } from './matter';
+import { useRoomy } from './useWide';
 import styles from './plants.module.css';
 
 export const TABLE_UNITS = {
@@ -19,13 +20,15 @@ export const TABLE_UNITS = {
   'fraction-mass': { label: 'Mass fraction', basis: 'mass', show: 'fraction' }, 'fraction-mole': { label: 'Mole fraction', basis: 'mole', show: 'fraction' },
 } as const satisfies Record<string, { label: string; basis: Basis; show: 'amount' | 'percent' | 'fraction' }>;
 export type TableUnit = keyof typeof TABLE_UNITS;
-export type StreamTables = { on: boolean; unit: TableUnit; setOn: (on: boolean) => void; choose: (unit: TableUnit) => void };
+/** `on`: they are drawn. `fits`: the window has room to read them; when it has not, they are never drawn. */
+export type StreamTables = { on: boolean; fits: boolean; unit: TableUnit; setOn: (on: boolean) => void; choose: (unit: TableUnit) => void };
 const KEY = 'rage.plants.tables', isUnit = (v: unknown): v is TableUnit => typeof v === 'string' && Object.hasOwn(TABLE_UNITS, v);
 function kept(): { on: boolean; unit: TableUnit } { try { const v = JSON.parse(localStorage.getItem(KEY) ?? '{}'); return { on: v?.on !== false, unit: isUnit(v?.unit) ? v.unit : 'kg/h' }; } catch { return { on: true, unit: 'kg/h' }; } }
 /** Whether the tables are shown, and their unit: the same in Plant and in Results, and the next time. */
 export function useStreamTables(): StreamTables {
   const [state, setState] = useState(kept), change = useCallback((next: Partial<typeof state>) => setState((s) => { const all = { ...s, ...next }; try { localStorage.setItem(KEY, JSON.stringify(all)); } catch { /* Only for this visit. */ } return all; }), []);
-  return useMemo(() => ({ ...state, setOn: (on) => change({ on }), choose: (unit) => change({ unit }) }), [state, change]);
+  const fits = useRoomy();
+  return useMemo(() => ({ ...state, on: state.on && fits, fits, setOn: (on) => change({ on }), choose: (unit) => change({ unit }) }), [state, fits, change]);
 }
 
 /** What a stream carries: the current result, or what was given when it leaves a raw material. Null: not calculated. */
@@ -47,19 +50,21 @@ export function streamRows(plant: Plant, values: MaterialValues | null, chosen: 
 const brief = (x: number) => Number(x.toPrecision(4)).toLocaleString('en', { maximumFractionDigits: 6 });
 const MOST = 6, WIDTH = 178, HEAD = 30, ROW = 21, FOOT = 25;
 
-function StreamTable({ plant, name, values, tables, units, onPick }: { plant: Plant; name: string; values: MaterialValues | null; tables: StreamTables; units: DisplayUnits; onPick: () => void }) {
+function StreamTable({ plant, name, outdated, values, tables, units, onPick }: { plant: Plant; name: string; /** There is a result, of before the last edit. */ outdated: boolean; values: MaterialValues | null; tables: StreamTables; units: DisplayUnits; onPick: () => void }) {
   const { unit, other, rows, total } = streamRows(plant, values, tables.unit, units.convert), more = rows.length - MOST, shown = more > 0 ? rows.slice(0, MOST - 1) : rows;
-  const cell = (v: number | null) => (v !== null ? brief(v) : <span className={styles.pending} title={values ? 'Not known' : 'Not calculated yet'}><span className={styles.hidden}>{values ? 'Not known' : 'Not calculated yet'}</span></span>);
+  const old = !values && outdated, none = values ? 'Not known' : old ? 'The result is outdated' : 'Not calculated yet';
+  const cell = (v: number | null) => (v !== null ? brief(v) : <span className={styles.pending} title={none}><span className={styles.hidden}>{none}</span></span>);
   return <div className={styles.streamTable} role="group" aria-label={`Contents of stream ${name}`}>
     <header><button type="button" className="nopan" aria-label={`Select stream ${name}`} onClick={onPick}>{name}</button>
       <select className="nopan nodrag nowheel" aria-label={`Unit of the tables, at stream ${name}`} title="Change the unit of all the tables" value={tables.unit} onChange={(e) => tables.choose(e.target.value as TableUnit)}>{Object.entries(TABLE_UNITS).map(([id, u]) => <option key={id} value={id}>{u.label}</option>)}</select></header>
     <table><tbody>{shown.map((r) => <tr key={r.id}><th scope="row" title={r.name}><Swatch substances={plant.substances} id={r.id} />{r.name}</th><td>{cell(r.value)}</td></tr>)}{more > 0 && <tr><th scope="row" colSpan={2}>and {rows.length - shown.length} more in Materials</th></tr>}</tbody>
-      <tfoot><tr><th scope="row">Total{other && <small> in {unit}</small>}</th><td>{cell(total)}</td></tr></tfoot></table></div>;
+      <tfoot><tr><th scope="row">Total{other && <small> in {unit}</small>}{old && <small> outdated</small>}</th><td>{cell(total)}</td></tr></tfoot></table></div>;
 }
 /** The streams of a drawing with their tables beside them. */
 export function withTables(plant: Plant, edges: DiagramEdge[], engine: Calculation, tables: StreamTables, units: DisplayUnits, onPick: (id: string) => void): DiagramEdge[] {
   if (!tables.on || !plant.substances.length) return edges;
   const height = HEAD + ROW * Math.min(MOST, plant.substances.length) + FOOT + 4, { basis } = TABLE_UNITS[tables.unit];
-  return edges.map((e) => (e.kind !== 'material' ? e : { ...e, card: { width: WIDTH, height, content: <StreamTable plant={plant} name={e.label ?? ''} values={streamValues(plant, e.id, basis, engine)} tables={tables} units={units} onPick={() => onPick(e.id)} /> } }));
+  return edges.map((e) => (e.kind !== 'material' ? e : { ...e, card: { width: WIDTH, height, content: <StreamTable plant={plant} outdated={!!engine.result && !isCurrent(engine)} name={e.label ?? ''} values={streamValues(plant, e.id, basis, engine)} tables={tables} units={units} onPick={() => onPick(e.id)} /> } }));
 }
-export const TablesButton = ({ tables, className }: { tables: StreamTables; className?: string }) => <button type="button" className={className} onClick={() => tables.setOn(!tables.on)}>{tables.on ? 'Hide tables' : 'Show tables'}</button>;
+/** In a narrow window the tables could not be read, so they are left out and this says where the same numbers are. */
+export const TablesButton = ({ tables, className, instead }: { tables: StreamTables; className?: string; instead: string }) => (!tables.fits ? <span className={styles.noTables}>{instead}</span> : <button type="button" className={className} onClick={() => tables.setOn(!tables.on)}>{tables.on ? 'Hide tables' : 'Show tables'}</button>);
