@@ -1,15 +1,15 @@
 'use client';
 
 /** One level of a hierarchical block diagram. The owner keeps the document; every gesture is a callback. */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Background, BackgroundVariant, BaseEdge, ConnectionLineType, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow,
-  getSmoothStepPath, useReactFlow, useStore,
+  getSmoothStepPath, getViewportForBounds, useReactFlow, useStore,
   type Connection, type Edge, type EdgeChange, type EdgeProps, type Node, type NodeChange, type NodeProps, type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import styles from './blockDiagram.module.css';
-import { below, returnPath, returns, type Return } from './returns';
+import { extent, returnPath, returns, type Return } from './returns';
 
 export type DiagramSide = 'left' | 'right' | 'top' | 'bottom';
 export type DiagramPort = {
@@ -96,18 +96,26 @@ function StreamView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, ta
     {!!data?.note?.length && <EdgeLabelRenderer><div className={styles.note} style={{ transform: data.back ? `translate(-50%, 0) translate(${labelX}px, ${labelY + 12}px)` : `translate(-50%, -100%) translate(${labelX}px, ${labelY - 12}px)` }}>{data.note.map((line) => <span key={line}>{line}</span>)}</div></EdgeLabelRenderer>}</>;
 }
 const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-const fitting = (covered: number, headroom = 0, footroom = 0) => ({ padding: { top: headroom ? `${headroom}px` as const : '7%' as const, bottom: footroom ? `${footroom}px` as const : '7%' as const, left: '5%', right: covered ? `${covered + 24}px` as const : '5%' as const }, maxZoom: 1 }) as const;
+const fitting = (covered: number, headroom = 0, footroom = 0) => ({ padding: { top: headroom ? `${headroom}px` as const : '7%' as const, bottom: footroom ? `${footroom}px` as const : '7%' as const, left: '5%', right: covered ? `${covered + 24}px` as const : '5%' as const }, }) as const;
+type Rect = ReturnType<typeof extent>;
+/** The nodes and the lines below them are fitted as one box, never larger than their own size. */
+function useFit(content: Rect | null, covered: number, headroom: number, footroom: number) {
+  const flow = useReactFlow(), width = useStore((s) => s.width), height = useStore((s) => s.height);
+  return useCallback((duration = 0) => {
+    if (content && width && height) void flow.setViewport(getViewportForBounds(content, width, height, 0.2, 1, fitting(covered, headroom, footroom).padding), { duration });
+  }, [flow, content, covered, headroom, footroom, width, height]);
+}
 /** While the whole drawing is in view it stays in view, whatever is added or however the window changes. */
-function KeepInView({ nodes, selection, covered, headroom, footroom, still }: { headroom: number; footroom: number; nodes: DiagramNode[]; selection: readonly string[]; covered: number; still: boolean }) {
-  const flow = useReactFlow(), width = useStore((s) => s.width), height = useStore((s) => s.height), last = useRef<{ width: number; height: number; covered: number; nodes: DiagramNode[] } | null>(null);
-  useEffect(() => {
-    if (!width || !height) return;
-    const before = last.current; last.current = { width, height, covered, nodes }; if (!before) return;
+function KeepInView({ nodes, content, lanes, selection, covered, still, start, fit }: { nodes: DiagramNode[]; content: Rect | null; lanes: number; selection: readonly string[]; covered: number; still: boolean; start: boolean; fit: (duration?: number) => void }) {
+  const flow = useReactFlow(), width = useStore((s) => s.width), height = useStore((s) => s.height), last = useRef<{ width: number; height: number; covered: number; count: number; lanes: number; content: Rect | null } | null>(null);
+  useLayoutEffect(() => {
+    if (!width || !height || !still) return;
+    const before = last.current; last.current = { width, height, covered, count: nodes.length, lanes, content }; if (!before) { if (start) fit(); return; }
     const room = before.width !== width || before.height !== height || before.covered > covered; // A panel that opens does not move the node just clicked.
-    if ((!room && before.nodes.length === nodes.length) || !nodes.length) return;
-    const { x, y, zoom } = flow.getViewport(), seen = (rows: DiagramNode[], w: number, h: number, edge: number) => rows.every((n) => n.position[0] * zoom + x >= edge && n.position[1] * zoom + y >= edge && (n.position[0] + n.width) * zoom + x <= w - edge && (n.position[1] + n.height) * zoom + y <= h - edge);
-    if (seen(before.nodes, before.width, before.height, 0) && (room || !seen(nodes, width - covered, height, 16))) void flow.fitView({ ...fitting(covered, headroom, footroom), duration: calm() ? 0 : 220 });
-  }, [nodes, width, height, covered, headroom, footroom, flow]);
+    if ((!room && before.count === nodes.length && before.lanes === lanes) || !content) return;
+    const { x, y, zoom } = flow.getViewport(), seen = (r: Rect | null, w: number, h: number, edge: number) => !r || (r.x * zoom + x >= edge && r.y * zoom + y >= edge && (r.x + r.width) * zoom + x <= w - edge && (r.y + r.height) * zoom + y <= h - edge);
+    if (seen(before.content, before.width, before.height, -1) && (room || !seen(content, width - covered, height, 16))) fit(calm() ? 0 : 220);
+  }, [nodes, content, lanes, width, height, covered, still, start, fit, flow]);
   const chosen = selection.length === 1 && covered && still ? nodes.find((n) => n.id === selection[0]) : undefined;
   useEffect(() => {
     if (!chosen) return;
@@ -129,16 +137,20 @@ function Around({ under, over }: Pick<BlockDiagramProps, 'under' | 'over'>) {
   }), [x, y, zoom, flow, frame]);
   return <>{under && <div className={styles.under}>{under(view)}</div>}{over && <div className={styles.over}>{over(view)}</div>}</>;
 }
+function View({ content, covered, headroom, footroom, ...rest }: Omit<Parameters<typeof KeepInView>[0], 'fit'> & { headroom: number; footroom: number }) {
+  const fit = useFit(content, covered, headroom, footroom);
+  return <><Tools fit={fit} /><KeepInView {...rest} content={content} covered={covered} fit={fit} /></>;
+}
 const nodeTypes = { block: BlockView }, edgeTypes = { stream: StreamView };
 
-function Tools({ covered, headroom, footroom }: { covered: number; headroom: number; footroom: number }) {
+function Tools({ fit }: { fit: (duration?: number) => void }) {
   const flow = useReactFlow(), zoom = useStore((s) => s.transform[2]);
   return (
     <div className={styles.tools} role="group" aria-label="View">
       <button type="button" onClick={() => void flow.zoomOut()} aria-label="Zoom out">−</button>
       <button type="button" className={styles.zoom} onClick={() => void flow.zoomTo(1)} aria-label={`Zoom ${Math.round(zoom * 100)} percent. Set to 100 percent`}>{Math.round(zoom * 100)}%</button>
       <button type="button" onClick={() => void flow.zoomIn()} aria-label="Zoom in">+</button>
-      <button type="button" onClick={() => void flow.fitView(fitting(covered, headroom, footroom))}>Fit</button>
+      <button type="button" onClick={() => fit()}>Fit</button>
     </div>
   );
 }
@@ -158,8 +170,11 @@ function Level(props: BlockDiagramProps) {
       handles: block.ports.map((p) => ({ id: p.id, type: p.direction === 'out' ? 'source' as const : 'target' as const, position: POSITIONS[p.side], x: p.x - PORT / 2, y: p.y - PORT / 2, width: PORT, height: PORT })),
     };
   }), [nodes, dragged, chosen, onMove]);
-  const back = useMemo(() => returns(nodes.map((n) => (Object.hasOwn(dragged, n.id) ? { ...n, position: dragged[n.id] } : n)), edges), [nodes, edges, dragged]);
-  const footroom = Math.max(names, back.size ? below(nodes, back) : 0); // The drawing is never fitted larger than its own size, so this is enough at any zoom.
+  const { back, content, footroom } = useMemo(() => {
+    const placed = nodes.map((n) => (Object.hasOwn(dragged, n.id) ? { ...n, position: dragged[n.id] } : n)), lanes = returns(placed, edges), all = placed.length ? extent(placed, lanes) : null;
+    const under = all ? all.y + all.height - Math.max(...placed.map((n) => n.position[1] + n.height)) : 0; // The lanes can already leave room under the lowest names.
+    return { back: lanes, content: all, footroom: lanes.size && under >= names ? 8 : names };
+  }, [nodes, edges, dragged, names]);
   const drawn = useMemo<LabelledEdge[]>(() => edges.map((e) => ({
     id: e.id, type: 'stream', source: e.from.node, sourceHandle: e.from.port, target: e.to.node, targetHandle: e.to.port, label: e.label, data: { kind: e.kind, note: e.note, back: back.get(e.id) },
     selected: chosen.has(e.id), ariaLabel: e.spoken ?? e.label, className: `${styles.edge} ${e.kind ? `kind-${e.kind}` : ''}`,
@@ -198,12 +213,11 @@ function Level(props: BlockDiagramProps) {
       onDragOver={(e) => { if (e.dataTransfer.types.includes(ITEM)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
       onDrop={(e) => { const item = e.dataTransfer.getData(ITEM); if (!item || !flow.current) return; e.preventDefault(); const p = flow.current.screenToFlowPosition({ x: e.clientX, y: e.clientY }); onDropItem?.(item, [Math.round(p.x), Math.round(p.y)]); }}
       nodesConnectable={!!onConnect} nodesDraggable={!!onMove} deleteKeyCode={null} zoomOnDoubleClick={false} connectionRadius={26} connectionLineType={ConnectionLineType.SmoothStep}
-      fitView={startFitted} fitViewOptions={fitting(covered, headroom, footroom)} minZoom={0.2} maxZoom={3} multiSelectionKeyCode={['Control', 'Meta', 'Shift']} selectionKeyCode="Shift" elevateNodesOnSelect={false} selectNodesOnDrag={false}
+      minZoom={0.2} maxZoom={3} multiSelectionKeyCode={['Control', 'Meta', 'Shift']} selectionKeyCode="Shift" elevateNodesOnSelect={false} selectNodesOnDrag={false}
     >
       <Background variant={ground.pattern === 'dots' ? BackgroundVariant.Dots : BackgroundVariant.Lines} gap={ground.gap} size={ground.pattern === 'dots' ? 2.6 : undefined} color="var(--diagram-grid, #1b2027)" />
       {(props.under || props.over) && <Around under={props.under} over={props.over} />}
-      <Tools covered={covered} headroom={headroom} footroom={footroom} />
-      <KeepInView nodes={nodes} selection={selection} covered={covered} headroom={headroom} footroom={footroom} still={!Object.keys(dragged).length} />
+      <View nodes={nodes} content={content} lanes={back.size} selection={selection} covered={covered} headroom={headroom} footroom={footroom} still={!Object.keys(dragged).length} start={startFitted} />
       {!nodes.length && empty && <div className={styles.empty}>{empty}</div>}
     </ReactFlow>
   );

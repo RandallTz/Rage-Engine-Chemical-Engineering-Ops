@@ -93,7 +93,9 @@ export function UnitSection({ edit, engine, block }: { edit: EditPlant; engine: 
   if (!row) return <Section title="Calculation">{engine.check === 'loading' ? <System block>Asking the Engine</System> : <CheckProblem engine={engine} />}</Section>;
   const chosen = row.options.find((o) => same(o.reference, row.chosen)), notes = engine.findings.filter((f: EngineFinding) => f.block === block.id && f.severity === 'note');
   // A note about one declared value is advice to act on. The others say what the unit takes for granted.
-  const found = notes.filter((n) => n.code === 'duty_found'), advice = notes.filter((n) => !found.includes(n) && (n.field?.startsWith('conditions.') || n.code === 'outside_tested_flow')), assumed = notes.filter((n) => !advice.includes(n) && !found.includes(n));
+  // "This heat gives this temperature" is not said beside a refusal, nor when the run did not confirm it.
+  const denied = engine.failed || engine.findings.some((f) => f.severity === 'wrong') || (!engine.outdated && !!engine.result?.notices.some((n) => n.code === 'temperature_not_reached' && n.block === block.id));
+  const duty = notes.filter((n) => n.code === 'duty_found'), found = denied ? [] : duty, advice = notes.filter((n) => !duty.includes(n) && (n.field?.startsWith('conditions.') || n.code === 'outside_tested_flow')), assumed = notes.filter((n) => !advice.includes(n) && !duty.includes(n));
   const options = [...row.options].sort((a, b) => Number(b.fits) - Number(a.fits));
   return <Section title="Calculation">
     {row.status === 'chosen' ? <System state="ok" block>The Engine takes it as {row.calculatedAs}</System> : row.status === 'choose' ? <System state="todo" block>{row.reason ?? 'Choose the published unit that calculates it.'}</System> : <System block>{row.reason}</System>}
