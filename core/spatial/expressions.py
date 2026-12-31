@@ -13,7 +13,31 @@ from .errors import SpatialError
 FUNCTIONS = {'exp': (sp.exp, np.exp), 'log': (sp.log, np.log), 'sin': (sp.sin, np.sin), 'cos': (sp.cos, np.cos),
              'tan': (sp.tan, np.tan), 'tanh': (sp.tanh, np.tanh), 'sinh': (sp.sinh, np.sinh), 'cosh': (sp.cosh, np.cosh),
              'atan': (sp.atan, np.arctan), 'abs': (sp.Abs, np.abs)}
-_NUMERIC = {**{symbolic: numeric for symbolic, numeric in FUNCTIONS.values()}, sp.sign: np.sign}
+
+
+class Log1p(sp.Function):
+    """log(1 + s), exact also for a small s."""
+    nargs = 1
+
+    def fdiff(self, argindex=1):
+        return 1 / (1 + self.args[0])
+
+    def _eval_is_extended_real(self):
+        return self.args[0].is_extended_real
+
+
+class Expm1(sp.Function):
+    """exp(s) - 1, exact also for a small s."""
+    nargs = 1
+
+    def fdiff(self, argindex=1):
+        return sp.exp(self.args[0])
+
+    def _eval_is_extended_real(self):
+        return self.args[0].is_extended_real
+
+
+_NUMERIC = {**{symbolic: numeric for symbolic, numeric in FUNCTIONS.values()}, sp.sign: np.sign, Log1p: np.log1p, Expm1: np.expm1}
 # Keys of a linear form: FREE, (VALUE, u), (GRADIENT, u), (SLOPE, u, axis) for the coefficient of du/dx and
 # (FLUX, u, axis) for the K of d/dx(K du/dx). (RATE, u) is the coefficient of du/dt.
 MAX_STEPS = 20

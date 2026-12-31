@@ -3,7 +3,7 @@
 The recipe holds the mesh, the regions and the data; the equations and the
 conditions are read again from the deduction on every request.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -14,7 +14,7 @@ from core.resultados import conjunto, eje, leer_resultados, serie
 from . import linear
 from .errors import SpatialError
 from .finite_volume import solve
-from .notices import notices, time_layers
+from .notices import RELEVANT, notices, time_layers
 from .problem import ABSOLUTE, read_problem
 from .recipe import MAX_REGIONS, Data, read_data, read_mesh, read_times
 from .structured import REFINEMENT, largest, to_mesh
@@ -225,16 +225,16 @@ def _march(problem, data, grid, mesh, coefficients, times, chosen=None):
     def half(instant):
         begins, sizes = chosen.path
         return sizes[max(0, np.searchsorted(begins, instant + 1e-12 * times.duration, side='right') - 1)] / 2
-    forcing = Forcing(lambda t, inside: data.at(t, inside).supplies(mesh), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh)) if problem.driven_in_time else None
+    forcing = Forcing(lambda t, inside: data.at(t, inside).supplies(mesh), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh),
+                      (lambda t, inside: data.at(t, inside).spreads(mesh)) if chosen is None else None) if problem.driven_in_time else None
     record = march(mesh, coefficients, data.starts(mesh), times.instants, times.tolerance * (1 if chosen is None else CHECK_TOLERANCE), keep, forcing, half if chosen else None, watch if chosen is None else None)
     return frames, views, record, seen
 
 
 def _same_supply(problem, chosen, finer):
     """What the sources and the given fluxes supply does not depend on the mesh nor on the field, so both runs, and two counts in each, must agree."""
-    (stages, looks, size), (again, more, large) = chosen.given, finer.given
-    size = np.maximum(size, large)
-    wrong = np.argwhere(np.max(np.abs(np.stack([stages - looks, again - more, stages - again])), axis=0) > SUPPLIED * size)
+    (stages, missed, size), (again, more, large) = chosen.given, finer.given
+    wrong = np.argwhere(np.max(np.stack([missed, more, np.abs(stages - again)]), axis=0) > SUPPLIED * np.maximum(size, large))
     if len(wrong):
         what, n = wrong[0]
         _fail('not_accurate', 'spatial', 'The steps do not follow ' + ('the source' if what == 0 else 'the given flux') + ' in the balance of ' + problem.fields[n]
@@ -262,6 +262,7 @@ def resolve(request):
     for number, which in enumerate((grid, grid.refined(REFINEMENT))):
         check()
         mesh = to_mesh(which, sides)
+        data = data if number else data.exact(mesh)
         coefficients = data.coefficients(mesh)
         if times is None:
             with np.errstate(all='ignore'), linear.observed() as reports:
@@ -273,6 +274,8 @@ def resolve(request):
         else:
             with linear.observed() as reports:
                 frames, views, record, seen = _march(problem, data, grid, mesh, coefficients, times, found[0][4] if number else None)
+                if number == 0:
+                    data.confirm(record.highest)
             checks = _checks_in_time(problem, record, views, times.tolerance * CHECK_TOLERANCE ** number)
         failed = [row for row in checks if not row['valor'] <= row['tolerancia']]
         if failed:
@@ -286,11 +289,24 @@ def resolve(request):
     return _publish(model_id, problem, recipe, grid, data, times, systems, *found)
 
 
-def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen):
+def _uneven_in_time(problem, mesh, record):
+    """The sources and given amounts that changed much inside the cells at some step, as ``Coefficients.uneven``.
+
+    What they gave while they did, inside a cell, must be a part that counts of what they gave to one: the tail of a pulse is not.
+    """
+    made, inside, found = *record.uneven, []
+    for i, field in enumerate(problem.fields):
+        parts = [('source', None, slice(mesh.cells))] + [('condition', c.side, mesh.cells + mesh.on(c.side)) for c in problem.conditions if c.field == field]
+        found += [(field, what, side) for what, side, at in parts if np.max(inside[i, at]) > RELEVANT * np.max(made[i, at])]
+    return tuple(found)
+
+
+def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record):
     """Notices of every instant after the start, once each, and those of the start itself."""
     if times is None:
         return notices(problem, data, grid, mesh, coefficients, frames[0].solution)
     found, marked = {}, set()
+    uneven = _uneven_in_time(problem, mesh, record)      # of every step
     looks = [(t, n) for n, t in enumerate(times.instants) if n]
     if problem.driven_in_time:      # the sides may differ only between two results
         steps = seen['instants']
@@ -300,6 +316,7 @@ def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen):
         now, then = data.at(instant), coefficients
         if problem.driven_in_time:
             then = now.coefficients(mesh)
+            then = replace(then, uneven=tuple(dict.fromkeys((*then.uneven, *uneven))))
         rows, sides = notices(problem, now, grid, mesh, then, frames[n].solution)
         marked |= sides
         for row in rows:
@@ -311,7 +328,7 @@ def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, fine
     mesh, coefficients, frames, views, record, seen, checks = chosen
     axes, rows, in_time = problem.axes, _field_rows(problem), times is not None
     lead, over = ([problem.time], lambda values: values) if in_time else ([], lambda values: values[0])
-    found, marked = _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen)
+    found, marked = _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record)
     early = {}
     if in_time:
         early, more = time_layers(problem, data, mesh, coefficients, frames, times.instants)

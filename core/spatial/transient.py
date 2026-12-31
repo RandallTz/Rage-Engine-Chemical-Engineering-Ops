@@ -37,6 +37,7 @@ LOOKS, SHARES = (np.polynomial.legendre.leggauss(8)[k] / 2 + (0.5, 0)[k] for k i
 SAME = 1e-12                 # of the duration: a turn nearer than this to a result is at that result
 SMALLEST = 1e-280         # a row of smaller numbers has no digits left to check: they end at 1e-308, far from a side that has just changed
 TINY = 1e-12                # of what the largest supply would make in the whole duration: a field that is still smaller has not begun to change
+ROUNDED = 1e-5              # with the 1e-9 that a balance may fail by, 1e-14 of the flows that it is made of: their rounding
 CLOSED = 1e-13              # imbalance of a cell, relative to all that is exchanged, that needs no correction
 
 
@@ -48,6 +49,7 @@ class Forcing:
     ahead: object = lambda instants, inside: None   # told all the instants of a step before they are asked for
     allows: object = lambda begins, ends: True      # whether a step may go from one instant to the other
     peaks: tuple = ()           # instants at which each of them is about its largest
+    spreads: object = None      # (instant, inside) -> (2, m, cells and faces): their size, and how large they are inside a cell where they change much
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,9 @@ class Record:
     limits: tuple               # per field: lowest and highest value of the start and the surroundings when nothing else drives it, or None
     spans: np.ndarray           # (m,): range of each field, which measures the error of a step
     path: tuple                 # (instants at which the steps begin, their sizes)
-    given: tuple = None         # what the sources, and the sides with a given flux, supplied: ((2, m) by the stages, by a finer look, its absolute value)
+    given: tuple = None         # what the sources, and the sides with a given flux, supplied, each (2, m): by the stages, how far a finer look is from it in all the cells, and the sizes added
+    highest: np.ndarray = None  # (m, cells and faces): of the sources and given amounts at any step
+    uneven: np.ndarray = None   # (2, m, cells and faces): ``Forcing.spreads`` added over the time
 
 
 def _growth(data):
@@ -108,7 +112,9 @@ class _Walk:
         self.factors, self.each = OrderedDict(), 0.0        # by level, and the MB of the latest
         self.stored, self.made, self.left = np.zeros(self.m), np.zeros(self.m), np.zeros((self.m, len(mesh.parts)))
         self.turned = np.zeros(self.m)      # all that was exchanged, to compare the accumulated balance
-        self.given = np.zeros((3, 2, self.m))
+        self.given, self.uneven = np.zeros((3, self.m, self.n + len(self.system.last))), np.zeros((2, self.m, self.n + len(self.system.last)))
+        self.largest = np.zeros_like(self.uneven[0])
+        self.most = self.gross.max(axis=1)       # of the flows between cells
         self.balance, self.cell_balance, self.residual = np.zeros(self.m), np.zeros(self.m), 0.0
 
     def _least(self, data, duration):
@@ -143,13 +149,13 @@ class _Walk:
             self.system.follow(gamma)
         self.supplied = self.system.supplied(self.reference)
         self.source = source * self.mesh.volumes + self.constant
-        self.pure = np.zeros((2, self.m))
-        self.pure[0] = np.sum(source * self.mesh.volumes, axis=1)
+        self.pure = np.zeros((self.m, self.n + len(self.system.last)))
+        self.pure[:, :self.n] = source * self.mesh.volumes
         for i in range(self.m):
             held, walls = self.system.surroundings(i)
             if walls.size:
                 self.lowest[i], self.highest[i] = min(self.lowest[i], walls.min()), max(self.highest[i], walls.max())
-            self.pure[1, i] = np.sum((self.system.area * self.system.sides[i][2])[~held])
+            self.pure[i, self.n:] = np.where(held, 0.0, self.system.area * self.system.sides[i][2])
             self.free[i] &= not np.any(source[i]) and not np.any(self.system.sides[i][2][~held])
 
     def _supply(self):
@@ -207,12 +213,17 @@ class _Walk:
         """(error over the tolerance, what the step would leave) for one step."""
         matrix, invert = self._factor(level, step)
         speeds, rows, residual, supply, inside = [], [], 0.0, 0.0, at + step / 2
-        given = np.zeros((3, 2, self.m))
+        given, uneven, largest = np.zeros_like(self.given), np.zeros_like(self.uneven), self.largest
         if self.forcing is not None:
             self.forcing.ahead([float(at + place * step) for place in (*LOOKS, *PLACES)], inside)
             for place, share in zip(LOOKS, SHARES):
-                self._take(*self.forcing.supplies(at + place * step, inside))
-                given[1:] += step * share * np.stack([self.pure, np.abs(self.pure)])
+                now = self.forcing.supplies(at + place * step, inside)
+                self._take(*now)
+                largest = np.maximum(largest, np.abs(np.concatenate(now, axis=1)))
+                given[1] += step * share * self.pure
+                given[2] += step * share * np.abs(self.pure)
+                if self.forcing.spreads is not None:
+                    uneven += step * share * self.forcing.spreads(at + place * step, inside)
                 supply = supply + share * self._supply()
         for i, place in enumerate(PLACES):
             check()
@@ -235,15 +246,17 @@ class _Walk:
         spans = np.maximum(spans, np.ptp(np.concatenate([values, self.start - self.reference[:, None]], axis=1), axis=1))
         size = np.maximum(np.maximum(spans, self.least), 1e-10 * np.max(np.abs(values + self.reference[:, None]), axis=1))
         ratio = float(np.max(np.max(np.maximum(np.abs(error), missed), axis=1) / np.where(size > 0, size, 1.0))) / tolerance
-        return (ratio if math.isfinite(ratio) else math.inf), (change, flows, made, rows, residual, spans, given)
+        return (ratio if math.isfinite(ratio) else math.inf), (change, flows, made, rows, residual, spans, given, uneven, largest)
 
     def accept(self, step, found):
-        change, flows, made, rows, residual, self.spans, given = found
+        change, flows, made, rows, residual, self.spans, given, uneven, self.largest = found
         self.given += given
+        self.uneven += uneven
         self.values = self.values + change
         self.flowing += self.system.flows(change)
         self.reacting = self.reacting + self.system.reacted(change)
         self.gross = self._gross()
+        self.most = np.maximum(self.most, self.gross.max(axis=1))
         left = step * sum(b * row[0] for b, row in zip(WEIGHTS, rows))
         produced = step * sum(b * row[1] for b, row in zip(WEIGHTS, rows))
         defect = step * sum(b * row[2] for b, row in zip(WEIGHTS, rows))
@@ -251,7 +264,8 @@ class _Walk:
         exchanged = np.sum(np.abs(left), axis=1) + np.sum(np.abs(produced), axis=1) + np.sum(np.abs(stored), axis=1)
         # Near equilibrium the flows cancel: what is left of them is rounding of what they would be one by one.
         gross = np.stack([np.sum(self.system.area * e * np.abs(row[self.system.last])) for e, row in zip(self.system.exchange, self.values)]) + np.sum(np.abs(self.supplied), axis=1)
-        scale = np.maximum(exchanged, 1e-5 * step * gross)
+        # A closed body that has settled exchanges nothing, and the flows between its cells still carry the rounding of the largest that they were.
+        scale = np.maximum(exchanged, ROUNDED * step * np.maximum(gross, self.most))
         self.turned += scale
         scale = np.where(scale > 0, scale, 1.0)
         self.balance = np.maximum(self.balance, np.abs(stored.sum(axis=1) + left.sum(axis=1) - produced.sum(axis=1)) / scale)
@@ -274,6 +288,12 @@ class _Walk:
         self.flows, self.producing = self.flowing.copy(), self.source + self.reacting
         self.flows[:, self.mesh.inner:] -= self.supplied
         self.spans = np.maximum(self.highest - self.lowest, np.ptp(self.start, axis=1))
+
+
+def _supplied(given, cells):
+    """(3, 2, m) from the counts of every cell and face. Differences are added without their signs: a source may have a total of zero."""
+    rows = given[0], np.abs(given[0] - given[1]), given[2]
+    return tuple(np.stack([row[:, part].sum(axis=1) for part in (slice(cells), slice(cells, None))]) for row in rows)
 
 
 def march(mesh, coefficients, start, instants, tolerance, keep, forcing=None, longest=None, watch=None):
@@ -327,4 +347,4 @@ def march(mesh, coefficients, start, instants, tolerance, keep, forcing=None, lo
     turned = np.where(walk.turned > 0, walk.turned, 1.0)
     limits = tuple((float(low), float(high)) if free else None for low, high, free in zip(walk.lowest, walk.highest, walk.free))
     return Record(steps, rejected, min(sizes), max(sizes), float(walk.residual), walk.balance, walk.cell_balance, np.abs(walk.stored + walk.left.sum(axis=1) - walk.made) / turned, limits, walk.spans,
-                  (np.array(places), np.array(sizes)), tuple(walk.given))
+                  (np.array(places), np.array(sizes)), _supplied(walk.given, walk.n), walk.largest, walk.uneven)

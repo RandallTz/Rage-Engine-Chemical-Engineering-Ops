@@ -14,7 +14,7 @@ import sympy as sp
 from core.cancellation import check
 
 from .errors import SpatialError
-from .expressions import evaluate, far, gathered, logarithm, steps, symbol
+from .expressions import Expm1, Log1p, evaluate, far, gathered, logarithm, steps, symbol
 
 PRECISION = 1e-6            # of the mean of the cell
 PATIENCE = 300_000          # pieces examined before the precision is made a hundred times looser, at most twice: a jump along a slanted line needs it
@@ -33,7 +33,7 @@ WAVES = (sp.sin, sp.cos)
 SMALLEST, LARGEST = 5e-324, 1.7e308
 ROOM = 1e-9                 # rounding of the bounds, of the largest one
 HIGH = 10                   # powers whose numbers may be too small or too large to be written
-RISING = {sp.sinh: np.sinh, sp.tanh: np.tanh, sp.atan: np.arctan, sp.sign: np.sign}
+RISING = {sp.sinh: np.sinh, sp.tanh: np.tanh, sp.atan: np.arctan, sp.sign: np.sign, Expm1: np.expm1, Log1p: lambda s: np.log1p(np.maximum(s, -1.0))}
 # Gauss points and weights on a piece of size one. A corner of the expression can make two rules agree by chance, so three rules are compared.
 FOUR = (np.polynomial.legendre.leggauss(4)[0] / 2, np.polynomial.legendre.leggauss(4)[1] / 2)
 THREE = (np.array([-np.sqrt(0.6), 0.0, np.sqrt(0.6)]) / 2, np.array([5, 8, 5]) / 18)

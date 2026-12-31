@@ -16,7 +16,7 @@ from scipy.special import erf, erfc, erfcx
 
 from core.cancellation import Cancelled, stoppable
 from core.resultados import ErrorResultados, leer_resultados
-from core.spatial import changes, resolve, transient
+from core.spatial import changes, execution, resolve, transient
 from core.spatial.errors import SpatialError
 from core.spatial.finite_volume import Coefficients
 from core.spatial.recipe import Data
@@ -922,6 +922,90 @@ def test_numbers_that_bring_back_a_power_of_place_stay_beside_it(monkeypatch):
     model.start_at('T_0')
     result = run(model, (10, 10), {**SOLID, 'T_0': (300.0, 'K'), 'S_0': (1e9, 'W/m3'), 'a_0': (1e-5, 'm'), 'b': (0.02, 'm'), 'w_0': (20.0, 's')}, (100, 's', 1, 1e-5))
     assert of(result, 'made:T')[-1] == pytest.approx(1e9 * 1e-5 / 28 * 0.02 * 20 * (1 - math.exp(-5)) ** 2, rel=1e-6)
+
+
+def alone(source, values, cells, time, diffusion=1e-5, start='0', sizes=('10',)):
+    """A closed body with a species and the given data: ``values`` maps a name to (value, unit)."""
+    model = Species(sizes=sizes, produced=source, transient=True, parameters=tuple((n, u) for n, (_, u) in values.items()))
+    for side in ('left', 'right', 'bottom', 'top')[:2 * len(sizes)]:
+        model.gradient_on(side)
+    model.start_at(start)
+    return run(model, cells, {D: (diffusion, DIFF), **values}, time)
+
+
+def codes(result):
+    return {n['code'] for n in report(result)['notices']}
+
+
+def test_lost_digits_of_a_source_in_time():
+    """(exp(g t) - 1)/g is t. With a second difference nothing is left of it, and the steps find nothing larger."""
+    values = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (1e-13, '1'), 'w_0': (1.0, 's')}
+    assert of(alone('S_0*(exp(g*t/w_0)-1)/g', values, 5, (10, 's', 1, 1e-5)), 'made:' + RHO)[-1] == pytest.approx(0.1 * 50, rel=1e-6)
+    refused('digits_lost', lambda: alone('S_0*(exp(g*t/w_0)-1-g*t/w_0)/g^2', values, 5, (10, 's', 1, 1e-2)))
+
+
+@pytest.mark.parametrize('source, cells, sizes', [('S_0*(1+x/b)*exp(-((t-t_m)/w_0)^2)', 20, ('10',)), ('S_0*(1+x/b)*(1+y/b)*exp(-((t-t_m)/w_0)^2)', (10, 10), ('10', '5'))])
+def test_a_smooth_source_that_has_ended_is_not_uneven(source, cells, sizes):
+    values = {'S_0': (1.0, 'kg/(m3*s)'), 'b': (0.1, 'm'), 't_m': (50.0, 's'), 'w_0': (2.0, 's')}
+    assert 'uneven_data' not in codes(alone(source, values, cells, (100, 's', 2, 1e-4), sizes=sizes))
+
+
+def test_a_thin_source_between_two_looks_keeps_its_notice(monkeypatch):
+    """It lasts 0.1 s of 100, and nothing else tells that the value beside it is wrong by a factor of eight."""
+    monkeypatch.setattr(execution, 'LOOKS', 2)      # the first and the last step: a longer calculation has thousands between two looks
+    source = 'S_0+S_1*exp(-((x-x_0)/d)^2)*exp(-((t-t_m)/w_0)^2)'
+    values = {'S_0': (1.0, 'kg/(m3*s)'), 'S_1': (1e5, 'kg/(m3*s)'), 'x_0': (0.0325, 'm'), 'd': (1e-5, 'm'), 't_m': (40.1, 's'), 'w_0': (0.1, 's')}
+    assert 'uneven_data' in codes(alone(source, values, 20, (100, 's', 1, 1e-3), 1e-10))
+    assert 'uneven_data' not in codes(alone(source, {**values, 'S_1': (1e-3, 'kg/(m3*s)')}, 20, (100, 's', 1, 1e-3), 1e-10))
+
+
+def test_a_closed_body_that_settles_is_solved():
+    """Nothing crosses its sides, so at the end nothing is exchanged but the rounding of the flows between its cells."""
+    values = {'r_0': ('300', 'kg/m3'), 'b': ('0.03', 'm')}
+    for duration in (1e5, 1e7):
+        result = alone('0', values, (16, 12), (duration, 's', 2, 1e-4), 1e-4, 'r_0*(1+x/b/10)', ('10', '5'))
+        assert of(result, 'field:' + RHO)[-1] == pytest.approx(np.full((16, 12), 300 * (1 + 0.05 / 0.3)), rel=1e-10)
+
+
+@pytest.mark.parametrize('lost', ['cell', 'change'])
+def test_an_imbalance_in_a_settled_body_is_refused(monkeypatch, lost):
+    """1e-12 of the first flows, a hundred times their rounding."""
+    stage = transient._Walk._stage
+
+    def leaking(self, earlier, step, matrix, invert):
+        change, flows, made, net, found = stage(self, earlier, step, matrix, invert)
+        leak = np.zeros_like(net)
+        leak[0, 3] = 1e-12 * self.most[0]
+        return (change, flows, made, net + leak, found) if lost == 'cell' else (change + leak * step / self.capacity, flows, made, net, found)
+    monkeypatch.setattr(transient._Walk, '_stage', leaking)
+    with pytest.raises(SpatialError) as caught:
+        alone('0', {'r_0': ('300', 'kg/m3'), 'b': ('0.03', 'm')}, (16, 12), (1e7, 's', 2, 1e-4), 1e-4, 'r_0*(1+x/b/10)', ('10', '5'))
+    assert caught.value.code == 'not_accurate' and 'Balance of' in str(caught.value)
+
+
+def test_a_source_whose_total_is_zero():
+    """What one half gains the other loses. With K p'' = -(x - L/2)/K the field grows as t p(x) once the start is forgotten."""
+    values = {'S_0': (1.0, 'kg/(m4*s2)'), 'a': (0.05, 'm')}
+    result = alone('S_0*(x-a)*t', values, 40, (100, 's', 2, 1e-5), 1e-3)
+    x, p = sp.symbols('x p')
+    first = sp.integrate(-(x - 0.05) / 1e-3, (x, 0, x))
+    shape = sp.integrate(first, x)
+    shape -= sp.integrate(shape, (x, 0, 0.1)) / 0.1
+    second = sp.integrate(shape / 1e-3, (x, 0, x))
+    late = sp.integrate(second, x)
+    late -= sp.integrate(late, (x, 0, 0.1)) / 0.1
+    exact = [float((100 * shape + late).subs(x, (n + 0.5) * 0.1 / 40)) for n in range(40)]
+    assert of(result, 'field:' + RHO)[-1] == pytest.approx(exact, abs=2e-3 * max(exact))
+    assert abs(of(result, 'made:' + RHO)[-1]) < 1e-12
+
+
+def test_a_source_whose_total_is_zero_is_counted_in_each_cell(monkeypatch):
+    attempt = transient._Walk.attempt
+    monkeypatch.setattr(changes.Watch, 'allows', lambda *_: True)
+    monkeypatch.setattr(transient._Walk, 'attempt', lambda self, *a: (lambda error, found: (min(error, 1.0), found))(*attempt(self, *a)))
+    with pytest.raises(SpatialError) as caught:
+        alone('S_0*(x-a)*exp(-((t-t_m)/w_0)^2)', {'S_0': (1.0, 'kg/(m4*s)'), 'a': (0.05, 'm'), 't_m': (1234.0, 's'), 'w_0': (40.0, 's')}, 10, (3600, 's', 1, 1e-4))
+    assert caught.value.code == 'not_accurate' and 'do not follow the source' in str(caught.value)
 
 
 def test_a_pulse_of_the_surroundings_enters_a_clean_body():

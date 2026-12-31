@@ -17,6 +17,7 @@ from core import unidades as un
 
 from .changes import Turns, Watch
 from .errors import SpatialError
+from .digits import LOST, beside, kept, refuse
 from .expressions import evaluate, fixed, gathered, groups_of, proportion, separated, steps, symbol
 from .finite_volume import Coefficients
 from .means import bounds, means, nested
@@ -218,6 +219,8 @@ GIVEN = 1000        # largest exponent written as a number: a whole power has bo
 NEAR = 10.0         # times the largest value found: how much larger one that was not found may be
 KEPT = 64           # intervals between turns whose means are kept
 LOOKS, SOME = 200, 64       # intervals of time, and places of each region, where the largest value is looked for
+EXAMINED, MOMENTS = 1000, 9     # places, and instants of each interval between turns, where the digits of the data are looked at first
+NARROWEST = 1e3     # times its mean in a cell: the most that a change inside it is taken to be, where the mean may be only what is left of opposite parts
 UNEVEN = 0.5        # standard deviation of a term inside its cells, over its size, from which the result says that the mesh does not follow it
 
 
@@ -231,11 +234,21 @@ def digits_lost(factors, body):
         return not all(np.all(other / PLAIN <= 1e-12 * reference) for other in others)
 
 
+def _changes_much(row, wide, sizes):
+    """Whether what is given changes much inside the cells: ``row`` is its mean in each one, and ``wide`` its standard deviation."""
+    return bool(np.any(wide) and np.sum(wide * sizes) > UNEVEN * np.sum(np.hypot(row, wide) * sizes))
+
+
+def _without_tails(found, spread):
+    """The means without the tail of a function such as exp(-t^2). Where the tail is all that there is, nothing is uneven either."""
+    return np.where(np.abs(found) < NOTHING, 0.0, found), np.where(np.hypot(found, spread) < NOTHING, 0.0, spread)
+
+
 class Data:
     """Values of the coefficients of a problem at the points of any mesh; ``at`` fixes the instant of a model that depends on time."""
 
     def __init__(self, problem, constants, fields):
-        self.problem, self.constants, self.fields, self.stops, self.inside, self.kept = problem, constants, fields, (), None, {}
+        self.problem, self.constants, self.fields, self.stops, self.inside, self.kept, self.doubts = problem, constants, fields, (), None, {}, ()
         self.turns = Turns(problem.time)
         plain = self._exponents
         self.problem = problem = replace(problem, balances=tuple(replace(b, diffusion=plain(b.diffusion), source=plain(b.source), reaction={j: plain(e) for j, e in b.reaction.items()}, capacity=plain(b.capacity)) for b in problem.balances),
@@ -262,6 +275,46 @@ class Data:
         with np.errstate(all='ignore'):
             found.stops = (begins, *self.turns.instants([row for row in rows if not any(map(math.isnan, row.values()))], begins, ends), ends) if self.turns.arguments else (begins, ends)
         return found
+
+    def exact(self, mesh):
+        """The same data, with the terms that would lose their digits written in a form that keeps them. One that has none is refused."""
+        problem, found = self.problem, copy(self)
+        found.doubts, order = [], {field: i for i, field in enumerate(problem.fields)}
+        cells = np.unique(np.linspace(0, mesh.cells - 1, EXAMINED).astype(int))
+        looks = [self]
+        if self.stops:
+            looks = [self.at(t, (a + b) / 2) for a, b in zip(self.stops, self.stops[1:]) for t in np.linspace(a, b, max(3, MOMENTS if len(self.stops) < 20 else 3))]
+
+        def written(expression, path, points, regions, sizes=None, row=None):
+            moves = problem.time is not None and symbol(problem.time) in expression.free_symbols
+            form, part, error = kept(expression, [d.environment(points, regions) for d in (looks if moves else looks[:1])], sizes is None)
+            if part > LOST:
+                if sizes is None:
+                    refuse(path, part)
+                # Perhaps what counts is between those places and instants. The steps look at every instant, and the means at every place.
+                if moves:
+                    found.doubts.append((path, *row, error))
+                else:
+                    beside(error, float(np.max(np.abs(self.means([form], self.environment(points, regions), points, sizes, path)[0]))), path)
+            return form
+        body, boxes = (mesh.centres[cells], mesh.regions[cells]), mesh.cell_sizes[cells]
+
+        def on(c):
+            faces = mesh.inner + mesh.on(c.side)
+            faces = faces[np.unique(np.linspace(0, len(faces) - 1, EXAMINED).astype(int))]
+            return mesh.face_centres[faces], mesh.regions[mesh.owner[faces]], np.zeros((len(faces), len(problem.axes))) if mesh.face_sizes is None else mesh.face_sizes[faces - mesh.inner], (order[c.field], mesh.cells + mesh.on(c.side))
+        balances = tuple(replace(b, diffusion=written(b.diffusion, 'balances.' + b.field + '.diffusion', *body), source=written(b.source, 'balances.' + b.field + '.source', *body, boxes, (order[b.field], slice(mesh.cells))),
+                                 reaction={j: written(e, 'balances.' + b.field + '.source', *body, boxes) for j, e in b.reaction.items()},
+                                 capacity=written(b.capacity, 'balances.' + b.field + '.capacity', *body)) for b in problem.balances)
+        conditions = tuple(replace(c, **{part: written(getattr(c, part), 'conditions.' + c.side, *on(c)) for part in ('alpha', 'beta', 'gamma')}) for c in problem.conditions)
+        found.problem = replace(problem, balances=balances, conditions=conditions, starts=tuple(replace(s, value=written(s.value, 'starts.' + s.field, *body, boxes)) for s in problem.starts))
+        found.kept = {}
+        return found
+
+    def confirm(self, largest):
+        """Refuse what had lost its digits where ``exact`` looked, and was not much larger at any step. ``largest``: (fields, cells and faces of the sides)."""
+        for path, i, at, error in self.doubts:
+            beside(error, float(np.max(largest[i, at])), path)
 
     def at(self, instant, inside=None):
         """The data at one instant, as they are in the interval between turns that contains ``inside``; by default, the one that ends at the instant."""
@@ -326,13 +379,14 @@ class Data:
                     uneven.append((balance.field, 'flux coefficient', None))
         # The terms of all the balances share the pieces of each cell, so what one balance gives another receives.
         terms = [(i, None, b.source) for i, b in enumerate(problem.balances)] + [(i, order[other], f) for i, b in enumerate(problem.balances) for other, f in b.reaction.items()]
+        moves = lambda e: self.inside is not None and symbol(problem.time) in e.free_symbols      # ``spreads`` tells of these, at every step
         found, spread = self.means([e for *_, e in terms], cells, mesh.centres, mesh.cell_sizes, 'balances.source')
         source, reaction = found[:count], np.zeros((count, count, n))
-        for (i, other, _), row, wide in zip(terms, found, spread):
+        for (i, other, term), row, wide in zip(terms, found, spread):
             field = problem.balances[i].field
             if other is not None:
                 reaction[i, other] = row
-            if np.any(wide) and np.sum(wide * mesh.volumes) > UNEVEN * np.sum(np.hypot(row, wide) * mesh.volumes):
+            if not moves(term) and _changes_much(row, wide, mesh.volumes):
                 uneven.append((field, 'source' if other is None else 'reaction rate', None))
         capacity = np.zeros((count, n))
         if problem.time is not None:
@@ -353,11 +407,12 @@ class Data:
             rows, i = mesh.on(condition.side), order[condition.field]
             environment = {k: v[rows] if np.ndim(v) else v for k, v in walls.items()}
             sizes = mesh.face_sizes[rows] if mesh.face_sizes is not None else None
-            found, spread = self.means([condition.alpha, condition.beta, condition.gamma, problem.balances[i].diffusion], environment, mesh.face_centres[mesh.inner:][rows], sizes, 'conditions.' + condition.side)
+            diffusion_of = problem.balances[i].diffusion
+            found, spread = self.means([condition.alpha, condition.beta, condition.gamma, diffusion_of], environment, mesh.face_centres[mesh.inner:][rows], sizes, 'conditions.' + condition.side)
             robin[:, i, rows], face[i, rows] = found[:3], found[3]
             areas = mesh.areas[mesh.inner:][rows]
             apart[i] = max(apart[i], self._beside(mesh, condition, problem.balances[i].diffusion, environment, rows, sizes))
-            if any(np.any(wide) and np.sum(wide * areas) > UNEVEN * np.sum(np.hypot(row, wide) * areas) for row, wide in zip(found, spread)):
+            if any(_changes_much(row, wide, areas) for e, row, wide in zip((condition.alpha, condition.beta, condition.gamma, diffusion_of), found, spread) if not moves(e)):
                 uneven.append((condition.field, 'condition', condition.side))
         along = None
         if any(np.ndim(row) == 2 for row in lines):
@@ -459,12 +514,12 @@ class Data:
                     if n not in changing:
                         found[n], spread[n] = self.value(e, environment, place, count, tails), 0.0
                 mean = math.prod(m[0] for m, _ in rows)
-                found[changing[0]] = np.where(np.abs(mean) < NOTHING, 0.0, mean) if body and tails else mean
+                found[changing[0]] = mean
                 # The root of the product of the mean squares, less the square of the mean, with no square of a large number.
                 whole = [np.hypot(m[0], s[0]) for m, s in rows]
                 part = math.prod(np.abs(m[0]) / np.where(w > 0, w, 1.0) for (m, _), w in zip(rows, whole))
                 spread[changing[0]] = math.prod(whole) * np.sqrt(np.maximum(1.0 - part ** 2, 0.0))
-                return found, spread
+                return _without_tails(found, spread) if body and tails else (found, spread)
         # Places that are the same for these expressions, as the cells of one column for a function of x, are averaged once.
         used = [n for n, a in enumerate(axes) if a in names]
         data = {n: v for n, v in environment.items() if n in names and n not in axes}
@@ -475,7 +530,7 @@ class Data:
         found, spread = (rows[:, back.ravel()] for rows in means(expressions, data, low, high, place, body))
         if not np.all(np.isfinite(found)):
             _fail('not_finite', place, place + ': the data give a value that is not a finite number.')
-        return np.where(np.abs(found) < NOTHING, 0.0, found) if body and tails else found, spread
+        return _without_tails(found, spread) if body and tails else (found, spread)
 
     def _places(self, mesh):
         return self.environment(mesh.centres, mesh.regions), self.environment(mesh.face_centres[mesh.inner:], mesh.regions[mesh.owner[mesh.inner:]])
@@ -492,7 +547,7 @@ class Data:
         return kept[1][key]
 
     def _apart(self, expression, data, centres, sizes, path):
-        """([(factor of time, factor of place)], means of the factors of place), or (None, None) where place and time are mixed or a factor alone keeps no digits."""
+        """([(factor of time, factor of place)], (means, spreads) of the factors of place), or (None, None) where place and time are mixed or a factor alone keeps no digits."""
         time, axes, before = self.problem.time, self.problem.axes, None
         # a^n beside (a + x)^-n: where a factor of place is too large or too small, the numbers beside it may bring it back.
         for joined in (False, True):
@@ -500,19 +555,19 @@ class Data:
             if parts is None or parts == before:
                 break
             try:
-                places = self.means([p for _, p in parts], data, centres, sizes, path, tails=False)[0]
+                places, wide = self.means([p for _, p in parts], data, centres, sizes, path, tails=False)
             except SpatialError as error:
                 if error.code not in ('not_integrated', 'not_finite'):
                     raise
             else:
                 with np.errstate(divide='ignore'):
                     if np.all(np.abs(np.log(np.max(np.abs(places), axis=1))) < math.log(PLAIN)):
-                        return parts, places
+                        return parts, (places, wide)
             before = parts
         return None, None
 
     def _supplies(self, mesh):
-        """The means that stay, and [(0 or 1, field, places, function of the instant, [(factor of time, its data, means of its factor of place)] or None)]."""
+        """The means that stay, and [(0 or 1, field, places, function of the instant, [(factor of time, its data, means of its factor of place)] or None, the same function with the spreads or None where nothing changes inside the cells)]."""
         problem, time, axes = self.problem, symbol(self.problem.time), {symbol(a) for a in self.problem.axes}
         order = {field: i for i, field in enumerate(problem.fields)}
 
@@ -529,13 +584,15 @@ class Data:
                     still[which][i, at] = self.means([expression], data, centres, sizes, path)[0][0]
                     continue
                 mixed = partial(self._at_all, (which, i, path), expression, data, centres, sizes, path)
-                parts, places = self._apart(expression, data, centres, sizes, path) if expression.free_symbols & axes else ([(expression, None)], [1.0])
+                parts, places = self._apart(expression, data, centres, sizes, path) if expression.free_symbols & axes else ([(expression, None)], ([1.0], None))
                 if parts is None:
-                    moving.append((which, i, at, mixed, None))
+                    moving.append((which, i, at, lambda now, mixed=mixed: mixed(now)[0], None, mixed))
                     continue
                 with np.errstate(all='ignore'):
-                    apart = [(*fixed(factor, data, time), place) for (factor, _), place in zip(parts, places)]
-                    moving.append((which, i, at, partial(self._at_now, apart, path, len(centres), mixed), apart))
+                    apart = [(*fixed(factor, data, time), place) for (factor, _), place in zip(parts, places[0])]
+                    wide = None if places[1] is None or not np.any(places[1]) else partial(self._wide_now, apart, places[1], [p for _, p in parts], (data, centres, sizes, path), {}, mixed,
+                                                                                           (mesh.volumes if which == 0 else mesh.areas[mesh.inner:][at]))
+                    moving.append((which, i, at, partial(self._at_now, apart, path, len(centres), lambda now, mixed=mixed: mixed(now)[0]), apart, wide))
             return still, moving
         return self._once('supplies', mesh, build)
 
@@ -544,7 +601,7 @@ class Data:
         still, moving = self._supplies(mesh)
         found = [part.copy() if any(row[0] == which for row in moving) else part for which, part in enumerate(still)]       # the same array says that nothing changed
         now = {self.problem.time: self.constants[self.problem.time]}
-        for which, i, at, value, _ in moving:
+        for which, i, at, value, *_ in moving:
             found[which][i, at] = value(now)
         # The tail of a function such as exp(-t^2) ends in numbers with only a few digits, and no balance closes with them.
         for which in {row[0] for row in moving}:
@@ -582,7 +639,7 @@ class Data:
     def _largest(self, mesh, row, begins, ends):
         """(a value that one source or given amount has at this instant, the most that it may be between two instants)."""
         problem, time = self.problem, self.problem.time
-        which, i, at, value, apart = self._supplies(mesh)[1][row]
+        which, i, at, value, apart, _ = self._supplies(mesh)[1][row]
         if apart is not None:
             most, now = 0.0, 0.0
             for factor, data, place in apart:
@@ -612,13 +669,15 @@ class Data:
         self.supplies(mesh)
 
     def _at_all(self, name, expression, data, centres, sizes, path, now):
+        """(means, spreads) at one instant of what mixes place and time."""
         (time, instant), count = *now.items(), len(centres)
         ahead = self.kept.get('ahead', {'instants': ()})
         times = ahead['instants'] if instant in ahead['instants'] else np.array([instant])
         if len(times) == 1 or name not in ahead:
             many = {n: np.tile(v, len(times)) if np.ndim(v) else v for n, v in data.items()}
             many[time], places, reach = np.repeat(times, count), np.tile(centres, (len(times), 1)), np.tile(sizes, (len(times), 1))
-            found = dict(zip(times.tolist(), self.means([expression], many, places, reach, path, tails=False)[0][0].reshape(len(times), count)))
+            mean, wide = self.means([expression], many, places, reach, path, tails=False)
+            found = dict(zip(times.tolist(), zip(mean[0].reshape(len(times), count), wide[0].reshape(len(times), count))))
             if len(times) == 1:
                 return found[instant]
             ahead[name] = found
@@ -632,6 +691,55 @@ class Data:
             if error.code != 'not_finite':
                 raise
             return mixed(now)
+
+    def _wide_now(self, parts, spreads, factors, box, together, mixed, weights, now):
+        """(means, spreads) of a sum of products of time and place."""
+        count = len(weights)
+        try:
+            sizes = [self.value(factor, {**data, **now}, box[3], count, tails=False) for factor, data, _ in parts]
+        except SpatialError as error:
+            if error.code != 'not_finite':
+                raise
+            return mixed(now)
+        mean = sum(size * place for size, (*_, place) in zip(sizes, parts))
+        wide = sum(np.abs(size) * spread for size, spread in zip(sizes, spreads))       # at most; exact for one factor of place
+        some = [n for n, spread in enumerate(spreads) if np.any(spread)]
+        if len(some) < 2 or not _changes_much(mean, wide, weights):
+            return mean, wide
+        # Factors that change against each other: how they do it does not depend on time, and is found once.
+        if not together:
+            data, centres, reach, path = box
+            pairs = [(a, b) for k, a in enumerate(some) for b in some[k + 1:]]
+            most = [float(np.max(spread)) or 1.0 for spread in spreads]
+            whole = lambda n: factors[n] / Rational(repr(most[n]))
+            try:
+                sums = self.means([whole(a) + whole(b) for a, b in pairs], data, centres, reach, path, tails=False)[1]
+            except SpatialError as error:
+                if error.code not in ('not_integrated', 'not_finite'):
+                    raise
+                sums = [spreads[a] / most[a] + spreads[b] / most[b] for a, b in pairs]
+            for (a, b), both in zip(pairs, sums):
+                one, other = spreads[a] / most[a], spreads[b] / most[b]
+                together[a, b] = np.clip((both ** 2 - one ** 2 - other ** 2) / 2, -one * other, one * other) * most[a] * most[b]
+        square = sum((sizes[n] * spreads[n]) ** 2 for n in some) + 2 * sum(sizes[a] * sizes[b] * shared for (a, b), shared in together.items())
+        return mean, np.sqrt(np.maximum(square, 0.0))
+
+    def spreads(self, mesh):
+        """(2, fields, cells and faces of the sides): the size of what changes with time by itself, and about how large it is inside the
+        cells while it changes much there. No smaller: the mean of a square over a mean is not above the largest value."""
+        moving, inner = self._supplies(mesh)[1], mesh.cells
+        found, now = np.zeros((2, len(self.problem.fields), inner + len(mesh.owner) - mesh.inner)), {self.problem.time: self.constants[self.problem.time]}
+        for which, i, at, _, _, wide in moving:
+            if wide is None:
+                continue
+            with np.errstate(all='ignore'):
+                mean, spread = wide(now)
+                row = found[:, i, :inner] if which == 0 else found[:, i, inner:]
+                row[0, at] = np.abs(mean)
+                if _changes_much(mean, spread, mesh.volumes if which == 0 else mesh.areas[mesh.inner:][at]):
+                    size = np.hypot(mean, spread)
+                    row[1, at] = size * np.clip(np.nan_to_num(size / np.abs(mean), nan=1.0), 1.0, NARROWEST)
+        return found
 
     def _started(self, mesh, cells):
         return self.means([next(s.value for s in self.problem.starts if s.field == b.field) for b in self.problem.balances], cells, mesh.centres, mesh.cell_sizes, 'starts')

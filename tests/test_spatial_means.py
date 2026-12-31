@@ -13,9 +13,10 @@ from scipy.integrate import quad, solve_bvp
 
 from core.resultados import ErrorResultados, leer_resultados
 from core.spatial import SpatialError, prepare, resolve
+from core.spatial.digits import kept
 from core.spatial.expressions import evaluate, gathered, proportion, steps, symbol
 from core.spatial.means import bounds, means, slopes_of
-from core.spatial.recipe import Data
+from core.spatial.recipe import Data, _without_tails
 from spatial_models import Deduction, Species, recipe
 
 RHO, D = 'rho__dominio__None', 'D__dominio__None'
@@ -217,6 +218,56 @@ def test_the_spread_of_a_large_expression_is_that_of_a_plain_one():
     plain, large = (means([size * sp.exp(3 * x)], {}, *ends, 'test')[1][0] for size in (sp.Integer(1), sp.Integer(10) ** 200))
     assert large == pytest.approx(plain * 1e200, rel=1e-9)
     assert plain == pytest.approx(np.sqrt([quad(lambda u: math.exp(6 * u), a, b)[0] * 4 - (quad(lambda u: math.exp(3 * u), a, b)[0] * 4) ** 2 for a, b in zip(edges, edges[1:])]), rel=1e-6)
+
+
+def produced(source, values):
+    values = {**({'S_0': (1.0, 'W/m3')} if 'S_0' in source else {}), **({'b': (1.0, 'm')} if 'x/b' in source else {}), **values}
+    model = Deduction(sizes=('100',), source=source, parameters=[*((n, u) for n, (_, u) in values.items()), ('T_w', 'K')])
+    for side in ('left', 'right'):
+        model.temperature_on(side, 'T_w')
+    result = run(model, 20, {'T_w': (300.0, 'K'), 'k': (1.0, 'W/(m*K)'), **values})
+    return float(np.squeeze(next(s['valores'] for s in result['series'] if s['id'] == 'production:T')))
+
+
+@pytest.mark.parametrize('small', [1e-5, 1e-14, 3e-16, 1e-17])
+@pytest.mark.parametrize('source, exact', [
+    ('log(1+g*(1+x/b))/g', 1.5), ('(exp(g*(1+x/b))-1)/g', 1.5), ('((1+g*(1+x/b))^3-1)/(3*g)', 1.5), ('log((a+g*(1+x/b))/a)*a/g', 1.5),
+    ('(log(a+g*(1+x/b))-log(a))*a/g', 1.5), ('(1-a/(a+g*(1+x/b)))*a/g', 1.5), ('(exp(g*x/b)-exp(-g*(2+x/b)))/(2*g)', 1.5), ('(sqrt(1+g*(1+x/b))-1)*2/g', 1.5)])
+def test_a_small_number_beside_one_keeps_its_digits(source, exact, small):
+    values = {'g': (small, '1'), **({'a': (3.7, '1')} if 'a' in source.replace('/a', 'a') and '(a+' in source else {})}
+    assert produced('S_0*' + source, values) == pytest.approx(exact, rel=1e-9 + 3 * small)
+
+
+@pytest.mark.parametrize('small', [1e-3, 1e-9, 1e-17])
+def test_forms_that_the_editor_does_not_write_yet(small):
+    x, g = symbol('x'), symbol('g')
+    at = np.linspace(0.1, 1, 7)
+    for form, exact in (((1 + g * x) ** (1 / g), np.exp(np.log1p(small * at) / small)), (2 * (1 - sp.cos(g * x)) / g ** 2, (np.sin(small * at / 2) * 2 / small) ** 2),
+                        ((sp.cosh(g * x) - sp.cosh(2 * g * x)) / g ** 2, -2 * np.sinh(1.5 * small * at) * np.sinh(small * at / 2) / small ** 2)):
+        best = kept(form, [{'x': at, 'g': small}])[0]
+        np.testing.assert_allclose(evaluate(best, {'x': at, 'g': small}), exact, rtol=1e-9)
+        low, high = bounds(best, {'x': (at - 0.01, at + 0.01), 'g': small})
+        assert np.all((low <= exact) & (exact <= high))
+
+
+def test_digits_that_no_form_keeps_are_not_published():
+    refused('digits_lost', lambda: produced('S_0*(exp(g*(1+x/b))-1-g*(1+x/b))/g^2', {'g': (1e-10, '1')}))
+
+
+def test_a_window_between_the_centres_is_not_taken_for_lost_digits():
+    """(sqrt((x-a)^2+c^2) - ...) is rounding at every centre, and 1 in a window thinner than a cell."""
+    source = 'S_0/(2*d)*(sqrt((x-a+d)^2+c^2)-sqrt((x-a)^2+c^2)-sqrt((x-a-2*d)^2+c^2)+sqrt((x-a-3*d)^2+c^2))'
+    assert produced(source, {'a': (0.402, 'm'), 'd': (1e-3, 'm'), 'c': (1e-9, 'm')}) == pytest.approx(3e-3, rel=1e-5)
+
+
+def test_terms_that_balance_are_zero():
+    """0.1*3 - 0.3 is 5e-17 to the computer."""
+    assert abs(produced('S_1*g-S_2', {'S_1': (0.1, 'W/m3'), 'g': (3.0, '1'), 'S_2': (0.3, 'W/m3')})) < 1e-15
+
+
+def test_the_tail_of_a_smooth_function_is_not_uneven():
+    found, spread = _without_tails(np.array([[1e-250, 1e-3, 1e-210]]), np.array([[1e-251, 1e-4, 1e-3]]))
+    assert found.tolist() == [[0.0, 1e-3, 0.0]] and spread.tolist() == [[0.0, 1e-4, 1e-3]]
 
 
 def test_a_source_without_a_finite_amount_is_refused():
