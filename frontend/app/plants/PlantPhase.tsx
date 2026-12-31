@@ -21,6 +21,8 @@ import { Notices } from './SetupPhase';
 import System from './System';
 import PlantPalette from './PlantPalette';
 import PlantProperties from './PlantProperties';
+import UnitDrawing from './UnitDrawing';
+import { forgetUnit } from './drawingStore';
 import type { EditPlant } from './usePlantDocument';
 import { useTall, useWide } from './useWide';
 import styles from './plants.module.css';
@@ -79,9 +81,9 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
   const select = useCallback((ids: string[], data = true) => setView({ level, selection: ids, data: data && ids.length > 0 }), [level, setView]);
   // The sheets. Each level of the plant is a page of its own on every sheet.
   const page = level ?? '', { sheets } = board.board, plantShown = sheets.find((s) => s.id === PLANT_SHEET)?.visible ?? true, modelShown = sheets.find((s) => s.id === MODEL_SHEET)?.visible ?? false, free = sheets.find((s) => s.id === front && s.kind === 'free') ?? null, onPlant = front === PLANT_SHEET, paper = sheets.find((s) => s.id === front)?.paper ?? 'white';
-  const [pencil, setPencil] = useState(FIRST_PENCIL), [mark, setMark] = useState<string | null>(null), [aim, setAim] = useState<{ id: string; turn: number } | null>(null), [reading, setReading] = useState<string | null>(null), where = useRef<DiagramView | null>(null), asked = useRef(0);
+  const [pencil, setPencil] = useState(FIRST_PENCIL), [mark, setMark] = useState<string | null>(null), [aim, setAim] = useState<{ id: string; turn: number } | null>(null), [reading, setReading] = useState<string | null>(null), [drawing, setDrawing] = useState<string | null>(null), where = useRef<DiagramView | null>(null), asked = useRef(0);
   const models = useUnitModels(blocks.flatMap((b) => unitsInside(plant, b)).flatMap((b) => b.template ?? []), modelShown), cards = modelCards(nodes, blocks);
-  const read = reading ? findBlock(plant, reading) : undefined, readModel = read?.template ? models.of(read.template)?.model : null;
+  const read = reading ? findBlock(plant, reading) : undefined, drawn = drawing ? findBlock(plant, drawing) : undefined, readModel = read?.template ? models.of(read.template)?.model : null;
   const bring = (id: string) => { setFront(id); setMark(null); setAim(null); if (id !== PLANT_SHEET) setView({ level, selection: [], data: false }); if (!wide) setTray(null); };
   const put = (m: Mark, group?: string) => { const wrong = free && board.change((b) => putMark(b, free.id, m), group); if (wrong) setNotice(wrong); };
   /** Puts pictures on the sheet in front; when that is not one to draw on, on the highest one that is, or on a new one. */
@@ -138,7 +140,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
       const made = role ? addMaterial(p, role, position) : addBlock(p, level, item, position);
       id = made.id; return at ? made.plant : follow(role || level ? made.plant : move(made.plant, clearProducts(made.plant, id)), level, selection.length === 1 ? selection[0].replace(/^@/, '') : null, id);
     });
-    setNotice(problem); if (!problem) select([id], false);
+    setNotice(problem); if (!problem) { forgetUnit(plant.id, id); select([id], false); }
   }
   const say = (text: string | null, canUndo?: boolean) => setNotice(text, canUndo ? undo : undefined);
   function drop(ids: string[]) {
@@ -178,6 +180,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
         {notice && <p className={styles.toast} role="alert"><span>{notice.text}</span>{notice.undo && <button type="button" className={styles.link} onClick={() => { notice.undo!(); setNotice(null); }}>Undo</button>}<button className={styles.icon} aria-label="Close" onClick={() => setNotice(null)}>×</button></p>}
       </div>
       {readModel && read && <ModelReader key={read.id} name={read.name} model={readModel} onClose={() => setReading(null)} />}
+      {drawn && <UnitDrawing key={drawn.id} plant={plant.id} block={drawn} onClose={() => setDrawing(null)} />}
       {drawer && <section id="plant-tray" tabIndex={-1} className={styles.tray} data-tray={drawer} aria-label={trays.find((t) => t.id === drawer)!.label}>
         {drawer === 'add' && (box ?? <PlantPalette key={level} plant={plant} level={inside} parent={parent} whole={whole} onAdd={add} />)}{drawer === 'sheets' && pile}
         {tray === 'materials' && <CheckProblem engine={engine} />}{tray === 'materials' && <MaterialTable plant={plant} level={level} engine={engine} selected={chosen} />}
@@ -185,7 +188,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
         {tray === 'missing' && (listed.length ? <ul className={styles.missing}>{listed.map((f) => <li key={f.id}><button type="button" onClick={() => show(f)}><System state={f.severity === 'wrong' ? 'wrong' : f.severity === 'missing' ? 'todo' : 'idle'}>{SEVERITY[f.severity]}</System><strong>{f.subject}</strong><span>{f.message}</span><small>{place(f)}</small></button></li>)}</ul> : <System state={state.state} block>{state.state === 'ok' ? 'The plant is complete.' : state.text === 'Waits for Setup' ? 'Nothing is missing in the drawing. Setup still needs data.' : state.text}</System>)}
       </section>}
         {view.data && <aside id="plant-data" tabIndex={-1} className={styles.properties} aria-label="Data"><button type="button" className={styles.close} onClick={closeData}>Close data</button>
-          <PlantProperties plant={plant} edit={edit} engine={engine} level={level} selected={chosen} count={selection.length} notices={<Notices findings={findings.filter((f) => f.select !== null && f.select === (chosen ?? level) && f.severity !== 'unavailable' && !(f.id.startsWith('engine:') && f.message.startsWith('Choose the published unit')))} />} onSay={say} onEnter={onEnter} onDeleted={() => (chosen && chosen !== level ? select([]) : onLeave(parent?.parent ?? null))} /></aside>}
+          <PlantProperties plant={plant} edit={edit} engine={engine} level={level} selected={chosen} count={selection.length} notices={<Notices findings={findings.filter((f) => f.select !== null && f.select === (chosen ?? level) && f.severity !== 'unavailable' && !(f.id.startsWith('engine:') && f.message.startsWith('Choose the published unit')))} />} onSay={say} onDraw={setDrawing} onEnter={onEnter} onDeleted={() => (chosen && chosen !== level ? select([]) : onLeave(parent?.parent ?? null))} /></aside>}
       </div>
       {piled && <aside className={styles.rack} aria-label="Sheets">{pile}</aside>}
       <footer className={styles.foot}>
