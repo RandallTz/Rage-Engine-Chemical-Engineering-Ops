@@ -190,6 +190,13 @@ def test_bounds_hold_the_values_of_random_high_powers():
         assert np.all((low - room <= values) & (values <= high + room)), e
 
 
+@pytest.mark.parametrize('scale, w, first, second', [(1000, 11.09, 40, 40), (1000, 10.8, 40, 40), (1000, 1.0, 40, 40), (60, 342.8, 50, 25)])
+def test_powers_along_two_axes_beside_numbers_that_cannot_be_written(scale, w, first, second):
+    """The means along x and along y are found apart, and the numbers alone, 1e-324, had no digits left: the amount was up to twice the exact one."""
+    result = heated('S_0*(x/(%d*w))^%d*(y/(%d*w))^%d' % (scale, first, scale, second), {'S_0': 1.0, 'w': w}, (10, 10), sizes=(repr(100 * scale * w),) * 2)
+    assert float(of(result, 'production:T')) == pytest.approx((scale * w) ** 2 / (first + 1) / (second + 1), rel=1e-6)
+
+
 def test_a_source_without_a_finite_amount_is_refused():
     refused('not_integrated', lambda: heated('S_0*(w/x)^2', {'S_0': 1.0, 'w': 0.01}, 20))
 

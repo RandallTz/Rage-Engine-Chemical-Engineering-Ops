@@ -9,7 +9,7 @@ import math
 import numpy as np
 import pytest
 import sympy as sp
-from scipy.integrate import solve_ivp, trapezoid
+from scipy.integrate import quad, solve_ivp, trapezoid
 from scipy.interpolate import CubicSpline
 from scipy.linalg import expm
 from scipy.special import erf, erfc, erfcx
@@ -851,6 +851,31 @@ def test_numbers_of_a_power_that_cannot_be_written_keep_their_digits(power, scal
     exact = 1e5 * scale / (power + 1)
     assert of(result, 'made:T')[-1] == pytest.approx(exact * 0.1, rel=2e-6)
     assert abs(of(result, 'field:T')[-1][0] - 300 - exact / 3e6) <= estimate(result)['maximum'][-1]
+
+
+@pytest.mark.parametrize('source, exact', [
+    ('S_0*(t/w_0)^100*(t/w_0)^57', 1 / 158), ('S_0*(t/w_0)^78.5', 1 / 79.5), ('S_0*((t/w_0)^100*(t/w_0)^57)/(1+(t/w_0)^100*(t/w_0)^57)', None), ('S_0*((w_0^2+t^2)/w_0^2)^49.5', None)])
+@pytest.mark.parametrize('w', [1e-4, 60.0])
+def test_a_high_power_whose_base_is_zero_at_the_start(source, exact, w):
+    """Zero to the power 157 has no logarithm, and it is zero: the start is a number, and the amount is exact."""
+    size = (1.0 if '49.5' in source else 1e8) / w         # enough to be seen beside 300 K
+    result = heated(source, {'S_0': size, 'w_0': w}, minutes=w / 60, intervals=2)
+    if exact is None:
+        shape = (lambda u: (1 + u * u) ** 49.5) if '49.5' in source else (lambda u: u ** 157 / (1 + u ** 157))
+        exact = quad(shape, 0, 1, epsabs=0, epsrel=1e-11, points=[0.9])[0]
+    assert of(result, 'production:T')[0] == pytest.approx(0.1 * size if '49.5' in source else 0.0, rel=1e-9)
+    assert of(result, 'made:T')[-1] == pytest.approx(0.1 * size * w * exact, rel=1e-5)
+
+
+@pytest.mark.parametrize('size, w, power', [(1e-3, 60.0, 70), (1e-3, 1e4, 50), (1e4, 60.0, 45), (0.1, 1e3, 90)])
+def test_high_powers_of_place_and_time_together(size, w, power):
+    """The means over the cells and the function of time are found apart, and each alone may be too small or too large."""
+    model = Deduction(sizes=(repr(100 * size),), source='S_0*(x/b)^%d*(t/w_0)^%d' % (power, power), transient=True, parameters=[('T_0', 'K'), ('S_0', 'W/m3'), ('b', 'm'), ('w_0', 's')])
+    for side in ('left', 'right'):
+        model.gradient_on(side)
+    model.start_at('T_0')
+    result = run(model, 10, {**SOLID, 'T_0': (300.0, 'K'), 'S_0': (1e9 / w, 'W/m3'), 'b': (size, 'm'), 'w_0': (w, 's')}, (w, 's', 2, 1e-5))
+    assert of(result, 'made:T')[-1] == pytest.approx(1e9 * size / (power + 1) ** 2, rel=1e-5)
 
 
 def clean(produced, values, seconds, cells=4, wall=None, intervals=1):

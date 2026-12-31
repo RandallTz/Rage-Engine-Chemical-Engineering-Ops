@@ -19,7 +19,7 @@ from .changes import Turns, Watch
 from .errors import SpatialError
 from .expressions import evaluate, fixed, gathered, groups_of, proportion, separated, steps, symbol
 from .finite_volume import Coefficients
-from .means import NO_NUMBER, bounds, means, nested
+from .means import bounds, means, nested
 from .structured import MAX_CELLS, MAX_RATIO, build
 
 FORMAT = 'rage.spatial-execution'
@@ -213,10 +213,21 @@ def read_data(value, problem):
 
 SMOOTH = 1e-4       # relative change of the coefficient of the flux inside a cell, squared, that needs no second look
 SEEN = 3e-3         # how well the inner means must repeat the mean of the whole cell
+PLAIN = 1e140       # a factor between 1/PLAIN and PLAIN keeps its digits beside any other, and in its square
 GIVEN = 1000        # largest exponent written as a number: a whole power has bounds of its own, whatever the sign of its base
 NEAR = 10.0         # times the largest value found: how much larger one that was not found may be
 LOOKS, SOME = 200, 64       # intervals of time, and places of each region, where the largest value is looked for
 UNEVEN = 0.5        # standard deviation of a term inside its cells, over its size, from which the result says that the mesh does not follow it
+
+
+def digits_lost(factors, body):
+    """Whether a factor may be too small to keep its digits, or its square too large, where the others make it an amount that counts:
+    of (x/(1000 w))^40 (y/(1000 w))^40 the numbers alone are 1e-324, and what depends on x or on y is 1e160."""
+    with np.errstate(all='ignore'):
+        total = np.abs(math.prod(factors))
+        reference = np.max(total) if body else total
+        others = [math.prod([1.0] + [np.abs(f) for m, f in enumerate(factors) if m != n]) for n in range(len(factors))]
+        return not all(np.all(other / PLAIN <= 1e-12 * reference) for other in others)
 
 
 class Data:
@@ -440,7 +451,8 @@ class Data:
             except SpatialError as error:
                 if error.code not in ('not_integrated', 'not_finite'):
                     raise
-            else:
+                rows = None
+            if rows and not digits_lost([m[0] for m, _ in rows], body):
                 found, spread = np.empty((2, len(expressions), count))
                 for n, e in enumerate(expressions):
                     if n not in changing:
@@ -496,8 +508,10 @@ class Data:
                     except SpatialError as error:
                         if error.code not in ('not_integrated', 'not_finite'):
                             raise
-                if places is None or parts[0][1] is not None and np.any(np.max(np.abs(places), axis=1) < NO_NUMBER):
-                    # Place and time are mixed, or only the sum of the parts has an amount.
+                with np.errstate(divide='ignore'):
+                    whole = places is None or parts[0][1] is not None and not np.all(np.abs(np.log(np.max(np.abs(places), axis=1))) < math.log(PLAIN))
+                if whole:
+                    # Place and time are mixed, or a factor of place alone is nothing or keeps no digits.
                     moving.append((which, i, at, mixed))
                     continue
                 with np.errstate(all='ignore'):
