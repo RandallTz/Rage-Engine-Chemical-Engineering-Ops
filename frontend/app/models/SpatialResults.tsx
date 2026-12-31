@@ -3,7 +3,7 @@ import {useMemo,useState} from 'react';
 import FieldMap from '../../modules/field-map';
 import LineChart from '../../modules/line-chart';
 import type {ConjuntoResultados} from '../../motores/resultados/contrato';
-import type {FieldEstimate,HistoryEstimate} from '../../motores/resultados/spatial';
+import type {FieldEstimate,HistoryEstimate,LinearUse,SpatialEvidence} from '../../motores/resultados/spatial';
 import {spatialWords} from './spatialWords';
 import styles from './workspace.module.css';
 import ui from './spatialWorkspace.module.css';
@@ -16,6 +16,12 @@ const SIDES=['#257de0','#f47230','#00b894','#f2a600','#ee7fac','#008a17'];
 const flat=(values:Nested):number[]=>Array.isArray(values)?values.flatMap(flat):[values as number];
 function save(rows:(string|number)[][],name:string){
   const url=URL.createObjectURL(new Blob([rows.map(line=>line.join(',')).join('\n')],{type:'text/csv;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+const METHODS={sparse_lu:'a direct method (sparse LU)',multigrid_krylov:'an iterative method (Krylov with multigrid)'};
+/** What solved the equations of the two meshes, and why an iteration was replaced. */
+function solved({chosen,check}:NonNullable<SpatialEvidence['linearSystems']>){
+  const words=(rows:LinearUse[])=>rows.map(row=>METHODS[row.method]).join(' and '),same=words(chosen)===words(check),reasons=[...new Set([...chosen,...check].flatMap(row=>row.reasons))];
+  return `The equations were solved with ${words(chosen)}${same?' on both meshes':`, and those of the check mesh with ${words(check)}`}.${reasons.length?` The direct method replaced the iterative one: ${reasons.join(' ')}`:''}`;
 }
 /** The published fields of a spatial result: a map, one profile, the flow through each side and the error estimate, at one instant when the
  * model depends on time, and then their history. Nothing is computed here. */
@@ -81,6 +87,6 @@ export default function SpatialResults({result}:{result:ConjuntoResultados}){
       <LineChart label="Amount stored since the start" x={clock} y={{label:`Stored, ${row.amountUnit}`}} series={[{id:'stored',label:'Stored',points:line('stored:'+row.id)}]}/>
       <table className={ui.table}><thead><tr><th>From the start to {time.axis} = {num(instants[moment])} s</th><th className={ui.number}>Amount, {row.amountUnit}</th><th className={ui.number}>Estimated error, {row.amountUnit}</th></tr></thead><tbody>{evidence.sides.map(side=><tr key={side.id}><td>Out through {side.id}</td><td className={ui.number}>{num(of(`left:${row.id}:${side.id}`) as number)}</td><td className={ui.number}>{side.conditions[number].meshDependent||early(side,moment)?'not reliable, see the note':num(history!.left[side.id][moment])}</td></tr>)}<tr><td>{words.produced}</td><td className={ui.number}>{num(of('made:'+row.id) as number)}</td><td/></tr><tr><td>Stored in the body</td><td className={ui.number}>{num(of('stored:'+row.id) as number)}</td><td/></tr></tbody></table>
     </section>}
-    <section className={styles.executionSelection} aria-label="Error estimate"><h2>How good the {time?'mesh and the steps are':'mesh is'}</h2>{time&&<p>The calculation took {time.steps.toLocaleString('en')} steps, from {num(time.smallest)} to {num(time.largest)} s{time.rejected>0&&`, and repeated ${time.rejected} with a smaller size`}.</p>}<p>The problem was solved again with every cell cut in three in each direction ({evidence.checkCells.toLocaleString('en')} cells{time&&` and ${time.checkSteps.toLocaleString('en')} steps`}), and the difference is multiplied by {evidence.errorEstimate.factor}. The largest estimated error of the {words.field.toLowerCase()}{now} is {num(estimate.maximum)} {row.unit}, at {estimate.location.map((x,k)=>`${axes[k].id} = ${num(x)} m`).join(', ')}; the typical one is {num(estimate.rootMeanSquare)} {row.unit}. It estimates the error of the {time?'mesh and the steps':'mesh'}, not that of the data or the assumptions.</p></section>
+    <section className={styles.executionSelection} aria-label="Error estimate"><h2>How good the {time?'mesh and the steps are':'mesh is'}</h2>{time&&<p>The calculation took {time.steps.toLocaleString('en')} steps, from {num(time.smallest)} to {num(time.largest)} s{time.rejected>0&&`, and repeated ${time.rejected} with a smaller size`}.</p>}<p>The problem was solved again with every cell cut in three in each direction ({evidence.checkCells.toLocaleString('en')} cells{time&&` and ${time.checkSteps.toLocaleString('en')} steps`}), and the difference is multiplied by {evidence.errorEstimate.factor}. The largest estimated error of the {words.field.toLowerCase()}{now} is {num(estimate.maximum)} {row.unit}, at {estimate.location.map((x,k)=>`${axes[k].id} = ${num(x)} m`).join(', ')}; the typical one is {num(estimate.rootMeanSquare)} {row.unit}. It estimates the error of the {time?'mesh and the steps':'mesh'}, not that of the data or the assumptions.</p>{evidence.linearSystems&&<p>{solved(evidence.linearSystems)}</p>}</section>
   </>;
 }

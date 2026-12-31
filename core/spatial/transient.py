@@ -29,7 +29,8 @@ WEIGHTS = STAGES[-1]        # the last stage is the end of the step
 ERROR = WEIGHTS - np.array([59 / 48, -17 / 96, 225 / 32, -85 / 12, 0])
 PLACES = STAGES.sum(axis=1)
 FINEST = 60                 # an interval is divided by 2^60 at most
-KEPT = 4                    # factorizations in memory
+KEPT, TOGETHER = 4, 1_000   # factorizations in memory, and the MB that they may take together; the one in use is always kept
+SERVED = 20                 # solutions that each matrix is prepared for. It serves 50 to 100, but what a cell stores makes them two to three times cheaper for the iteration than those of a steady problem
 MAX_WORK = 2e8              # steps times unknowns
 CORRECTIONS = 4             # of each stage
 LOOKS, SHARES = (np.polynomial.legendre.leggauss(8)[k] / 2 + (0.5, 0)[k] for k in (0, 1))      # places of a step where the supply is looked at apart from the stages
@@ -104,7 +105,7 @@ class _Walk:
         self.least = self._least(coefficients, duration)
         self._take(coefficients.source, coefficients.gamma)
         self.growth = _growth(coefficients)
-        self.factors = OrderedDict()
+        self.factors, self.each = OrderedDict(), 0.0        # by level, and the MB of the latest
         self.stored, self.made, self.left = np.zeros(self.m), np.zeros(self.m), np.zeros((self.m, len(mesh.parts)))
         self.turned = np.zeros(self.m)      # all that was exchanged, to compare the accumulated balance
         self.given = np.zeros((3, 2, self.m))
@@ -168,11 +169,14 @@ class _Walk:
         """The matrix of a stage and its factorization."""
         if level not in self.factors:
             matrix = self.system.matrix(self.capacity / (GAMMA * step))
-            self.factors[level] = matrix, linear.factorize(matrix)
+            # The oldest ones leave before the new one takes memory. They are not refreshed for it: the groups of another
+            # step cost the iteration more, over the many solutions of each matrix, than making them again.
+            while self.factors and (len(self.factors) >= KEPT or sum(solver.memory for _, solver in self.factors.values()) + self.each > TOGETHER):
+                self.factors.popitem(last=False)
+            solver = linear.factorize(matrix, solutions=SERVED)
+            self.factors[level], self.each = (matrix, solver), solver.memory
             check()
         self.factors.move_to_end(level)
-        while len(self.factors) > KEPT:
-            self.factors.popitem(last=False)
         return self.factors[level]
 
     def _stage(self, earlier, step, matrix, invert):

@@ -15,13 +15,16 @@ export type FieldEstimate={maximum:number;rootMeanSquare:number;location:number[
 /** The same estimate at every instant, and that of the amounts that left. */
 export type HistoryEstimate={maximum:number[];rootMeanSquare:number[];location:number[][];sides:Record<string,number[]>;left:Record<string,number[]>};
 export type SpatialTime={axis:string;duration:number;tolerance:number;checkTolerance:number;steps:number;rejected:number;smallest:number;largest:number;checkSteps:number};
-export type SpatialEvidence={version:1|2;time?:SpatialTime;sourceSignature:string;recipe:SpatialRecipe;fields:SpatialField[];axes:MeshAxis[];cells:number;checkCells:number;regions:Nested[];
+/** How the linear systems of one mesh were solved: one row for each method, with why the direct solution replaced the iteration. */
+export type LinearUse={method:'sparse_lu'|'multigrid_krylov';matrices:number;solutions:number;iterations:number;reasons:string[]};
+export type SpatialEvidence={/** Absent in the results saved before it was published. */linearSystems?:{chosen:LinearUse[];check:LinearUse[]};version:1|2;time?:SpatialTime;sourceSignature:string;recipe:SpatialRecipe;fields:SpatialField[];axes:MeshAxis[];cells:number;checkCells:number;regions:Nested[];
   sides:{id:string;axis:string;end:'lower'|'upper';conditions:{field:string;kind:SideKind;meshDependent:boolean;/** Only in time: the instants, by number, whose flow says how large the cells are. */unresolved?:number[]}[]}[];errorEstimate:{method:'cells_cut_in_three';factor:number;fields:Record<string,FieldEstimate|HistoryEstimate>};
   notices:{code:string;field:string;sides:string[];message:string}[]};
 const NOTICES=['corner_jump','corner_layer','side_jump','material_point','reaction_layer','uneven_data','negative_values','time_layer','start_jump'],KINDS=['value','flux','closed','exchange'];
 // Largest tolerance of each check of a solved result, as in core/resultados/spatial.py.
 /** Seconds in the units of time that the interface offers. Python checks the duration in any other. */
 const SECONDS:Record<string,number>={ms:1e-3,s:1,min:60,h:3600,day:86400};
+const LINEAR=['sparse_lu','multigrid_krylov'];
 const LIMITS={residual:1e-10,balance:1e-9};
 type Obj=Record<string,unknown>;
 const object=(v:unknown):v is Obj=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -45,10 +48,16 @@ export function readSpatialRecipe(value:unknown):SpatialRecipe{
 export function readSpatialEvidence(result:ConjuntoResultados,fail:(path:string,reason:string)=>never):SpatialEvidence{
   const reject=(reason:string):never=>fail('procedencia.spatial',reason),value:unknown=result.procedencia.spatial;
   const timed=object(value)&&value.version===2;
-  if(!exact(value,['version','sourceSignature','recipe','fields','axes','cells','checkCells','regions','sides','errorEstimate','notices',...(timed?['time']:[])])||value.version!==1&&!timed)return reject('Expected spatial evidence version 1 or 2 with exactly its fields.');
+  if(!exact(value,['version','sourceSignature','recipe','fields','axes','cells','checkCells','regions','sides','errorEstimate','notices',...(timed?['time']:[]),...(object(value)&&'linearSystems' in value?['linearSystems']:[])])||value.version!==1&&!timed)return reject('Expected spatial evidence version 1 or 2 with exactly its fields.');
   const evidence=value as unknown as SpatialEvidence,axes=evidence.axes,estimate=evidence.errorEstimate as unknown;
   try{readSpatialRecipe(evidence.recipe);}catch(error){return reject((error as Error).message);}
   if(result.procedencia.motor!=='rage.spatial'||evidence.recipe.version!==evidence.version||evidence.recipe.sourceSignature!==evidence.sourceSignature)return reject('The evidence and its recipe do not match.');
+  if('linearSystems' in evidence){
+    const used:unknown=evidence.linearSystems,names=(rows:unknown)=>Array.isArray(rows)?rows.map(row=>object(row)?row.method:undefined):[],count=(v:unknown)=>Number.isInteger(v)&&(v as number)>=0;
+    if(!exact(used,['chosen','check'])||[used.chosen,used.check].some(rows=>!names(rows).length||names(rows).join()!==LINEAR.filter(name=>names(rows).includes(name)).join()
+      ||(rows as unknown[]).some(row=>!exact(row,['method','matrices','solutions','iterations','reasons'])||![row.matrices,row.solutions,row.iterations].every(count)||!Array.isArray(row.reasons)||!row.reasons.every(v=>typeof v==='string'&&v)||(row.method==='sparse_lu'?row.iterations!==0:row.reasons.length>0))))return reject('Invalid count of the linear systems.');
+    if(result.procedencia.metodo!==`finite_volume_${timed?'sdirk4_':''}${names(used.chosen).join('_and_')}`)return reject('The method of the result is that of the chosen mesh.');
+  }
   if(!Array.isArray(axes)||axes.length<1||axes.length>3||result.ejes.length!==axes.length+(timed?1:0))return reject('One to three coordinates are executed.');
   const instants=timed?result.ejes[0].valores:[0],places=timed?result.ejes.slice(1):result.ejes;
   if(timed){

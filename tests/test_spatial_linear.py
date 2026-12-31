@@ -12,7 +12,7 @@ import scipy.sparse as sparse
 from scipy.sparse.linalg import splu
 
 from core.cancellation import Cancelled, stoppable
-from core.spatial import finite_volume, linear, linear_multigrid
+from core.spatial import finite_volume, linear, linear_multigrid, transient
 from core.spatial.errors import SpatialError
 from core.spatial.finite_volume import Coefficients
 from core.spatial.linear import DIRECT, ITERATIVE, factorize, matrix_of
@@ -654,3 +654,89 @@ def test_the_error_of_a_solution_is_measured_without_warnings():
         warnings.simplefilter('error')
         for wrong in (np.nan, np.inf, 1e308):
             assert linear_multigrid.defect(sparse.diags([1e10, 1.0], format='csc'), np.array([wrong, 1.0]), np.ones(2))[1][0] == np.inf
+
+
+# --- the calculation in time -------------------------------------------------------------------------------------
+
+def heated(shape, seed=3):
+    """A body of random materials that is heated from one side: (mesh, data, start)."""
+    mesh, random = body(shape), np.random.default_rng(seed)
+    k, walls = 10 ** random.uniform(-1, 1, (1, mesh.cells)), np.zeros((1, len(mesh.owner) - mesh.inner))
+    alpha, beta, gamma = walls.copy(), walls + 1, walls.copy()
+    alpha[:, mesh.on('0lower')], beta[:, mesh.on('0lower')], gamma[:, mesh.on('0lower')] = 1, 0, 350
+    data = Coefficients(k, np.full((1, mesh.cells), 5.0), np.zeros((1, 1, mesh.cells)), alpha, beta, gamma, k[:, mesh.owner[mesh.inner:]], 10 ** random.uniform(-1, 1, (1, mesh.cells)))
+    return mesh, data, np.full((1, mesh.cells), 300.0)
+
+
+def forced(monkeypatch, method):
+    original = linear.Solver
+    monkeypatch.setattr(linear, 'factorize', lambda matrix, asked=None, solutions=3: original(matrix, method, solutions))
+
+
+def test_steps_in_time_are_the_same_with_the_iteration(monkeypatch):
+    mesh, data, start = heated((9, 8, 7))
+    runs = []
+    for method in (DIRECT, ITERATIVE):
+        with monkeypatch.context() as patch, linear.observed() as reports:
+            forced(patch, method)
+            frames = []
+            record = transient.march(mesh, data, start, np.array([0, 0.01, 0.1]), 1e-6, lambda n, frame: frames.append(frame))
+        assert [row['method'] for row in linear.used(reports)] == [method]
+        assert record.residual < 1e-13 and max(record.balance[0], record.cell_balance[0], record.accumulated[0]) < 1e-13
+        runs.append((record, frames))
+    (one, exact), (other, found) = runs
+    assert (one.steps, one.rejected) == (other.steps, other.rejected) and np.array_equal(one.path[1], other.path[1])
+    for a, b in zip(exact, found):
+        assert np.max(np.abs(a.solution.values - b.solution.values)) < 1e-10 * 50
+
+
+def test_the_iteration_keeps_order_four(monkeypatch):
+    mesh, data, start = heated((7, 6, 5))
+    data = Coefficients(np.ones((1, mesh.cells)), 0 * data.source, data.reaction, data.alpha, data.beta, 0 * data.gamma, np.ones_like(data.alpha), np.ones((1, mesh.cells)))
+    start = 50 * np.sin(np.pi * mesh.centres[:, 0] / 2)[None]     # it decays without a layer at the start
+
+    def end(steps):
+        walk = transient._Walk(mesh, data, start, None)
+        walk.begin()
+        for n in range(steps):
+            walk.accept(0.4 / steps, walk.attempt(n * 0.4 / steps, 0.4 / steps, 0, 1.0)[1])
+        assert walk.cell_balance[0] < 1e-13
+        return walk.values
+    with monkeypatch.context() as patch:
+        forced(patch, DIRECT)
+        exact = end(256)
+    forced(monkeypatch, ITERATIVE)
+    errors = [np.max(np.abs(end(steps) - exact)) for steps in (4, 8, 16)]
+    assert all(np.log2(a / b) == pytest.approx(4, abs=0.1) for a, b in zip(errors, errors[1:])), errors
+
+
+@pytest.mark.parametrize('together, kept', [(1e9, transient.KEPT), (0.0, 1)])
+def test_the_matrices_kept_in_time_have_a_bound_together(monkeypatch, together, kept):
+    monkeypatch.setattr(transient, 'TOGETHER', together)
+    mesh, data, start = heated((5, 5, 5))
+    walk, most = transient._Walk(mesh, data, start, None), []
+    asked, original = [], linear.factorize
+    monkeypatch.setattr(linear, 'factorize', lambda matrix, method=None, solutions=3: (asked.append(solutions), most.append(len(walk.factors)), original(matrix, method, solutions))[2])
+    for level in range(6):
+        walk._factor(level, 0.1 / 2 ** level)
+        assert next(reversed(walk.factors)) == level
+    assert len(walk.factors) == kept and max(most) == kept - 1 and set(asked) == {transient.SERVED}
+
+
+def test_a_direct_solution_above_two_gigabytes_only_replaces_a_failure(monkeypatch):
+    monkeypatch.setattr(linear, 'cost', lambda matrix: ((0.5, 3000.0), (20.0, 100.0)))
+    solver = factorize(laplacian((15, 15, 15)))
+    assert solver.report['method'] == ITERATIVE and solver.memory == 100 and solver._replaceable()
+
+
+def test_what_was_used_is_counted_for_each_method(monkeypatch):
+    monkeypatch.setattr(linear.Solver, '_choice', lambda self: ITERATIVE)
+    with linear.observed() as reports:
+        solver = factorize(indefinite(60))
+        solver(np.ones(3600))
+        good = factorize(laplacian((12, 12, 12)))
+        good(np.ones(1728)), good(np.ones(1728))
+    direct, iterative = linear.used(reports)
+    assert (direct['method'], direct['matrices'], direct['solutions'], direct['iterations']) == (DIRECT, 1, 1, 0)
+    assert len(direct['reasons']) == 1 and 'did not converge' in direct['reasons'][0]
+    assert (iterative['method'], iterative['solutions'], iterative['reasons']) == (ITERATIVE, 2, []) and iterative['iterations'] == good.report['iterations'] > 0

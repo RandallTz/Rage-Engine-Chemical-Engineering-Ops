@@ -6,6 +6,8 @@ import numpy as np
 from core import unidades as un
 
 FIELDS = {'version', 'sourceSignature', 'recipe', 'fields', 'axes', 'cells', 'checkCells', 'regions', 'sides', 'errorEstimate', 'notices'}
+LATER = {'linearSystems'}      # absent in the results saved before it was published
+LINEAR = ('sparse_lu', 'multigrid_krylov')
 KINDS = ('value', 'flux', 'closed', 'exchange')
 NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reaction_layer', 'uneven_data', 'negative_values', 'time_layer', 'start_jump')
 # Largest value of each check of a solved result, all relative.
@@ -107,11 +109,13 @@ def read_spatial(result):
 
 def _read(result):
     value = result['procedencia']['spatial']
-    if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] not in (1, 2) or set(value) != FIELDS | ({'time'} if value['version'] == 2 else set()):
+    if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] not in (1, 2) or set(value) - LATER != FIELDS | ({'time'} if value['version'] == 2 else set()):
         raise ValueError('Expected spatial evidence version 1 or 2 with exactly its fields.')
     in_time = value['version'] == 2
     if result['procedencia']['motor'] != 'rage.spatial' or not isinstance(value['sourceSignature'], str) or not value['sourceSignature']:
         raise ValueError('The evidence has no engine or deduction.')
+    if 'linearSystems' in value:
+        _linear_systems(value['linearSystems'], result['procedencia'].get('metodo'), in_time)
     recipe = value['recipe']
     if not isinstance(recipe, dict) or recipe.get('format') != 'rage.spatial-execution' or recipe.get('version') != value['version'] or recipe.get('sourceSignature') != value['sourceSignature']:
         raise ValueError('The evidence and its recipe do not match.')
@@ -160,6 +164,21 @@ def _read(result):
     if {(n['field'], s) for n in value['notices'] if n['code'] == 'time_layer' for s in n['sides']} != {(c['field'], s['id']) for s in sides for c in s['conditions'] if c.get('unresolved')}:
         raise ValueError('A side has instants without a reliable flow exactly where a notice says so.')
     return value
+
+
+def _linear_systems(value, method, in_time):
+    """How the linear systems of each mesh were solved. The method of the result is that of the chosen mesh."""
+    for rows in _keys(value, 'chosen', 'check').values():
+        names = [_keys(row, 'method', 'matrices', 'solutions', 'iterations', 'reasons')['method'] for row in rows]
+        if not names or names != [name for name in LINEAR if name in names]:
+            raise ValueError('Every linear method occurs once, in its order.')
+        for row in rows:
+            if any(type(row[key]) is not int or row[key] < 0 for key in ('matrices', 'solutions', 'iterations')) or not isinstance(row['reasons'], list) or not all(isinstance(text, str) and text for text in row['reasons']):
+                raise ValueError('Invalid count of the linear systems.')
+            if row['method'] == 'sparse_lu' and row['iterations'] or row['method'] != 'sparse_lu' and row['reasons']:
+                raise ValueError('Only the iteration iterates, and only the direct solution replaces it for a reason.')
+    if method != 'finite_volume_' + 'sdirk4_' * in_time + '_and_'.join(row['method'] for row in value['chosen']):
+        raise ValueError('The method of the result is that of the chosen mesh.')
 
 
 def _in_time(result, value, axes, shape, series, checks):
