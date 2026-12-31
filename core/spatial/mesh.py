@@ -36,6 +36,9 @@ class Mesh:
     neighbour_distance: np.ndarray  # (inner faces,)
     parts: tuple                # names of the boundary parts
     part: np.ndarray            # (boundary faces,) index in ``parts``
+    # Sizes along the coordinates when every cell and face is a box around its centre; the data that depend on position need them.
+    cell_sizes: np.ndarray = None   # (cells, dimension)
+    face_sizes: np.ndarray = None   # (boundary faces, dimension), zero along the normal
 
     @property
     def cells(self):
@@ -74,6 +77,12 @@ def check(mesh):
         _fail('A face joins cells or parts that do not exist.')
     if np.any(np.abs(np.sum(mesh.normals ** 2, axis=1) - 1) > CLOSURE):
         _fail('Every normal has unit length.')
+    if (mesh.cell_sizes is None) != (mesh.face_sizes is None):
+        _fail('The sizes of the cells and of the boundary faces are given together.')
+    if mesh.cell_sizes is not None:
+        if mesh.cell_sizes.shape != (n, d) or mesh.face_sizes.shape != (faces - inner, d) or np.any(np.abs(np.prod(mesh.cell_sizes, axis=1) - mesh.volumes) > CLOSURE * mesh.volumes) \
+                or np.any(np.abs(np.prod(np.where(np.abs(mesh.normals[inner:]) > 0.5, 1.0, mesh.face_sizes), axis=1) - mesh.areas[inner:]) > CLOSURE * mesh.areas[inner:]):
+            _fail('The sizes of a cell or of a boundary face do not give its volume or its area.')
     vectors = mesh.areas[:, None] * mesh.normals
     size, closure = np.zeros(n), np.zeros((n, d))
     for cells, sign, rows in ((mesh.owner, 1.0, slice(None)), (mesh.neighbour, -1.0, slice(None, inner))):

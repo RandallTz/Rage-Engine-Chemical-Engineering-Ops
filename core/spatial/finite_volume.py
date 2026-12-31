@@ -29,6 +29,7 @@ class Coefficients:
     beta: np.ndarray            # (m, b)
     gamma: np.ndarray           # (m, b)
     face_diffusion: np.ndarray  # (m, b), as it occurs in the condition
+    uneven: tuple = ()          # (field, what, side or None) of the data that change much inside a cell
 
 
 @dataclass(frozen=True)

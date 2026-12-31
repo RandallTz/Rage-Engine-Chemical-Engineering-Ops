@@ -102,7 +102,7 @@ def test_manufactured_solution_with_varying_conductivity_is_second_order():
         assert report(result)['errorEstimate']['fields']['T']['maximum'] >= errors[-1]
     orders = [math.log2(errors[n] / errors[n + 1]) for n in range(2)]
     assert orders[-1] == pytest.approx(2, abs=0.15), (errors, orders)
-    assert math.log2(heat_errors[0] / heat_errors[1]) > 1.8
+    assert max(heat_errors) < 1e-9 * abs(exact_right)          # a given flux is integrated over each face
 
 
 def plate_series(x, y, length, height, terms=400):

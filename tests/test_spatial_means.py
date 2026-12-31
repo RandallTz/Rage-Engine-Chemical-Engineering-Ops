@@ -1,0 +1,230 @@
+"""Data that change inside a cell: integrated exactly, never lost, and said when the mesh does not follow them.
+
+Findings of the independent review of F7-S1, each with a reference outside the code.
+"""
+import copy
+import math
+
+import numpy as np
+import pytest
+import sympy as sp
+from scipy.integrate import quad, solve_bvp
+
+from core.resultados import ErrorResultados, leer_resultados
+from core.spatial import SpatialError, prepare, resolve
+from core.spatial.expressions import evaluate, gathered, steps, symbol
+from core.spatial.means import bounds, means, slopes_of
+from spatial_models import Deduction, Species, recipe
+
+RHO, D = 'rho__dominio__None', 'D__dominio__None'
+KG, RATE, DIFF, SPEED = 'kg/m3', '1/s', 'm2/s', 'm/s'
+SOURCE = {'S_0': 'W/m3', 'w': 'm', 'x_0': 'm', 'R': 'm'}
+
+
+def run(model, cells, values, **options):
+    preview = prepare({'draft': model.draft, 'spatialExecution': None})
+    return resolve({'draft': model.draft, 'spatialExecution': recipe(preview, cells, values=values, **options)})
+
+
+def of(result, name):
+    return np.array(next(s['valores'] for s in result['series'] if s['id'] == name))
+
+
+def report(result):
+    return result['procedencia']['spatial']
+
+
+def noted(result):
+    return {n['code']: n['sides'] for n in report(result)['notices']}
+
+
+def heated(source, values, cells, sizes=('10',)):
+    model = Deduction(sizes=sizes, source=source, parameters=[(n, SOURCE[n]) for n in values] + [('T_w', 'K')])
+    for side in ('left', 'right', 'bottom', 'top')[:2 * len(sizes)]:
+        model.temperature_on(side, 'T_w')
+    return run(model, cells, {**{n: (v, SOURCE[n]) for n, v in values.items()}, 'T_w': (300.0, 'K'), 'k': (10.0, 'W/(m*K)')})
+
+
+def refused(code, action):
+    with pytest.raises(SpatialError) as error:
+        action()
+    assert error.value.code == code, str(error.value)
+
+
+@pytest.mark.parametrize('x_0', [0.05, 0.0512])
+@pytest.mark.parametrize('w', [5e-3, 5e-4, 2e-5])
+def test_a_peak_narrower_than_a_cell_is_not_lost(w, x_0):
+    result = heated('S_0*exp(-abs(x-x_0)/w)', {'S_0': 1e3 / w, 'x_0': x_0, 'w': w}, 20)
+    exact = 1e3 * (2 - math.exp(-x_0 / w) - math.exp(-(0.1 - x_0) / w))
+    assert float(of(result, 'production:T')) == pytest.approx(exact, rel=1e-6)
+    x, a = np.array(result['ejes'][0]['valores']), 1e3 * w
+
+    def far(y):         # -k T'' = S: a kink of slope 2 a/w, plus the peak itself, zero at both ends
+        particular = lambda z: -a * w * math.exp(-abs(z - x_0) / w) - a * abs(z - x_0)
+        left, right = particular(0.0), particular(0.1)
+        return (particular(y) - left - (right - left) * y / 0.1) / (10 * w)
+    error = np.max(np.abs(of(result, 'field:T') - 300 - [far(y) for y in x]))
+    estimate = report(result)['errorEstimate']['fields']['T']
+    assert error <= 1.15 * estimate['maximum'] + 0.02 or 'uneven_data' in noted(result)
+    assert ('uneven_data' in noted(result)) == (w < 2e-3)
+
+
+@pytest.mark.parametrize('w', [5e-3, 1e-3, 1e-5])
+def test_a_gaussian_written_as_a_product_of_exponentials(w):
+    """The deduction expands the square: exp(-x^2/w^2) exp(-x_0^2/w^2) exp(2 x x_0/w^2) is zero times infinity."""
+    result = heated('S_0*exp(-((x-x_0)/w)^2)', {'S_0': 1e3 / w, 'x_0': 0.05, 'w': w}, 40)
+    assert float(of(result, 'production:T')) == pytest.approx(1e3 * math.sqrt(math.pi), rel=1e-6)
+
+
+def test_radiation_absorbed_in_the_first_micrometres():
+    model = Deduction(sizes=('10',), source='S_0*exp(-x/w)', parameters=(('S_0', 'W/m3'), ('w', 'm'), ('T_w', 'K')))
+    model.temperature_on('left', 'T_w')
+    model.gradient_on('right')
+    result = run(model, 40, {'S_0': (1e7, 'W/m3'), 'w': (1e-4, 'm'), 'T_w': (300.0, 'K'), 'k': (10.0, 'W/(m*K)')})
+    assert float(of(result, 'total:T:left')) == pytest.approx(1e3, rel=1e-6) and 'uneven_data' in noted(result)
+    assert abs(of(result, 'field:T')[-1] - 300.01) <= report(result)['errorEstimate']['fields']['T']['maximum']
+
+
+@pytest.mark.parametrize('w', [1e-2, 2e-5])
+def test_a_spot_of_flux_on_a_side(w):
+    model = Deduction(sizes=('10', '10'), parameters=(('q_a', 'W/m2'), ('x_0', 'm'), ('w', 'm'), ('T_w', 'K')))
+    model.flux_on('bottom', '-q_a*exp(-abs(x-x_0)/w)')
+    model.temperature_on('top', 'T_w')
+    model.gradient_on('left')
+    model.gradient_on('right')
+    result = run(model, (20, 20), {'q_a': (1e3 / w, 'W/m2'), 'x_0': (0.0512, 'm'), 'w': (w, 'm'), 'T_w': (300.0, 'K'), 'k': (10.0, 'W/(m*K)')})
+    exact = 1e3 * (2 - math.exp(-0.0512 / w) - math.exp(-0.0488 / w))
+    assert float(of(result, 'total:T:top')) == pytest.approx(exact, rel=1e-6)
+    assert ('uneven_data' in noted(result)) == (w < 1e-3)
+
+
+@pytest.mark.parametrize('rate, w, x_0', [(1.0, 5e-3, 0.05), (1e2, 2e-4, 0.05), (1e2, 2e-4, 0.0525)])
+def test_a_narrow_zone_of_reaction(rate, w, x_0):
+    """Against SciPy's collocation on nodes gathered in the zone."""
+    model = Species(sizes=('10',), consumed='k_r*exp(-abs(x-x_0)/w)*rho', parameters=(('k_r', RATE), ('x_0', 'm'), ('w', 'm'), ('c_1', KG)))
+    model.temperature_on('left', 'c_1')
+    model.temperature_on('right', 'c_1')
+    nodes = np.unique(np.concatenate([np.linspace(0, 0.1, 400), np.clip(x_0 + w * np.sinh(np.linspace(-5, 5, 1001)) / 6, 0, 0.1)]))
+    nodes = nodes[np.r_[True, np.diff(nodes) > 1e-9]]
+    exact = solve_bvp(lambda x, y: np.array([y[1], rate * 1e6 * np.exp(-abs(x - x_0) / w) * y[0]]), lambda a, b: np.array([a[0] - 1, b[0] - 1]), nodes, np.array([0.5 + 0 * nodes, 0 * nodes]), tol=1e-6, max_nodes=200000)
+    assert exact.status == 0
+    flows = [float(of(run(model, cells, {D: (1e-6, DIFF), 'k_r': (rate, RATE), 'x_0': (x_0, 'm'), 'w': (w, 'm'), 'c_1': (1.0, KG)}), 'total:' + RHO + ':left')) for cells in (20, 300)]
+    assert flows[1] == pytest.approx(-exact.y[1][0] * -1e-6, rel=1e-3) and flows[0] == pytest.approx(flows[1], rel=0.05)
+
+
+def test_a_thin_insulating_film_inside_a_cell():
+    """The mean of 1/K is the resistance: 1/k = (1 + b exp(-|x - x_0|/w))/k_0."""
+    model = Deduction(sizes=('10',), conductivity='k_0/(1+b*exp(-abs(x-x_0)/w))', parameters=[('k_0', 'W/(m*K)'), ('b', '1'), ('x_0', 'm'), ('w', 'm'), ('T_w', 'K'), ('T_e', 'K')])
+    model.temperature_on('left', 'T_w')
+    model.temperature_on('right', 'T_e')
+    result = run(model, 20, {'k_0': (10.0, 'W/(m*K)'), 'b': (1e4, '1'), 'x_0': (0.0512, 'm'), 'w': (2e-5, 'm'), 'T_w': (400.0, 'K'), 'T_e': (300.0, 'K')})
+    assert float(of(result, 'total:T:right')) == pytest.approx(100 / ((0.1 + 1e4 * 2 * 2e-5) / 10), rel=1e-6) and 'uneven_data' in noted(result)
+
+
+@pytest.mark.parametrize('source, exact', [
+    ('S_0*(1+(R^2-(x-x_0)^2-(y-x_0)^2)/abs(R^2-(x-x_0)^2-(y-x_0)^2))/2', math.pi * 4e-4),         # a disc with a sharp limit
+    ('S_0*exp(-sqrt((x-x_0)^2+(y-x_0)^2)/w)', 2 * math.pi * 1e-6),
+    ('S_0*abs(x-y)/R', 1e-3 / 3 / 0.02),
+    ('S_0/(1+exp((x-x_0)/w))', 0.0513 * 0.1),
+    ('S_0*w*log(1+exp((x-x_0)/w))/R', None),
+])
+def test_shapes_that_do_not_follow_the_cells(source, exact):
+    values = {name: value for name, value in {'S_0': 1e6, 'x_0': 0.0513, 'w': 1e-3, 'R': 0.02}.items() if name in source}
+    if exact is None:
+        exact = ((0.1 - 0.0513) ** 2 / 2 + math.pi ** 2 / 6 * 1e-6) * 0.1 / 0.02
+    assert float(of(heated(source, values, (30, 30), ('10', '10')), 'production:T')) == pytest.approx(1e6 * exact, rel=1e-5)
+
+
+def test_a_source_without_a_finite_amount_is_refused():
+    refused('not_integrated', lambda: heated('S_0*(w/x)^2', {'S_0': 1.0, 'w': 0.01}, 20))
+
+
+def test_bounds_and_means_of_random_expressions():
+    x, a, b = map(symbol, ('x', 'a', 'b'))
+    chance = np.random.default_rng(8)
+    for expression in (sp.exp(-(x / b) ** 2) * sp.exp(-(a / b) ** 2) * sp.exp(2 * a * x / b ** 2), x ** 3 - a * x + b, sp.tanh((x - a) / b), sp.sin(5 * x) * sp.log(4 + x) + sp.cosh(x), sp.sqrt((x - a) ** 2 + b ** 2),
+                       sp.Abs(x - a) * sp.exp(x), gathered(sp.exp(x / b) / (sp.exp(a / b) + sp.exp(x / b))), steps((1 + (x - a) / sp.Abs(x - a)) / 2), 1 / (1 + (x / b) ** 2), sp.tan(x / 3)):
+        for _ in range(12):
+            data, low, width = {'a': chance.uniform(-2, 2), 'b': 10 ** chance.uniform(-2, 0.3)}, chance.uniform(-2, 1), 10 ** chance.uniform(-2, 0.3)
+            values = evaluate(expression, {**data, 'x': np.linspace(low, low + width, 400)})
+            low_bound, high_bound = bounds(expression, {**data, 'x': (low, low + width)}, slopes_of(expression, ['x']))
+            slack = 1e-9 * (1 + np.max(np.abs(values)))
+            assert low_bound - slack <= np.min(values) and np.max(values) <= high_bound + slack, (expression, data, low, width)
+            (found,), _ = means([expression], data, {'x': np.array([low])}, {'x': np.array([low + width])}, 'test')
+            points = sorted(p for p in (data['a'], *(data['a'] + s * data['b'] for s in (-3, -1, 1, 3)), *(s * data['b'] for s in (-3, -1, 0, 1, 3))) if low < p < low + width)
+            exact = quad(lambda z: float(evaluate(expression, {**data, 'x': z})), low, low + width, points=points or None, limit=500, epsabs=1e-13, epsrel=1e-12)[0] / width
+            assert found[0] == pytest.approx(exact, rel=2e-6, abs=1e-6 * float(np.mean(np.abs(values))) + 1e-12), (expression, data, low, width)
+
+
+def test_what_one_balance_loses_another_receives_with_position():
+    """Rates that depend on position, k(x) + k'(x) and its two parts, integrated in one partition: the amounts still cancel."""
+    x, w = map(symbol, ('x', 'w'))
+    edges = np.linspace(0, 1, 21)
+    one, two = sp.exp(-sp.Abs(x - 0.31) / w), 3 / (1 + ((x - sp.Rational(7, 10)) / w) ** 2)
+    found, _ = means([-one - two, one, two], {'w': 1e-3}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+    assert np.max(np.abs(found.sum(axis=0)) / np.abs(found[0])) < 1e-13
+
+
+# --- layers -----------------------------------------------------------------------------------------------------------
+
+
+def consumed(c_2, rate, sizes=('10',), cells=20, exchange=False, **options):
+    model = Species(sizes=sizes, consumed='k_r*rho', parameters=(('k_r', RATE), ('c_1', KG), ('c_2', KG)) + ((('h_m', SPEED),) if exchange else ()))
+    model.convection_on('left', 'h_m', 'c_1') if exchange else model.temperature_on('left', 'c_1')
+    model.temperature_on('right', 'c_2') if c_2 else model.gradient_on('right')
+    for side in ('bottom', 'top')[:2 * len(sizes) - 2]:
+        model.gradient_on(side)
+    return run(model, cells, {D: (1e-6, DIFF), 'k_r': (rate, RATE), 'c_1': (1.0, KG), **({'c_2': (c_2, KG)} if c_2 else {}), **({'h_m': (1e-2, SPEED)} if exchange else {})}, **options)
+
+
+@pytest.mark.parametrize('c_2', [2.0, 150.0, 1e5])
+@pytest.mark.parametrize('options', [{}, {'exchange': True}, {'sizes': ('10', '10'), 'cells': (20, 5)}])
+def test_a_layer_is_told_whatever_the_field_is_elsewhere(c_2, options):
+    result = consumed(c_2, 10.0, **options)
+    assert noted(result)['reaction_layer'] == ['left', 'right']
+
+
+def test_a_layer_beside_a_large_production_far_away():
+    model = Species(sizes=('10',), produced='g_0*exp(-(L-x)/w)', consumed='k_r*rho', parameters=(('g_0', 'kg/(m3*s)'), ('L', 'm'), ('w', 'm'), ('k_r', RATE), ('c_1', KG)))
+    model.temperature_on('left', 'c_1')
+    model.gradient_on('right')
+    result = run(model, 20, {D: (1e-6, DIFF), 'k_r': (10.0, RATE), 'c_1': (1.0, KG), 'g_0': (5e3, 'kg/(m3*s)'), 'L': (0.1, 'm'), 'w': (0.01, 'm')})
+    assert noted(result)['reaction_layer'] == ['left']
+
+
+@pytest.mark.parametrize('cells, ratio', [(4, '1000'), (6, '1000'), (10, '100'), (20, '1')])
+def test_without_a_notice_the_estimate_covers_the_error(cells, ratio):
+    told = 0
+    for rate in np.logspace(-4, 6, 21):
+        result, m = consumed(None, float(rate), cells=cells, ratios={'x': ratio}), math.sqrt(rate / 1e-6)
+        x, estimate = np.array(result['ejes'][0]['valores']), report(result)['errorEstimate']['fields'][RHO]
+        if noted(result):
+            told += 1
+            continue
+        exact = np.exp(-m * x) * (1 + np.exp(-2 * m * (0.1 - x))) / (1 + math.exp(-0.2 * m))
+        assert np.max(np.abs(of(result, 'field:' + RHO) - exact)) <= estimate['maximum'] + 1e-12
+        assert abs(float(of(result, 'total:' + RHO + ':left')) + 1e-6 * m * math.tanh(0.1 * m)) <= estimate['sides']['left'] + 1e-18
+    assert 0 < told < 21
+
+
+# --- extreme data, and the reader -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('change', [{'S_0': (1e300, 'W/m3')}, {'S_0': (1e308, 'W/m3')}, {'k': (1e-300, 'W/(m*K)')}])
+def test_numbers_too_large_are_refused_with_their_reason(change):
+    model = Deduction(sizes=('10',), source='S_0', parameters=(('S_0', 'W/m3'), ('T_w', 'K')))
+    model.temperature_on('left', 'T_w')
+    model.gradient_on('right')
+    refused('not_finite', lambda: run(model, 10, {'S_0': (1e3, 'W/m3'), 'T_w': (300.0, 'K'), 'k': (1.0, 'W/(m*K)'), **change}))
+
+
+def test_the_reader_refuses_a_repeated_notice_and_a_flow_against_the_values():
+    result = consumed(3.0, 10.0)
+
+    def altered(change):
+        other = copy.deepcopy(result)
+        change(other['procedencia']['spatial'], {s['id']: s for s in other['series']})
+        with pytest.raises(ErrorResultados):
+            leer_resultados(other)
+    altered(lambda spatial, series: spatial['notices'].append(copy.deepcopy(spatial['notices'][0])))
+    altered(lambda spatial, series: series['side_value:' + RHO + ':left'].update(valores=-77.0))

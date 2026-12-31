@@ -59,14 +59,19 @@ assert.match(write('declare_condition', { side: 'left', condition: 'closed' }, [
   assert.equal(at, expected.length); assert.match(spatialSteps('declare_condition', { ...emptySpatialDraft(), side: 'left' }, { ...before, equations: before.equations.filter((e) => !e.id.endsWith('.fick')) }, [], 'r', 'matter'), /Diffusion relation/);
 }
 
+{ const twice = copy(sample.result), note = { code: 'corner_jump', field: 'T', sides: [], message: 'x' }; twice.procedencia.spatial.notices.push(note); leerResultados(copy(twice)); twice.procedencia.spatial.notices.push(copy(note)); assert.throws(() => leerResultados(twice), /Every notice occurs once/); }
 // 2. Mesh and data. No value is invented, and an earlier choice survives only where it still has a meaning.
-const { recipeFor, setRegions, readSpatialPreview, isSpatialModel, readSavedSpatial, withRecipe } = selection;
+const { freeBox, recipeFor, setRegions, readSpatialPreview, isSpatialModel, readSavedSpatial, withRecipe } = selection;
 const fresh = recipeFor(sample.preview); assert.ok(Object.values(fresh.values).every((row) => row.text === '')); assert.deepEqual(fresh.fields.k, { unit: 'W/(m*K)', background: '', regions: {} }); readSpatialRecipe(fresh);
 assert.deepEqual(recipeFor(sample.preview, sample.recipe), sample.recipe);
 const other = copy(sample.preview); other.sourceSignature = 'f'.repeat(64); other.data = other.data.filter((d) => d.id !== 'q_w').concat({ id: 'q_2', latex: 'q_2', unit: 'W/m2', varies: false, positive: false, absolute: false });
 const moved = recipeFor(other, sample.recipe); assert.equal(moved.sourceSignature, other.sourceSignature); assert.equal(moved.values.q_w, undefined); assert.equal(moved.values.q_2.text, ''); assert.deepEqual(moved.values.T_w, sample.recipe.values.T_w);
 const wall = { ...copy(sample.preview), axes: sample.preview.axes.slice(0, 1) }; assert.deepEqual(recipeFor(wall, sample.recipe).regions, [], 'a rectangle is no region of a wall');
 const more = setRegions(sample.recipe, [...sample.recipe.regions, { ...sample.recipe.regions[0], id: 'new' }]); assert.deepEqual(more.fields.k.regions, { steel: '15', new: '' }); assert.deepEqual(setRegions(more, []).fields.k.regions, {});
+// A new region takes a free part of the body, with every digit of its limits.
+const extent = [{ id: 'x', lower: 0, upper: 0.123456 }, { id: 'y', lower: 0, upper: 0.07 }], part = (low, high, unit = 'cm') => ({ id: low, name: low, unit, box: { x: [low, high], y: ['0', '7'] } });
+assert.deepEqual(freeBox(extent, []), { x: ['0', '12.3456'], y: ['0', '7'] }); assert.deepEqual(freeBox(extent, [part('0', '6')]).x, ['6', '12.3456']); assert.deepEqual(freeBox(extent, [part('30', '50', 'mm')]).x, ['5', '12.3456']);
+assert.deepEqual(freeBox(extent, [part('0', '6'), part('8', '12.3456')]).x, ['6', '8']); assert.deepEqual(freeBox(extent, [part('', '6')]).x, ['0', '12.3456']);
 readSpatialPreview(copy(sample.meshPreview), 'plate'); assert.throws(() => readSpatialPreview(copy(sample.meshPreview), 'other')); const torn = copy(sample.meshPreview); torn.mesh.axes[0].edges[2] = 0; assert.throws(() => readSpatialPreview(torn, 'plate'));
 for (const change of [(r) => { r.version = 2; }, (r) => { r.extra = 1; }, (r) => { r.mesh.x.cells = 1.5; }, (r) => { r.values.T_w.text = 80; }, (r) => { r.regions[0].box.x = ['1']; }, (r) => { delete r.fields.k.background; }]) { const bad = copy(sample.recipe); change(bad); assert.throws(() => readSavedSpatial({ version: 1, recipe: bad })); }
 
@@ -74,7 +79,7 @@ for (const change of [(r) => { r.version = 2; }, (r) => { r.extra = 1; }, (r) =>
 const { firmaHoja } = load('app/motor/modeloHojaMotor'), { nuevaHoja, normalizarHoja, duplicarHoja } = load('app/motor/hojasMotor'), { modelRequest } = load('app/models/modelRequest');
 const model = { ...nuevaHoja('Plate'), id: 'plate', equationWorkbench: sample.draft.definition };
 assert.ok(isSpatialModel(model)); assert.ok(!isSpatialModel({ ...model, equationWorkbench: { ...sample.draft.definition, cursor: 3 } })); assert.ok(!isSpatialModel(nuevaHoja('Tank'))); assert.ok(modelRequest);
-const chosen = withRecipe(model, sample.recipe), pin = firmaHoja(chosen); assert.notEqual(pin, firmaHoja(model)); assert.equal(pin, firmaHoja(normalizarHoja(copy(chosen))));
+const chosen = withRecipe(model, sample.recipe), pin = firmaHoja(chosen); for (const key of ['transformation', 'indexedSelection']) assert.equal(new Set([undefined, { a: 1 }, { a: 2 }].map((v) => firmaHoja({ ...chosen, [key]: v }))).size, 3, `${key} is part of the signature`); assert.notEqual(pin, firmaHoja(model)); assert.equal(pin, firmaHoja(normalizarHoja(copy(chosen))));
 const hotter = copy(sample.recipe); hotter.values.T_w.text = '81'; assert.notEqual(firmaHoja(withRecipe(model, hotter)), pin, 'new data outdate the result'); assert.notEqual(firmaHoja({ ...chosen, equationWorkbench: { ...sample.draft.definition, cursor: sample.draft.definition.cursor - 1 } }), pin, 'and so does the deduction');
 assert.throws(() => normalizarHoja({ ...chosen, spatialSelection: { version: 1, recipe: { ...sample.recipe, version: 9 } } })); assert.deepEqual(duplicarHoja(chosen).spatialSelection, chosen.spatialSelection, 'a copy keeps its mesh and data');
 const calls = []; let answers = [];
@@ -92,7 +97,7 @@ answers = [[200, sample.result]]; await assert.rejects(selection.solveSpatial(wi
 for (const [name, change] of Object.entries({
   field: (r) => { r.series = r.series.filter((s) => s.id !== 'field:T'); }, side: (r) => { r.procedencia.spatial.sides.pop(); }, edges: (r) => { r.procedencia.spatial.axes[0].edges[1] *= 1.01; }, cells: (r) => { r.procedencia.spatial.cells = 21; },
   check: (r) => { r.verificaciones[1].valor = 1; }, missing: (r) => { r.verificaciones = r.verificaciones.filter((c) => c.id !== 'balance:T'); }, total: (r) => { r.series.find((s) => s.id === 'total:T:top').valores *= 1.01; }, unit: (r) => { r.procedencia.spatial.fields[0].unit = 'kg'; }, heat: (r) => { r.series.find((s) => s.id === 'total:T:left').valores = null; }, estimate: (r) => { r.procedencia.spatial.errorEstimate.fields.T.maximum = -1; },
-  engine: (r) => { delete r.procedencia.spatial; }, recipe: (r) => { r.procedencia.spatial.recipe.sourceSignature = '0'; } })) { const bad = copy(sample.result); change(bad); assert.throws(() => leerResultados(bad), undefined, name); }
+  against: (r) => { const s = r.series.find((q) => q.id === 'side_value:T:left'), u = r.series.find((q) => q.id === 'field:T').valores[0]; s.valores = s.valores.map((w, i) => 2 * u[i] - w); }, engine: (r) => { delete r.procedencia.spatial; }, recipe: (r) => { r.procedencia.spatial.recipe.sourceSignature = '0'; } })) { const bad = copy(sample.result); change(bad); assert.throws(() => leerResultados(bad), undefined, name); }
 
 // 5. What the reader sees.
 const html = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: sample.result }));

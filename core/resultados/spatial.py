@@ -7,7 +7,7 @@ from core import unidades as un
 
 FIELDS = {'version', 'sourceSignature', 'recipe', 'fields', 'axes', 'cells', 'checkCells', 'regions', 'sides', 'errorEstimate', 'notices'}
 KINDS = ('value', 'flux', 'closed', 'exchange')
-NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reaction_layer', 'negative_values')
+NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reaction_layer', 'uneven_data', 'negative_values')
 # Largest value of each check of a solved result, all relative.
 RESIDUAL, BALANCE, BEYOND = 1e-10, 1e-9, 1e-9
 RICHARDSON = 1.5
@@ -96,6 +96,8 @@ def read_spatial(result):
     for notice in value['notices']:
         if set(notice) != {'code', 'field', 'sides', 'message'} or notice['code'] not in NOTICES or notice['field'] not in fields or not set(notice['sides']) <= {s['id'] for s in sides}:
             raise ValueError('Invalid notice.')
+    if len({(n['code'], n['field'], tuple(sorted(n['sides']))) for n in value['notices']}) != len(value['notices']) or any(len(set(n['sides'])) != len(n['sides']) for n in value['notices']):
+        raise ValueError('Every notice occurs once.')
     if {(n['field'], s) for n in value['notices'] for s in n['sides']} != {(c['field'], s['id']) for s in sides for c in s['conditions'] if c['meshDependent']}:
         raise ValueError('A total depends on the mesh exactly where a notice says so.')
     return value
@@ -156,10 +158,14 @@ def _field(row, number, value, axes, shape, series, checks, estimate):
         areas = [1.0]
         for axis in along:
             areas = [a * w for a in areas for w in widths[axis]]
-        faces = [q * a for q, a in zip(read('side_flux:' + place, along, row['fluxUnit']), areas)]
+        outward = read('side_flux:' + place, along, row['fluxUnit'])
+        faces = [q * a for q, a in zip(outward, areas)]
         walls, leaving = read('side_value:' + place, along, row['unit']), read('total:' + place, [], row['totalUnit'])[0]
         if absolute and min(walls) <= 0 or kind == 'closed' and any(faces):
             raise ValueError('A closed side has no flow, and an absolute temperature is positive.')
+        beside = np.take(np.array(values).reshape(shape), 0 if side['end'] == 'lower' else -1, names.index(side['axis'])).ravel()
+        if any(q * (u - w) < 0 and abs(u - w) > 1e-9 * max(abs(u), abs(w)) for q, u, w in zip(outward, beside, walls)):
+            raise ValueError('The flow through a side goes from the higher value to the lower one.')
         if not _close(leaving, sum(faces), sum(map(abs, faces))):
             raise ValueError('The total of a side is the integral of its flux.')
         totals.append(leaving)

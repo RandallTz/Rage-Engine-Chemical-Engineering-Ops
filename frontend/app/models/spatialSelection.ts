@@ -76,3 +76,16 @@ export function validateSavedSpatial(result:ResultadoMotor,id:string,signature:s
   if(result.version!==4||result.motor!=='rage.spatial'||result.firma!==signature||result.estado!=='resuelto'||result.commonResult?.modeloId!==id||result.commonResult.estado!=='resuelto'||!result.commonResult.procedencia.spatial||result.valores.length||result.tiempos.length)throw new Error('The saved spatial result is invalid or outdated. Run the model again.');
   leerResultados(result.commonResult);
 }
+
+const METRES:Record<string,number>={m:1,dm:0.1,cm:0.01,mm:0.001};
+/** A box in centimetres for a new region: the widest part of the first coordinate that no region takes, or the whole body. Limits keep all their digits. */
+export function freeBox(axes:{id:string;lower:number;upper:number}[],regions:SpatialRecipe['regions']):Record<string,[string,string]>{
+  const cm=(v:number)=>Number((v*100).toPrecision(15)).toString(),[first]=axes,taken=regions.map(row=>row.box[first.id].map(v=>(v.trim()?Number(v):NaN)*METRES[row.unit]));
+  let free:[number,number]=[first.lower,first.upper];
+  if(taken.length&&taken.every(row=>row.every(Number.isFinite))){
+    const ends=[first.lower,...taken.map(row=>row[1])],gaps=ends.map(a=>[a,Math.min(first.upper,...taken.map(row=>row[0]).filter(b=>b>=a-1e-12))] as [number,number])
+      .filter(([a,b])=>b-a>1e-9*(first.upper-first.lower)&&!taken.some(([low,high])=>low<b-1e-12&&high>a+1e-12));
+    if(gaps.length)free=gaps.reduce((best,gap)=>gap[1]-gap[0]>best[1]-best[0]?gap:best);
+  }
+  return Object.fromEntries(axes.map((axis,n)=>[axis.id,(n?[axis.lower,axis.upper]:free).map(cm) as [string,string]]));
+}

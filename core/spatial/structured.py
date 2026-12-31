@@ -91,11 +91,15 @@ def to_mesh(grid, sides):
         rows['face_centres'].append(points)
         rows['owner_distance'].append(np.full(len(areas), widths[axis][place] / 2))
         rows['part'].append(np.full(len(areas), index))
+    outer = [index for _, axis, end in sides for index in [(axis, 0 if end == 'lower' else -1)]]
+    face_sizes = [np.stack([np.zeros(math.prod(n for a, n in enumerate(shape) if a != axis)) if a == axis else np.take(along(a, widths[a]).reshape(shape), place, axis).ravel() for a in range(count)], axis=1)
+                  for axis, place in outer]
     volumes = np.ones(shape)
     for axis, width in enumerate(widths):
         volumes = volumes * along(axis, width).reshape(shape)
     joined = {name: np.concatenate(values) for name, values in rows.items()}
-    return check(Mesh(volumes=volumes.ravel(), centres=spread(centres), regions=grid.regions.ravel(), parts=tuple(s[0] for s in sides), **joined))
+    return check(Mesh(volumes=volumes.ravel(), centres=spread(centres), regions=grid.regions.ravel(), parts=tuple(s[0] for s in sides),
+                      cell_sizes=np.stack([along(axis, width) for axis, width in enumerate(widths)], axis=1), face_sizes=np.concatenate(face_sizes), **joined))
 
 
 def spaced_edges(lower, upper, cells, ratio, limits, path):

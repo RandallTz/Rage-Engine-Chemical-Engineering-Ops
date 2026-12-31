@@ -13,7 +13,7 @@ export type FieldEstimate={maximum:number;rootMeanSquare:number;location:number[
 export type SpatialEvidence={version:1;sourceSignature:string;recipe:SpatialRecipe;fields:SpatialField[];axes:MeshAxis[];cells:number;checkCells:number;regions:Nested[];
   sides:{id:string;axis:string;end:'lower'|'upper';conditions:{field:string;kind:SideKind;meshDependent:boolean}[]}[];errorEstimate:{method:'cells_cut_in_three';factor:number;fields:Record<string,FieldEstimate>};
   notices:{code:string;field:string;sides:string[];message:string}[]};
-const NOTICES=['corner_jump','corner_layer','side_jump','material_point','reaction_layer','negative_values'],KINDS=['value','flux','closed','exchange'];
+const NOTICES=['corner_jump','corner_layer','side_jump','material_point','reaction_layer','uneven_data','negative_values'],KINDS=['value','flux','closed','exchange'];
 type Obj=Record<string,unknown>;
 const object=(v:unknown):v is Obj=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const exact=(v:unknown,keys:string[]):v is Obj=>object(v)&&Object.keys(v).sort().join()===[...keys].sort().join();
@@ -72,6 +72,8 @@ export function readSpatialEvidence(result:ConjuntoResultados,fail:(path:string,
     for(const side of sides){
       const along=names.filter(a=>a!==side.axis),place=row.id+':'+side.id,flux=read('side_flux:'+place,along,row.fluxUnit),walls=read('side_value:'+place,along,row.unit),[total]=read('total:'+place,[],row.totalUnit);
       const faces=along.reduce<number[]>((all,id)=>{const {edges}=axes.find(a=>a.id===id)!;return all.flatMap(area=>edges.slice(1).map((e,i)=>area*(e-edges[i])));},[1]).map((area,i)=>area*flux[i]),size=faces.reduce((n,q)=>n+Math.abs(q),0);
+      const at=names.indexOf(side.axis),step=axes.slice(at+1).reduce((n,a)=>n*a.cells,1),count=axes[at].cells;
+      if(flux.some((q,line)=>{const u=values[Math.floor(line/step)*step*count+line%step+(side.end==='lower'?0:(count-1)*step)],w=walls[line];return q*(u-w)<0&&Math.abs(u-w)>1e-9*Math.max(Math.abs(u),Math.abs(w));}))reject('The flow through a side goes from the higher value to the lower one.');
       if(!close(total,faces.reduce((n,q)=>n+q,0),size))reject('The total of a side is the integral of its flux.');
       if(absolute&&walls.some(v=>v<=0)||side.conditions[n].kind==='closed'&&flux.some(v=>v!==0))reject('A closed side has no flow, and an absolute temperature is positive.');
       sum+=total;exchanged+=size;
@@ -86,6 +88,7 @@ export function readSpatialEvidence(result:ConjuntoResultados,fail:(path:string,
   if(result.estado==='resuelto'&&result.verificaciones.some(row=>!finite(row.valor,0)||row.valor>row.tolerancia))reject('A solved spatial result meets all its checks.');
   if(!Array.isArray(evidence.notices)||evidence.notices.some(row=>!exact(row,['code','field','sides','message'])||!NOTICES.includes(row.code)||!fields.some(f=>f.id===row.field)||!row.sides.every(id=>ids.includes(id))||!row.message))reject('Invalid notice.');
   if(new Set(result.verificaciones.map(row=>row.id)).size!==result.verificaciones.length)reject('Every check occurs once.');
+  if(new Set(evidence.notices.map(row=>JSON.stringify([row.code,row.field,[...row.sides].sort()]))).size!==evidence.notices.length||evidence.notices.some(row=>new Set(row.sides).size!==row.sides.length))reject('Every notice occurs once.');
   const told=new Set(evidence.notices.flatMap(note=>note.sides.map(side=>note.field+' '+side))),marked=sides.flatMap(side=>side.conditions.filter(c=>c.meshDependent).map(c=>c.field+' '+side.id));
   if(marked.length!==told.size||!marked.every(id=>told.has(id)))reject('A total depends on the mesh exactly where a notice says so.');
   return evidence;

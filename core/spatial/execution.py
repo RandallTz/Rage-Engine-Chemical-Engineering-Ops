@@ -93,6 +93,9 @@ def prepare(request):
             'scheme': _formulas(problem), 'limits': {'cells': largest(problem.axes, len(problem.fields)), 'regions': MAX_REGIONS}, 'mesh': mesh}
 
 
+LARGEST = 1e150     # above it a square can no longer be written
+
+
 def _checks(problem, solution):
     checks = [{'id': 'linear_residual', 'valor': solution.residual, 'tolerancia': RESIDUAL_TOLERANCE, 'descripcion': 'Linear system: largest componentwise backward error'}]
     for n, field in enumerate(problem.fields):
@@ -146,7 +149,10 @@ def resolve(request):
         check()
         mesh = to_mesh(which, sides)
         coefficients = data.coefficients(mesh)
-        solution = solve(mesh, coefficients, problem.fields)
+        with np.errstate(all='ignore'):
+            solution = solve(mesh, coefficients, problem.fields)
+        if not all(np.all(np.abs(v) < LARGEST) for v in (solution.values, solution.flows, solution.boundary_values, solution.production)):
+            _fail('not_finite', 'spatial', 'With these data the solution has numbers too large to be written. Review the values and their units.')
         if number == 0:
             _admissible(problem, solution)
         found.append((mesh, coefficients, solution))

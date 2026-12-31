@@ -11,9 +11,10 @@ from .errors import SpatialError
 FUNCTIONS = {'exp': (sp.exp, np.exp), 'log': (sp.log, np.log), 'sin': (sp.sin, np.sin), 'cos': (sp.cos, np.cos),
              'tan': (sp.tan, np.tan), 'tanh': (sp.tanh, np.tanh), 'sinh': (sp.sinh, np.sinh), 'cosh': (sp.cosh, np.cosh),
              'atan': (sp.atan, np.arctan), 'abs': (sp.Abs, np.abs)}
-_NUMERIC = {symbolic: numeric for symbolic, numeric in FUNCTIONS.values()}
+_NUMERIC = {**{symbolic: numeric for symbolic, numeric in FUNCTIONS.values()}, sp.sign: np.sign}
 # Keys of a linear form: FREE, (VALUE, u), (GRADIENT, u), (SLOPE, u, axis) for the coefficient of du/dx and
 # (FLUX, u, axis) for the K of d/dx(K du/dx).
+MAX_STEPS = 20
 FREE = ('free',)
 VALUE, GRADIENT, SLOPE, FLUX = 'value', 'gradient', 'slope', 'flux'
 
@@ -142,23 +143,91 @@ class Reader:
         return form
 
 
+def settled(expression, operation=lambda e: sp.cancel(sp.together(e))):
+    """``operation`` done around the functions of the expression and not inside: exp(a + b) stays one number that can be written."""
+    names = {part: sp.Dummy(real=True) for part in expression.atoms(sp.Function)}
+    return operation(expression.xreplace(names)).xreplace({name: part for part, name in names.items()})
+
+
+def _apart(part):
+    above, below = sp.fraction(sp.together(part.args[0]))
+    return part if below.is_number else sp.Abs(above) / sp.Abs(below)
+
+
+def _steps_of(expression):
+    """The absolute values that divide something."""
+    below = [p.base for p in expression.atoms(sp.Pow) if p.exp.is_Integer and p.exp.is_negative]
+    return sorted({f for b in below for f in sp.Mul.make_args(sp.factor_terms(b)) if isinstance(f, sp.Abs)}, key=str)
+
+
+def steps(expression):
+    """a/abs(a), an ideal step, written with sign(a), so that nothing is divided by zero where it jumps."""
+    if not any(p.base.has(sp.Abs) for p in expression.atoms(sp.Pow) if p.exp.is_negative):
+        return expression
+    expression = settled(expression.replace(lambda e: isinstance(e, sp.Abs), _apart))
+    for _ in range(MAX_STEPS):
+        found = _steps_of(expression)
+        if not found:
+            break
+        inside = found[-1].args[0]
+        # abs(a) = s a with s = 1 or -1, and any f(s) is (f(1) + f(-1))/2 + s (f(1) - f(-1))/2.
+        one, other = (settled(expression.xreplace({found[-1]: s * inside})) for s in (1, -1))
+        expression = settled((one + other) / 2) + sp.sign(inside) * settled((one - other) / 2)
+    return expression
+
+
+def _gathered(product):
+    outside = [a for a in product.args if a.func is sp.exp]
+    sums = [a for a in product.args if a.as_base_exp()[0].is_Add and a.as_base_exp()[1].is_Integer and a.has(sp.exp)]
+    if not outside or not sums:
+        return product
+    base, power = min(sums, key=lambda a: a.as_base_exp()[1]).as_base_exp()      # a denominator first
+    part = sp.exp(sum(a.args[0] for a in outside) / power)
+    inside = sp.Add(*(sp.powsimp(a * part, combine='exp') for a in base.args))
+    return sp.Mul(*(a for a in product.args if a not in outside and a != base ** power), inside ** power)
+
+
+def gathered(expression):
+    """The same expression with exponents added: exp(a)/(exp(a) + exp(b)) is 1/(1 + exp(b - a)), which stays bounded where exp(a) does not."""
+    return sp.powsimp(expression, deep=True, combine='exp').replace(lambda e: e.is_Mul, _gathered)
+
+
 def evaluate(expression, environment):
     """Value of a coefficient; ``environment`` maps names to numbers or arrays that broadcast together."""
+    value, power = _scaled(expression, environment)
+    return value if power is None else value * np.exp(power)
+
+
+def _scaled(expression, environment):
+    """(v, p) with the value v exp(p). The parts of a quotient or a sum of exponentials may be far outside the numbers that can be written."""
     if expression.is_Symbol:
-        return environment[str(expression)]
-    if expression.is_number:
-        return float(expression)
+        return environment[expression.name], None
+    if not expression.args:
+        return float(expression), None
     if expression.is_Add:
-        return sum(evaluate(a, environment) for a in expression.args)
+        parts = [_scaled(a, environment) for a in expression.args]
+        if all(power is None for _, power in parts):
+            return sum(value for value, _ in parts), None
+        parts = [(value, 0.0 if power is None else power) for value, power in parts]
+        largest = -np.inf
+        for value, power in parts:
+            largest = np.maximum(largest, np.where(np.asarray(value) == 0, -np.inf, power))
+        largest = np.where(np.isfinite(largest), largest, 0.0)
+        return sum(np.where(np.asarray(value) == 0, 0.0, value * np.exp(np.minimum(power - largest, 0.0))) for value, power in parts), largest
     if expression.is_Mul:
-        result = 1.0
+        result, total = 1.0, None
         for item in expression.args:
-            result = result * evaluate(item, environment)
-        return result
+            value, power = _scaled(item, environment)
+            result = result * value
+            total = power if total is None else total if power is None else total + power
+        return result, total
     if expression.is_Pow:
         exponent = expression.exp
-        base = np.asarray(evaluate(expression.base, environment), dtype=float)
-        return base ** (int(exponent) if exponent.is_Integer else evaluate(exponent, environment))
+        exponent = int(exponent) if exponent.is_Integer else evaluate(exponent, environment)
+        value, power = _scaled(expression.base, environment)
+        return np.asarray(value, dtype=float) ** exponent, None if power is None else power * exponent
+    if expression.func is sp.exp:
+        return 1.0, np.clip(evaluate(expression.args[0], environment), -1e300, 1e300)
     if expression.func in _NUMERIC:
-        return _NUMERIC[expression.func](evaluate(expression.args[0], environment))
+        return _NUMERIC[expression.func](evaluate(expression.args[0], environment)), None
     raise SpatialError('unsupported_function', str(expression.func), 'The term ' + str(expression) + ' is not evaluated in space.')

@@ -127,11 +127,12 @@ def _not_converged(error):
 
 def _spatial_request(body, *, solve):
     """Transform preview or solution of a published spatial model (core/spatial)."""
+    from core.resultados import ErrorResultados
     from core.spatial import prepare, resolve
     from core.unidades import ErrorUnidad
     try:
         return resolve(body) if solve else prepare(body)
-    except (ErrorModelo, ErrorUnidad, ValueError, KeyError, TypeError, NotImplementedError) as error:
+    except (ErrorModelo, ErrorResultados, ErrorUnidad, ValueError, KeyError, TypeError, NotImplementedError) as error:
         raise _flowsheet_failure(error) from error
 
 

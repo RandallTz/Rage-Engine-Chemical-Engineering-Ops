@@ -10,7 +10,7 @@ import FormulaMateria from '../motor/FormulaMateria';
 import AssessmentText from './AssessmentText';
 import Progress from './Progress';
 import {problemText} from './english';
-import {loadSpatial,previewSpatial,recipeFor,setRegions,solveSpatial,spatialSourceSignature,withRecipe,type LoadedSpatial,type SpatialPreview} from './spatialSelection';
+import {freeBox,loadSpatial,previewSpatial,recipeFor,setRegions,solveSpatial,spatialSourceSignature,withRecipe,type LoadedSpatial,type SpatialPreview} from './spatialSelection';
 import type {Nested,SpatialRecipe} from '../../motores/resultados/spatial';
 import {spatialWords} from './spatialWords';
 import {modelUrl} from './workflow';
@@ -89,8 +89,7 @@ function MeshForm({model,loaded,show}:{model:HojaMotor;loaded:LoadedSpatial;show
   const region=(id:string,part:Partial<SpatialRecipe['regions'][number]>)=>setRecipe(r=>setRegions(r,r.regions.map(row=>row.id===id?{...row,...part}:row)));
   function addRegion(){
     let n=1;while(recipe.regions.some(row=>row.id===`region_${n}`))n++;
-    const box=Object.fromEntries(axes.map(axis=>[axis.id,[brief(axis.lower*100),brief(axis.upper*100)] as [string,string]]));
-    setRecipe(r=>setRegions(r,[...r.regions,{id:`region_${n}`,name:`Region ${n}`,unit:'cm',box}]));
+    setRecipe(r=>setRegions(r,[...r.regions,{id:`region_${n}`,name:`Region ${n}`,unit:'cm',box:freeBox(axes,r.regions)}]));
   }
   const total=axes.reduce((count,axis)=>{const row=recipe.mesh[axis.id];return count*('cells' in row?row.cells:row.edges.length-1);},1);
   return <section className={styles.executionSelection} aria-label="Spatial discretization"><h2>Mesh and discretization</h2>
@@ -98,7 +97,7 @@ function MeshForm({model,loaded,show}:{model:HojaMotor;loaded:LoadedSpatial;show
     {loaded.outdated&&<p role="alert" className={styles.error}>The deduction changed after this mesh was chosen. Your mesh and data are kept below: review them and use them again.</p>}
     {loaded.problem&&<p role="alert" className={styles.error}>The stored mesh no longer applies. {problemText(loaded.problem)}</p>}
     <div className={ui.fields}>{axes.map(axis=>{const row=recipe.mesh[axis.id];return <fieldset key={axis.id}><legend>Along {axis.id} · {brief(axis.upper-axis.lower)} m</legend>{'cells' in row?<><label>Cells<input type="number" min={1} max={preview.limits.cells} value={row.cells||''} onChange={e=>setMesh(axis.id,{cells:Math.round(Number(e.target.value))})}/></label><label>Last cell ÷ first cell<input value={row.ratio} inputMode="decimal" onChange={e=>setMesh(axis.id,{ratio:e.target.value})}/><small>1 gives equal cells. 0.1 makes the last ones ten times smaller.</small></label></>:<><p>{row.edges.length-1} cells with given limits.</p><button className={styles.secondary} onClick={()=>setMesh(axis.id,{})}>Use equal cells</button></>}</fieldset>;})}</div>
-    {(varying||recipe.regions.length>0)&&<><h3>Regions</h3><p>A region is {axes.length>2?'a box':axes.length>1?'a rectangle':'a part of the coordinate'} with its own value of {preview.data.filter(d=>d.varies).map(d=>d.id).join(', ')||'the data that vary in space'}, for example another material. A later region covers an earlier one. The mesh follows their limits.</p>
+    {(varying||recipe.regions.length>0)&&<><h3>Regions</h3><p>A region is {axes.length>2?'a box':axes.length>1?'a rectangle':'a part of the coordinate'} with its own value of {preview.data.filter(d=>d.varies).map(d=>d.id).join(', ')||'the data that vary in space'}, for example another material. Two regions may touch but not overlap. The mesh follows their limits.</p>
       {recipe.regions.map(row=><fieldset key={row.id} className={ui.region}><legend>{row.name||row.id}</legend><label>Name<input value={row.name} onChange={e=>region(row.id,{name:e.target.value})}/></label>{axes.map(axis=>([0,1] as const).map(k=><label key={axis.id+k}>{axis.id} {k?'to':'from'}<input inputMode="decimal" value={row.box[axis.id][k]} onChange={e=>region(row.id,{box:{...row.box,[axis.id]:row.box[axis.id].map((v,i)=>i===k?e.target.value:v) as [string,string]}})}/></label>))}<label>Unit<Units unit={row.unit} units={UNITS.m} label={`Unit of ${row.name}`} change={unit=>region(row.id,{unit})}/></label><button className={styles.secondary} onClick={()=>setRecipe(r=>setRegions(r,r.regions.filter(other=>other.id!==row.id)))}>Remove</button></fieldset>)}
       <button className={styles.secondary} disabled={recipe.regions.length>=preview.limits.regions} onClick={addRegion}>Add a region</button></>}
     {error&&<><p role="alert" className={styles.error}>{problemText(error)}</p></>}

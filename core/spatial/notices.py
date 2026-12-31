@@ -10,6 +10,7 @@ from core import unidades as un
 
 CORNER_LIMIT = 1.0  # largest h d / K of a corner cell between unlike surroundings; the estimate stops covering the error near 2.5
 LAYER_LIMIT = 3.0   # largest cell size over the depth sqrt(K/rate) of a reaction layer that the estimate still covers
+RELEVANT = 0.01     # of the flow of a side: what a layer that is not followed may change
 DRIVEN = ('value', 'exchange')
 
 
@@ -32,32 +33,45 @@ def notices(problem, data, grid, mesh, coefficients, solution):
         if np.ptp(values) > 1e-12 * np.max(np.abs(values)):
             _of_field(problem, data, grid, coefficients.diffusion[number].reshape(grid.shape), balance.field, noter(balance.field))
     _layers(problem, mesh, coefficients, solution, noter)
+    _uneven(problem, coefficients, noter)
     return rows, marked
 
 
 def _layers(problem, mesh, coefficients, solution, noter):
-    """Next to a side, or where the region changes, a fast consumption acts within sqrt(K/rate) of the face. It is there only
-    when the values at the face are far from those at which the production is zero."""
+    """A fast consumption acts within sqrt(K/rate) of a face where the field is held away from the value at which nothing is made.
+
+    The flow of that layer, K/depth times the distance to that value, is compared with the flow of each side: a layer that the
+    cells do not follow matters where it is not small beside it, whatever the field does in the rest of the body.
+    """
     inner, reaction = mesh.inner, coefficients.reaction
     low, high = mesh.owner[:inner], mesh.neighbour
-    change = np.flatnonzero(mesh.regions[low] != mesh.regions[high])
-    low, high = low[change], high[change]
-    left, right = coefficients.diffusion[:, low] / mesh.owner_distance[change], coefficients.diffusion[:, high] / mesh.neighbour_distance[change]
+    left, right = coefficients.diffusion[:, low] / mesh.owner_distance[:inner], coefficients.diffusion[:, high] / mesh.neighbour_distance
     between = (left * solution.values[:, low] + right * solution.values[:, high]) / (left + right)
     cells = np.concatenate([mesh.owner[inner:], low, high])
-    size = 2 * np.concatenate([mesh.owner_distance[inner:], mesh.owner_distance[change], mesh.neighbour_distance[change]])
+    size = 2 * np.concatenate([mesh.owner_distance[inner:], mesh.owner_distance[:inner], mesh.neighbour_distance])
+    face = np.concatenate([np.arange(inner, len(mesh.owner)), np.arange(inner), np.arange(inner)])
     faces = np.concatenate([solution.boundary_values, between, between], axis=1)
-    part = np.concatenate([mesh.part, np.full(2 * len(change), -1)])
-    found = {}
-    for i in range(len(problem.fields)):
+    part, found = np.concatenate([mesh.part, np.full(2 * inner, -1)]), {}
+    for i, field in enumerate(problem.fields):
         rate = -reaction[i, i, cells]
-        depth = np.sqrt(coefficients.diffusion[i, cells] / np.where(rate > 0, rate, np.inf))
-        away = np.abs(coefficients.source[i, cells] + np.einsum('jn,jn->n', reaction[i][:, cells], faces)) / np.where(rate > 0, rate, np.inf)
-        values = np.concatenate([solution.values[i], solution.boundary_values[i]])
-        thin = (rate > 0) & (size > LAYER_LIMIT * depth) & (away > 0.01 * np.ptp(values) + 1e-9 * np.max(np.abs(values)))
-        if np.any(thin):
-            worst = int(np.argmax(np.where(thin, size / np.where(depth > 0, depth, 1.0), 0)))
-            found[i] = (depth[worst], size[worst], {int(p) for p in part[thin]})
+        with np.errstate(over='ignore', under='ignore'):
+            depth = np.sqrt(coefficients.diffusion[i, cells] / np.where(rate > 0, rate, np.inf))
+            away = np.abs(coefficients.source[i, cells] + np.einsum('jn,jn->n', reaction[i][:, cells], faces)) / np.where(rate > 0, rate, np.inf)
+            thin = (rate > 0) & (size > LAYER_LIMIT * depth) & (away > 1e-9 * np.max(np.abs(np.concatenate([solution.values[i], solution.boundary_values[i]]))))
+            if not np.any(thin):
+                continue
+            missing = np.where(thin, mesh.areas[face] * coefficients.diffusion[i, cells] * away / np.where(depth > 0, depth, 1.0), 0.0)
+        flows = {mesh.parts.index(c.side): float(np.sum(np.abs(solution.flows[i, inner + mesh.on(c.side)]))) for c in problem.conditions if c.field == field and c.kind in DRIVEN}
+        others = float(np.sum(np.abs(solution.production[i])))
+        least = min(flows.values(), default=others)
+        parts = {p for p in range(len(mesh.parts)) if np.sum(missing[part == p]) > RELEVANT * flows.get(p, least)}
+        inside = float(np.sum(missing[part == -1]))
+        reached = {p for p, flow in flows.items() if inside > RELEVANT * flow}
+        if inside > RELEVANT * least:
+            parts.add(-1)
+        if parts:
+            worst = int(np.argmax(np.where(thin & np.isin(part, list(parts)), size / np.where(depth > 0, depth, 1.0) * (missing > RELEVANT * least), 0)))
+            found[i] = (depth[worst], size[worst], parts, reached | parts - {-1}, face[worst])
     reach = np.any(reaction != 0, axis=2)
     for middle in range(len(reach)):
         reach |= reach[:, middle:middle + 1] & reach[middle:middle + 1]
@@ -66,17 +80,29 @@ def _layers(problem, mesh, coefficients, solution, noter):
         if not causes:
             continue
         driven = [c.side for c in problem.conditions if c.field == field and c.kind in DRIVEN]
-        own = found[i][2] if causes == [i] else {-1}
-        sides = driven if -1 in own else [s for s in driven if mesh.parts.index(s) in own]
+        sides = [s for s in driven if mesh.parts.index(s) in found[i][3]] if causes == [i] else driven
         cause = min(causes, key=lambda j: found[j][0] / found[j][1])
-        depth, size, parts = found[cause]
+        depth, size, parts, _, where = found[cause]
         closed = {c.side for c in problem.conditions if c.field == problem.fields[cause] and c.kind == 'closed'}
         if parts - {-1} and not {mesh.parts[p] for p in parts if p >= 0} <= closed:
             parts = {p for p in parts if p < 0 or mesh.parts[p] not in closed}      # a closed side only shares the corner cells
-        places = [mesh.parts[p] for p in sorted(parts) if p >= 0] + ['the limits of the regions'] * (-1 in parts)
-        noter(field)('reaction_layer', sides, problem.fields[cause] + ' is consumed within about ' + format(float(depth), '.2g') + ' m of ' + ', '.join(places) + ', and the cells there are ' + format(float(size), '.2g')
+        places = [mesh.parts[p] for p in sorted(parts) if p >= 0]
+        if where < inner and mesh.regions[mesh.owner[where]] != mesh.regions[mesh.neighbour[where]]:
+            places.append('the limits of the regions')
+        elif not places:
+            places.append(', '.join(a + ' = ' + format(float(x), '.4g') + ' m' for a, x in zip(problem.axes, mesh.face_centres[where])))
+        noter(field)('reaction_layer', sides, problem.fields[cause] + ' is consumed within about ' + format(float(depth), '.2g') + ' m of ' + ', '.join(places) + ', and cells there are ' + format(float(size), '.2g')
                      + ' m. ' + ('The totals of ' + ', '.join(sides) + ', the production and ' if sides else 'The ') + field + ' next to ' + ('it' if len(places) == 1 else 'them')
                      + ' may be far from exact, and their estimated errors too low. Use smaller cells there.')
+
+
+def _uneven(problem, coefficients, noter):
+    """Data that change much inside a cell: their amount is exact, but the field beside them is not followed."""
+    for field in problem.fields:
+        rows = [('its ' + what if side is None else 'what is given on ' + side) for name, what, side in coefficients.uneven if name == field]
+        if rows:
+            noter(field)('uneven_data', [], 'In the balance of ' + field + ', ' + ' and '.join(rows) + (' change' if len(rows) > 1 else ' changes') + ' much inside one cell. The amount in each cell is integrated exactly, '
+                         'but ' + field + ' next to the change is only a mean, and its estimated error may be too low there. Use smaller cells where the data change.')
 
 
 def _edge(grid, places):

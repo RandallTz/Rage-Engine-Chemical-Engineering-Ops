@@ -8,6 +8,7 @@ from core import unidades as un
 
 from .errors import SpatialError
 from .expressions import evaluate
+from .means import means
 from .finite_volume import Coefficients
 from .structured import MAX_CELLS, MAX_RATIO, build
 
@@ -166,6 +167,9 @@ def read_data(value, problem):
     return constants, fields
 
 
+UNEVEN = 0.5        # standard deviation of a term inside its cells, over its size, from which the result says that the mesh does not follow it
+
+
 class Data:
     """Values of the coefficients of a problem at the points of any mesh."""
 
@@ -203,27 +207,63 @@ class Data:
         problem, n, faces = self.problem, mesh.cells, len(mesh.owner) - mesh.inner
         cells = self.environment(mesh.centres, mesh.regions)
         self._check_dependence(mesh, cells)
-        walls = self.environment(mesh.face_centres[mesh.inner:], mesh.regions[mesh.owner[mesh.inner:]])
+        outer = mesh.owner[mesh.inner:]
+        walls = self.environment(mesh.face_centres[mesh.inner:], mesh.regions[outer])
         count, order = len(problem.balances), {b.field: i for i, b in enumerate(problem.balances)}
-        diffusion, source, face = np.empty((count, n)), np.empty((count, n)), np.empty((count, faces))
-        reaction, robin = np.zeros((count, count, n)), np.empty((3, count, faces))
+        diffusion, uneven = np.empty((count, n)), []
         for i, balance in enumerate(problem.balances):
-            place = 'balances.' + balance.field
-            diffusion[i] = self.value(balance.diffusion, cells, place + '.diffusion', n)
-            if np.any(diffusion[i] <= 0):
-                worst = int(np.argmin(diffusion[i]))
-                _fail('nonpositive_diffusion', place + '.diffusion', 'The coefficient of the flux of ' + balance.field + ' is ' + format(float(diffusion[i, worst]), '.6g') + ' (SI) at '
-                      + ', '.join(axis + ' = ' + format(float(mesh.centres[worst, a]), '.4g') + ' m' for a, axis in enumerate(problem.axes)) + '; it must be positive.')
-            face[i] = self.value(balance.diffusion, walls, place + '.diffusion', faces)
-            source[i] = self.value(balance.source, cells, place + '.source', n)
-            for other, factor in balance.reaction.items():
-                reaction[i, order[other]] = self.value(factor, cells, place + '.source', n)
+            place = 'balances.' + balance.field + '.diffusion'
+            k = self.value(balance.diffusion, cells, place, n)
+            if np.any(k <= 0):
+                self._nonpositive(mesh, balance.field, place, k)
+            # The mean of 1/K is the resistance of the cell, whatever K does inside.
+            (resistance,), spread = self.means([1 / balance.diffusion], cells, mesh.centres, mesh.cell_sizes, place, body=False)
+            if np.any(resistance <= 0):
+                self._nonpositive(mesh, balance.field, place, resistance)
+            varies = np.any(spread)
+            diffusion[i] = 1 / resistance if varies else k
+            if np.max(spread[0] / resistance) > UNEVEN:
+                uneven.append((balance.field, 'flux coefficient', None))
+        # The terms of all the balances share the pieces of each cell, so what one balance gives another receives.
+        terms = [(i, None, b.source) for i, b in enumerate(problem.balances)] + [(i, order[other], f) for i, b in enumerate(problem.balances) for other, f in b.reaction.items()]
+        found, spread = self.means([e for *_, e in terms], cells, mesh.centres, mesh.cell_sizes, 'balances.source')
+        source, reaction = found[:count], np.zeros((count, count, n))
+        for (i, other, _), row, wide in zip(terms, found, spread):
+            field = problem.balances[i].field
+            if other is not None:
+                reaction[i, other] = row
+            if np.any(wide) and np.sum(wide * mesh.volumes) > UNEVEN * np.sum(np.hypot(row, wide) * mesh.volumes):
+                uneven.append((field, 'source' if other is None else 'reaction rate', None))
+        robin, face = np.empty((3, count, faces)), np.empty((count, faces))
         for condition in problem.conditions:
-            rows = mesh.on(condition.side)
+            rows, i = mesh.on(condition.side), order[condition.field]
             environment = {k: v[rows] if np.ndim(v) else v for k, v in walls.items()}
-            for part, expression in enumerate((condition.alpha, condition.beta, condition.gamma)):
-                robin[part, order[condition.field], rows] = self.value(expression, environment, 'conditions.' + condition.side, len(rows))
-        return Coefficients(diffusion, source, reaction, *robin, face)
+            sizes = mesh.face_sizes[rows] if mesh.face_sizes is not None else None
+            found, spread = self.means([condition.alpha, condition.beta, condition.gamma, problem.balances[i].diffusion], environment, mesh.face_centres[mesh.inner:][rows], sizes, 'conditions.' + condition.side)
+            robin[:, i, rows], face[i, rows] = found[:3], found[3]
+            areas = mesh.areas[mesh.inner:][rows]
+            if any(np.any(wide) and np.sum(wide * areas) > UNEVEN * np.sum(np.hypot(row, wide) * areas) for row, wide in zip(found, spread)):
+                uneven.append((condition.field, 'condition', condition.side))
+        return Coefficients(diffusion, source, reaction, *robin, face, tuple(dict.fromkeys(uneven)))
+
+    def _nonpositive(self, mesh, field, place, values):
+        worst = int(np.argmin(values))
+        _fail('nonpositive_diffusion', place, 'The coefficient of the flux of ' + field + ' is ' + format(float(values[worst]), '.6g') + ' (SI) at '
+              + ', '.join(axis + ' = ' + format(float(mesh.centres[worst, a]), '.4g') + ' m' for a, axis in enumerate(self.problem.axes)) + '; it must be positive.')
+
+    def means(self, expressions, environment, centres, sizes, place, body=True):
+        """Means over boxes, and how much each expression varies inside them. Data that do not depend on position are used as they are."""
+        count = len(centres)
+        names = {s.name for e in expressions for s in e.free_symbols}
+        if not names & set(self.problem.axes):
+            return np.stack([self.value(e, environment, place, count) for e in expressions]), np.zeros((len(expressions), count))
+        if sizes is None:
+            _fail('unknown_cell_shape', place, place + ' depends on position, and this mesh does not say the sizes of its cells.')
+        axes = self.problem.axes
+        found, spread = means(expressions, environment, {a: centres[:, n] - sizes[:, n] / 2 for n, a in enumerate(axes)}, {a: centres[:, n] + sizes[:, n] / 2 for n, a in enumerate(axes)}, place, body)
+        if not np.all(np.isfinite(found)):
+            _fail('not_finite', place, place + ': the data give a value that is not a finite number.')
+        return found, spread
 
     def surroundings(self, condition, points, regions):
         """(K, exchange coefficient, value) of a condition at points of its side. An infinite exchange is a given value;
