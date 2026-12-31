@@ -236,6 +236,8 @@ def evaluate(expression, environment):
 
 def _times_exp(value, power):
     """value exp(power), also where the exponential alone has no number and the product has one."""
+    if np.all(np.abs(power) <= 700):
+        return value * np.exp(power)
     half = np.where(np.abs(power) > 700, power / 2, 0.0)
     return np.where(np.asarray(value) == 0, 0.0, value * np.exp(power - half) * np.exp(half))
 
