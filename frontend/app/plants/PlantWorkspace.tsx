@@ -101,7 +101,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
         <div className={styles.commands}>
           <System role="status" state={state.status === 'failed' ? 'wrong' : 'ok'}>{state.status === 'failed' ? 'Not saved' : `Saved in this browser at ${new Date(state.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`}</System>
           {unchecked > 0 && <System>{many(unchecked, 'unit')} not checked yet</System>}{phase !== 'cover' && engine.status === 'offline' && <System state="wrong">Engine does not answer</System>}
-          <button disabled={onBoard ? !board.canUndo : !canUndo} onClick={back} title="Undo (Ctrl+Z)">Undo</button><button disabled={onBoard ? !board.canRedo : !canRedo} onClick={again} title="Redo (Ctrl+Y)">Redo</button><button onClick={exportCopy}>Export</button>
+          <button disabled={onBoard ? !board.canUndo : !canUndo} onClick={back} title="Undo (Ctrl+Z)">Undo</button><button disabled={onBoard ? !board.canRedo : !canRedo} onClick={again} title="Redo (Ctrl+Y)">Redo</button><button onClick={exportCopy} title="Without the dimensions of the drawings in 3D">Export</button>
         </div>
       </header>
       {state.status === 'failed' && <div className={styles.saveError} role="alert"><p><strong>Not saved.</strong> {state.message}</p>
