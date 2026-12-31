@@ -68,7 +68,7 @@ def drum4_source(data=DRUM4):
     volume['inicial']['cantidades']['datoIds'] = ids
     model['datos'][OWNER + '.temperature']['declaracion']['texto'] = repr(data['T0'])
     model['termodinamica'] = {'paquetes': [{'id': 'pkg', 'modelo': {'id': PACKAGE_ID, 'version': '1'}}]}
-    volume['termodinamica'] = {'tipo': 'equilibrio', 'paqueteId': 'pkg', 'politica': copy.deepcopy(LIQUID_POLICY)}
+    volume['termodinamica'] = {'tipo': 'equilibrio', 'paqueteId': 'pkg', 'politica': copy.deepcopy(data.get('policy', LIQUID_POLICY))}
     journal = {'format': 'rage.material-derivation', 'version': 1, 'volumes': {}}
     for action in ('start', 'no_reaction', 'integrate', 'total', 'impermeable_remainder'):
         journal = material.edit_journal(journal, OWNER, {'kind': action})
@@ -83,7 +83,7 @@ def drum4_source(data=DRUM4):
     tj = thermodynamics.edit_journal(tj, OWNER, {'kind': 'start'})
     tj = thermodynamics.edit_journal(tj, OWNER, {'kind': 'select_closure'}, thermodynamics.expected_closure(model, volume))
     # Without a reaction the formation reference is a choice; connected units must record the same one.
-    for kind in ('liquid_only', 'liquid_formation_reference') if data.get('formationReference', True) else ('liquid_only',):
+    for kind in (*(() if 'policy' in data else ('liquid_only',)), *(('liquid_formation_reference',) if data.get('formationReference', True) else ())):
         tj = thermodynamics.edit_journal(tj, OWNER, {'kind': kind})
     model['motores']['thermodynamicDerivation'] = tj
     es = replay(ej['volumes'][OWNER], energy.fundamental, energy.normalize)[-1]

@@ -609,7 +609,7 @@ def test_the_table_names_ports_and_parameters_that_the_units_publish():
     published = [library.load(identity, '1') for identity in UNITS]
     for kind, row in EQUIPMENT.items():
         units = [u for u in published if u['unit'] == row['unit']]
-        if kind in ('mixer', 'splitter'):       # tests/test_plant_recycle.py
+        if kind in ('mixer', 'splitter', 'distillation_column'):       # tests/test_plant_recycle.py and tests/test_plant_column.py
             continue
         assert units, kind
         for unit in units:

@@ -1412,6 +1412,41 @@ Tests: `tests/test_mixing_units.py`, `tests/test_plant_recycle.py`. A reactor in
 
 Findings, not repaired here: the published start of a unit is far from a mixture of pure feeds or a high split, and Newton then fails, so the plant gives the start itself; a heater that follows a hot recycle receives liquid above its published feed temperature (335 K) and says so in a notice; the heated tanks exist for narrow ranges, so one more size of heater, with a larger duty, would help most recycles. L1-A with a reaction still waits for a reaction whose species all have vapour data.
 
+#### Distillation column (31 December 2026, `sim-l1`)
+
+**Decision, written before the construction.** A drawn column is an **assembly** of certified units, not a new kind of template and not a sheet with an index set inside the flowsheet.
+
+- The flowsheet refuses a template that holds an index set or another flowsheet (`flowsheet_nested`). Lifting that rule changes `core/modelo` and `core/compilador`, and every certificate names the digest of that code, so the nine published units would need certification again. It would also give one large template for each number of stages, or a second mechanism for a size given as data.
+- The flowsheet already repeats a template as many times as needed, with other data each time, and solves recycles. So two units are published: an **equilibrium stage** (feed, liquid from above, vapour from below, heat duty) and a **total condenser** with its reflux drum. A tray, the feed stage and the reboiler are the same recorded stage with other data. No change in `core` is needed.
+- The assembly is one published record, `published-assemblies/<id>/<version>/assembly.json` (`rage.published-assembly` v1): the exact units with their fingerprints, how they are joined, the limits of the number of stages and of the feed stage, the ranges, the known limits and its own certificate, obtained from complete columns against an independent reference. It is refused when one of its units is no longer certified. The plant offers it like any other unit.
+- Stages are counted from the top. The last one is the reboiler and counts; the condenser condenses everything and does not count.
+- **Degrees of freedom.** With the stages, the feed stage, the pressure, the feed and a reflux at its boiling point, two numbers remain: the reflux ratio, and one of reboiler duty, distillate flow or distillate purity. Fewer or more are refused with that explanation. The last two are found as the duty of the reboiler, like the duty for a wanted temperature.
+- **Start.** `backend/stage_column.py`, a module without imports of this project, solves the stages with property functions given by the caller and gives the start of every stage. The result shown is always the one of the Engine on the published units.
+- **Limit of this way:** a flowsheet has at most 64 units, and every stage counts.
+
+**Delivered (31 December 2026; not independently reviewed yet).** Two units are published and certified, `column-stage-ethanol-water` (39 ends of its ranges solved) and `total-condenser-ethanol-water` (42), and one assembly, `distillation-column-ethanol-water`, certified with five complete columns. `core` did not change; the nine earlier units keep their certificates and their recipes still give the same content. The equations come from the recorded operations: balances of each substance, of energy and of momentum, and the equilibrium of the package.
+
+| Check | Result |
+|---|---|
+| Five drawn columns (feed of 5, 8, 10, 30 and 60 % ethanol in moles; 3 to 20 stages) against an independent solution of the stage equations with the same package | Temperature within 9e-10 K, fractions 3e-11, flows 3e-11 of the feed, heat 9e-11 relative; mass closes within 4e-12 and energy within 1e-9 |
+| 10 stages, feed on 6, 8 % ethanol, reflux ratio 3, 0.08 of 0.5 kg/s distilled | Distillate 78.8 %, bottoms 1.78 % in moles; reboiler 393 kW, condenser 324 kW |
+| 20 stages, feed on 14, 10 % ethanol, reflux ratio 5 | Distillate 85.9 % in moles |
+| Azeotrope at 1.013 bar | 89.9 % in moles in the package; about 89.4 % in the literature. A purity above it is refused with that reason; a purity that more reflux or stages would reach is refused with the best one possible |
+| Limit cases of the start | McCabe-Thiele with constant molar overflow, and Fenske at total reflux |
+| A heater before the column; the screen of `/plants` | Same agreement; the profile by stage is a table of the equipment and goes to the spreadsheet |
+
+| From the drawing to the result, through the service | First use on a computer | Stored units |
+|---|---|---|
+| 10 stages | 65 s | 24 s, 30 s in a new process |
+| 20 stages | 84 s, with the 10 stages stored | 59 s |
+| Heater and 10 stages | 51 s, with the column stored | not measured |
+
+The target of one minute is met with stored units up to about 20 stages; the first use of a size is slower, because each piece is prepared once. Shipping a filled store, or one change in `core` (labels, the limit of 8 prepared units, plans shared by pieces with other data), would remove that.
+
+Found while building: the declared mass scale of the drum was 1 kg for a content of 40 to 260 kg, and columns with much reflux were refused as ill-conditioned. With 100 kg, the scale of the stages, 31 stages stay 30 times inside the limit of the solver. No tolerance changed. `bubble_temperature` of the package is within 5e-3 K of its own equilibrium ratios; the column polishes it, other uses do not. The published downcomer gives liquid levels of millimetres to centimetres; no stream depends on them.
+
+Limits: ethanol and water only, one liquid feed, one pressure, equilibrium stages without tray efficiency, no diameter or flooding, no coolant or steam, steady state only. Tests: `tests/test_stage_column.py`, `tests/test_plant_column.py`, `frontend/app/plants/verify_plants_column.mjs`; `python tools/templates/publish_assembly.py --check` reads the certificate.
+
 #### Ordered base work
 
 | # | Work (owning phase) | Depends on | Acceptance | Unlocks |

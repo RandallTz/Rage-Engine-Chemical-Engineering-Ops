@@ -46,6 +46,13 @@ EQUIPMENT = {
         'closed': {'outlet3': 'The published splitter has two outlets. Take the third stream from a second splitter after this one.'},
         'conditions': {'split_fraction': 'solve.split', 'pressure': 'drum.pressure', 'cross_section': 'solve.A'}, 'required': ('split_fraction',), 'wanted': {},
         'computed': {'temperature': NO_HEAT, 'duty': 'It exchanges no heat. Add a heater before or after it.', 'volume': SIZE}},
+    # An assembly of published units (backend/plant_column.py). `one_of`: exactly one of these conditions is given.
+    'distillation_column': {
+        'unit': 'distillation-column', 'calculatedAs': 'a column of equilibrium stages with a total condenser and a reboiler',
+        'ports': {'feed': 'feed', 'distillate': 'second', 'bottoms': 'liquid'}, 'heat': None,
+        'conditions': {'stages': 'column.stages', 'feed_stage': 'column.feedStage', 'pressure': 'column.pressure', 'reflux_ratio': 'column.refluxRatio',
+                       'duty': 'column.duty', 'distillate_flow': 'column.distillate', 'distillate_purity': 'column.purity'},
+        'required': ('stages', 'feed_stage', 'reflux_ratio'), 'one_of': ('duty', 'distillate_flow', 'distillate_purity'), 'wanted': {}, 'computed': {}},
 }
 # The data behind the first feed port of every unit above: its flow, its state, and the pressure where its liquid is discharged.
 FEED = {'flow': 'solve.F', 'temperature': 'feed.T', 'pressure': 'feed.P'}

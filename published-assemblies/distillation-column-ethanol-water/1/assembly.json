@@ -1,0 +1,330 @@
+{
+ "certificate": {
+  "date": "2026-12-31",
+  "fingerprint": "88d80d78a91f575592c58cc6d1bbf861ba2a98dd2fd17de551ae92f7f550c4cb",
+  "review": {
+   "publication": "pending"
+  },
+  "signature": "6a001198c9544c792df6a643ad7c4c277ab752d8eac1a6f53bffcfeba7a4dcf5",
+  "tests": [
+   {
+    "cases": [
+     {
+      "balance": {
+       "energy": 1.45e-11,
+       "mass": 5.55e-17
+      },
+      "case": {
+       "T": 330.0,
+       "distillate": 0.08,
+       "feed_stage": 6,
+       "flow": 0.5,
+       "reflux": 3.0,
+       "stages": 10,
+       "z": 0.08
+      },
+      "differences": {
+       "bottomsPurity": 0.0178,
+       "distillatePurity": 0.788,
+       "flows": 1.04e-11,
+       "heat": 3.11e-11,
+       "liquid": 1.99e-12,
+       "temperature": 4.92e-11,
+       "vapour": 1.66e-12
+      },
+      "seconds": 60.7
+     },
+     {
+      "balance": {
+       "energy": 8.85e-11,
+       "mass": 1.11e-16
+      },
+      "case": {
+       "T": 330.0,
+       "duty": 280000.0,
+       "feed_stage": 3,
+       "flow": 0.5,
+       "reflux": 2.0,
+       "stages": 6,
+       "z": 0.05
+      },
+      "differences": {
+       "bottomsPurity": 0.00719,
+       "distillatePurity": 0.664,
+       "flows": 3.15e-11,
+       "heat": 1.44e-11,
+       "liquid": 1.13e-11,
+       "temperature": 8.96e-10,
+       "vapour": 2.99e-11
+      },
+      "seconds": 43.2
+     },
+     {
+      "balance": {
+       "energy": 1.42e-13,
+       "mass": 4.72e-16
+      },
+      "case": {
+       "T": 330.0,
+       "distillate": 0.09,
+       "feed_stage": 14,
+       "flow": 0.5,
+       "reflux": 5.0,
+       "stages": 20,
+       "z": 0.1
+      },
+      "differences": {
+       "bottomsPurity": 0.0259,
+       "distillatePurity": 0.859,
+       "flows": 1.63e-11,
+       "heat": 3.53e-11,
+       "liquid": 4e-12,
+       "temperature": 7.01e-11,
+       "vapour": 3.5e-12
+      },
+      "seconds": 109.0
+     },
+     {
+      "balance": {
+       "energy": 2.84e-13,
+       "mass": 3.24e-16
+      },
+      "case": {
+       "T": 340.0,
+       "distillate": 0.1,
+       "feed_stage": 10,
+       "flow": 0.3,
+       "reflux": 6.0,
+       "stages": 15,
+       "z": 0.6
+      },
+      "differences": {
+       "bottomsPurity": 0.502,
+       "distillatePurity": 0.858,
+       "flows": 2.25e-11,
+       "heat": 2.21e-11,
+       "liquid": 9.09e-13,
+       "temperature": 4.77e-12,
+       "vapour": 4.96e-13
+      },
+      "seconds": 77.4
+     },
+     {
+      "balance": {
+       "energy": 1.01e-09,
+       "mass": 3.99e-12
+      },
+      "case": {
+       "T": 345.0,
+       "distillate": 0.1,
+       "feed_stage": 2,
+       "flow": 0.4,
+       "reflux": 0.5,
+       "stages": 3,
+       "z": 0.3
+      },
+      "differences": {
+       "bottomsPurity": 0.223,
+       "distillatePurity": 0.644,
+       "flows": 1.46e-11,
+       "heat": 8.69e-11,
+       "liquid": 2.69e-12,
+       "temperature": 4.54e-11,
+       "vapour": 1.4e-12
+      },
+      "seconds": 34.4
+     }
+    ],
+    "description": "Whole columns solved by the Engine from a drawn plant, against an independent solution of the stage equations: the largest differences of temperature [K], mole fractions, flows (of the feed) and heat duties (relative).",
+    "id": "independent_column",
+    "result": "agrees"
+   }
+  ]
+ },
+ "components": [
+  {
+   "cas": "64-17-5",
+   "id": "1",
+   "name": "ethanol"
+  },
+  {
+   "cas": "7732-18-5",
+   "id": "2",
+   "name": "water"
+  }
+ ],
+ "feeds": [
+  {
+   "basis": "molar",
+   "default": {
+    "1": 0.1,
+    "2": 0.9
+   },
+   "maximum": {
+    "1": 0.95,
+    "2": 1.0
+   },
+   "minimum": {
+    "1": 0.0,
+    "2": 0.05
+   },
+   "name": "Feed",
+   "port": "feed"
+  }
+ ],
+ "format": "rage.published-assembly",
+ "id": "distillation-column-ethanol-water",
+ "limits": [
+  "One pressure in the whole column: no pressure drop is calculated.",
+  "Every stage is an equilibrium stage. A real column needs more trays, by its tray efficiency, which is not included.",
+  "The condenser condenses everything and the liquid leaves 0.1 K below its boiling point. The coolant and the steam are not modelled.",
+  "Diameter, flooding and weeping are not checked.",
+  "Steady state only: a start-up is not calculated.",
+  "Only ethanol and water: other substances of a ferment, and solids, are not included."
+ ],
+ "packages": [
+  {
+   "id": "unifac-dortmund-public",
+   "version": "1"
+  }
+ ],
+ "parameters": [
+  {
+   "default": 0.5,
+   "description": "",
+   "group": "operation",
+   "id": "solve.F",
+   "maximum": 1.0,
+   "minimum": 0.05,
+   "name": "Feed flow rate",
+   "unit": "kg/s"
+  },
+  {
+   "default": 340.0,
+   "description": "",
+   "group": "operation",
+   "id": "feed.T",
+   "maximum": 350.0,
+   "minimum": 300.0,
+   "name": "Feed temperature",
+   "unit": "K"
+  },
+  {
+   "default": 101325.0,
+   "description": "Fixes the state of the entering liquid.",
+   "group": "operation",
+   "id": "feed.P",
+   "maximum": 500000.0,
+   "minimum": 100000.0,
+   "name": "Feed pressure",
+   "unit": "Pa"
+  },
+  {
+   "default": 10.0,
+   "description": "Counted from the top; the last one is the reboiler. The condenser is not counted.",
+   "group": "specification",
+   "id": "column.stages",
+   "maximum": 40.0,
+   "minimum": 3.0,
+   "name": "Number of stages",
+   "unit": "1"
+  },
+  {
+   "default": 6.0,
+   "description": "",
+   "group": "specification",
+   "id": "column.feedStage",
+   "maximum": 40.0,
+   "minimum": 1.0,
+   "name": "Feed stage",
+   "unit": "1"
+  },
+  {
+   "default": 101325.0,
+   "description": "The same in all the stages and in the condenser.",
+   "group": "operation",
+   "id": "column.pressure",
+   "maximum": 103000.0,
+   "minimum": 100000.0,
+   "name": "Column pressure",
+   "unit": "Pa"
+  },
+  {
+   "default": 3.0,
+   "description": "Reflux divided by distillate.",
+   "group": "specification",
+   "id": "column.refluxRatio",
+   "maximum": 20.0,
+   "minimum": 0.3,
+   "name": "Reflux ratio",
+   "unit": "1"
+  },
+  {
+   "default": 300000.0,
+   "description": "",
+   "group": "specification",
+   "id": "column.duty",
+   "maximum": 2000000.0,
+   "minimum": 10000.0,
+   "name": "Reboiler duty",
+   "unit": "W"
+  },
+  {
+   "default": 0.08,
+   "description": "",
+   "group": "specification",
+   "id": "column.distillate",
+   "maximum": 0.9,
+   "minimum": 0.005,
+   "name": "Distillate flow rate",
+   "unit": "kg/s"
+  },
+  {
+   "default": 0.8,
+   "description": "Mole fraction of ethanol.",
+   "group": "specification",
+   "id": "column.purity",
+   "maximum": 1.0,
+   "minimum": 0.05,
+   "name": "Distillate purity",
+   "unit": "1"
+  },
+  {
+   "default": 101325.0,
+   "description": "",
+   "group": "discharge",
+   "id": "solve.Pout",
+   "maximum": 105000.0,
+   "minimum": 100000.0,
+   "name": "Pressure at the discharge of the bottoms",
+   "unit": "Pa"
+  },
+  {
+   "default": 101325.0,
+   "description": "",
+   "group": "discharge",
+   "id": "solve.Pout2",
+   "maximum": 102000.0,
+   "minimum": 98000.0,
+   "name": "Pressure at the distillate discharge",
+   "unit": "Pa"
+  }
+ ],
+ "pieces": {
+  "condenser": {
+   "fingerprint": "529894906ed51e32c1350a23e453f0b22a44f2fbe07908ed471e832f3fcbe533",
+   "id": "total-condenser-ethanol-water",
+   "version": "1"
+  },
+  "stage": {
+   "fingerprint": "d6896243540e94d3b009bce15aeec217c9e07e2a2a9cdf0b091b8362d1d22c60",
+   "id": "column-stage-ethanol-water",
+   "version": "1"
+  }
+ },
+ "summary": "Equilibrium stages at one pressure with one liquid feed, a total condenser with a reflux drum, and a reboiler. Each stage and the condenser is a published unit.",
+ "templateVersion": "1",
+ "title": "Distillation column: ethanol and water",
+ "unit": "distillation-column",
+ "version": 1
+}

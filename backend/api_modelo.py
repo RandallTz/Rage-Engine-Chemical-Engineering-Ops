@@ -96,15 +96,16 @@ def prepare_flowsheet_execution(body: Any = Body(...)):
 
 
 def _flowsheet_request(body, *, solve):
-    from core.compilador.flowsheet_network import prepare, resolve, validate_selection
+    from backend.flowsheet_start import resolve
+    from core.compilador.flowsheet_network import prepare, validate_selection
     try:
-        if set(body) != {'modelo', 'flowsheetExecution'}:
-            raise ValueError('Expected modelo and flowsheetExecution only.')
+        if set(body) - {'flowsheetStart'} != {'modelo', 'flowsheetExecution'}:
+            raise ValueError('Expected modelo and flowsheetExecution, and flowsheetStart when there is one.')
         model = leer_modelo_comun(body['modelo'])
         if 'flowsheet' not in model:
             raise ValueError('A flowsheet is required.')
         selected = validate_selection(model, body['flowsheetExecution'])
-        return resolve(model, selected) if solve else prepare(model, selected['mode'])[1]
+        return resolve(model, selected, body.get('flowsheetStart')) if solve else prepare(model, selected['mode'])[1]
     except (ErrorModelo, ValueError, KeyError, TypeError, NoSoportado) as error:
         failure = _flowsheet_failure(error)
         if solve and body['modelo']['flowsheet'].get('recycles') and _not_converged(error):

@@ -46,10 +46,11 @@ A quantity is `{text, unit}`: the number as typed and its unit. Null means not g
 | `flash_drum` | `two-phase-drum`: heated, vapour and liquid in equilibrium | heat duty **or** temperature, pressure, vessel cross-section | one of the first two, and the pressure |
 | `mixer` | `liquid-mixer`: joins two or three liquid streams without heat exchange | pressure, vessel cross-section | none; at least two inlets |
 | `splitter` | `liquid-splitter`: divides a liquid stream in two at a given fraction, without heat exchange | `split_fraction`, pressure, vessel cross-section | `split_fraction` |
+| `distillation_column` | `distillation-column`: an assembly of published units (below) | `stages`, `feed_stage`, `reflux_ratio`, pressure, and one of heat duty, `distillate_flow` or `distillate_purity` | the first three and exactly one of the last three |
 
 Any other equipment is `unavailable`, with its reason. A condition that a unit calculates instead of taking, such as the temperature of a mixer, is refused, not ignored. A unit fits when it was published with the property package of the plant, covers every substance that reaches the equipment and takes the flow of the raw material.
 
-- `POST /plants/calculation {plant}` returns `rage.plant-calculation` v1: `availability` of each equipment, `findings` (`missing`, `wrong` and `unavailable` stop the calculation, `note` does not) and, when nothing stops it, `model` (`rage.flowsheet`) and its steady `selection`.
+- `POST /plants/calculation {plant}` returns `rage.plant-calculation` v1: `availability` of each equipment, `findings` (`missing`, `wrong` and `unavailable` stop the calculation, `note` does not) and, when nothing stops it, `model` (`rage.flowsheet`), its steady `selection` and, with a column, its `start`.
 - The run uses `/modelo/flowsheet-execution` and `/modelo/resolver`, as any flowsheet.
 - `POST /plants/result {plant, result}` returns `rage.plant-result` v1 in SI: streams (total and per-substance flow, mass and mole fractions, temperature, pressure, phase), equipment (heat, temperature, liquid volume, and the phase of its outlet when it has only one), balances of mass, energy and each substance, and notices. It refuses a result that does not belong to the current plant.
 
@@ -62,6 +63,18 @@ Both answers carry `materials`, by `mass` and by `mole`: one column for each raw
 Quantities, amounts in moles and mole or mass fractions are converted in Python. A raw material must be a liquid below its boiling point with a flow rate; a solid, a gas or a batch amount is refused. The liquid of a unit is discharged against the pressure of the vessel that receives it. Vapour goes to products only: a tank or reactor holds liquid, and no unit has been solved with a vapour feed. A feed that arrives below the pressure of its vessel gets a note, which the screen shows at the raw material, because no pump is calculated. The temperature of a liquid tank follows from the enthalpy of its feed and its heat duty; a duty that leaves the temperature range of the package is refused before the run.
 
 A vessel whose pressure would empty it is refused before the run too (`no_liquid_level`, at `conditions.pressure`). The recorded outlet equation of every unit balances the vessel pressure `P`, the liquid column and the loss of the outlet against the discharge pressure `P_out`. In steady state the flow through the outlet is the liquid that must leave, so the column is `P_out + loss - P` and a positive level needs `P < P_out + loss`. `backend/plant_steady.py` evaluates that equation, read from the published deduction, with the level at zero. The liquid of a tank is that of its feed; the liquid of a drum comes from the equilibrium at its pressure with its heat; for a reactor the check uses the largest volume that its reactions can make, so it refuses only what no composition could save. A unit after a reactor is checked with that volume, and a unit is not checked when its liquid is not known (two liquids in a drum, a state outside the package). Within 200 Pa below the limit (about 2 cm of liquid) the plant is not refused: a note `thin_liquid_level` says that the calculation may not find the level.
+
+### Distillation column
+
+A column is an **assembly** (`rage.published-assembly` v1, `published-assemblies/<id>/<version>/assembly.json`, reader `backend/plant_assembly.py`): the certified equilibrium stage repeated, and the certified total condenser. The record names its units with their fingerprints, the data with their ranges, the limits and a certificate with whole columns compared with an independent calculation. It holds no equation, and it is refused as soon as one of its units is not certified. The plant chooses it like any published unit; `backend/plant_column.py` writes its instances in the flowsheet.
+
+- Stages are counted from the top. The last one is the reboiler and counts; the condenser condenses everything and does not count. The feed is a liquid. One pressure holds in the whole column (1.013 bar when it is not given).
+- **Degrees of freedom.** With the stages, the feed stage, the pressure and the feed, two numbers fix the column: `reflux_ratio` (reflux divided by distillate, 0.3 to 20) and one of the heat duty of the reboiler, `distillate_flow` or `distillate_purity` (mole fraction of ethanol). None of these three is `condition`; more than one is `given_twice`.
+- Before the run, `backend/stage_column.py` solves the same stage equations with the property package. It finds the reboiler duty (note `duty_found`) and gives the values where the solver begins, so nobody writes profiles. The result is always that of the Engine; when it does not have the wanted flow or purity to 1 part in 100 000, the notice `specification_not_reached` says so.
+- Refused, each with its reason: a purity at or above the azeotrope (`azeotrope`), one that these stages and this reflux do not reach, with the best that they do (`purity_not_reached`), a duty that brings no vapour to the top or leaves no liquid at the bottom and a distillate larger than the feed (`column_not_possible`), and inner flows outside the ranges of the two units (`out_of_range`).
+- The answer of `calculation` has `start` (`rage.flowsheet-start` v1, null without a column): for each inner unit its masses, its enthalpy and its flows. The client sends it back as `flowsheetStart` in `/modelo/resolver`. It must have the `sourceSignature` of the selection; it changes where Newton begins and no equation or tolerance.
+- The equipment of the result has `column`: the two duties, the reflux ratio and, for each stage, its temperature and the flow and fractions of the liquid and of the vapour that leave it. The streams between stages are not listed among those of the plant. `heat` is the sum of the two duties.
+- Every stage and the condenser count for the limit of 64 units: 40 stages at most, and two columns of 31 stages in one plant.
 
 ### Mixers and splitters
 
@@ -104,8 +117,9 @@ The remaining values are those of the published unit, listed in a note. A result
 
 ## Limits
 
+- A column has equilibrium stages (no tray efficiency), one pressure, one liquid feed, a total condenser and only ethanol and water. Its diameter, flooding, steam and coolant are not calculated, and it has no heat port.
 - Steady state only. No assumed blocks, no heat or work connection between equipment.
-- The only specification is the temperature of a heater, a cooker or a flash drum, met with its heat duty. The jacket temperature of a reactor, a volume for a residence time and a purity are not found.
+- Except in a column, the only specification is the temperature of a heater, a cooker or a flash drum, met with its heat duty. A column also takes a distillate flow or purity. The jacket temperature of a reactor and a volume for a residence time are not found.
 - Mixers and splitters exist for ethanol and water (process size, 0.15 kg/s or more through a splitter) and for the esterification substances (about 1 g/s). They hold liquid only: a vapour cannot be mixed or divided. There is none for the small ethanol and water tank.
 - A plant is refused when what goes around its recycle cannot be estimated, although a steady state might exist.
 - The small ethanol and water tank and the flash drum were published for different sizes; only the tank of process size connects to the drum.
