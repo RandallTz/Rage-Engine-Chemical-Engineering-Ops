@@ -23,7 +23,7 @@ def known_unit(expression,units):
 def _quantity_atoms(expression):
     return frozenset(s for s in expression.atoms(sp.Symbol,sp.Function,sp.Derivative)
         if isinstance(s,(sp.Symbol,sp.Derivative)) or s.func.__name__ not in
-        ('VolumeIntegral','BoundaryFlux','Divergence','Gradient','StateDifferential'))
+        ('VolumeIntegral','BoundaryFlux','Divergence','Gradient','StateDifferential','ChartVector','ChartTensor','Contraction','Advection','ComponentSum'))
 
 
 @by_object(32768)
@@ -78,6 +78,17 @@ def dimension(expression,units,unit_resolver=known_unit):
     if isinstance(expression,(VolumeIntegral,BoundaryFlux,Divergence,Gradient)):
         result=dict(infer(expression.args[0],units) or {})
         result['L']=result.get('L',0)+(3 if isinstance(expression,VolumeIntegral) else 2 if isinstance(expression,BoundaryFlux) else -1)
+        return {k:v for k,v in result.items() if v}
+    from .operators import ChartVector,ChartTensor,Contraction,Advection,ComponentSum
+    if isinstance(expression,(ChartVector,ChartTensor)):
+        dimensions=[infer(c,units) for c in expression.args[:-1] if c!=0]
+        if any(d!=dimensions[0] for d in dimensions):raise JournalError('The components of a vector or tensor have incompatible dimensions.')
+        return dimensions[0] if dimensions else None
+    if isinstance(expression,ComponentSum):return infer(expression.args[0],units)
+    if isinstance(expression,(Contraction,Advection)):
+        result=dict(infer(expression.args[0],units) or {})
+        for base,power in (infer(expression.args[1],units) or {}).items():result[base]=result.get(base,0)+power
+        if isinstance(expression,Advection):result['L']=result.get('L',0)-1
         return {k:v for k,v in result.items() if v}
     from .operators import BoundaryTrace,NormalDerivative,NormalComponent
     if isinstance(expression,(BoundaryTrace,NormalComponent)):return infer(expression.args[0],units)

@@ -17,7 +17,7 @@ from .replay_prefix import Prefix
 from .source_edit import without_edits
 from .source_range import admit_ranges
 from .validity import finite
-from . import second_law
+from . import second_law,transport
 
 
 @dataclass(frozen=True)
@@ -327,6 +327,9 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             # F5 (27 December 2026): entropy balance, boundary premises and typed inequalities.
             final.extend(second_law.replay(graph,key,op,quantities,units,locations,_dimension,definition['operations']))
             if kind not in ('factor_uniform','substitute_integral'):blocking=True
+        elif kind in transport.RULES:
+            # D1 (31 December 2026): advection with a given velocity, flux laws with a direction and conditions on a named flux.
+            if transport.replay(graph,key,op,quantities,units,locations,_parse,_dimension,_known_unit):blocking=True
         elif kind in ('multiply','divide'):
             conditions=[];factor=_parse(op['right'],quantities,conditions,units);_dimension(factor,units)
             if factor.is_zero is True:raise JournalError('Scaling by zero would destroy the equation. Select a nonzero factor.')
@@ -472,6 +475,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                           'Apply the condition and evaluate derivatives','substitution',(sources[0],condition),(op['reason'],),op['family'],predicates=guards)
                 blocking=True
         second_law.recheck(graph,key,definition['operations'][:index+1],quantities,locations)
+        transport.recheck(graph,graph.nodes.keys()-previous)
         if key in graph.nodes:
             # New conditional deductions need numerical enforcement before
             # they may accompany a run of the selected formulation.
@@ -490,7 +494,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
             locations[key]=owners.pop() if len(owners)==1 else 'system'
             # Consequences supplement their premises; they do not silently
             # replace a physical law or add independent dynamic states.
-            if kind not in ('zero','declare_relation','declare_rate','declare_condition','declare_fourier_law','declare_entropy_balance'):graph.nodes[key].dependent=True
+            if kind not in ('zero','declare_relation','declare_rate','declare_condition','declare_fourier_law','declare_entropy_balance',*transport.PREMISES):graph.nodes[key].dependent=True
         created=tuple(id_ for id_ in graph.nodes if id_ not in previous)
         after=tuple((id_,graph.nodes[id_].equation) for id_ in created)
         conditions=tuple(dict.fromkeys(condition for id_ in created for condition in graph.conditions_for(id_)))

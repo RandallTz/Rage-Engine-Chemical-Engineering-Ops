@@ -61,7 +61,7 @@ VECTORS = ('velocity_energy__', 'boundary_velocity_energy__', 'heat_flux_energy_
            'viscous_power_flux__', 'j__', 'v__', 'v_b__')
 # Operations whose result holds whenever their inputs hold.
 EXACT = ('combine', 'multiply', 'expand', 'factor', 'volume_integrate', 'gauss', 'reynolds', 'substitute', 'factor_uniform',
-         'substitute_integral', 'expand_spatial_operators')
+         'substitute_integral', 'expand_spatial_operators', 'reduce_advection')
 # Operations whose results are left out when they descend from a virtual variation or an equilibrium condition.
 DERIVED = (*EXACT, 'declare_symbol', 'declare_function', 'divide', 'isolate', 'differentiate', 'integrate', 'integrate_inequality',
            'apply_inequality', 'expand_normal_derivative', 'restrict_to_boundary')
