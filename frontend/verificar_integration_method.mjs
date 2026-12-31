@@ -23,6 +23,7 @@ const externals = {
 };
 const resultStore = path.join(here, 'app/motor/resultadosMotor.ts');
 function load(file) {
+  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index');
   if (!path.extname(file) || !fs.existsSync(file)) file += fs.existsSync(file + '.ts') ? '.ts' : '.tsx';
   if (file.endsWith('.css')) return { __esModule: true, default: {} };
   if (file.endsWith('.json')) return { __esModule: true, default: JSON.parse(fs.readFileSync(file, 'utf8')) };
