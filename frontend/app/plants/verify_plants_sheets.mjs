@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
-const base = process.argv[2] ?? 'http://localhost:3000', shots = process.env.PLANTS_SHOTS, KEY = 'rage.plant.v1.sheets', q = (text, unit) => ({ text, unit }), unit = (id) => ({ id, version: '1', fingerprint: JSON.parse(fs.readFileSync(path.resolve('..', 'published-templates', id, '1/template.json'), 'utf8')).certificate.fingerprint });
+const base = process.argv[2] ?? 'http://localhost:3000', shots = process.env.PLANTS_SHOTS, KEY = 'rage.plant.v1.sheets', q = (text, unit) => ({ text, unit }), unit = (id) => ({ id, version: '1', fingerprint: JSON.parse(fs.readFileSync(new URL(`../../../published-templates/${id}/1/template.json`, import.meta.url), 'utf8')).certificate.fingerprint });
 const block = (id, level, parent, kind, name, conditions = {}, template = null) => ({ id, level, parent, kind, name, basis: { type: 'calculated' }, conditions, template }), stream = (id, parent, name, from, to) => ({ id, parent, name, from, to });
 const plant = { format: 'rage.plant', version: 1, id: 'sheets', name: 'Potato spirit', propertyPackage: { id: 'unifac-dortmund-public', version: '1' },
   substances: [{ id: 'sub1', name: 'Ethanol', cas: '64-17-5' }, { id: 'sub2', name: 'Water', cas: '7732-18-5' }],
