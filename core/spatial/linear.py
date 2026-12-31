@@ -18,13 +18,16 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components
 from scipy.sparse.linalg import splu
 
 from .errors import SpatialError
-from .linear_multigrid import Iterative, NotConverged
+from .linear_multigrid import Iterative, NotConverged, defect
 
 DIRECT, ITERATIVE = 'sparse_lu', 'multigrid_krylov'
-ACCURACY = 1e-10        # componentwise backward error of an iterative solution
+ACCURACY = 1e-10        # componentwise backward error of a solution
 MEMORY = 4_000          # MB that one linear system may use
-SHORT, LONGEST = 1.0, 600.0     # s: a direct solution predicted below SHORT is always taken; one above LONGEST never is
+SHORT, LONGEST = 1.0, 120.0     # s: a direct solution predicted below SHORT is always taken; one above LONGEST never is
 SMALL = 2_000           # unknowns solved directly without a prediction
+ATTEMPTS = 3            # failures of the iteration after which refreshed values are solved directly
+REFINEMENTS = 3         # of a direct solution that is not accurate enough
+WALKED, BODIES = 500, 10         # cost: bodies with fewer unknowns are cheap; the largest ones stand for the rest
 LOG = logging.getLogger(__name__)
 _OBSERVED = ContextVar('linear_reports', default=None)
 
@@ -48,69 +51,107 @@ def observed():
 def cost(matrix):
     """Predicted (seconds, MB) of the sparse LU and of the iteration, from the pattern only.
 
-    The levels of a breadth-first walk show how wide the graph is, and how many unknowns it takes to reach that width.
+    The levels of a breadth-first walk show how wide each body is, and how many unknowns it takes to reach that width.
     A nested dissection has a dense block of that width in each piece of that size. The constants were fitted to SuperLU
     with bodies of one, two and three dimensions (tools/measure_spatial.py), so nothing asks for the dimension.
     """
-    size = matrix.shape[0]
-    order, _ = breadth_first_order(matrix, 0, directed=False)
+    size, square, cube = matrix.shape[0], 0.0, 0.0
+    count, label = connected_components(matrix, directed=False)
+    members = np.bincount(label, minlength=count)
+    wide = np.flatnonzero(members >= WALKED)
+    firsts = np.unique(label, return_index=True)[1]
+    for body in wide[np.argsort(-members[wide], kind='stable')][:BODIES]:
+        area, volume = _walk(matrix, int(firsts[body]))
+        square, cube = square + area, cube + volume
+    if len(wide) > BODIES:
+        square, cube = square * len(wide) / BODIES, cube * len(wide) / BODIES
+    return (5e-9 * cube + 2e-6 * size, 2.6e-4 * square + 1e-3 * size), (1.7e-6 * matrix.nnz + 2e-6 * size, 7e-5 * matrix.nnz + 3e-4 * size)
+
+
+def _walk(matrix, start):
+    """(sum of width^2, sum of width^3) over the dense blocks expected in the body of one unknown."""
+    order = breadth_first_order(matrix, start, directed=False)[0]
     order, before = breadth_first_order(matrix, int(order[-1]), directed=False)
-    place = np.empty(size, dtype=np.int64)
+    place = np.empty(matrix.shape[0], dtype=np.int64)
     place[order] = np.arange(len(order))
     parents, ends = place[before[order[1:]]], [1]
     while ends[-1] < len(order):
         ends.append(1 + int(np.searchsorted(parents, ends[-1])))
-    width = len(order) / len(ends)
-    dense = size / ends[int(np.argmax(np.diff([0, *ends]) >= width))] * width ** 2
-    return (5e-9 * dense * width + 2e-6 * size, 2.6e-4 * dense + 1e-3 * size), (1.7e-6 * matrix.nnz + 2e-6 * size, 7e-5 * matrix.nnz + 3e-4 * size)
+    ends = np.array(ends)
+    widths = np.diff(ends, prepend=0)
+    area, volume, width = 0.0, 0.0, widths.max() / 2
+    while width >= 1:       # a thin part of the body must not hide a wide one, nor a short wide one a long narrower one
+        reached, thin = int(np.argmax(widths >= width)), int(np.argmax(widths >= width / 10))
+        piece = max(ends[reached] - (ends[thin - 1] if thin else 0), width)
+        pieces = max(1.0, widths[widths >= width / 2].sum() / piece)
+        area, volume, width = max(area, pieces * width ** 2), max(volume, pieces * width ** 3), width / 2
+    return area, volume
 
 
 class Solver:
-    """``solver(right) -> solution``. ``refresh(matrix)`` takes new values, much faster when the pattern is the same."""
+    """``solver(right) -> solution`` for a vector. ``refresh(matrix)`` takes new values.
+
+    A refresh with the same pattern costs a fraction of the preparation when the iteration is used; the LU is made again.
+    The LU cannot be cancelled while it runs.
+    """
 
     def __init__(self, matrix, method=None):
         self.report = {'method': None, 'unknowns': matrix.shape[0], 'reason': None, 'solutions': 0, 'iterations': 0, 'backwardError': None}
         if _OBSERVED.get() is not None:
             _OBSERVED.get().append(self.report)
-        self._asked, self._solve, self._iterative, self._matrix, self._cost = method, None, None, None, None
+        self._asked, self._choice_made, self._failures = method, None, 0
+        self._ready, self._matrix, self._cost, self._solve, self._iterative = False, None, None, None, None
         self.refresh(matrix)
 
     def refresh(self, matrix):
+        old, iterative = self._matrix, self._iterative
+        # Nothing of the earlier matrix answers if this one is refused or the preparation is cancelled.
+        self._ready, self._matrix, self._solve, self._iterative = False, matrix, None, None
+        self.report['backwardError'] = None
         if not np.all(np.isfinite(matrix.data)):
             raise SpatialError('not_finite', 'spatial', 'The data give coefficients that are not finite numbers.')
-        old, self._matrix, self._solve = self._matrix, matrix, None
-        if old is None or old.shape != matrix.shape or old.nnz != matrix.nnz:
-            self._cost, self._iterative, self.report['reason'] = None, None, None
-            self.report['method'] = self._asked or self._choice()
-        if self.report['method'] == ITERATIVE:
+        if old is None or old.shape != matrix.shape or old.nnz != matrix.nnz or self._choice_made is None:
+            self._cost, self._failures, iterative = None, 0, None
+            self._choice_made = self._asked or self._choice()
+        if self._choice_made == ITERATIVE and self._failures < ATTEMPTS:
             try:
-                if self._iterative is None:
-                    self._iterative = Iterative(matrix)
+                if iterative is None:
+                    iterative = Iterative(matrix)
                 else:
-                    self._iterative.refresh(matrix)
-                return self
+                    iterative.refresh(matrix)
+                self._iterative = iterative
+                self.report['method'], self.report['reason'] = ITERATIVE, None
             except NotConverged as error:
                 self._fall_back(error)
             except MemoryError as error:
                 raise self._too_large() from error
-        self._factorize()
+        if self._iterative is None:
+            self._factorize()
+        self._ready = True
         return self
 
     def __call__(self, right):
         """Solution of one right side, a vector."""
+        right = np.asarray(right, dtype=float)
+        if not np.all(np.isfinite(right)):
+            raise SpatialError('not_finite', 'spatial', 'The data give amounts that are not finite numbers.')
+        if not self._ready:
+            self.refresh(self._matrix)
         self.report['solutions'] += 1
-        if self._solve is None:
+        if self._iterative is not None:
             try:
-                found, count, error = self._iterative.solve(np.asarray(right, dtype=float), ACCURACY)
+                found, count, error = self._iterative.solve(right, ACCURACY)
                 self.report['iterations'] += count
                 self.report['backwardError'] = max(error, self.report['backwardError'] or 0.0)
                 return found
             except NotConverged as error:
+                self._ready = False
                 self._fall_back(error)
                 self._factorize()
+                self._ready = True
             except MemoryError as error:
                 raise self._too_large() from error
-        return self._solve(right)
+        return self._direct(right)
 
     def _predicted(self):
         if self._cost is None:
@@ -131,24 +172,47 @@ class Solver:
         """A failed iteration is replaced by the direct solution where that is possible, and it is said."""
         seconds, space = self._predicted()[0]
         self._iterative = None
+        self._failures += 1
         if self._asked == ITERATIVE or space > MEMORY or seconds > LONGEST:
             raise SpatialError('not_converged', 'spatial', 'The iterative solution of the ' + format(self._matrix.shape[0], ',') + ' discrete balances did not converge (' + str(error)
-                               + '), and a direct solution would need about ' + format(space / 1000, '.1f') + ' GB and ' + format(seconds / 60, '.0f') + ' min. Choose fewer cells.') from error
-        self.report['method'], self.report['reason'] = DIRECT, 'The iterative solution did not converge: ' + str(error) + '.'
+                               + '), and a direct solution, which would need about ' + format(space / 1000, '.2g') + ' GB and ' + format(seconds, '.2g')
+                               + ' s, does not replace it. Choose fewer cells or review the data.') from error
+        self.report['reason'] = 'The iterative solution did not converge: ' + str(error) + '.'
+        self.report['backwardError'] = None
         LOG.warning('Direct solution of %d unknowns. %s', self._matrix.shape[0], self.report['reason'])
 
     def _too_large(self):
         return SpatialError('too_large', 'spatial', 'The ' + format(self._matrix.shape[0], ',') + ' discrete balances need about ' + format(min(row[1] for row in self._predicted()) / 1000, '.1f')
                             + ' GB of memory; at most ' + format(MEMORY / 1000, '.1f') + ' GB are used. Choose fewer cells.')
 
-    def _factorize(self):
+    def _factorize(self, pivots=False):
         """The balances give a structurally symmetric matrix whose diagonal blocks are M-matrices, so the pivots stay on the diagonal."""
+        self.report['method'] = DIRECT
+        how = {} if pivots else {'permc_spec': 'MMD_AT_PLUS_A', 'diag_pivot_thresh': 0.0, 'options': {'SymmetricMode': True}}
+        self._pivots = pivots
         try:
-            self._solve = splu(self._matrix.tocsc(), permc_spec='MMD_AT_PLUS_A', diag_pivot_thresh=0.0, options={'SymmetricMode': True}).solve
+            self._solve = splu(self._matrix.tocsc(), **how).solve
         except RuntimeError as error:
             raise SpatialError('singular_system', 'spatial', 'The discrete system is singular with these data.') from error
         except MemoryError as error:
             raise self._too_large() from error
+
+    def _direct(self, right):
+        """Solution by the factors, corrected where it is not accurate; other matrices than balances may need row exchanges."""
+        with np.errstate(all='ignore'):
+            while True:
+                found = self._solve(right)
+                for turn in range(REFINEMENTS + 1):
+                    rest, errors = defect(self._matrix, found, right)
+                    error = float(np.max(errors, initial=0.0))
+                    if error <= ACCURACY:
+                        self.report['backwardError'] = max(error, self.report['backwardError'] or 0.0)
+                        return found
+                    if turn < REFINEMENTS and np.isfinite(error):
+                        found = found + self._solve(rest)
+                if self._pivots:
+                    raise SpatialError('singular_system', 'spatial', 'The discrete system is singular, or too close to it, with these data.')
+                self._factorize(pivots=True)
 
 
 def factorize(matrix, method=None):
