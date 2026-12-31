@@ -17,7 +17,7 @@ export function visibleLines(objects: readonly SceneObject[], view: View, map: D
       const p = toWorld(o, [edges[i], edges[i + 1], edges[i + 2]]), q = toWorld(o, [edges[i + 3], edges[i + 4], edges[i + 5]]), a = project(view, b, p), c = project(view, b, q), da = dot(p, b.toward), dc = dot(q, b.toward);
       const l = Math.hypot(c[0] - a[0], c[1] - a[1]); if (l < 1e-3) continue;
       const near = Math.min(pixel, edges[i + 14]), steps = Math.max(1, Math.ceil(l * map.ratio)), n: V2 = [-(c[1] - a[1]) / l, (c[0] - a[0]) / l], at = (t: number): V2 => [a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t];
-      const seen = (t: number) => { const [x, y] = at(t), d = da + (dc - da) * t + near; return (near < pixel ? [0, 0.75, -0.75] : [0, 1.5, -1.5]).some((k) => map.at(Math.floor((x + n[0] * k) * map.ratio), Math.floor((y + n[1] * k) * map.ratio)) <= d); };
+      const seen = (t: number) => { const [x, y] = at(t), d = da + (dc - da) * t + near; return (near < pixel ? [0, 0.375, -0.375] : [0, 0.75, -0.75]).some((k) => map.at(Math.floor((x + n[0] * k) * map.ratio), Math.floor((y + n[1] * k) * map.ratio)) <= d); };
       let start = -1;
       for (let k = 0; k <= steps; k++) { const yes = k < steps && seen((k + 0.5) / steps); if (yes && start < 0) start = k; if (!yes && start >= 0) { if ((k - start) / map.ratio > 1.2 || k - start === steps) runs[as].push([at(start / steps), at(k / steps)]); start = -1; } }
     }

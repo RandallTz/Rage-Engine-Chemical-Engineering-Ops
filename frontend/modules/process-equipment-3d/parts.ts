@@ -1,4 +1,4 @@
-import { along, box, circle, cylinder, dome, heading, neck, place, plate, ring, scale, tube, type Mesh, type Opening, type Part, type V2, type V3 } from '../drawing-scene';
+import { along, box, circle, cylinder, dome, heading, neck, place, plate, ring, scale, tube, type Mesh, type Opening, type Part, type V2, type V3 } from '../drawing-scene/geometry';
 
 /** Where a pipe can be joined: the middle of the flange face and the direction out of the equipment. */
 export type Nozzle = { id: string; name: string; position: V3; direction: V3; /** Outside diameter of its pipe, metres. */ diameter: number };

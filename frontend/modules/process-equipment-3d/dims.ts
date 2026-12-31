@@ -1,4 +1,4 @@
-import type { Dimension, Placement, V3 } from '../drawing-scene';
+import type { Dimension, Placement, V3 } from '../drawing-scene/geometry';
 
 const SIDES: V3[] = [[1, 0, 0], [0, 0, 1], [-1, 0, 0], [0, 0, -1]];
 /** A height beside a round vessel. `first` chooses the side where it is written when several are equally good. */

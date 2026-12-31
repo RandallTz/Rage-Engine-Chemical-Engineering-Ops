@@ -1,4 +1,4 @@
-import type { CenterLine, Dimension, Part } from '../drawing-scene';
+import type { CenterLine, Dimension, Part } from '../drawing-scene/geometry';
 import type { Nozzle } from './parts';
 
 export type Field = { key: string; name: string; /** Metres, or a whole number of pieces. */ unit: 'm' | 'count'; /** An example, not a recommendation. */ example: number; min: number; max: number };
