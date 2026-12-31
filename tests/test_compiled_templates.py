@@ -673,7 +673,7 @@ def test_the_digest_follows_the_code_that_a_template_can_run(monkeypatch):
     names = {Path(name).as_posix().rpartition('/core/')[2] for name in seen}
     assert {'mathematics/session.py', 'compilador/flowsheet_network.py', 'resultados/formato.py'} <= names
     assert not any(name.startswith('spatial/') or name == 'resultados/spatial.py' for name in names)
-    assert len(files) == len(seen)
+    assert len(files) == len({template_store._key(name) for name in seen})
 
 
 def test_files_can_be_shipped_read_only(store, tmp_path, monkeypatch):
