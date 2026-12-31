@@ -96,7 +96,7 @@ function operationIn(plant: Plant, stage: string, kind: string, place: Place): {
 }
 /** Adds a unit without asking for its stage: it goes with the unit beside it when that suits, or to the stage of its kind,
  *  which is made if there is none. `near`: the block selected or the closest one. */
-export function addUnit(plant: Plant, kind: string, near: string | null, place: Place): { plant: Plant; id: string } {
+export function addUnit(plant: Plant, kind: string, near: string | null, place: Place, reserved: Iterable<string> = []): { plant: Plant; id: string } {
   const [stage, op, unit] = pathTo(plant, near); let next = plant, parent: string;
   if (op && open(op) && open(stage) && (!unit || holds(op, kind))) parent = op.id;
   else {
@@ -105,7 +105,7 @@ export function addUnit(plant: Plant, kind: string, near: string | null, place: 
     if (!home) ({ plant: next, id: home } = addBlock(next, null, purpose, place(next, null)));
     ({ plant: next, id: parent } = operationIn(next, home, kind, place));
   }
-  return addBlock(next, parent, kind, place(next, parent));
+  return addBlock(next, parent, kind, place(next, parent), reserved);
 }
 /** A stage or operation that nobody gave a name, a datum or a stream, and that is empty now. */
 function bare(plant: Plant, id: string) {

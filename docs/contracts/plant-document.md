@@ -93,6 +93,15 @@ The remaining values are those of the published unit, listed in a note. A result
 - A study gives one datum 2 to 15 equally spaced values. Each point is a complete calculation; nothing between points is estimated, and a refused point keeps its reason. A study lives in memory only; one of its points can be taken to the plant with its result.
 - Results are shown in plant units or SI. Python answers in SI; the factors are those of the [units service](units-service.md), and without its answer everything stays in SI and says so.
 
+## Drawings of the equipment in 3D
+
+`rage.plant-drawings` v1 is another entry of the browser, `rage.plant-drawings.v1.<plant id>`: `{format, version, plant, units}`. The reader is `frontend/app/plants/drawingStore.ts` (31 December 2026).
+
+- `units` is keyed by the identity of the equipment: `{shape, dimensions}`. `shape` is a kind of `frontend/modules/process-equipment-3d`; `dimensions` holds only what the person wrote, in metres or as a whole number. The rest are examples and the screen marks them.
+- It changes no calculation, and no condition of the plant, such as the vessel cross-section, changes it. The screen says both.
+- It is not exported with the plant, and it is deleted with it. An entry that cannot be read is said and never overwritten. The screen says that an exported plant does not carry it. Dimensions written for a deleted unit stay for Undo: a new unit takes no identity that has dimensions here or that was in the plant during the visit, so it starts from the examples.
+- Only the dimension that changed is written, over what the browser holds then. Two windows with the same unit keep the dimensions of both; a window that is open does not show those of the other until the drawing is opened again.
+
 ## Limits
 
 - Steady state only. No assumed blocks, no heat or work connection between equipment.

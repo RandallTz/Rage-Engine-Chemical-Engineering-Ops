@@ -2,6 +2,7 @@
 
 Every equality is against a computation without the store or without any reuse.
 """
+import ast
 import copy
 import hashlib
 import json
@@ -635,6 +636,44 @@ def test_configure_records_the_running_sources(tmp_path, monkeypatch):
         assert template_store.code_version() is not None
     finally:
         template_store.disable()
+
+
+def test_code_outside_the_digest_cannot_be_reached_by_a_template():
+    """The digest leaves out the spatial execution. That is right only while nothing else in core imports it."""
+    root = Path(template_store.__file__).resolve().parents[1]
+    importers = set()
+    for path in root.rglob('*.py'):
+        relative = path.relative_to(root.parent).with_suffix('').parts
+        name = '.'.join(relative[:-1] if relative[-1] == '__init__' else relative)
+        if template_store._separate(name):
+            continue
+        package = name if relative[-1] == '__init__' else name.rpartition('.')[0]
+        text = path.read_text(encoding='utf-8-sig')
+        for node in ast.walk(ast.parse(text)):
+            found = []
+            if isinstance(node, ast.Import):
+                found = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                base = '.'.join(package.split('.')[:len(package.split('.')) - node.level + 1]) if node.level else ''
+                module = '.'.join(part for part in (base, node.module) if part)
+                found = [module, *(module + '.' + alias.name for alias in node.names)]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                found = [node.value]   # import_module('core.spatial...')
+            if any(template_store._separate(item) for item in found) and name != template_store.__name__:
+                importers.add(name)
+    # The reader of results opens the spatial reader only for a result whose provenance says `spatial`.
+    assert importers == {'core.resultados.formato'}
+    assert not template_store._separate('core.spatially') and template_store._separate('core.spatial.mesh')
+
+
+def test_the_digest_follows_the_code_that_a_template_can_run(monkeypatch):
+    seen, real = [], template_store._digest_code
+    monkeypatch.setattr(template_store, '_digest_code', lambda code, digest: (seen.append(code.co_filename), real(code, digest)))
+    _, files = template_store._compute_code()
+    names = {Path(name).as_posix().rpartition('/core/')[2] for name in seen}
+    assert {'mathematics/session.py', 'compilador/flowsheet_network.py', 'resultados/formato.py'} <= names
+    assert not any(name.startswith('spatial/') or name == 'resultados/spatial.py' for name in names)
+    assert len(files) == len({template_store._key(name) for name in seen})
 
 
 def test_files_can_be_shipped_read_only(store, tmp_path, monkeypatch):

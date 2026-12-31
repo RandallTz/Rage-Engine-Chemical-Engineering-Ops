@@ -14,7 +14,7 @@ certificate records; a datum published as unused must not act on the unit. Only 
 minutes; `--jobs` and `--workers` set how many processes run side by side.
 
 Any change of `core`, SymPy, mpmath or a numerical or property library makes every certificate
-outdated. Publish again after such a change is merged; the same version keeps its number while its
+outdated, except in the spatial execution, which no unit can run (`template_store.SEPARATE`). Publish again after such a change is merged; the same version keeps its number while its
 content (fingerprint) is the same, and a changed content needs a new version.
 """
 import argparse

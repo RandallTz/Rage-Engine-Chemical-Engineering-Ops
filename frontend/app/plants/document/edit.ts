@@ -47,8 +47,8 @@ function freeName(names: string[], base: string): string {
   let n = 2; while (names.includes(`${base} ${n}`)) n++;
   return `${base} ${n}`;
 }
-export function addBlock(plant: Plant, parent: string | null, kind: string, position: Point): { plant: Plant; id: string } {
-  const level = levelInside(findBlock(plant, parent)) as Level, id = freeIdentity(plant, { stage: 'stage', operation: 'op', equipment: 'eq' }[level]);
+export function addBlock(plant: Plant, parent: string | null, kind: string, position: Point, reserved: Iterable<string> = []): { plant: Plant; id: string } {
+  const level = levelInside(findBlock(plant, parent)) as Level, id = freeIdentity(plant, { stage: 'stage', operation: 'op', equipment: 'eq' }[level], reserved);
   const names = plant.blocks.filter((b) => b.level === level).map((b) => b.name);
   let name = freeName(names, kindsOf(level)[kind]?.label ?? kind);
   if (level === 'equipment') { const tag = EQUIPMENT[kind as keyof typeof EQUIPMENT].tag; let n = 101; while (names.includes(`${tag}-${n}`)) n++; name = `${tag}-${n}`; }
