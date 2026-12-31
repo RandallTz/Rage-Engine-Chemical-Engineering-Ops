@@ -1,7 +1,8 @@
-"""Reading of a published spatial model as a system of steady balances.
+"""Reading of a published spatial model as a system of balances.
 
-Each balance is div(K_i grad u_i) + S_i + sum_j R_ij u_j = 0 for one scalar
-field u_i, with one condition alpha u + beta du/dn = gamma on each named side.
+Each balance is C_i du_i/dt = div(K_i grad u_i) + S_i + sum_j R_ij u_j for one
+scalar field u_i (without the first term when the model is steady), with one condition alpha u + beta du/dn = gamma on each named side.
+A model that depends on time also has the value of each field at the start.
 The equations and conditions come from the ``spatial`` publication of the
 recorded deduction, and K_i from the recorded law that relates the flux of the
 balance with the gradient of its field. Nothing is added: any other form is
@@ -24,7 +25,7 @@ from core.unidades import interpretar
 from core.unidades.servicio import dimension_json
 
 from .errors import SpatialError
-from .expressions import FLUX, FREE, SLOPE, VALUE, Reader, as_written, symbol
+from .expressions import FLUX, FREE, RATE, SLOPE, VALUE, Reader, as_written, symbol
 
 ABSOLUTE = {'Theta': {'n': 1, 'd': 1}}      # the only dimension whose values have an absolute zero that affine units move
 
@@ -46,7 +47,7 @@ class Condition:
 
 @dataclass(frozen=True)
 class Balance:
-    """div(diffusion grad field) + source + sum reaction[other] other = 0."""
+    """capacity d(field)/dt = div(diffusion grad field) + source + sum reaction[other] other."""
     field: str
     family: str         # of the law it was deduced from
     diffusion: sp.Expr
@@ -56,6 +57,16 @@ class Balance:
     equation_id: str
     flux_dimension: dict
     latex: dict         # field, equation and flux law
+    capacity: sp.Expr = sp.S.Zero       # zero in a steady model
+
+
+@dataclass(frozen=True)
+class Start:
+    """The value of one field when the time begins."""
+    field: str
+    value: sp.Expr
+    equation_id: str
+    latex: str
 
 
 @dataclass(frozen=True)
@@ -67,6 +78,9 @@ class Problem:
     symbols: dict       # datum or field -> {dimension, unit, dependsOn, positive, latex}
     absolute: frozenset  # data on an absolute scale, for which an affine unit such as degC has one meaning
     signature: str
+    time: str = None    # the name of the time, or None when the model is steady
+    begins: Fraction = Fraction(0)      # in seconds, exact
+    starts: tuple = ()  # one Start for each balance, in the same order
 
     @property
     def fields(self):
@@ -75,15 +89,20 @@ class Problem:
     @property
     def data(self):
         """Names of the data the numerical system needs, in a stable order."""
-        return sorted({str(s) for e in self.expressions for s in e.free_symbols} - set(self.axes))
+        return sorted({str(s) for e in self.expressions for s in e.free_symbols} - {*self.axes, self.time})
 
     @property
     def expressions(self):
-        return _expressions(self.balances, self.conditions)
+        return _expressions(self.balances, self.conditions, self.starts)
+
+    @property
+    def driven_in_time(self):
+        """Whether a source or a condition changes with time by itself."""
+        return self.time is not None and any(symbol(self.time) in e.free_symbols for e in (*(b.source for b in self.balances), *(c.gamma for c in self.conditions)))
 
 
-def _expressions(balances, conditions):
-    return [*(e for b in balances for e in (b.diffusion, b.source, *b.reaction.values())), *(e for c in conditions for e in (c.alpha, c.beta, c.gamma))]
+def _expressions(balances, conditions, starts=()):
+    return [*(s.value for s in starts), *(b.capacity for b in balances), *(e for b in balances for e in (b.diffusion, b.source, *b.reaction.values())), *(e for c in conditions for e in (c.alpha, c.beta, c.gamma))]
 
 
 def _fail(code, path, message):
@@ -105,7 +124,7 @@ def _named(expression):
     return {a.func.__name__ if isinstance(a, AppliedUndef) else str(a) for a in expression.atoms(AppliedUndef, sp.Symbol)}
 
 
-def _definitions(graph, needed, unknowns, axes):
+def _definitions(graph, needed, unknowns, axes, time=None):
     """Recorded relations ``quantity = expression`` that reach the needed data, directly or through each other.
 
     A relation may have been substituted in one equation and not in another, so all of them are followed, whether or
@@ -132,7 +151,7 @@ def _definitions(graph, needed, unknowns, axes):
         pending += [str(s) for s in found[name].free_symbols]
         for unknown in sorted(set(unknowns) & set(map(str, found[name].free_symbols))):
             _fail('nonlinear', values[0][0], values[0][0] + ': the recorded relation makes ' + name + ' depend on the unknown ' + unknown + '. Substitute it in the balance; as a datum it cannot be given.')
-    used = (set(needed) | set(found) | {str(s) for value in found.values() for s in value.free_symbols}) - {*axes, 'x', 'y', 'z'}
+    used = (set(needed) | set(found) | {str(s) for value in found.values() for s in value.free_symbols}) - {*axes, 'x', 'y', 'z', time}
     # Two relations of a quantity that nothing needs still say that their right sides are equal.
     twice = [(rows[n][0], sp.Eq(rows[0][1].rhs, rows[n][1].rhs, evaluate=False)) for name, rows in relations.items()
              if name is not None and name not in found for n in range(1, len(rows)) if sp.simplify(rows[0][1].rhs - rows[n][1].rhs) != 0]
@@ -265,8 +284,6 @@ def _problem(graph, block, units, signature):
     symbols = {s['id']: s for s in document['simbolos']}
     axes, bounds = _axes(domain, symbols)
     time = next((s for s, row in symbols.items() if row['rol'] == 'tiempo'), None)
-    if time is not None or any(c['tipo'] == 'inicial' for c in document['condiciones']):
-        _fail('transient', 'spatial', 'The model depends on time; only steady models are executed in space. Record the steady state in Model.')
     defined = _defined_names(graph)
     equations = [e for e in document['ecuaciones'] if not (e['izquierda']['tipo'] == 'simbolo' and e['izquierda']['id'] in defined)]
     if not equations:
@@ -276,19 +293,26 @@ def _problem(graph, block, units, signature):
     for equation_id, (law, field, _) in laws.items():
         if unknowns.count(field) > 1:
             _fail('repeated_balance', equation_id, equation_id + ': two published balances have ' + field + ' as their unknown; one balance for each field is executed.')
-        if set(symbols[field]['dependeDe']) != set(axes):
+        if set(symbols[field]['dependeDe']) - {time} != set(axes):
             _fail('coordinates', domain['id'], 'The domain has the coordinates ' + ', '.join(axes) + ' and ' + field + ' depends on '
                   + ', '.join(symbols[field]['dependeDe']) + '. Declare the domain on exactly the coordinates of the unknown.')
+        if time is not None and time not in symbols[field]['dependeDe']:
+            _fail('mixed_time', equation_id, equation_id + ': the model depends on time and ' + field + ' does not. A model is executed with every field steady or with every field changing in time.')
     varies = {name: tuple(row['dependeDe']) for name, row in symbols.items() if row['rol'] == 'campo' and name not in unknowns}
-    needed = (set(symbols) | {str(s) for *_, k in laws.values() for s in k.free_symbols}) - {*unknowns, *axes}
-    definitions = _definitions(graph, needed, unknowns, axes)
+    needed = (set(symbols) | {str(s) for *_, k in laws.values() for s in k.free_symbols}) - {*unknowns, *axes, time}
+    definitions = _definitions(graph, needed, unknowns, axes, time)
     definitions = {name: _resolved(value, definitions, name) for name, value in definitions.items()}
     reader = Reader(unknowns, axes, varies, time, definitions)
     names = _latex_names(graph, block)
     balances = tuple(_balance(graph, reader, e, axes, unknowns, laws[e['id']], definitions, names, units) for e in equations)
     conditions = _conditions(graph, reader, document, domain, axes, unknowns, {field: law for law, field, _ in laws.values()})
+    begins, starts = _starts(graph, reader, block, balances) if time is not None else (Fraction(0), ())
+    if time is not None:
+        _require_constant_in_time(balances, conditions, symbol(time))
     described = {}
-    for name in sorted({str(s) for e in _expressions(balances, conditions) for s in e.free_symbols} - set(axes)) + unknowns:
+    for name in sorted({str(s) for e in _expressions(balances, conditions, starts) for s in e.free_symbols} - {*axes, time}) + unknowns:
+        if name == 't':      # the reserved name of the time, in a model where no field depends on it
+            _fail('mixed_time', 'spatial', 'A source or a condition changes with the time t, and the fields of the model are steady. Keep the dependence of the fields on t in Model, or remove t.')
         if name not in symbols:
             symbols[name] = _from_relation(graph, name, units)
         if symbols[name].get('rol') in ('coordenada', 'tiempo') or name in ('x', 'y', 'z'):
@@ -296,10 +320,12 @@ def _problem(graph, block, units, signature):
         row = symbols[name]
         if row['dimension'] is None:
             _fail('unknown_unit', name, name + ' has no declared unit.')
+        if name not in unknowns and time is not None and time in row['dependeDe']:
+            _fail('time_dependent_datum', name, name + ' depends on time and the model does not say how. Record that it does not change with time, or give it as an expression of ' + time + '.')
         described[name] = {'dimension': row['dimension'], 'unit': row['unidad'] or '1', 'dependsOn': list(row['dependeDe']), 'positive': row['signo'] == 'positivo', 'latex': names.get(name, name)}
-    if set(unknowns) & {str(s) for e in _expressions(balances, conditions) for s in e.free_symbols}:
+    if set(unknowns) & {str(s) for e in _expressions(balances, conditions, starts) for s in e.free_symbols}:
         _fail('nonlinear', 'spatial', 'An unknown field occurs in a coefficient; only linear balances are executed.')
-    return Problem(balances, conditions, axes, bounds, described, _absolute(described, unknowns, balances, conditions), signature)
+    return Problem(balances, conditions, axes, bounds, described, _absolute(described, unknowns, balances, conditions, starts), signature, time, begins, starts)
 
 
 def _defined_names(graph):
@@ -308,7 +334,7 @@ def _defined_names(graph):
 
 
 def _balance(graph, reader, equation, axes, unknowns, law, definitions, names, units):
-    """K, S and R of m [div(K grad u) + S + sum R_j u_j] = 0, after checking that every term has this form."""
+    """K, C, S and R of m [div(K grad u) + S + sum R_j u_j - C du/dt] = 0, after checking that every term has this form."""
     place, (law_id, field, recorded) = equation['id'], law
     diffusion = _resolved(recorded, definitions, law_id)
     if {str(s) for s in diffusion.free_symbols} & set(unknowns):
@@ -321,6 +347,12 @@ def _balance(graph, reader, equation, axes, unknowns, law, definitions, names, u
     others = sorted({key[1] for key in form if key[0] == FLUX} - {field})
     if others:
         _fail('cross_diffusion', place, place + ': the balance of ' + field + ' also has a flux from the gradient of ' + ', '.join(others) + '.')
+    stored = sorted({key[1] for key in form if key[0] == RATE} - {field})
+    if stored:
+        _fail('cross_accumulation', place, place + ': the balance of ' + field + ' also has the rate of ' + ', '.join(stored) + '. One rate for each balance is executed.')
+    if reader.time is not None and (RATE, field) not in form:
+        _fail('no_accumulation', place, place + ': ' + field + ' depends on time, but its balance has no rate of ' + field
+              + '. Keep the accumulation of this balance (relate the stored amount with ' + field + ' in Model), or record the steady state in every balance.')
     missing = [a for a in axes if (FLUX, field, a) not in form]
     if missing:
         _fail('unsupported_form', place, place + ': there is no flux term along ' + ', '.join(missing) + '.')
@@ -337,7 +369,44 @@ def _balance(graph, reader, equation, axes, unknowns, law, definitions, names, u
         _fail('unknown_unit', law_id, law_id + ': the flux of this law has no declared unit.')
     return Balance(field, graph.nodes[place].family, diffusion, scaled(FREE), {u: scaled((VALUE, u)) for u in unknowns if (VALUE, u) in form}, law_id, place,
                    dimension_json(interpretar(unit)['dimension']),
-                   {'field': names.get(field, field), 'equation': math_latex(graph.nodes[place].equation, graph.names), 'law': math_latex(graph.nodes[law_id].equation, graph.names)})
+                   {'field': names.get(field, field), 'equation': math_latex(graph.nodes[place].equation, graph.names), 'law': math_latex(graph.nodes[law_id].equation, graph.names)},
+                   -scaled((RATE, field)) if reader.time is not None else sp.S.Zero)
+
+
+def _require_constant_in_time(balances, conditions, time):
+    """Only the sources and the given amounts of the sides may change with time by themselves."""
+    for b in balances:
+        for expression in (b.capacity, b.diffusion, *b.reaction.values()):
+            if time in expression.free_symbols:
+                _fail('time_dependent_coefficient', b.equation_id, b.equation_id + ': a coefficient of the balance of ' + b.field + ' changes with time; only its source may.')
+    for c in conditions:
+        if time in c.alpha.free_symbols | c.beta.free_symbols:
+            _fail('time_dependent_coefficient', c.equation_id, c.equation_id + ': the coefficient of the condition of ' + c.side + ' changes with time; only its given value or flux may.')
+
+
+def _starts(graph, reader, block, balances):
+    """(instant, one Start for each balance) from the recorded initial conditions."""
+    document, found = block['matematico'], {}
+    for condition in document['condiciones']:
+        if condition['tipo'] != 'inicial':
+            continue
+        place = condition['ecuacion']['id']
+        left, right = (reader.read(condition['ecuacion'][k], place) for k in ('izquierda', 'derecha'))
+        form = {key: as_written(left.get(key, sp.S.Zero) - right.get(key, sp.S.Zero)) for key in {*left, *right}}
+        form = {key: value for key, value in form.items() if value != 0}
+        fields = [key for key in form if key != FREE]
+        if len(fields) != 1 or fields[0][0] != VALUE:
+            _fail('unsupported_condition', place, place + ': an initial condition gives the value of one field.')
+        field = fields[0][1]
+        if field in found:
+            _fail('repeated_condition', place, field + ' has two initial conditions (' + found[field].equation_id + ' and ' + place + '); keep one.')
+        found[field] = Start(field, as_written(-form.get(FREE, sp.S.Zero) / form[fields[0]]), place, math_latex(graph.nodes[place].equation, graph.names))
+    for balance in balances:
+        if balance.field not in found:
+            _fail('missing_initial', balance.equation_id, balance.field + ' changes with time and has no initial condition. Declare its value at the start in Model.')
+    lower = next(d['desde'] for d in document['dominios'] if d['variableId'] == reader.time)
+    begins = Fraction(lower['valor']) if lower['tipo'] == 'numero' else Fraction(block['values'][lower['id']]['value'])
+    return begins, tuple(found[b.field] for b in balances)
 
 
 def _conditions(graph, reader, document, domain, axes, unknowns, laws):
@@ -346,6 +415,8 @@ def _conditions(graph, reader, document, domain, axes, unknowns, laws):
     parts = {(p['coordinate'], p['end']): p for p in domain['parts']}
     found = {}
     for condition in document['condiciones']:
+        if condition['tipo'] == 'inicial':
+            continue
         place = condition['ecuacion']['id']
         axis = intervals[condition['dominioId']]
         end = 'lower' if condition['ubicacion']['extremo'] == 'desde' else 'upper'
@@ -382,22 +453,23 @@ def _conditions(graph, reader, document, domain, axes, unknowns, laws):
     return tuple(ordered)
 
 
-def _absolute(symbols, unknowns, balances, conditions):
+def _absolute(symbols, unknowns, balances, conditions, starts=()):
     """Data on an absolute scale, for which an affine unit such as degC has one meaning.
 
     A condition fixes u = gamma/alpha or exchanges with it. A datum of such a dimension is absolute when it is the only
     one there, with coefficient one, and occurs nowhere else; otherwise it could be a difference.
     """
     candidates = {n for n, row in symbols.items() if row['dimension'] == ABSOLUTE and n not in unknowns}
-    refused = {str(s) for b in balances for e in (b.diffusion, b.source, *b.reaction.values()) for s in e.free_symbols}
-    for condition in conditions:
-        refused |= {str(s) for e in (condition.alpha, condition.beta) for s in e.free_symbols}
-        present = {str(s) for s in condition.gamma.free_symbols} & candidates
+    refused = {str(s) for b in balances for e in (b.capacity, b.diffusion, b.source, *b.reaction.values()) for s in e.free_symbols}
+    given = [(c.field, c.alpha, c.gamma) for c in conditions] + [(s.field, sp.S.One, s.value) for s in starts]
+    refused |= {str(s) for c in conditions for e in (c.alpha, c.beta) for s in e.free_symbols}
+    for field, alpha, gamma in given:
+        present = {str(s) for s in gamma.free_symbols} & candidates
         if not present:
             continue
         name = symbol(sorted(present)[0])
-        if condition.alpha == 0 or len(present) > 1 or symbols[condition.field]['dimension'] != ABSOLUTE \
-                or sp.simplify(sp.diff(condition.gamma, name) / condition.alpha - 1) != 0 or sp.simplify(condition.gamma.subs(name, 0)) != 0:
+        if alpha == 0 or len(present) > 1 or symbols[field]['dimension'] != ABSOLUTE \
+                or sp.simplify(sp.diff(gamma, name) / alpha - 1) != 0 or sp.simplify(gamma.subs(name, 0)) != 0:
             refused |= present
     return frozenset(candidates - refused)
 

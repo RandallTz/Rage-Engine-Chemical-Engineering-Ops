@@ -33,3 +33,5 @@
 .facts { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px 24px; margin:0 0 18px; }
 .facts dt { font-size:12px; color:#566a5c; }
 .facts dd { margin:3px 0 0; font-size:19px; font-variant-numeric:tabular-nums; }
+.clock { flex:1 1 220px; max-width:520px; }
+.clock input { width:100%; }

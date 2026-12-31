@@ -8,6 +8,7 @@ from .errors import SpatialError
 from .mesh import Mesh, check
 
 MAX_CELLS = {1: 10_000, 2: 40_000, 3: 4_096}    # of the chosen mesh, by number of coordinates
+MAX_CELLS_IN_TIME = {1: 2_000, 2: 10_000, 3: 1_000}     # when the system is solved at many instants
 REFINEMENT = 3      # parts of each cell of the check mesh
 MAX_RATIO = 1000.0
 
@@ -143,12 +144,12 @@ def given_edges(edges, lower, upper, limits, path):
     return edges
 
 
-def largest(axes, fields):
+def largest(axes, fields, in_time=False):
     """Largest number of cells: every field adds as many unknowns."""
-    return MAX_CELLS[len(axes)] // fields
+    return (MAX_CELLS_IN_TIME if in_time else MAX_CELLS)[len(axes)] // fields
 
 
-def build(axes, bounds, recipes, boxes, fields=1):
+def build(axes, bounds, recipes, boxes, fields=1, in_time=False):
     """Mesh of the domain. ``recipes``: per axis {'cells', 'ratio'} or {'edges'}; ``boxes``: per region, (low, high) per axis."""
     edges = []
     for number, (axis, (lower, upper)) in enumerate(zip(axes, bounds)):
@@ -161,9 +162,9 @@ def build(axes, bounds, recipes, boxes, fields=1):
         edges.append(given_edges(recipe['edges'], lower, upper, limits, path) if 'edges' in recipe
                      else spaced_edges(lower, upper, recipe['cells'], recipe['ratio'], limits, path))
     shape = tuple(len(e) - 1 for e in edges)
-    limit = largest(axes, fields)
+    limit = largest(axes, fields, in_time)
     if math.prod(shape) > limit:
-        _fail('too_many_cells', 'mesh', 'The mesh has ' + format(math.prod(shape), ',') + ' cells; the largest mesh is ' + format(limit, ',') + ' for ' + str(len(shape)) + ' coordinate' + 's' * (len(shape) > 1) + ' and ' + str(fields) + ' field' + 's' * (fields > 1) + '.')
+        _fail('too_many_cells', 'mesh', 'The mesh has ' + format(math.prod(shape), ',') + ' cells; the largest mesh is ' + format(limit, ',') + ' for ' + str(len(shape)) + ' coordinate' + 's' * (len(shape) > 1) + ' and ' + str(fields) + ' field' + 's' * (fields > 1) + (' that change' + 's' * (fields == 1) + ' in time' if in_time else '') + '.')
     regions = np.full(shape, -1)
     for index, box in enumerate(boxes):
         inside = np.ones(shape, dtype=bool)

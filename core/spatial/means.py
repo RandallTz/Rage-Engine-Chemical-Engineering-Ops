@@ -5,7 +5,8 @@ where needed until bounds that hold on each whole piece (interval arithmetic)
 show that the expression has no unseen change there; only then is the piece
 integrated, with four Gauss points along each coordinate.
 """
-import math
+from functools import lru_cache
+
 
 import numpy as np
 import sympy as sp
@@ -13,7 +14,7 @@ import sympy as sp
 from core.cancellation import check
 
 from .errors import SpatialError
-from .expressions import evaluate, gathered, steps, symbol
+from .expressions import evaluate, far, gathered, logarithm, steps, symbol
 
 PRECISION = 1e-6            # of the mean of the cell
 PATIENCE = 300_000          # pieces examined before the precision is made a hundred times looser, at most twice: a jump along a slanted line needs it
@@ -24,6 +25,8 @@ MAX_NESTED = 100_000        # pieces of those means in one call
 AS_SEEN = 2.5               # or than this many times what its Gauss points differ: nothing else fits between them
 DOUBT = 1e-3                # of the whole amount: the most that the pieces left with a jump inside may add up to
 AT_ONCE = 60_000            # pieces in one evaluation
+NO_NUMBER = 1e-200          # smaller amounts have few digits, or none, and are nothing beside any other
+TINIEST = 1e-15             # of a cell: a smaller piece holds a jump at a place that differs from the end of the cell by rounding
 MAX_PIECES = 4_000_000      # examined for one mesh
 EVERYWHERE = (-np.inf, np.inf)
 WAVES = (sp.sin, sp.cos)
@@ -43,15 +46,24 @@ def _ordered(*values):
     return np.where(unknown, -np.inf, np.min(values, axis=0)), np.where(unknown, np.inf, np.max(values, axis=0))
 
 
+def _written(value, base):
+    """(lowest, highest) that a power may be when it is too small or too large to be written: it is not zero nor infinite if its base is not."""
+    known = np.isfinite(base) & (base != 0)
+    low = np.where(known & (value == np.inf), LARGEST, np.where(known & (value == 0) & (base < 0), -SMALLEST, value))
+    return low, np.where(known & (value == -np.inf), -LARGEST, np.where(known & (value == 0) & (base > 0), SMALLEST, value))
+
+
 def _power(low, high, exponent):
+    low, high = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
     if float(exponent).is_integer():
         n = int(exponent)
         if n < 0:
             low, high = _power(low, high, -n)
             across = (low <= 0) & (high >= 0)
             first, last = _ordered(1 / np.where(across, 1.0, low), 1 / np.where(across, 1.0, high))
-            return np.where(across, np.where(low < 0, -np.inf, 1 / np.where(high > 0, high, np.inf)), first), np.where(across, np.inf, last)
-        first, last = _ordered(low ** n, high ** n)
+            return np.where(across, np.where(low < 0, -np.inf, np.minimum(1 / np.where(high > 0, high, np.inf), LARGEST)), first), np.where(across, np.inf, last)
+        begin, end = _written(low ** n, low), _written(high ** n, high)
+        first, last = _ordered(begin[0], end[0])[0], _ordered(begin[1], end[1])[1]
         return (np.where((low < 0) & (high > 0), 0.0, first), last) if n % 2 == 0 and n else (first, last)
     return _ordered(np.maximum(low, 0.0) ** exponent, np.maximum(high, 0.0) ** exponent)
 
@@ -59,7 +71,7 @@ def _power(low, high, exponent):
 def _far(factor):
     if factor.is_Pow:
         return factor.exp.is_Rational and abs(factor.exp) >= HIGH
-    return factor.is_Rational and factor != 0 and abs(math.log(abs(factor.p)) - math.log(factor.q)) > 345
+    return far(factor)
 
 
 def _through_logarithms(factors, ranges, slopes):
@@ -68,7 +80,7 @@ def _through_logarithms(factors, ranges, slopes):
     left, least, most, sign = [], 0.0, 0.0, 1.0          # a sign of zero is one that is not known
     for f in factors:
         if f.is_Rational and f != 0:
-            low = high = math.log(abs(f.p)) - math.log(f.q)
+            low = high = logarithm(f)
             sign = -sign if f < 0 else sign
         elif f.func is sp.exp:
             low, high = bounds(f.args[0], ranges, slopes)
@@ -92,6 +104,31 @@ def _through_logarithms(factors, ranges, slopes):
     return (np.where(sign > 0, low, -high), np.where(sign < 0, -low, high)), left
 
 
+def _exponential(low, high):
+    """Too small or too large to be written is not zero nor infinite: it may multiply the opposite."""
+    return np.minimum(np.exp(low), LARGEST), np.where(high > -np.inf, np.maximum(np.exp(high), SMALLEST), 0.0)
+
+
+def _logarithm(total, ranges, slopes):
+    """Bounds of log(a + b + ...) for terms that are all positive, from their logarithms: exp(u) may be too large to be written."""
+    if not any(e.func is sp.exp for a in total.args for e in sp.Mul.make_args(a)):
+        return None
+    lows, highs = [], []
+    for term in total.args:
+        low, high = 0.0, 0.0
+        for factor in sp.Mul.make_args(term):
+            first, last = bounds(factor.args[0] if factor.func is sp.exp else factor, ranges, slopes)
+            if factor.func is not sp.exp:
+                if not np.all(first > 0):
+                    return None
+                first, last = np.log(first), np.log(last)
+            low, high = low + first, high + last
+        lows.append(low)
+        highs.append(high)
+    low, high = (np.logaddexp.reduce(np.stack(np.broadcast_arrays(*rows)), axis=0) for rows in (lows, highs))
+    return low - 1e-15, high + 1e-15        # the logarithm of a number near one is known up to the rounding of that number
+
+
 def bounds(expression, ranges, slopes=None):
     """(lowest, highest) of ``expression`` while each name takes any value of its range: never too narrow (up to rounding), often too wide.
 
@@ -102,11 +139,18 @@ def bounds(expression, ranges, slopes=None):
         found = ranges[expression.name]
         return found if isinstance(found, tuple) else (np.asarray(found, dtype=float),) * 2
     if not expression.args:
+        if far(expression):         # alone; in a product its logarithm is used
+            low, high = _exponential(*(np.float64(logarithm(expression)),) * 2)
+            return (low, high) if expression > 0 else (-high, -low)
         return (np.float64(expression),) * 2
     if expression.is_Mul and sum(a.func is sp.exp for a in expression.args) > 1:
         # The exponents are added first: the factors alone may be too small or too large to be written.
         exponent = sp.Add(*(a.args[0] for a in expression.args if a.func is sp.exp), evaluate=False)
         expression = sp.Mul(*(a for a in expression.args if a.func is not sp.exp), sp.exp(exponent, evaluate=False), evaluate=False)
+    elif expression.func is sp.log and expression.args[0].is_Add:
+        found = _logarithm(expression.args[0], ranges, slopes)
+        if found is not None:
+            return found
     together, factors = _through_logarithms(expression.args, ranges, slopes) if expression.is_Mul and any(map(_far, expression.args)) else (None, expression.args)
     parts = ([together] if together else []) + [bounds(a, ranges, slopes) for a in factors]
     if expression.is_Add:
@@ -124,8 +168,14 @@ def bounds(expression, ranges, slopes=None):
     if expression.is_Mul:
         low, high = parts[0]
         for first, last in parts[1:]:
-            corners = [low * first, low * last, high * first, high * last]
-            low, high = _ordered(*(np.where(np.isnan(c), 0.0, c) for c in corners))      # zero times an amount without limit
+            pairs = [(a, b) for a in (low, high) for b in (first, last)]
+            corners = [np.where(np.isnan(c), 0.0, c) for c in (a * b for a, b in pairs)]      # zero times an amount without limit
+            low, high = _ordered(*corners)
+            low, high = np.minimum(low, LARGEST), np.maximum(high, -LARGEST)
+            for (a, b), c in zip(pairs, corners):
+                lost = (c == 0) & (a != 0) & (b != 0)       # too small to be written, and not zero
+                if np.any(lost):
+                    low, high = np.where(lost & ((a < 0) != (b < 0)), np.minimum(low, -SMALLEST), low), np.where(lost & ((a < 0) == (b < 0)), np.maximum(high, SMALLEST), high)
         return low, high
     low, high = parts[0]
     if expression.is_Pow:
@@ -133,10 +183,10 @@ def bounds(expression, ranges, slopes=None):
         if np.all(first == last) and np.size(first) == 1:
             return _power(low, high, float(first))
         corners = [e * np.log(np.maximum(b, 0.0)) for e in (first, last) for b in (low, high)]
-        return tuple(np.exp(v) for v in _ordered(*corners))
+        least, most = (np.exp(v) for v in _ordered(*corners))
+        return np.where(low < 0, -np.inf, least), np.where(low < 0, np.inf, most)       # a whole exponent gives a value there, and which one it is is not known here
     if expression.func is sp.exp:
-        # Too small or too large to be written is not zero nor infinite: it may multiply the opposite.
-        return np.minimum(np.exp(low), LARGEST), np.where(high > -np.inf, np.maximum(np.exp(high), SMALLEST), 0.0)
+        return _exponential(low, high)
     if expression.func in RISING:
         return tuple(RISING[expression.func](v) for v in (low, high))
     if expression.func is sp.log:
@@ -192,6 +242,12 @@ def _gauss(expressions, data, low, high, rule):
     return values @ weight, values ** 2 @ weight, np.max(values, axis=2) - np.min(values, axis=2)
 
 
+@lru_cache(maxsize=256)
+def _prepared(expression, names):
+    joined = gathered(steps(expression))
+    return joined, slopes_of(joined, names)
+
+
 def means(expressions, environment, low, high, place, body=True):
     """(means, spreads), each (expressions, places). The spread is the standard deviation inside the place.
 
@@ -211,8 +267,7 @@ def means(expressions, environment, low, high, place, body=True):
     spreads = np.zeros_like(result)
     if not changing:
         return result, spreads
-    joined = [gathered(steps(expressions[i])) for i in changing]
-    slopes = [slopes_of(e, moving) for e in joined]
+    joined, slopes = zip(*(_prepared(expressions[i], tuple(moving)) for i in changing))
     doubt = np.zeros(len(joined))
     total, squares, sure = (np.zeros((len(joined), count)) for _ in range(3))      # ``sure``: the mean of |f| is at least this
     cell, part = np.arange(count), np.ones(count)
@@ -221,7 +276,7 @@ def means(expressions, environment, low, high, place, body=True):
         while len(cell):
             check()
             looks += len(cell)
-            if looks > MAX_PIECES or np.min(part) < 1e-15:
+            if looks > max(MAX_PIECES, 20 * count):
                 raise _sharp(place)
             data = {k: v[cell] if np.ndim(v) else v for k, v in environment.items() if k not in moving}
             ranges = {**data, **{n: (first[n], last[n]) for n in moving}}
@@ -231,18 +286,19 @@ def means(expressions, environment, low, high, place, body=True):
             least = np.maximum(np.maximum(lowest, -highest), 0.0)
             known = sure + np.stack([np.bincount(cell, row * part, count) for row in least])
             finer, square, seen = _gauss(joined, data, first, last, FOUR)
-            # Bounds that do not hold a value found inside them say nothing of the piece.
-            width = np.where((finer < lowest - ROOM * largest) | (finer > highest + ROOM * largest), np.inf, width)
             apart = np.maximum(*(np.abs(finer - _gauss(joined, data, first, last, rule)[0]) for rule in (THREE, ENDS)))
-            precision = PRECISION * 100.0 ** min(looks // PATIENCE, 2)
+            precision = PRECISION * 100.0 ** min(looks // max(PATIENCE, 10 * count), 2)
             allowed = precision * known
             if body:
                 allowed = np.maximum(allowed, (NOTHING if precision == PRECISION else precision) * known.mean(axis=1)[:, None])
+            # Bounds that do not hold a value found inside them say nothing of the piece, unless the amount outside is nothing in the cell.
+            room = np.maximum(ROOM * largest, allowed[:, cell])
+            width = np.where((finer < lowest - room) | (finer > highest + room), np.inf, width)
             pending = np.stack([np.bincount(cell, row * part, count) for row in width])
-            plain = (width <= np.maximum(SAME_SIZE * largest, AS_SEEN * seen)) & (apart <= precision * largest)
-            done = np.all((plain | (width <= allowed[:, cell]) | (pending <= allowed)[:, cell] | (width == 0)) & np.isfinite(width) & np.isfinite(finer), axis=0)
+            plain = (width <= np.maximum(SAME_SIZE * largest, AS_SEEN * seen)) & (apart <= precision * largest) | (largest < NO_NUMBER)
+            done = (part < TINIEST) | np.all((plain | (width <= allowed[:, cell]) | (pending <= allowed)[:, cell] | (width == 0)) & np.isfinite(width) & np.isfinite(finer), axis=0)
             doubt += np.sum(np.where(plain, 0.0, width * part)[:, done], axis=1)
-            if np.any(doubt > DOUBT * np.sum(known, axis=1)):
+            if not np.all(doubt <= DOUBT * np.sum(known, axis=1)):         # also when it has no limit
                 raise _sharp(place)
             for k in range(len(joined)):
                 total[k] += np.bincount(cell[done], (finer[k] * part)[done], count)

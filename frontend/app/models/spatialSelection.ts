@@ -9,8 +9,10 @@ import {equationSource} from './modelRequest';
 
 export type SavedSpatialSelection={version:1;recipe:SpatialRecipe};
 export type SpatialDatum={id:string;latex:string;unit:string;varies:boolean;positive:boolean;absolute:boolean};
+/** What a model in time starts from. */
+export type SpatialStart={id:string;begins:number;unit:'s';starts:{field:string;equationId:string;latex:string}[]};
 export type SpatialPreview={format:'rage.spatial-discretization';version:1;modelId:string;sourceSignature:string;fields:(SpatialField&{equation:{id:string;latex:string};fluxLaw:{id:string;latex:string}})[];
-  axes:{id:string;lower:number;upper:number;unit:'m'}[];sides:{id:string;axis:string;end:'lower'|'upper';conditions:{field:string;kind:SideKind;equationId:string;latex:string}[]}[];data:SpatialDatum[];scheme:{title:string;latex:string}[];limits:{cells:number;regions:number};
+  axes:{id:string;lower:number;upper:number;unit:'m'}[];sides:{id:string;axis:string;end:'lower'|'upper';conditions:{field:string;kind:SideKind;equationId:string;latex:string}[]}[];data:SpatialDatum[];scheme:{title:string;latex:string}[];limits:{cells:number;regions:number};time:SpatialStart|null;
   mesh:{axes:{id:string;edges:number[];cells:number;smallest:number;largest:number}[];cells:number;checkCells:number;regions:Nested[]}|null};
 
 /** A model whose recorded deduction declares a body: it is discretized in Transform. A model with a selected time formulation
@@ -34,7 +36,7 @@ async function request(endpoint:'compilation'|'resolver',model:HojaMotor,recipe:
 }
 export function readSpatialPreview(value:unknown,modelId:string):SpatialPreview{
   const p=value as SpatialPreview;
-  if(!p||p.format!=='rage.spatial-discretization'||p.version!==1||p.modelId!==modelId||typeof p.sourceSignature!=='string'||![p.fields,p.axes,p.sides,p.data,p.scheme].every(Array.isArray)||!p.axes.length||!p.fields.length||p.sides.length!==2*p.axes.length||!Number.isInteger(p.limits?.cells))throw new Error('Invalid discretization preview.');
+  if(!p||p.format!=='rage.spatial-discretization'||p.version!==1||p.modelId!==modelId||typeof p.sourceSignature!=='string'||![p.fields,p.axes,p.sides,p.data,p.scheme].every(Array.isArray)||!p.axes.length||!p.fields.length||p.sides.length!==2*p.axes.length||!Number.isInteger(p.limits?.cells)||p.time!==null&&(!Number.isFinite(p.time?.begins)||p.time.starts?.length!==p.fields.length))throw new Error('Invalid discretization preview.');
   if(p.mesh&&(p.mesh.axes.length!==p.axes.length||p.mesh.axes.some((axis,n)=>axis.id!==p.axes[n].id||axis.edges.length!==axis.cells+1||axis.edges.some((e,i)=>!Number.isFinite(e)||i>0&&e<=axis.edges[i-1]))||p.mesh.cells!==p.mesh.axes.reduce((n,a)=>n*a.cells,1)))throw new Error('Invalid mesh preview.');
   return p;
 }
@@ -56,7 +58,7 @@ export async function loadSpatial(model:HojaMotor,signal?:AbortSignal):Promise<L
 /** A recipe for the current deduction that keeps every earlier choice that still has a meaning. */
 export function recipeFor(preview:SpatialPreview,previous?:SpatialRecipe):SpatialRecipe{
   const axes=preview.axes.map(axis=>axis.id),regions=(previous?.regions??[]).filter(row=>Object.keys(row.box).sort().join()===[...axes].sort().join());
-  return {format:'rage.spatial-execution',version:1,sourceSignature:preview.sourceSignature,mesh:Object.fromEntries(axes.map(id=>[id,previous?.mesh[id]??{cells:axes.length>2?12:40,ratio:'1'}])),regions,
+  return {format:'rage.spatial-execution',version:preview.time?2:1,...(preview.time&&{time:previous?.time??{duration:'',unit:'s',intervals:20,tolerance:'1e-5'}}),sourceSignature:preview.sourceSignature,mesh:Object.fromEntries(axes.map(id=>[id,previous?.mesh[id]??{cells:axes.length>2?12:40,ratio:'1'}])),regions,
     values:Object.fromEntries(preview.data.filter(d=>!d.varies).map(d=>[d.id,previous?.values[d.id]??{text:'',unit:d.unit}])),
     fields:Object.fromEntries(preview.data.filter(d=>d.varies).map(d=>[d.id,withRegions(previous?.fields[d.id]??{unit:d.unit,background:'',regions:{}},regions)]))};
 }

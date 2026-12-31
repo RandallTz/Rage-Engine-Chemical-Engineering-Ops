@@ -9,6 +9,11 @@ import numpy as np
 from core import unidades as un
 
 CORNER_LIMIT = 1.0  # largest h d / K of a corner cell between unlike surroundings; the estimate stops covering the error near 2.5
+EARLY_LIMIT = 0.4   # part of the flow through a side that must reach the next cells for the estimate to cover the error of that flow
+DEPTH = 0.9         # of a cell: a change that has gone less than this into it is not resolved
+WINDOW = 17         # instants at which a surrounding value is looked at while it goes through one cell
+SMALL_PART = 0.01   # part of all that crosses a side or a limit between regions that may pass where it is not resolved
+WEAK_EXCHANGE = 0.5  # h d / K below which the flow through a side hardly depends on the cells
 LAYER_LIMIT = 3.0   # largest cell size over the depth sqrt(K/rate) of a reaction layer that the estimate still covers
 RELEVANT = 0.01     # of the flow of a side: what a layer that is not followed may change
 DRIVEN = ('value', 'exchange')
@@ -35,6 +40,141 @@ def notices(problem, data, grid, mesh, coefficients, solution):
     _layers(problem, mesh, coefficients, solution, noter)
     _uneven(problem, coefficients, solution, noter)
     return rows, marked
+
+
+def _behind(size, k, capacity):
+    """The time that a change needs to go through a cell."""
+    return (DEPTH * size) ** 2 * capacity / k
+
+
+def _sudden(problem, data, mesh, coefficients, i, condition, frames, instants):
+    """([instants, by number], whether the start jumps there): a side whose surroundings have just changed.
+
+    The flow of the change may cancel one that was there before, so it is found from the data: a jump of the value around the
+    side, or a change much faster than the first cell, not longer ago than the time to go through that cell.
+    """
+    inner, faces = mesh.inner, mesh.on(condition.side)
+    rows, begins, ends = inner + faces, float(instants[0]), float(instants[-1])
+    cells, size, areas, field = mesh.owner[rows], 2 * mesh.owner_distance[rows], mesh.areas[rows], problem.fields[i]
+    points, regions, inward = mesh.face_centres[rows], mesh.regions[cells], -mesh.normals[rows] * 1e-3 * size[:, None]
+    capacity, near = coefficients.capacity[i, cells], coefficients.normal(mesh, i, cells, rows)
+    behind = _behind(size, near, capacity)
+
+    def around(instant, inside=None):
+        return data.at(instant, inside).surroundings(condition, points, regions)
+    first, second, third = (data.start_of(field, points + n * inward, regions) for n in range(3))
+    k, h, value = around(begins, (data.stops[0] + data.stops[1]) / 2)
+    strong = h * size > WEAK_EXCHANGE * k
+    # The surroundings at which the start would stay as it is next to this side.
+    rest = first + np.where(np.isinf(h), 0.0, k / np.where(h > 0, h, np.inf)) * (3 * first - 4 * second + third) / (2e-3 * size)
+    passes = areas / (size / 2 / near + 1 / np.where(strong, h, np.inf))        # flow of a difference of one between the surroundings and the cell
+
+    def differs(a, b):
+        return np.where(strong & _unlike(a, b), np.abs(a - b), 0.0)
+    begun = differs(value, rest)
+    events, moves = [(begins, begun)], problem.time in {s.name for s in condition.gamma.free_symbols}
+    if moves:
+        for n, turn in enumerate(data.stops[1:-1], start=1):
+            before, after = (around(turn, (data.stops[m] + data.stops[m + 1]) / 2)[2] for m in (n - 1, n))
+            events.append((turn, differs(before, after)))
+    through = [np.sum(np.abs(f.solution.flows[i, rows])) for f in frames]
+    found, largest = [], max(through)
+    for number, instant in enumerate(map(float, instants)):
+        jump = np.zeros(len(faces))
+        for when, amount in events:
+            if when < instant or when == instant == begins:
+                jump = np.maximum(jump, np.where(instant - when < behind, amount, 0.0))
+        early = np.sum(passes * jump) > SMALL_PART * through[number]
+        if moves and not early and number:
+            for time in np.unique(behind[strong]):
+                here, places = strong & (behind == time), instant - time * np.linspace(1, 0, WINDOW)
+                seen = np.stack([rest if at < begins else around(max(at, begins))[2] for at in places])
+                line = seen[0] + (seen[-1] - seen[0]) * np.linspace(0, 1, WINDOW)[:, None]
+                away = np.max(np.abs(seen - line), axis=0)
+                early = early or np.sum((passes * np.where(away > 1e-9 * np.max(np.abs(seen), axis=0), away, 0.0))[here]) > SMALL_PART * largest
+        if early:
+            found.append(number)
+    return found, bool(np.any(begun)) and condition.kind == 'value'
+
+
+def time_layers(problem, data, mesh, coefficients, frames, instants):
+    """({(field, side): [instants, by number]}, notices) where a change that began at a side, or at a jump of the start, has not yet gone through its first cells.
+
+    Then almost all the flow of the face stays in the cell next to it: its value says how large the cell is, and not how much passes.
+    Each face is looked at by itself, because the parts of a side may differ and their flows may cancel.
+    """
+    found, rows, inner, endless = {}, [], mesh.inner, set()
+
+    def when(numbers):
+        first, last = (format(float(instants[n]), '.4g') + ' s' for n in (min(numbers), max(numbers)))
+        name = problem.time + ' = '
+        return ('Until ' + name + last if min(numbers) <= 1 else 'At ' + name + first if first == last else 'At instants from ' + name + first + ' to ' + last)
+    for i, field in enumerate(problem.fields):
+        for condition in problem.conditions:
+            if condition.field != field or condition.kind not in DRIVEN:
+                continue
+            faces = mesh.on(condition.side)
+            cells, size = mesh.owner[inner + faces], 2 * mesh.owner_distance[inner + faces]
+            alpha, beta = coefficients.alpha[i, faces], coefficients.beta[i, faces]
+            strong = np.abs(alpha) * size > WEAK_EXCHANGE * np.abs(beta)
+            early = []
+            for number, frame in enumerate(frames):
+                flows = frame.solution.flows[i]
+                all_sides = np.bincount(mesh.owner[inner:], flows[inner:], mesh.cells)[cells]       # a cell of a corner has several
+                kept, through = frame.storing[i, cells], np.abs(flows[inner + faces])
+                passed = np.abs(frame.solution.production[i, cells] - kept - all_sides)
+                inside = strong & (passed < EARLY_LIMIT * through) & (np.abs(kept) > EARLY_LIMIT * through)
+                if np.sum(through[inside]) > SMALL_PART * np.sum(through):
+                    early.append(number)
+            sudden, jumps = _sudden(problem, data, mesh, coefficients, i, condition, frames, instants)
+            early = sorted({*early, *sudden})
+            if early:
+                found[field, condition.side] = early
+                if jumps:
+                    endless.add(field)
+        sides = [s for (f, s) in found if f == field]
+        if sides:
+            marked = [n for s in sides for n in found[field, s]]
+            rows.append({'code': 'time_layer', 'field': field, 'sides': sides, 'message': ('At the start, ' + field + ' in the body is not the one given at ' + ', '.join(sides) + '. Such an abrupt change begins with a very large or infinite flow, so the flow there at ' + problem.time + ' = ' + format(float(instants[0]), '.4g')
+                         + ' s depends on the size of the cells and means nothing. The later instants are not affected.' if max(marked) == 0 else
+                         when(marked) + ', a fast change of ' + field + ' at ' + ', '.join(sides) + ' is still inside the first cells. The flows there at the marked instants depend on the size of the cells, '
+                         'and their estimated errors, those of ' + field + ' next to these sides and those of the amounts that have passed may be too low. ' + ('The exact flow of a change that is abrupt at the start has no limit at that instant. ' if field in endless and 0 in marked else '')
+                         + 'Use smaller cells next to these sides if that matters.')})
+        numbers = _start_jumps(data, mesh, coefficients, i, field, frames, instants)
+        if numbers:
+            rows.append({'code': 'start_jump', 'field': field, 'sides': [], 'message': 'At the start, ' + field + ' jumps where the region changes. ' + ('Its flux there at that instant depends on the size of the cells and means nothing. The later instants are not affected.' if max(numbers) == 0 else
+                         when(numbers) + ', this change is still inside the cells that touch that limit. The flux there depends on the size of the cells, and the estimated error of ' + field + ' next to it may be too low. The exact flux of a jump has no limit at the start. Use smaller cells there if those instants matter.')})
+    return found, rows
+
+
+def _start_jumps(data, mesh, coefficients, i, field, frames, instants):
+    """Numbers of the instants when a jump of the start between two regions is still inside the cells that touch it."""
+    inner = mesh.inner
+    faces = np.flatnonzero(mesh.regions[mesh.owner[:inner]] != mesh.regions[mesh.neighbour])
+    if not faces.size:
+        return []
+    low, high = mesh.owner[faces], mesh.neighbour[faces]
+    before, after = (data.start_of(field, mesh.face_centres[faces], mesh.regions[cells]) for cells in (low, high))
+    unlike = _unlike(before, after)
+    faces, jump = faces[unlike], np.abs(before - after)[unlike]
+    low, high, early = mesh.owner[faces], mesh.neighbour[faces], []
+    # The flow of the jump by itself: it may cancel one that the start already has.
+    (near, behind), (far, beyond) = ((reach / k, _behind(2 * reach, k, coefficients.capacity[i, cells])) for cells, reach in ((low, mesh.owner_distance[faces]), (high, mesh.neighbour_distance[faces]))
+                                     for k in (coefficients.normal(mesh, i, cells, faces),))
+    alone, last = mesh.areas[faces] * jump / (near + far), np.maximum(behind, beyond)
+    for number, frame in enumerate(frames if faces.size else ()):
+        flows, near = frame.solution.flows[i], np.zeros(mesh.cells)
+        # What crosses the jumps into each cell, to compare with what the cell keeps.
+        np.add.at(near, low, -flows[faces])
+        np.add.at(near, high, flows[faces])
+        through, inside = np.abs(flows[faces]), False
+        for cells in (low, high):
+            kept = frame.storing[i, cells]
+            passed = np.abs(near[cells] + frame.solution.production[i, cells] - kept)
+            inside |= (passed < EARLY_LIMIT * through) & (np.abs(kept) > EARLY_LIMIT * through)
+        if np.sum(through[inside]) > SMALL_PART * np.sum(through) or np.sum(alone[instants[number] - instants[0] < last]) > SMALL_PART * np.sum(through):
+            early.append(number)
+    return early
 
 
 def _layers(problem, mesh, coefficients, solution, noter):

@@ -11,13 +11,14 @@ import AssessmentText from './AssessmentText';
 import Progress from './Progress';
 import {problemText} from './english';
 import {freeBox,loadSpatial,previewSpatial,recipeFor,setRegions,solveSpatial,spatialSourceSignature,withRecipe,type LoadedSpatial,type SpatialPreview} from './spatialSelection';
-import type {Nested,SpatialRecipe} from '../../motores/resultados/spatial';
+import type {Nested,SpatialRecipe,SpatialTimes} from '../../motores/resultados/spatial';
 import {spatialWords} from './spatialWords';
 import {modelUrl} from './workflow';
 import styles from './workspace.module.css';
 import ui from './spatialWorkspace.module.css';
 
-const UNITS:Record<string,string[]>={K:['K','degC'],m:['m','cm','mm']};
+const UNITS:Record<string,string[]>={K:['K','degC'],m:['m','cm','mm'],s:['s','min','h','day']};
+const TOLERANCES=[['1e-3','Quick'],['1e-5','Normal'],['1e-7','Fine']] as const;
 const brief=(v:number)=>Number(v.toPrecision(4)).toString();
 /** Reads the published problem again when the deduction changes. An answer for an earlier deduction is never shown. */
 function useSpatial(model:HojaMotor){
@@ -39,7 +40,7 @@ function Refusal({error,retry,id,children}:{error:Error;retry:()=>void;id:string
 function Problem({preview}:{preview:SpatialPreview}){
   return <section className={styles.executionSelection} aria-label="Published spatial problem"><h2>Problem to discretize</h2>
     {preview.fields.map((field,n)=>{const words=spatialWords(field,preview.fields);return <div key={field.id}>{preview.fields.length>1&&<h3>{words.field}</h3>}<FormulaMateria bloque latex={field.equation.latex} lectura="Field equation"/>
-      <table className={ui.table}><thead><tr><th>Side</th><th>Place</th><th>Condition</th><th>Equation from the deduction</th></tr></thead><tbody>{preview.sides.map(side=>{const axis=preview.axes.find(a=>a.id===side.axis)!,condition=side.conditions[n];return <tr key={side.id}><td>{side.id}</td><td>{side.axis} = {brief(side.end==='lower'?axis.lower:axis.upper)} m</td><td>{words.kind[condition.kind]}</td><td><FormulaMateria latex={condition.latex} lectura={`Condition on ${side.id}`}/></td></tr>;})}</tbody></table></div>;})}
+      <table className={ui.table}><thead><tr><th>Side</th><th>Place</th><th>Condition</th><th>Equation from the deduction</th></tr></thead><tbody>{preview.sides.map(side=>{const axis=preview.axes.find(a=>a.id===side.axis)!,condition=side.conditions[n];return <tr key={side.id}><td>{side.id}</td><td>{side.axis} = {brief(side.end==='lower'?axis.lower:axis.upper)} m</td><td>{words.kind[condition.kind]}</td><td><FormulaMateria latex={condition.latex} lectura={`Condition on ${side.id}`}/></td></tr>;})}{preview.time?.starts.filter(row=>row.field===field.id).map(row=><tr key="start"><td>start</td><td>{preview.time!.id} = {brief(preview.time!.begins)} s</td><td>Value at the start</td><td><FormulaMateria latex={row.latex} lectura="Value at the start"/></td></tr>)}</tbody></table></div>;})}
   </section>;
 }
 /** The cells and the regions, in the proportions of the body. */
@@ -105,7 +106,7 @@ function MeshForm({model,loaded,show}:{model:HojaMotor;loaded:LoadedSpatial;show
     {saved&&preview.mesh&&<><MeshDrawing preview={preview}/><table className={ui.table}><thead><tr><th>Coordinate</th><th>Cells</th><th>Smallest cell, m</th><th>Largest cell, m</th></tr></thead><tbody>{preview.mesh.axes.map(axis=><tr key={axis.id}><td>{axis.id}</td><td>{axis.cells}</td><td>{brief(axis.smallest)}</td><td>{brief(axis.largest)}</td></tr>)}</tbody></table>
       <p>{preview.mesh.cells.toLocaleString('en')} cells, with one unknown value of each field in each cell. Solve also runs a mesh of {preview.mesh.checkCells.toLocaleString('en')} cells to estimate the error.</p></>}
     <h3>Discrete equations</h3><dl className={ui.scheme}>{preview.scheme.map(row=><div key={row.title}><dt>{row.title}</dt><dd><FormulaMateria bloque latex={row.latex} lectura={row.title}/></dd></div>)}</dl>
-    <p>Q is the flow that leaves the cell P through a face, K the coefficient of the flux law, S the source, R what a balance gains for each unit of a field, A the area of the face, d the distance from the centre of a cell to the face and V the volume of the cell.</p>
+    <p>Q is the flow that leaves the cell P through a face, K the coefficient of the flux law, S the source, R what a balance gains for each unit of a field, A the area of the face, d the distance from the centre of a cell to the face and V the volume of the cell.{preview.time&&' C is what a unit of volume stores for each unit of the field. The steps in time are chosen in Solve.'}</p>
   </section>;
 }
 
@@ -120,9 +121,10 @@ function SolveForm({model,preview}:{model:HojaMotor;preview:SpatialPreview}){
   const router=useRouter(),recipe=recipeFor(preview,model.spatialSelection?.recipe),[busy,setBusy]=useState(false),[error,setError]=useState<Error>(),controller=useRef<AbortController|null>(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
   const constants=preview.data.filter(d=>!d.varies),varying=preview.data.filter(d=>d.varies);
-  const missing=[...constants.filter(d=>!recipe.values[d.id].text.trim()).map(d=>d.id),...varying.flatMap(d=>recipe.regions.filter(r=>!recipe.fields[d.id].regions[r.id].trim()).map(r=>`${d.id} in ${r.name}`)),...varying.filter(d=>!recipe.regions.length&&!recipe.fields[d.id].background.trim()).map(d=>d.id)];
+  const time=recipe.time,missing=[...(time&&!time.duration.trim()?['duration']:[]),...constants.filter(d=>!recipe.values[d.id].text.trim()).map(d=>d.id),...varying.flatMap(d=>recipe.regions.filter(r=>!recipe.fields[d.id].regions[r.id].trim()).map(r=>`${d.id} in ${r.name}`)),...varying.filter(d=>!recipe.regions.length&&!recipe.fields[d.id].background.trim()).map(d=>d.id)];
   function save(next:SpatialRecipe){controller.current?.abort();try{const latest=leerHojas().find(row=>row.id===model.id);if(latest)guardarHoja(withRecipe(latest,next));setError(undefined);}catch(failure){setError(failure as Error);}}
   const value=(id:string,part:Partial<{text:string;unit:string}>)=>save({...recipe,values:{...recipe.values,[id]:{...recipe.values[id],...part}}});
+  const times=(part:Partial<SpatialTimes>)=>save({...recipe,time:{...time!,...part}});
   const field=(id:string,part:Partial<SpatialRecipe['fields'][string]>)=>save({...recipe,fields:{...recipe.fields,[id]:{...recipe.fields[id],...part}}});
   async function run(){
     const abort=new AbortController();controller.current?.abort();controller.current=abort;setBusy(true);setError(undefined);
@@ -141,9 +143,12 @@ function SolveForm({model,preview}:{model:HojaMotor;preview:SpatialPreview}){
   return <><Problem preview={preview}/><section className={styles.executionSelection} aria-label="Spatial solution"><h2>Data</h2><p>{preview.mesh!.cells.toLocaleString('en')} cells · <Link href={modelUrl(model.id,'transform')}>Review the mesh in Transform →</Link></p>
     {constants.length>0&&<table className={ui.table}><thead><tr><th>Quantity</th><th>Value</th><th>Unit</th></tr></thead><tbody>{constants.map(d=><tr key={d.id}><td>{label(d)}</td><td><input aria-label={d.id} inputMode="decimal" value={recipe.values[d.id].text} onChange={e=>value(d.id,{text:e.target.value})}/></td><td><Units unit={recipe.values[d.id].unit} units={units(d)} label={`Unit of ${d.id}`} change={unit=>value(d.id,{unit})}/></td></tr>)}</tbody></table>}
     {varying.map(d=><div key={d.id}><h3>{label(d)} by region</h3><table className={ui.table}><thead><tr><th>Region</th><th>Value</th></tr></thead><tbody>{recipe.regions.map(r=><tr key={r.id}><td>{r.name}</td><td><input aria-label={`${d.id} in ${r.name}`} inputMode="decimal" value={recipe.fields[d.id].regions[r.id]} onChange={e=>field(d.id,{regions:{...recipe.fields[d.id].regions,[r.id]:e.target.value}})}/></td></tr>)}<tr><td>{recipe.regions.length?'Rest of the body':'Whole body'}</td><td><input aria-label={`${d.id} in the rest of the body`} inputMode="decimal" value={recipe.fields[d.id].background} onChange={e=>field(d.id,{background:e.target.value})}/></td></tr></tbody></table><label className={ui.fieldUnit}>Unit <Units unit={recipe.fields[d.id].unit} units={units(d)} label={`Unit of ${d.id}`} change={unit=>field(d.id,{unit})}/></label></div>)}
+    {time&&<><h3>Time</h3><div className={ui.fields}><fieldset><legend>From {preview.time!.id} = {brief(preview.time!.begins)} s</legend><label>Duration<input aria-label="Duration" inputMode="decimal" value={time.duration} onChange={e=>times({duration:e.target.value})}/></label><label>Unit<Units unit={time.unit} units={UNITS.s} label="Unit of the duration" change={unit=>times({unit})}/></label></fieldset>
+      <fieldset><legend>Results</legend><label>Intervals between results<input aria-label="Intervals between results" type="number" min={1} max={500} value={time.intervals||''} onChange={e=>times({intervals:Math.round(Number(e.target.value))})}/><small>The result has the start and the end of each interval. The calculation takes its own, smaller steps.</small></label></fieldset>
+      <fieldset><legend>Accuracy of the steps</legend><label>Allowed error of a step<select aria-label="Allowed error of a step" value={time.tolerance} onChange={e=>times({tolerance:e.target.value})}>{!TOLERANCES.some(([v])=>v===time.tolerance)&&<option value={time.tolerance}>{time.tolerance}</option>}{TOLERANCES.map(([v,name])=><option key={v} value={v}>{name} · {v} of the range of the field</option>)}</select><small>The size of each step follows from it.</small></label></fieldset></div></>}
     {missing.length>0&&<p>Missing: {missing.join(', ')}.</p>}
     {error&&<><p role="alert" className={styles.error}>{problemText(error)}</p><AssessmentText error={error}/></>}
     <p className={ui.actions}><button className={styles.primary} disabled={busy||missing.length>0} onClick={()=>void run()}>Solve</button></p>{busy&&<Progress label="Solving the mesh and the finer mesh of the error estimate…" onCancel={()=>{controller.current?.abort();setBusy(false);}}/>}
-    <p>Finite volumes with a direct sparse solver. There is no tolerance to choose: the result reports its residual, its balance and the estimated error of the mesh.</p>
+    <p>{time?'Finite volumes in space and an implicit method of fourth order in time, with steps that follow the changes. The balance of every cell closes in every step. A second run with smaller cells and steps gives':'Finite volumes with a direct sparse solver. There is no tolerance to choose: the result reports its residual, its balance and the estimated error of the mesh.'}{time&&' the estimated error of the result.'}</p>
   </section></>;
 }

@@ -10,6 +10,7 @@ A quantity on a rectangular two-dimensional mesh: one colour for each cell, cont
 - `values[i][j]` belongs to the cell i along x and j along y. The cells may have different sizes. A null value, or one that is not finite, leaves its cell empty and has no contour.
 - The colours are those of the cells, not smoothed. The contour lines interpolate between cell centres, so they stop half a cell before the sides.
 - `scale="diverging"` is for a signed quantity: zero has the neutral colour.
+- `range` fixes the limits of the colours and the levels of the lines, so that several maps can be compared, for example at different instants.
 - The body keeps its proportions; when it would be too thin to read, a text says that it does not.
 - `cut` marks the row or column of a profile, and `onPick` returns the cell chosen with a click or Enter.
 - Colours of the frame and texts: `--field-ink`, `--field-paper`, `--field-muted`.

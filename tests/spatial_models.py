@@ -38,7 +38,9 @@ class Deduction:
     """Local first law -> steady conduction in a Cartesian box, one recorded operation at a time."""
 
     def __init__(self, sizes=('20', '10'), unit='cm', source=None, conductivity='k', varying=False, steady=True, expand=True, parameters=(), axes=None,
-                 chart='cartesian', divide=None):
+                 chart='cartesian', divide=None, transient=False):
+        """``transient``: the stored energy is u = c (T - T_ref) and T depends on time."""
+        steady = steady and not transient
         self.axes = axes or ('x', 'y', 'z')[:len(sizes)]
         self.draft = blank_draft(*(() if source is not None else ('no_volume_source',)))
         self.report = fundamental_report(self.draft)
@@ -51,8 +53,14 @@ class Deduction:
         for name, dimension in parameters:
             self.op('declare_symbol', name=name, unit=dimension)
         field = '(' + ', '.join(self.axes) + ')'
-        self.temperature = 'T' + field
-        self.op('declare_function', name='T', unit='K', dependencies=[self.q(a) for a in self.axes])
+        self.temperature = 'T' + (field[:-1] + ', t)' if transient else field)
+        self.op('declare_function', name='T', unit='K', dependencies=[self.q(a) for a in (*self.axes, *(['t'] if transient else []))])
+        if transient:
+            stored = 'u_specific__dominio(x, y, z, t)'
+            for name, dimension in (('c', 'J/(kg*K)'), ('T_ref', 'K')):
+                self.op('declare_symbol', name=name, unit=dimension)
+            relation = self.op('declare_relation', relationKind='constitutive', left=self.q(stored), right=self.text('c') + '*(' + self.q(self.temperature) + '-' + self.text('T_ref') + ')', reason='Constant heat capacity')
+            row = self.op('substitute', sources=[row], relation=relation, symbol=self.q(stored))
         if varying:
             self.op('declare_function', name='k', unit='W/(m*K)', dependencies=[self.q(a) for a in self.axes])
             conductivity = 'k' + field
@@ -93,6 +101,10 @@ class Deduction:
         pattern = '|'.join(r'(?<![\w.])' + re.escape(n) + r'(?![\w(])' for n in names)
         return re.sub(pattern, lambda m: self.q(m.group()), expression)
 
+    def start_at(self, value, instant='0', unit='s'):
+        return self.op('declare_condition', conditionKind='initial', sources=[self.equation], domains=[self.domain], symbol=self.q(self.temperature),
+                       time=self.q('t'), instant=instant, instantUnit=unit, right=self.text(value), reason='State when the time begins')
+
     def temperature_on(self, side, value):
         return self.op('declare_condition', conditionKind='dirichlet', sources=[self.equation], domains=[self.domain], boundary=side,
                        symbol=self.q(self.temperature), right=self.text(value), reason='Given temperature')
@@ -127,7 +139,7 @@ class Species(Deduction):
     """Local balance of a generic species with Fick's law -> steady diffusion with production and consumption."""
     family, flux = 'matter', J_I
 
-    def __init__(self, sizes=('20', '10'), unit='cm', produced=None, consumed=None, varying=False, parameters=()):
+    def __init__(self, sizes=('20', '10'), unit='cm', produced=None, consumed=None, varying=False, parameters=(), transient=False):
         self.axes = ('x', 'y', 'z')[:len(sizes)]
         self.draft = blank_draft(material=('fick', 'no_convection'))
         self.report = fundamental_report(self.draft)
@@ -136,6 +148,9 @@ class Species(Deduction):
         for name, dimension in parameters:
             self.op('declare_symbol', name=name, unit=dimension)
         field = '(' + ', '.join(self.axes) + ')'
+        self.transient = transient
+        if transient:
+            field = '(x, y, z, t)' if len(sizes) == 3 else field[:-1] + ', t)'
         self.temperature = 'rho__dominio__None' + field      # the unknown, under the name the conditions of the base class use
         self.fourier = self._steady('matter.dominio.generic.fick', varying)
         row = self._steady(row, varying)
@@ -150,17 +165,20 @@ class Species(Deduction):
 
     def _steady(self, row, varying):
         axes = [self.q(a) for a in self.axes]
-        for name, on, reason in ((RHO, axes, 'Steady state'), (D_I, axes if varying else [], 'Property'), ('rho_mixture__dominio(x, y, z, t)', [], 'Dilute')):
-            row = self.op('change_dependencies', sources=[row], symbol=self.q(name), dependencies=on, reason=reason)
+        for name, on, reason in ((RHO, axes + ([self.q('t')] if self.transient else []), 'Steady state'), (D_I, axes if varying else [], 'Property'), ('rho_mixture__dominio(x, y, z, t)', [], 'Dilute')):
+            if not (name == RHO and self.transient and len(self.axes) == 3):       # nothing to reduce
+                row = self.op('change_dependencies', sources=[row], symbol=self.q(name), dependencies=on, reason=reason)
         return row
 
 
-def recipe(preview, cells, values=None, fields=None, regions=(), ratios=None, edges=None):
+def recipe(preview, cells, values=None, fields=None, regions=(), ratios=None, edges=None, time=None):
+    """``time``: (duration, unit, intervals, tolerance) of a model that depends on time."""
     axes = [a['id'] for a in preview['axes']]
     cells = [cells] * len(axes) if isinstance(cells, int) else cells
     mesh = {a: {'cells': n, 'ratio': (ratios or {}).get(a, '1')} for a, n in zip(axes, cells)}
     mesh.update({a: {'edges': row, 'unit': 'm'} for a, row in (edges or {}).items()})
-    return {'format': 'rage.spatial-execution', 'version': 1, 'sourceSignature': preview['sourceSignature'], 'mesh': mesh,
+    chosen = {} if time is None else {'time': dict(zip(('duration', 'unit', 'intervals', 'tolerance'), (str(time[0]), time[1], time[2], str(time[3]))))}
+    return {'format': 'rage.spatial-execution', 'version': 2 if time else 1, **chosen, 'sourceSignature': preview['sourceSignature'], 'mesh': mesh,
             'regions': [{'id': i, 'name': i, 'unit': 'cm', 'box': box} for i, box in regions],
             'values': {n: {'text': repr(v) if not isinstance(v, str) else v, 'unit': u} for n, (v, u) in (values or {}).items()},
             'fields': {n: {'unit': u, 'background': b, 'regions': r} for n, (b, r, u) in (fields or {}).items()}}
@@ -184,7 +202,7 @@ def interface_sample():
                     {'k': ('200', {'steel': '15'}, 'W/(m*K)')}, regions=[('steel', {'x': ['12', '20'], 'y': ['0', '10']})])
     request = {'draft': model.draft, 'spatialExecution': chosen}
     return {'draft': model.draft, 'before': before, 'recorded': model.draft['definition']['operations'][before['definition']['cursor']:],
-            'preview': empty, 'meshPreview': prepare(request), 'recipe': chosen, 'result': resolve(request), 'species': species_sample(keep)}
+            'preview': empty, 'meshPreview': prepare(request), 'recipe': chosen, 'result': resolve(request), 'species': species_sample(keep), 'transient': transient_sample(keep)}
 
 
 def species_sample(keep):
@@ -201,6 +219,23 @@ def species_sample(keep):
                                                                                       'j_w': (1e-5, 'kg/(m2*s)'), 'D__dominio__None': (1e-6, 'm2/s')})
     request = {'draft': model.draft, 'spatialExecution': chosen}
     return {'before': before, 'recorded': model.draft['definition']['operations'][before['definition']['cursor']:], 'meshPreview': prepare(request), 'result': resolve(request)}
+
+
+def transient_sample(keep):
+    """The plate that starts cold and is heated by a side that changes with time."""
+    from core.spatial import prepare, resolve
+    model = Deduction(transient=True, parameters=(('T_w', 'K'), ('T_0', 'K'), ('T_inf', 'K'), ('h', 'W/(m2*K)'), ('tau', 's'), ('q_w', 'W/m2')))
+    before = {k: model.report[k] for k in keep}
+    model.temperature_on('left', 'T_w')
+    model.gradient_on('right')
+    model.flux_on('bottom', '-q_w*(1-exp(-t/tau))')
+    model.convection_on('top', 'h')
+    model.start_at('T_0')
+    empty = prepare({'draft': model.draft, 'spatialExecution': None})
+    chosen = recipe(empty, [5, 4], {'k': (15, 'W/(m*K)'), 'c': (500, 'J/(kg*K)'), 'rho_mixture__dominio': (7800, 'kg/m3'), 'T_w': (80, 'degC'), 'T_0': (20, 'degC'), 'T_inf': (25, 'degC'), 'h': (40, 'W/(m2*K)'),
+                                    'tau': (2, 'min'), 'q_w': (3000, 'W/m2')}, time=(20, 'min', 4, 1e-5))
+    request = {'draft': model.draft, 'spatialExecution': chosen}
+    return {'draft': model.draft, 'before': before, 'recorded': model.draft['definition']['operations'][before['definition']['cursor']:], 'preview': empty, 'meshPreview': prepare(request), 'recipe': chosen, 'result': resolve(request)}
 
 
 if __name__ == '__main__':

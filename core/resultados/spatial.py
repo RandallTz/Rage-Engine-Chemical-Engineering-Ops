@@ -1,4 +1,4 @@
-"""Strict reader of `procedencia.spatial` version 1 (docs/contracts/results-format.md)."""
+"""Strict reader of `procedencia.spatial`: version 1, steady, and version 2, in time (docs/contracts/results-format.md)."""
 import math
 
 import numpy as np
@@ -7,10 +7,11 @@ from core import unidades as un
 
 FIELDS = {'version', 'sourceSignature', 'recipe', 'fields', 'axes', 'cells', 'checkCells', 'regions', 'sides', 'errorEstimate', 'notices'}
 KINDS = ('value', 'flux', 'closed', 'exchange')
-NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reaction_layer', 'uneven_data', 'negative_values')
+NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reaction_layer', 'uneven_data', 'negative_values', 'time_layer', 'start_jump')
 # Largest value of each check of a solved result, all relative.
 RESIDUAL, BALANCE, BEYOND = 1e-10, 1e-9, 1e-9
 RICHARDSON = 1.5
+TIME = {'axis', 'duration', 'tolerance', 'checkTolerance', 'steps', 'rejected', 'smallest', 'largest', 'checkSteps'}
 
 
 def _number(value, least=None):
@@ -39,7 +40,7 @@ def _shape(values):
 
 def _axes(result, value, recipe):
     axes = [a for a in result['ejes'] if a['rol'] == 'coordenada']
-    if len(axes) != len(result['ejes']) or not 1 <= len(axes) <= 3 or [a['id'] for a in axes] != [row['id'] for row in value['axes']]:
+    if [a['rol'] for a in result['ejes']] != ['tiempo'] * (value['version'] == 2) + ['coordenada'] * len(axes) or not 1 <= len(axes) <= 3 or [a['id'] for a in axes] != [row['id'] for row in value['axes']]:
         raise ValueError('The axes of the mesh are those of the result.')
     for axis, row in zip(axes, value['axes']):
         edges = [_number(e) for e in row['edges']]
@@ -56,15 +57,65 @@ def _axes(result, value, recipe):
     return axes
 
 
+def _keys(value, *names):
+    if not isinstance(value, dict) or set(value) != set(names):
+        raise ValueError('The recipe has other fields than those of its version.')
+    return value
+
+
+def _texts(*values):
+    if not all(isinstance(v, str) and len(v) <= 200 for v in values):
+        raise ValueError('The recipe has something that is not a short text.')
+
+
+def _recipe(value, in_time):
+    """The shape of the recipe, as the client reads it. Its numbers were checked when it was solved."""
+    _keys(value, 'format', 'version', 'sourceSignature', 'mesh', 'regions', 'values', 'fields', *(['time'] if in_time else []))
+    if type(value['version']) is not int or not isinstance(value['regions'], list) or not all(isinstance(value[k], dict) for k in ('mesh', 'values', 'fields')):
+        raise ValueError('The recipe has other fields than those of its version.')
+    for row in value['mesh'].values():
+        if isinstance(row, dict) and 'edges' in row:
+            _keys(row, 'edges', 'unit')
+            _texts(row['unit'], *row['edges'])
+        elif type(_keys(row, 'cells', 'ratio')['cells']) is not int:
+            raise ValueError('The number of cells is a whole number.')
+        else:
+            _texts(row['ratio'])
+    for row in value['regions']:
+        _texts(*(_keys(row, 'id', 'name', 'unit', 'box')[k] for k in ('id', 'name', 'unit')))
+        for pair in row['box'].values():
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError('A region has two limits along each coordinate.')
+            _texts(*pair)
+    for row in value['values'].values():
+        _texts(*_keys(row, 'text', 'unit').values())
+    for row in value['fields'].values():
+        _texts(*(_keys(row, 'unit', 'background', 'regions')[k] for k in ('unit', 'background')), *row['regions'].values())
+    if in_time:
+        row = _keys(value['time'], 'duration', 'unit', 'intervals', 'tolerance')
+        _texts(*(row[k] for k in ('duration', 'unit', 'tolerance')))
+        if type(row['intervals']) is not int:
+            raise ValueError('The number of intervals is a whole number.')
+
+
 def read_spatial(result):
+    try:
+        return _read(result)
+    except (un.ErrorUnidad, AttributeError) as error:
+        raise ValueError('The evidence has an unknown unit or something of another kind: ' + str(error)) from error
+
+
+def _read(result):
     value = result['procedencia']['spatial']
-    if not isinstance(value, dict) or set(value) != FIELDS or type(value['version']) is not int or value['version'] != 1:
-        raise ValueError('Expected spatial evidence version 1 with exactly its fields.')
+    if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] not in (1, 2) or set(value) != FIELDS | ({'time'} if value['version'] == 2 else set()):
+        raise ValueError('Expected spatial evidence version 1 or 2 with exactly its fields.')
+    in_time = value['version'] == 2
     if result['procedencia']['motor'] != 'rage.spatial' or not isinstance(value['sourceSignature'], str) or not value['sourceSignature']:
         raise ValueError('The evidence has no engine or deduction.')
     recipe = value['recipe']
-    if not isinstance(recipe, dict) or recipe.get('format') != 'rage.spatial-execution' or recipe.get('sourceSignature') != value['sourceSignature']:
+    if not isinstance(recipe, dict) or recipe.get('format') != 'rage.spatial-execution' or recipe.get('version') != value['version'] or recipe.get('sourceSignature') != value['sourceSignature']:
         raise ValueError('The evidence and its recipe do not match.')
+    _recipe(recipe, in_time)
     axes = _axes(result, value, recipe)
     shape = tuple(len(a['valores']) for a in axes)
     if value['cells'] != math.prod(shape) or value['checkCells'] != value['cells'] * 3 ** len(axes):
@@ -73,13 +124,13 @@ def read_spatial(result):
         raise ValueError('Every cell has the background or one region of the recipe.')
     _regions(value, axes, recipe, shape)
     fields, sides = [row['id'] for row in value['fields']], value['sides']
-    if not fields or len(set(fields)) != len(fields) or any(set(row) != {'id', 'latex', 'family', 'unit', 'fluxUnit', 'totalUnit'} for row in value['fields']):
+    if not fields or len(set(fields)) != len(fields) or any(set(row) != {'id', 'latex', 'family', 'unit', 'fluxUnit', 'totalUnit', *(['amountUnit'] if in_time else [])} for row in value['fields']):
         raise ValueError('Every field occurs once with its units.')
     if len(sides) != 2 * len(axes) or {(s['axis'], s['end']) for s in sides} != {(a['id'], e) for a in axes for e in ('lower', 'upper')} or len({s['id'] for s in sides}) != len(sides):
         raise ValueError('Every side of the domain occurs once.')
     for side in sides:
         if set(side) != {'id', 'axis', 'end', 'conditions'} or [c['field'] for c in side['conditions']] != fields \
-                or any(set(c) != {'field', 'kind', 'meshDependent'} or c['kind'] not in KINDS or type(c['meshDependent']) is not bool for c in side['conditions']):
+                or any(set(c) != {'field', 'kind', 'meshDependent', *(['unresolved'] if in_time else [])} or c['kind'] not in KINDS or type(c['meshDependent']) is not bool for c in side['conditions']):
             raise ValueError('Every side has one condition for each field.')
     estimate = value['errorEstimate']
     if set(estimate) != {'method', 'factor', 'fields'} or estimate['method'] != 'cells_cut_in_three' or set(estimate['fields']) != set(fields):
@@ -91,16 +142,82 @@ def read_spatial(result):
         raise ValueError('A solved spatial result meets all its checks.')
     if checks.get('linear_residual', {'tolerancia': 1})['tolerancia'] > RESIDUAL:
         raise ValueError('The checks of the solution are missing.')
+    if in_time:
+        _in_time(result, value, axes, shape, series, checks)
     for number, row in enumerate(value['fields']):
-        _field(row, number, value, axes, shape, series, checks, estimate['fields'][row['id']])
+        if in_time:
+            _history(result['ejes'][0]['valores'], row, number, value, axes, shape, series, checks, estimate['fields'][row['id']])
+        else:
+            _field(row, number, value, axes, shape, series, checks, estimate['fields'][row['id']])
+            _negative(row, value, _flat(series['field:' + row['id']]['valores']))
     for notice in value['notices']:
         if set(notice) != {'code', 'field', 'sides', 'message'} or notice['code'] not in NOTICES or notice['field'] not in fields or not set(notice['sides']) <= {s['id'] for s in sides}:
             raise ValueError('Invalid notice.')
     if len({(n['code'], n['field'], tuple(sorted(n['sides']))) for n in value['notices']}) != len(value['notices']) or any(len(set(n['sides'])) != len(n['sides']) for n in value['notices']):
         raise ValueError('Every notice occurs once.')
-    if {(n['field'], s) for n in value['notices'] for s in n['sides']} != {(c['field'], s['id']) for s in sides for c in s['conditions'] if c['meshDependent']}:
+    if {(n['field'], s) for n in value['notices'] if n['code'] != 'time_layer' for s in n['sides']} != {(c['field'], s['id']) for s in sides for c in s['conditions'] if c['meshDependent']}:
         raise ValueError('A total depends on the mesh exactly where a notice says so.')
+    if {(n['field'], s) for n in value['notices'] if n['code'] == 'time_layer' for s in n['sides']} != {(c['field'], s['id']) for s in sides for c in s['conditions'] if c.get('unresolved')}:
+        raise ValueError('A side has instants without a reliable flow exactly where a notice says so.')
     return value
+
+
+def _in_time(result, value, axes, shape, series, checks):
+    """The instants, the steps between them, and nothing in the result without the axis of time."""
+    axis, row, chosen = result['ejes'][0], value['time'], value['recipe']['time']
+    instants = axis['valores']
+    if set(row) != TIME or row['axis'] != axis['id'] or axis['unidadSI'] != 's' or len(instants) != chosen['intervals'] + 1:
+        raise ValueError('The instants are not those of the recipe.')
+    duration, last = un.a_SI(float(chosen['duration']), chosen['unit']), len(instants) - 1
+    for key in ('duration', 'tolerance', 'checkTolerance', 'smallest', 'largest'):
+        _number(row[key], 0)
+    if not _close(row['duration'], duration, duration) or any(not _close(t, instants[0] + duration * n / last, abs(instants[0]) + duration) for n, t in enumerate(instants)):
+        raise ValueError('The instants divide the duration in equal parts.')
+    if row['tolerance'] != float(chosen['tolerance']) or not 0 < row['checkTolerance'] < row['tolerance']:
+        raise ValueError('The check mesh uses a smaller tolerance than the one chosen.')
+    if any(type(row[k]) is not int or row[k] < least for k, least in (('steps', last), ('checkSteps', last), ('rejected', 0))) or not 0 < row['smallest'] <= row['largest'] <= duration / last * (1 + 1e-9):
+        raise ValueError('Every interval has at least one step.')
+    if any(s['ejes'][:1] != [axis['id']] or len(s['valores']) != len(instants) for s in series.values()):
+        raise ValueError('Every series of a result in time has one value for each instant.')
+    for side in value['sides']:
+        for c in side['conditions']:
+            if c['unresolved'] != sorted(set(c['unresolved'])) or any(type(n) is not int or not 0 <= n <= last for n in c['unresolved']):
+                raise ValueError('Invalid instants without a reliable flow.')
+
+
+def _history(instants, row, number, value, axes, shape, series, checks, estimate):
+    """Every instant is a complete result, and the amounts since the start agree with one another."""
+    name, sides = row['id'], [s['id'] for s in value['sides']]
+    if set(estimate) != {'maximum', 'rootMeanSquare', 'location', 'sides', 'left'} or set(estimate['left']) != set(sides) or set(estimate['sides']) != set(sides) \
+            or any(len(v) != len(instants) for v in (estimate['maximum'], estimate['rootMeanSquare'], estimate['location'], *estimate['sides'].values(), *estimate['left'].values())):
+        raise ValueError('The error is estimated at every instant.')
+    own = {key: s for key, s in series.items() if name in key.split(':')}
+    for n in range(len(instants)):
+        now = {key: {**s, 'ejes': s['ejes'][1:], 'valores': s['valores'][n]} for key, s in own.items()}
+        _field(row, number, value, axes, shape, now, checks, {**{k: estimate[k][n] for k in ('maximum', 'rootMeanSquare', 'location')}, 'sides': {s: v[n] for s, v in estimate['sides'].items()}})
+    _negative(row, value, _flat(own['field:' + name]['valores']))
+    total, amount = (un.interpretar(row[k])['dimension'] for k in ('totalUnit', 'amountUnit'))
+    if {k: v for k, v in amount.items() if k != 'T' and v} != {k: v for k, v in total.items() if k != 'T' and v} or amount.get('T', 0) - total.get('T', 0) != 1:
+        raise ValueError('An amount is a flow times a time.')
+    amounts = [own.get(key) for key in ('stored:' + name, 'made:' + name, *('left:' + name + ':' + s for s in sides))]
+    if any(s is None or s['unidadSI'] != row['amountUnit'] or len(s['ejes']) != 1 for s in amounts):
+        raise ValueError('The amounts since the start are missing.')
+    turned = 0.0
+    for n, (stored, made, *left) in enumerate(zip(*(s['valores'] for s in amounts))):
+        turned = max(turned, sum(abs(_number(v)) for v in (stored, made, *left)))
+        if n == 0 and turned or abs(stored + math.fsum(left) - made) > 1e-8 * turned:
+            raise ValueError('What is stored and what left do not add up to what was produced.')
+    for v in _flat([list(e) for e in estimate['left'].values()]):
+        _number(v, 0)
+    if checks.get('accumulated_balance:' + name, {'tolerancia': 1})['tolerancia'] > BALANCE:
+        raise ValueError('The checks of the solution are missing.')
+
+
+def _negative(row, value, values):
+    negative = row['unit'] != 'K' and min(values) < -1e-12 * max(map(abs, values))
+    told = any(n.get('code') == 'negative_values' and n.get('field') == row['id'] for n in value['notices'])
+    if negative and not told or told and not negative and value['version'] == 1:      # in time it may happen between two results
+        raise ValueError('Negative values are reported exactly where they occur.')
 
 
 def _regions(value, axes, recipe, shape):
@@ -143,9 +260,6 @@ def _field(row, number, value, axes, shape, series, checks, estimate):
     absolute = row['unit'] == 'K'
     if absolute and min(values) <= 0:
         raise ValueError('An absolute temperature is positive.')
-    negative = row['unit'] != 'K' and min(values) < -1e-12 * max(map(abs, values))
-    if negative != any(n.get('code') == 'negative_values' and n.get('field') == name for n in value['notices']):
-        raise ValueError('Negative values are reported exactly where they occur.')
     for number_of, axis in enumerate(names):
         ends = {s['end']: series.get('side_flux:' + name + ':' + s['id'], {}).get('valores') for s in value['sides'] if s['axis'] == axis}
         if any(v is None or _shape(v) != tuple(n for a, n in enumerate(shape) if a != number_of) for v in ends.values()) \
@@ -171,12 +285,13 @@ def _field(row, number, value, axes, shape, series, checks, estimate):
         totals.append(leaving)
         exchanged += sum(map(abs, faces))
     production = read('production:' + name, [], row['totalUnit'])[0]
-    if abs(sum(totals) - production) > 1e-8 * (exchanged + abs(production)):
+    storing = read('storing:' + name, [], row['totalUnit'])[0] if value['version'] == 2 else 0.0
+    if abs(sum(totals) + storing - production) > 1e-8 * (exchanged + abs(production) + abs(storing)):
         raise ValueError('The flow through the sides does not balance the production.')
     for key, most in (('balance:', BALANCE), ('cell_balance:', BALANCE)):
         if checks.get(key + name, {'tolerancia': 1})['tolerancia'] > most:
             raise ValueError('The checks of the solution are missing.')
-    if 'maximum_principle:' + name in checks and checks['maximum_principle:' + name]['tolerancia'] > 2 * BEYOND * max(map(abs, values)):
+    if value['version'] == 1 and 'maximum_principle:' + name in checks and checks['maximum_principle:' + name]['tolerancia'] > 2 * BEYOND * max(map(abs, values)):
         raise ValueError('The check of the extreme values is too loose.')
     if set(estimate) != {'maximum', 'rootMeanSquare', 'location', 'sides'} or set(estimate['sides']) != {s['id'] for s in value['sides']}:
         raise ValueError('Invalid error estimate.')

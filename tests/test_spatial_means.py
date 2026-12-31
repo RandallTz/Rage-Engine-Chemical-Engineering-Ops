@@ -190,6 +190,13 @@ def test_bounds_hold_the_values_of_random_high_powers():
         assert np.all((low - room <= values) & (values <= high + room)), e
 
 
+@pytest.mark.parametrize('scale, w, first, second', [(1000, 11.09, 40, 40), (1000, 10.8, 40, 40), (1000, 1.0, 40, 40), (60, 342.8, 50, 25)])
+def test_powers_along_two_axes_beside_numbers_that_cannot_be_written(scale, w, first, second):
+    """The means along x and along y are found apart, and the numbers alone, 1e-324, had no digits left: the amount was up to twice the exact one."""
+    result = heated('S_0*(x/(%d*w))^%d*(y/(%d*w))^%d' % (scale, first, scale, second), {'S_0': 1.0, 'w': w}, (10, 10), sizes=(repr(100 * scale * w),) * 2)
+    assert float(of(result, 'production:T')) == pytest.approx((scale * w) ** 2 / (first + 1) / (second + 1), rel=1e-6)
+
+
 def test_a_source_without_a_finite_amount_is_refused():
     refused('not_integrated', lambda: heated('S_0*(w/x)^2', {'S_0': 1.0, 'w': 0.01}, 20))
 
@@ -385,3 +392,24 @@ def test_the_reader_refuses_a_repeated_notice_and_a_flow_against_the_values():
             leer_resultados(other)
     altered(lambda spatial, series: spatial['notices'].append(copy.deepcopy(spatial['notices'][0])))
     altered(lambda spatial, series: series['side_value:' + RHO + ':left'].update(valores=-77.0))
+
+
+def test_bounds_hold_for_numbers_that_cannot_be_written():
+    """Bounds and values of powers, products and exponentials against 60 digits, where a factor alone is zero or infinite to the computer."""
+    mpmath, random = pytest.importorskip('mpmath'), np.random.default_rng(1)
+    x, a, b = (sp.Symbol(n, real=True) for n in 'xab')
+    forms = [a * (x / (3600 * b)) ** 100, a * (x / (3600 * b)) ** 100 * (1 - x / (7 * b)), -(x / (1000 * b)) ** 201, (x / (3600 * b)) ** -90, a * ((x - b) / (4000 * b)) ** 101,
+             a * (x / (3600 * b)) ** 100 * sp.exp(-x / b), sp.exp(700 - x) * (x / (50 * b)) ** 150, sp.Integer(10) ** 400 * sp.exp(-x), 1 / (1 + (x / (3600 * b)) ** 100), (x * a) ** 100 * (b / x) ** 99]
+    with mpmath.workdps(60), np.errstate(all='ignore'):
+        for form in forms:
+            exact = sp.lambdify((a, b, x), form, 'mpmath')
+            for _ in range(40):
+                p, q, low = float(10 ** random.uniform(-3, 6)), float(10 ** random.uniform(-1, 1)), 10 ** random.uniform(-3, 3.7)
+                high = low * (1 + 10 ** random.uniform(-8, 1.5))
+                least, most = (float(v) for v in bounds(form, {'a': np.float64(p), 'b': np.float64(q), 'x': (np.float64(low), np.float64(high))}))
+                for at in np.linspace(low, high, 5):
+                    value = exact(mpmath.mpf(p), mpmath.mpf(q), mpmath.mpf(float(at)))
+                    slack = abs(value) * 1e-9 + mpmath.mpf(10) ** -300
+                    assert least <= value + slack and value - slack <= most, (form, p, q, at)
+                    if 1e-290 < abs(value) < 1e290:
+                        assert float(evaluate(form, {'a': p, 'b': q, 'x': np.float64(at)})) == pytest.approx(float(value), rel=1e-9)
