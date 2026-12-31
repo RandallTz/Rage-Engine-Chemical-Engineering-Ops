@@ -13,7 +13,7 @@ import sympy as sp
 from core.cancellation import check
 
 from .errors import SpatialError
-from .expressions import evaluate, gathered, steps, symbol
+from .expressions import evaluate, far, gathered, logarithm, steps, symbol
 
 PRECISION = 1e-6            # of the mean of the cell
 PATIENCE = 300_000          # pieces examined before the precision is made a hundred times looser, at most twice: a jump along a slanted line needs it
@@ -25,6 +25,7 @@ AS_SEEN = 2.5               # or than this many times what its Gauss points diff
 DOUBT = 1e-3                # of the whole amount: the most that the pieces left with a jump inside may add up to
 AT_ONCE = 60_000            # pieces in one evaluation
 NO_NUMBER = 1e-200          # smaller amounts have few digits, or none, and are nothing beside any other
+TINIEST = 1e-15             # of a cell: a smaller piece holds a jump at a place that differs from the end of the cell by rounding
 MAX_PIECES = 4_000_000      # examined for one mesh
 EVERYWHERE = (-np.inf, np.inf)
 WAVES = (sp.sin, sp.cos)
@@ -42,6 +43,13 @@ def _ordered(*values):
     return np.where(unknown, -np.inf, np.min(values, axis=0)), np.where(unknown, np.inf, np.max(values, axis=0))
 
 
+def _written(value, base):
+    """(lowest, highest) that a power may be when it is too small or too large to be written: it is not zero nor infinite if its base is not."""
+    known = np.isfinite(base) & (base != 0)
+    low = np.where(known & (value == np.inf), LARGEST, np.where(known & (value == 0) & (base < 0), -SMALLEST, value))
+    return low, np.where(known & (value == -np.inf), -LARGEST, np.where(known & (value == 0) & (base > 0), SMALLEST, value))
+
+
 def _power(low, high, exponent):
     if float(exponent).is_integer():
         n = int(exponent)
@@ -49,8 +57,9 @@ def _power(low, high, exponent):
             low, high = _power(low, high, -n)
             across = (low <= 0) & (high >= 0)
             first, last = _ordered(1 / np.where(across, 1.0, low), 1 / np.where(across, 1.0, high))
-            return np.where(across, np.where(low < 0, -np.inf, 1 / np.where(high > 0, high, np.inf)), first), np.where(across, np.inf, last)
-        first, last = _ordered(low ** n, high ** n)
+            return np.where(across, np.where(low < 0, -np.inf, np.minimum(1 / np.where(high > 0, high, np.inf), LARGEST)), first), np.where(across, np.inf, last)
+        begin, end = _written(low ** n, low), _written(high ** n, high)
+        first, last = _ordered(begin[0], end[0])[0], _ordered(begin[1], end[1])[1]
         return (np.where((low < 0) & (high > 0), 0.0, first), last) if n % 2 == 0 and n else (first, last)
     return _ordered(np.maximum(low, 0.0) ** exponent, np.maximum(high, 0.0) ** exponent)
 
@@ -58,6 +67,29 @@ def _power(low, high, exponent):
 def _exponential(low, high):
     """Too small or too large to be written is not zero nor infinite: it may multiply the opposite."""
     return np.minimum(np.exp(low), LARGEST), np.where(high > -np.inf, np.maximum(np.exp(high), SMALLEST), 0.0)
+
+
+def _product(factors, ranges, slopes):
+    """Bounds of a product from the logarithms of its factors, for those that cannot be written by themselves."""
+    least, most, negative, crosses = 0.0, 0.0, False, False
+    for factor in factors:
+        if far(factor):
+            first = last = logarithm(factor)
+            negative = negative ^ bool(factor < 0)
+        elif factor.func is sp.exp:
+            first, last = bounds(factor.args[0], ranges, slopes)
+        else:
+            base, power = factor.as_base_exp() if factor.is_Pow and factor.exp.is_Integer else (factor, 1)
+            low, high = bounds(base, ranges, slopes)
+            small, large = np.where((low <= 0) & (high >= 0), 0.0, np.minimum(np.abs(low), np.abs(high))), np.maximum(np.abs(low), np.abs(high))
+            if int(power) % 2:
+                negative, crosses = negative ^ (high <= 0), crosses | (low < 0) & (high > 0)
+            first, last = (int(power) * np.log(v) for v in ((small, large) if power > 0 else (large, small)))
+        least, most = least + first, most + last
+    # Nothing times an amount without limit may be anything.
+    least, most = np.where(np.isnan(least), -np.inf, least), np.where(np.isnan(most), np.inf, most)
+    small, large = np.where(least > -np.inf, np.minimum(np.exp(least), LARGEST), 0.0), np.where(most > -np.inf, np.maximum(np.exp(most), SMALLEST), 0.0)
+    return np.where(crosses, -large, np.where(negative, -large, small)), np.where(crosses, large, np.where(negative, -small, large))
 
 
 def _logarithm(total, ranges, slopes):
@@ -89,7 +121,14 @@ def bounds(expression, ranges, slopes=None):
         found = ranges[expression.name]
         return found if isinstance(found, tuple) else (np.asarray(found, dtype=float),) * 2
     if not expression.args:
+        if far(expression):         # alone; in a product its logarithm is used
+            low, high = _exponential(*(np.float64(logarithm(expression)),) * 2)
+            return (low, high) if expression > 0 else (-high, -low)
         return (np.float64(expression),) * 2
+    if expression.is_Mul and any(far(a) for a in expression.args):
+        powers = [a.args[0] for a in expression.args if a.func is sp.exp]
+        factors = [a for a in expression.args if a.func is not sp.exp] + ([sp.exp(sp.Add(*powers), evaluate=False)] if powers else [])
+        return _product(factors, ranges, slopes)
     if expression.is_Mul and sum(a.func is sp.exp for a in expression.args) > 1:
         # The exponents are added first: the factors alone may be too small or too large to be written.
         powers = [bounds(a.args[0], ranges, slopes) for a in expression.args if a.func is sp.exp]
@@ -116,8 +155,17 @@ def bounds(expression, ranges, slopes=None):
     if expression.is_Mul:
         low, high = parts[0]
         for first, last in parts[1:]:
-            corners = [low * first, low * last, high * first, high * last]
-            low, high = _ordered(*(np.where(np.isnan(c), 0.0, c) for c in corners))      # zero times an amount without limit
+            pairs = [(a, b) for a in (low, high) for b in (first, last)]
+            corners = [np.where(np.isnan(c), 0.0, c) for c in (a * b for a, b in pairs)]      # zero times an amount without limit
+            low, high = _ordered(*corners)
+            low, high = np.minimum(low, LARGEST), np.maximum(high, -LARGEST)
+            for (a, b), c in zip(pairs, corners):
+                lost = (c == 0) & (a != 0) & (b != 0)       # too small to be written, and not zero
+                if np.any(lost):
+                    low, high = np.where(lost & ((a < 0) != (b < 0)), np.minimum(low, -SMALLEST), low), np.where(lost & ((a < 0) == (b < 0)), np.maximum(high, SMALLEST), high)
+        if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high))):
+            least, most = _product(expression.args, ranges, slopes)
+            low, high = np.maximum(low, least), np.minimum(high, most)
         return low, high
     low, high = parts[0]
     if expression.is_Pow:
@@ -125,7 +173,8 @@ def bounds(expression, ranges, slopes=None):
         if np.all(first == last) and np.size(first) == 1:
             return _power(low, high, float(first))
         corners = [e * np.log(np.maximum(b, 0.0)) for e in (first, last) for b in (low, high)]
-        return tuple(np.exp(v) for v in _ordered(*corners))
+        least, most = (np.exp(v) for v in _ordered(*corners))
+        return np.where(low < 0, -np.inf, least), np.where(low < 0, np.inf, most)       # a whole exponent gives a value there, and which one it is is not known here
     if expression.func is sp.exp:
         return _exponential(low, high)
     if expression.func in RISING:
@@ -217,7 +266,7 @@ def means(expressions, environment, low, high, place, body=True):
         while len(cell):
             check()
             looks += len(cell)
-            if looks > max(MAX_PIECES, 20 * count) or np.min(part) < 1e-15:
+            if looks > max(MAX_PIECES, 20 * count):
                 raise _sharp(place)
             data = {k: v[cell] if np.ndim(v) else v for k, v in environment.items() if k not in moving}
             ranges = {**data, **{n: (first[n], last[n]) for n in moving}}
@@ -234,9 +283,9 @@ def means(expressions, environment, low, high, place, body=True):
                 allowed = np.maximum(allowed, (NOTHING if precision == PRECISION else precision) * known.mean(axis=1)[:, None])
             pending = np.stack([np.bincount(cell, row * part, count) for row in width])
             plain = (width <= np.maximum(SAME_SIZE * largest, AS_SEEN * seen)) & (apart <= precision * largest) | (largest < NO_NUMBER)
-            done = np.all((plain | (width <= allowed[:, cell]) | (pending <= allowed)[:, cell] | (width == 0)) & np.isfinite(width) & np.isfinite(finer), axis=0)
+            done = (part < TINIEST) | np.all((plain | (width <= allowed[:, cell]) | (pending <= allowed)[:, cell] | (width == 0)) & np.isfinite(width) & np.isfinite(finer), axis=0)
             doubt += np.sum(np.where(plain, 0.0, width * part)[:, done], axis=1)
-            if np.any(doubt > DOUBT * np.sum(known, axis=1)):
+            if not np.all(doubt <= DOUBT * np.sum(known, axis=1)):         # also when it has no limit
                 raise _sharp(place)
             for k in range(len(joined)):
                 total[k] += np.bincount(cell[done], (finer[k] * part)[done], count)

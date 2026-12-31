@@ -57,7 +57,55 @@ def _axes(result, value, recipe):
     return axes
 
 
+def _keys(value, *names):
+    if not isinstance(value, dict) or set(value) != set(names):
+        raise ValueError('The recipe has other fields than those of its version.')
+    return value
+
+
+def _texts(*values):
+    if not all(isinstance(v, str) and len(v) <= 200 for v in values):
+        raise ValueError('The recipe has something that is not a short text.')
+
+
+def _recipe(value, in_time):
+    """The shape of the recipe, as the client reads it. Its numbers were checked when it was solved."""
+    _keys(value, 'format', 'version', 'sourceSignature', 'mesh', 'regions', 'values', 'fields', *(['time'] if in_time else []))
+    if type(value['version']) is not int or not isinstance(value['regions'], list) or not all(isinstance(value[k], dict) for k in ('mesh', 'values', 'fields')):
+        raise ValueError('The recipe has other fields than those of its version.')
+    for row in value['mesh'].values():
+        if isinstance(row, dict) and 'edges' in row:
+            _keys(row, 'edges', 'unit')
+            _texts(row['unit'], *row['edges'])
+        elif type(_keys(row, 'cells', 'ratio')['cells']) is not int:
+            raise ValueError('The number of cells is a whole number.')
+        else:
+            _texts(row['ratio'])
+    for row in value['regions']:
+        _texts(*(_keys(row, 'id', 'name', 'unit', 'box')[k] for k in ('id', 'name', 'unit')))
+        for pair in row['box'].values():
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError('A region has two limits along each coordinate.')
+            _texts(*pair)
+    for row in value['values'].values():
+        _texts(*_keys(row, 'text', 'unit').values())
+    for row in value['fields'].values():
+        _texts(*(_keys(row, 'unit', 'background', 'regions')[k] for k in ('unit', 'background')), *row['regions'].values())
+    if in_time:
+        row = _keys(value['time'], 'duration', 'unit', 'intervals', 'tolerance')
+        _texts(*(row[k] for k in ('duration', 'unit', 'tolerance')))
+        if type(row['intervals']) is not int:
+            raise ValueError('The number of intervals is a whole number.')
+
+
 def read_spatial(result):
+    try:
+        return _read(result)
+    except (un.ErrorUnidad, AttributeError) as error:
+        raise ValueError('The evidence has an unknown unit or something of another kind: ' + str(error)) from error
+
+
+def _read(result):
     value = result['procedencia']['spatial']
     if not isinstance(value, dict) or type(value.get('version')) is not int or value['version'] not in (1, 2) or set(value) != FIELDS | ({'time'} if value['version'] == 2 else set()):
         raise ValueError('Expected spatial evidence version 1 or 2 with exactly its fields.')
@@ -67,6 +115,7 @@ def read_spatial(result):
     recipe = value['recipe']
     if not isinstance(recipe, dict) or recipe.get('format') != 'rage.spatial-execution' or recipe.get('version') != value['version'] or recipe.get('sourceSignature') != value['sourceSignature']:
         raise ValueError('The evidence and its recipe do not match.')
+    _recipe(recipe, in_time)
     axes = _axes(result, value, recipe)
     shape = tuple(len(a['valores']) for a in axes)
     if value['cells'] != math.prod(shape) or value['checkCells'] != value['cells'] * 3 ** len(axes):
@@ -120,6 +169,8 @@ def _in_time(result, value, axes, shape, series, checks):
     if set(row) != TIME or row['axis'] != axis['id'] or axis['unidadSI'] != 's' or len(instants) != chosen['intervals'] + 1:
         raise ValueError('The instants are not those of the recipe.')
     duration, last = un.a_SI(float(chosen['duration']), chosen['unit']), len(instants) - 1
+    for key in ('duration', 'tolerance', 'checkTolerance', 'smallest', 'largest'):
+        _number(row[key], 0)
     if not _close(row['duration'], duration, duration) or any(not _close(t, instants[0] + duration * n / last, abs(instants[0]) + duration) for n, t in enumerate(instants)):
         raise ValueError('The instants divide the duration in equal parts.')
     if row['tolerance'] != float(chosen['tolerance']) or not 0 < row['checkTolerance'] < row['tolerance']:

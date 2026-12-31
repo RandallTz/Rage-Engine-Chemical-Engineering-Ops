@@ -225,7 +225,7 @@ def _march(problem, data, grid, mesh, coefficients, times, chosen=None):
     def half(instant):
         begins, sizes = chosen.path
         return sizes[max(0, np.searchsorted(begins, instant + 1e-12 * times.duration, side='right') - 1)] / 2
-    forcing = Forcing(lambda t, inside: data.at(t, inside).supplies(mesh), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh)) if problem.driven_in_time else None
+    forcing = Forcing(lambda t, inside: data.at(t, inside).supplies(mesh), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh)) if problem.driven_in_time else None
     record = march(mesh, coefficients, data.starts(mesh), times.instants, times.tolerance * (1 if chosen is None else CHECK_TOLERANCE), keep, forcing, half if chosen else None, watch if chosen is None else None)
     return frames, views, record, seen
 

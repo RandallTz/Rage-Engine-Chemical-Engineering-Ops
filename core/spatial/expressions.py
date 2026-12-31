@@ -17,6 +17,7 @@ _NUMERIC = {**{symbolic: numeric for symbolic, numeric in FUNCTIONS.values()}, s
 # Keys of a linear form: FREE, (VALUE, u), (GRADIENT, u), (SLOPE, u, axis) for the coefficient of du/dx and
 # (FLUX, u, axis) for the K of d/dx(K du/dx). (RATE, u) is the coefficient of du/dt.
 MAX_STEPS = 20
+MAX_TERMS = 300         # of a sum of products that is put in order by its factors of place
 ROUNDING = 1e-14        # of the terms of a sum: a root of something less negative than this is the root of zero
 FREE = ('free',)
 VALUE, GRADIENT, SLOPE, FLUX, RATE = 'value', 'gradient', 'slope', 'flux', 'rate'
@@ -213,7 +214,26 @@ def separated(expression, time, axes):
         parts = [split(term) for term in terms]
         if len(parts) <= MAX_STEPS and all(parts):
             return parts
-    return None
+    # A fraction that joins several sources has many products, but few different factors of place.
+    terms, alike = sp.Add.make_args(settled(expression, sp.expand_mul)), {}
+    if len(terms) > MAX_TERMS:
+        return None
+    for term in terms:
+        part = split(term)
+        if part is None:
+            return None
+        alike.setdefault(part[1], []).append(part[0])
+    return [(sp.Add(*rows), place) for place, rows in alike.items()] if len(alike) <= MAX_STEPS else None
+
+
+def far(number):
+    """Whether a number of an expression is too small or too large to keep its digits: (a/b)^n leaves b^n apart when b is a number."""
+    return bool(number.is_Rational and number != 0 and not 1e-250 < abs(number) < 1e250)
+
+
+def logarithm(number):
+    """log(abs(a/b)) for whole numbers of any size."""
+    return math.log(abs(number.p)) - math.log(number.q)
 
 
 def fixed(expression, environment, time):
@@ -222,6 +242,8 @@ def fixed(expression, environment, time):
 
     def walk(part):
         if time not in part.free_symbols:
+            if far(part):
+                return part
             value = evaluate(part, environment)
             size = np.abs(value)
             if (part.is_Mul or part.is_Pow) and not np.all((size > 1e-250) & (size < 1e250)):
@@ -336,6 +358,10 @@ def _step(expression, inside):
         terms = sp.Add(*(_step(a, inside) for a in expression.args))
         if not {inside, -inside} & _below(terms):
             return terms
+        # Only the terms that keep the divisor may need each other to lose it. The others would become one fraction with them.
+        kept = [a for a in sp.Add.make_args(terms) if not {inside, -inside} & _below(a)]
+        if kept:
+            return sp.Add(*kept, _step(terms - sp.Add(*kept), inside))
     # abs(a) = s a with s = 1 or -1, and any f(s) is (f(1) + f(-1))/2 + s (f(1) - f(-1))/2.
     one, other = (_simplified(_signed(expression, inside, s), inside) for s in (1, -1))
     mean, half = _simplified((one + other) / 2, inside), _simplified((one - other) / 2, inside)
@@ -346,11 +372,26 @@ def _step(expression, inside):
     return half * (ratio + sp.sign(inside)) if ratio.is_number else mean + sp.sign(inside) * half
 
 
+def _parts(expression):
+    """A sum over one denominator, as the sum it was before, where every term loses a divisor. In (a + abs(a))/abs(a) one does not, and it stays a product."""
+    if expression.is_Add:
+        return sp.Add(*(_parts(a) for a in expression.args))
+
+    def divisors(term):
+        return sum(p.is_Pow and p.exp.is_Integer and p.exp.is_negative for p in sp.Mul.make_args(term))
+    for total in [a for a in expression.args if a.is_Add] if expression.is_Mul else ():
+        terms = [expression / total * a for a in total.args]
+        if sp.factor_terms(total).is_Add and all(divisors(a) < divisors(expression) for a in terms):
+            return sp.Add(*(_parts(a) for a in terms))
+    return expression
+
+
 def steps(expression):
     """a/abs(a) or abs(a)/a, an ideal step, written with sign(a), so that nothing is divided by zero where it jumps."""
     plain = expression.replace(lambda e: isinstance(e, sp.Abs), _apart)
     if not _steps_of(plain):
         return expression
+    plain = _parts(plain)
     # Equal exponentials that are written in two ways take the form of the first, or their difference would not be seen to be zero.
     alike, forms = {}, {}
     for part in sorted(plain.atoms(sp.exp), key=sp.default_sort_key):
@@ -403,7 +444,7 @@ def _scaled(expression, environment):
     if expression.is_Symbol:
         return environment[expression.name], None
     if not expression.args:
-        return float(expression), None
+        return (1.0 if expression > 0 else -1.0, logarithm(expression)) if far(expression) else (float(expression), None)
     if expression.is_Add:
         parts = [_scaled(a, environment) for a in expression.args]
         if all(power is None for _, power in parts):
@@ -420,13 +461,15 @@ def _scaled(expression, environment):
             value, power = _scaled(item, environment)
             values.append(np.asarray(value, dtype=float))
             total = power if total is None else total if power is None else total + power
-        result = math.prod(values)
-        far = ~((np.abs(result) > 1e-250) & (np.abs(result) < 1e250))
-        if np.any(far):             # the product may be too large to be written before the factor that makes it small
-            far = far & np.all([np.isfinite(v) & (v != 0) for v in np.broadcast_arrays(*values)], axis=0)
-        if np.any(far):
-            result = np.where(far, math.prod(np.sign(v) for v in values), result)
-            total = np.where(far, sum(np.log(np.where(far, np.abs(v), 1.0)) for v in values), 0.0) + (0.0 if total is None else total)
+        result, lost = 1.0, False
+        for value in values:        # the product may be too large or too small to keep its digits before the factor that brings it back
+            result = result * value
+            lost = lost | ~((np.abs(result) > 1e-250) & (np.abs(result) < 1e250))
+        if np.any(lost):
+            lost = lost & np.all([np.isfinite(v) & (v != 0) for v in np.broadcast_arrays(*values)], axis=0)
+        if np.any(lost):
+            result = np.where(lost, math.prod(np.sign(v) for v in values), result)
+            total = np.where(lost, sum(np.log(np.where(lost, np.abs(v), 1.0)) for v in values), 0.0) + (0.0 if total is None else total)
         return result, total
     if expression.is_Pow:
         exponent = expression.exp
@@ -437,10 +480,10 @@ def _scaled(expression, environment):
             value = np.where((value < 0) & (-value <= ROUNDING * _size(expression.base, environment)), 0.0, value)
         found = value ** exponent
         if expression.exp.is_Integer and abs(exponent) > 1:
-            far = (value != 0) & np.isfinite(value) & ~((np.abs(found) > 1e-250) & (np.abs(found) < 1e250))
-            if np.any(far):         # its logarithm can be written
-                found = np.where(far, np.sign(value) ** exponent, found)
-                return found, np.where(far, exponent * np.log(np.where(far, np.abs(value), 1.0)), 0.0) + (0.0 if power is None else power * exponent)
+            lost = (value != 0) & np.isfinite(value) & ~((np.abs(found) > 1e-250) & (np.abs(found) < 1e250))
+            if np.any(lost):        # its logarithm can be written
+                found = np.where(lost, np.sign(value) ** exponent, found)
+                return found, np.where(lost, exponent * np.log(np.where(lost, np.abs(value), 1.0)), 0.0) + (0.0 if power is None else power * exponent)
         return found, None if power is None else power * exponent
     if expression.func is sp.exp:
         return 1.0, np.clip(evaluate(expression.args[0], environment), -1e300, 1e300)

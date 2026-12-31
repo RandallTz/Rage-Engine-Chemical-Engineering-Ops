@@ -2,6 +2,7 @@
 
 Version 1 is a steady model. Version 2 is a model that depends on time and adds ``time``.
 """
+import heapq
 import math
 import re
 from bisect import bisect_left
@@ -10,15 +11,15 @@ from dataclasses import dataclass, replace
 from functools import partial
 
 import numpy as np
-from sympy import Mul
+from sympy import Mul, Rational
 
 from core import unidades as un
 
 from .changes import Turns, Watch
 from .errors import SpatialError
-from .expressions import evaluate, fixed, groups_of, proportion, separated, symbol
+from .expressions import evaluate, fixed, gathered, groups_of, proportion, separated, steps, symbol
 from .finite_volume import Coefficients
-from .means import NO_NUMBER, means, nested
+from .means import NO_NUMBER, bounds, means, nested
 from .structured import MAX_CELLS, MAX_RATIO, build
 
 FORMAT = 'rage.spatial-execution'
@@ -212,6 +213,9 @@ def read_data(value, problem):
 
 SMOOTH = 1e-4       # relative change of the coefficient of the flux inside a cell, squared, that needs no second look
 SEEN = 3e-3         # how well the inner means must repeat the mean of the whole cell
+GIVEN = 1000        # largest exponent written as a number: a whole power has bounds of its own, whatever the sign of its base
+NEAR = 10.0         # times the largest value found: how much larger one that was not found may be
+LOOKS, SOME = 200, 64       # intervals of time, and places of each region, where the largest value is looked for
 UNEVEN = 0.5        # standard deviation of a term inside its cells, over its size, from which the result says that the mesh does not follow it
 
 
@@ -221,6 +225,9 @@ class Data:
     def __init__(self, problem, constants, fields):
         self.problem, self.constants, self.fields, self.stops, self.inside, self.kept = problem, constants, fields, (), None, {}
         self.turns = Turns(problem.time)
+        plain = self._exponents
+        self.problem = problem = replace(problem, balances=tuple(replace(b, diffusion=plain(b.diffusion), source=plain(b.source), reaction={j: plain(e) for j, e in b.reaction.items()}, capacity=plain(b.capacity)) for b in problem.balances),
+                                         conditions=tuple(replace(c, alpha=plain(c.alpha), beta=plain(c.beta), gamma=plain(c.gamma)) for c in problem.conditions), starts=tuple(replace(s, value=plain(s.value)) for s in problem.starts))
         if problem.driven_in_time:
             self.problem = replace(problem, balances=tuple(replace(b, source=self.turns.without(b.source)) for b in problem.balances),
                                    conditions=tuple(replace(c, gamma=self.turns.without(c.gamma)) for c in problem.conditions))
@@ -229,6 +236,11 @@ class Data:
                 if moves:
                     _fail('moving_change', 'spatial', 'A source or a condition has the absolute value of an expression that contains ' + problem.time + ' and ' + ', '.join(sorted(moves))
                           + ': the place where it turns moves through the body, and the steps cannot end there. Use an expression without abs that joins the time and the place.')
+
+    def _exponents(self, expression):
+        """The expression with its exponents as numbers when they are data without a place: a square is not a power of any exponent."""
+        known = {symbol(n): Rational(repr(float(v))) for n, v in self.constants.items() if abs(v) <= GIVEN}
+        return expression.replace(lambda e: e.is_Pow and bool(e.exp.free_symbols & known.keys()), lambda e: e.base ** e.exp.xreplace(known))
 
     def during(self, begins, ends):
         """The same data, once the instants at which they turn between ``begins`` and ``ends`` are known."""
@@ -501,6 +513,43 @@ class Data:
             found[which][np.abs(found[which]) < NOTHING] = 0.0
         return tuple(found)
 
+    def peaks(self, mesh):
+        """The instants at which each source and given amount is about its largest, from bounds over intervals of time that are halved where it may be larger."""
+        problem, outer, found = self.problem, slice(mesh.inner, None), set()
+        rows = [(b.source, mesh.centres, mesh.regions) for b in problem.balances]
+        for c in problem.conditions:
+            at = mesh.on(c.side)
+            rows.append((c.gamma, mesh.face_centres[outer][at], mesh.regions[mesh.owner[outer]][at]))
+        for expression, points, regions in rows:
+            if symbol(problem.time) not in expression.free_symbols:
+                continue
+            joined = gathered(steps(expression))
+            some = np.concatenate([np.flatnonzero(regions == r)[np.unique(np.linspace(0, np.sum(regions == r) - 1, SOME).astype(int))] for r in np.unique(regions)])
+            points, regions, best, when, left = points[some], regions[some], 0.0, None, []
+
+            def look(begins, ends):
+                nonlocal best, when
+                middle = (begins + ends) / 2
+                environment = self.at(middle, middle).environment(points, regions)
+                values = np.abs(evaluate(joined, environment))
+                low, high = bounds(joined, {**environment, problem.time: (begins, ends)})
+                largest = float(np.max(np.where(np.isfinite(values), values, 0.0)))
+                if largest > best:
+                    best, when = largest, middle
+                heapq.heappush(left, (-float(np.max(np.maximum(np.abs(low), np.abs(high)))), begins - ends, begins, ends))
+            with np.errstate(all='ignore'):
+                for pair in zip(self.stops, self.stops[1:]):
+                    look(*pair)
+                for _ in range(LOOKS):
+                    most, _, begins, ends = heapq.heappop(left)
+                    if -most <= NEAR * best:
+                        break
+                    look(begins, (begins + ends) / 2)
+                    look((begins + ends) / 2, ends)
+            if when is not None:
+                found.add(when)
+        return tuple(sorted(found))
+
     def ahead(self, mesh, instants):
         """Prepare several instants of one step, all in the interval of this one: the means of what mixes place and time are found together."""
         self.kept['ahead'] = {'instants': np.array(instants)}
@@ -569,6 +618,8 @@ class Data:
         """(K, exchange coefficient, value) of a condition at points of its side. An infinite exchange is a given value;
         with none there is no surrounding value."""
         balance = next(b for b in self.problem.balances if b.field == condition.field)
+        # The one of these data: at the very instant of a turn, an ideal step has a value there and is 0/0 in the published one.
+        condition = next(c for c in self.problem.conditions if (c.field, c.side) == (condition.field, condition.side))
         environment = self.environment(points, regions)
         k, alpha, beta, gamma = (self.value(e, environment, 'conditions.' + condition.side, len(points)) for e in (balance.diffusion, condition.alpha, condition.beta, condition.gamma))
         with np.errstate(divide='ignore', invalid='ignore'):

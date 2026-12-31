@@ -13,7 +13,7 @@ and a few factorizations serve many steps.
 """
 import math
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -21,7 +21,7 @@ from core.cancellation import check
 
 from . import linear
 from .errors import SpatialError
-from .finite_volume import Solution, System
+from .finite_volume import Solution, System, _exchange
 
 GAMMA = 1 / 4
 STAGES = np.array([[1 / 4, 0, 0, 0, 0], [1 / 2, 1 / 4, 0, 0, 0], [17 / 50, -1 / 25, 1 / 4, 0, 0], [371 / 1360, -137 / 2720, 15 / 544, 1 / 4, 0], [25 / 24, -49 / 48, 125 / 16, -85 / 12, 1 / 4]])
@@ -35,6 +35,7 @@ CORRECTIONS = 4             # of each stage
 LOOKS, SHARES = (np.polynomial.legendre.leggauss(8)[k] / 2 + (0.5, 0)[k] for k in (0, 1))      # places of a step where the supply is looked at apart from the stages
 SAME = 1e-12                 # of the duration: a turn nearer than this to a result is at that result
 SMALLEST = 1e-280         # a row of smaller numbers has no digits left to check: they end at 1e-308, far from a side that has just changed
+TINY = 1e-12                # of what the largest supply would make in the whole duration: a field that is still smaller has not begun to change
 CLOSED = 1e-13              # imbalance of a cell, relative to all that is exchanged, that needs no correction
 
 
@@ -45,6 +46,7 @@ class Forcing:
     turns: tuple = ()           # instants where they turn abruptly: a step ends at each one
     ahead: object = lambda instants, inside: None   # told all the instants of a step before they are asked for
     allows: object = lambda begins, ends: True      # whether a step may go from one instant to the other
+    peaks: tuple = ()           # instants at which each of them is about its largest
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,7 @@ def _growth(data):
 
 
 class _Walk:
-    def __init__(self, mesh, coefficients, start, forcing):
+    def __init__(self, mesh, coefficients, start, forcing, duration=0.0):
         self.mesh, self.system, self.forcing = mesh, System(mesh, coefficients), forcing
         self.m, self.n = start.shape
         self.capacity = coefficients.capacity * mesh.volumes
@@ -99,6 +101,7 @@ class _Walk:
         self.gross = self._gross()
         self.constant = np.einsum('ijn,j->in', coefficients.reaction, self.reference) * mesh.volumes
         self.free = np.array([not np.any(coefficients.source[i]) and not np.any(coefficients.reaction[i]) for i in range(self.m)])
+        self.least = self._least(coefficients, duration)
         self._take(coefficients.source, coefficients.gamma)
         self.growth = _growth(coefficients)
         self.factors = OrderedDict()
@@ -106,6 +109,32 @@ class _Walk:
         self.turned = np.zeros(self.m)      # all that was exchanged, to compare the accumulated balance
         self.given = np.zeros((3, 2, self.m))
         self.balance, self.cell_balance, self.residual = np.zeros(self.m), np.zeros(self.m), 0.0
+
+    def _least(self, data, duration):
+        """(m,): a change of each field that is nothing beside what its supplies will make of it.
+
+        A pulse begins with a tail that grows by hundreds of orders of magnitude. Without this, a field that is zero until
+        then would follow all of them with the precision that only its last values need.
+        """
+        size, n, volumes = np.zeros(self.m), self.n, self.mesh.volumes
+        with np.errstate(divide='ignore', over='ignore'):       # what is consumed fast does not gather
+            life = np.stack([np.minimum(duration, c / np.maximum(-data.reaction[i, i], 0.0)) for i, c in enumerate(data.capacity)])
+        for instant in self.forcing.peaks if self.forcing is not None else ():
+            source, gamma = self.forcing.supplies(instant, instant)
+            for i in range(self.m):
+                fixed, coefficient, supply, value = _exchange(self.mesh, replace(data, gamma=gamma), i)
+                held = fixed | (coefficient > 0)
+                around = np.where(fixed, value, supply / np.where(coefficient > 0, coefficient, 1.0))[held]
+                entering = np.bincount(self.system.last, np.where(held, 0.0, self.system.area * np.abs(supply)), n)
+                made = (np.abs(source[i]) + entering / volumes) / data.capacity[i] * life[i]
+                size[i] = max([size[i], float(np.max(made)), *np.abs(around - self.reference[i])])
+        for _ in range(self.m):         # what one field makes of another, and no more of it than there is
+            for i in range(self.m):
+                for j in range(self.m):
+                    if i != j and np.any(data.reaction[i, j]):
+                        passed = np.abs(data.reaction[i, j]) / data.capacity[i] * np.minimum(life[i], life[j])
+                        size[i] = max(size[i], float(np.max(passed)) * size[j])
+        return TINY * size
 
     def _take(self, source, gamma):
         """Sources and given amounts of the sides at one instant."""
@@ -200,7 +229,7 @@ class _Walk:
         values = self.values + change
         spans = np.maximum(self.spans, np.maximum(self.highest - self.lowest, np.max(np.abs(change), axis=1)))
         spans = np.maximum(spans, np.ptp(np.concatenate([values, self.start - self.reference[:, None]], axis=1), axis=1))
-        size = np.maximum(spans, 1e-10 * np.max(np.abs(values + self.reference[:, None]), axis=1))
+        size = np.maximum(np.maximum(spans, self.least), 1e-10 * np.max(np.abs(values + self.reference[:, None]), axis=1))
         ratio = float(np.max(np.max(np.maximum(np.abs(error), missed), axis=1) / np.where(size > 0, size, 1.0))) / tolerance
         return (ratio if math.isfinite(ratio) else math.inf), (change, flows, made, rows, residual, spans, given)
 
@@ -249,7 +278,7 @@ def march(mesh, coefficients, start, instants, tolerance, keep, forcing=None, lo
     ``forcing`` is needed when sources or given amounts change with time and ``longest(t)`` limits the steps further.
     ``tolerance`` is the error of one step, relative to the range of each field. ``watch(t, walk)`` is called after each step.
     """
-    walk = _Walk(mesh, coefficients, start, forcing)
+    walk = _Walk(mesh, coefficients, start, forcing, instants[-1] - instants[0])
     walk.begin()
     keep(0, walk.frame())
     results = {float(t): number for number, t in enumerate(instants)}

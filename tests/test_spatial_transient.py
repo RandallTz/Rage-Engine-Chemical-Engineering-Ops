@@ -786,3 +786,141 @@ def test_the_reader_refuses_a_history_that_contradicts_itself(sample, change):
     change(broken, {s['id']: s for s in broken['series']}, broken['procedencia']['spatial'])
     with pytest.raises(ErrorResultados):
         leer_resultados(broken)
+
+
+# --- the independent review of 31 December 2026 ----------------------------------------------------------------------
+
+def warm_plate(kind, drop, seconds, cells=10, intervals=4, wall=None, parameters=()):
+    """A start that grows by 1000 K/m, and at the right side something ``drop`` K below what would keep it there."""
+    model = Deduction(sizes=('10',), transient=True, parameters=[('T_a', 'K'), ('G_a', 'K/m'), ('T_w', 'K'), ('h', 'W/(m2*K)'), *((n, u) for n, u, _ in parameters)])
+    model.gradient_on('left')
+    model.temperature_on('right', wall or 'T_w') if kind == 'value' else model.convection_on('right', 'h', 'T_w')
+    model.start_at('T_a+G_a*x')
+    outside = 400 - drop if kind == 'value' else 400 + 1000 * 15 / 5000 - drop       # at rest: h (T_w - T) = k dT/dx
+    values = {**SOLID, 'T_a': (300.0, 'K'), 'G_a': (1000.0, 'K/m'), 'T_w': (outside, 'K'), **({'h': (5000.0, 'W/(m2*K)')} if kind == 'exchange' else {}), **{n: (v, u) for n, u, v in parameters}}
+    return run(model, cells, values, (seconds, 's', intervals, 1e-5))
+
+
+@pytest.mark.parametrize('kind, drop, seconds, cells', [('value', 5.0, 0.02, 10), ('value', 5.0, 1.0, 10), ('value', 4.0, 5.0, 10), ('value', 8.0, 40.0, 10), ('value', 5.0, 5.0, 20), ('exchange', 8.0, 1.0, 10), ('exchange', 5.0, 40.0, 10)])
+def test_a_jump_that_cancels_the_flow_of_the_start_is_marked(kind, drop, seconds, cells):
+    """The flow of the jump and that of the gradient of the start add up, and their sum may be anything: it says nothing of the layer."""
+    result = warm_plate(kind, drop, seconds, cells)
+    t, marked = instants(result)[1:], unresolved(result, 'right')
+    root = 5000 / 15 * np.sqrt(ALPHA * t)
+    entered = 15 * drop / np.sqrt(math.pi * ALPHA * t) if kind == 'value' else 5000 * drop * erfcx(root)
+    error = np.abs(of(result, 'total:T:right')[1:] - (entered - 15000))
+    for n, (e, limit) in enumerate(zip(error, estimate(result)['sides']['right'][1:]), start=1):
+        assert n in marked or e <= 1.1 * limit
+    note = next(n for n in report(result)['notices'] if n['code'] == 'time_layer')['message']
+    assert 0 in marked and ('has no limit at that instant' in note) == (kind == 'value')
+    if seconds == 40:
+        assert marked == [0, 1]
+
+
+def test_a_start_at_rest_has_no_layer():
+    for kind in ('value', 'exchange'):
+        result = warm_plate(kind, 0.0, 1.0)
+        assert unresolved(result, 'right') == [] and report(result)['notices'] == []
+
+
+@pytest.mark.parametrize('wall', ['T_w-D_T*(1+(t-t_m)/abs(t-t_m))/2', 'T_w-D_T/(1+exp(-(t-t_m)/w_0))'])
+def test_a_later_jump_that_cancels_the_flow_is_marked(wall):
+    result = warm_plate('value', 0.0, 200.0, 10, 100, wall, [('D_T', 'K', 5.0), ('t_m', 's', 100.0), *([('w_0', 's', 0.05)] if 'w_0' in wall else [])])
+    marked, t = unresolved(result, 'right'), instants(result)
+    assert set(range(51, 55)) <= set(marked) <= set(range(50, 66)), [t[n] for n in marked]
+
+
+def test_a_jump_between_regions_that_cancels_the_flow_is_marked():
+    """1000 K/m in both halves, and 10 K that jump at the contact: their first flow through the two half cells is that of the gradient."""
+    model = Deduction(sizes=('10',), varying=True, transient=True, parameters=[('G_a', 'K/m')])
+    model.op('declare_function', name='T_0', unit='K', dependencies=[model.q('x')])
+    for side in ('left', 'right'):
+        model.gradient_on(side)
+    model.start_at('T_0(x)+G_a*x')
+    result = run(model, 10, {'c': SOLID['c'], DENSITY: SOLID[DENSITY], 'G_a': (1000.0, 'K/m')}, (1, 's', 4, 1e-5), regions=[('half', {'x': ['0', '5']})],
+                 fields={'k': ('15', {'half': '15'}, 'W/(m*K)'), 'T_0': ('290', {'half': '300'}, 'K')})
+    assert abs(of(result, 'flux:T:x')[0][4]) < 7501         # half of what the other face of this cell carries: nothing passes the contact
+    note = next(n for n in report(result)['notices'] if n['code'] == 'start_jump')
+    assert 'Until t = 1 s' in note['message'] and 'has no limit at the start' in note['message']
+
+
+@pytest.mark.parametrize('power, scale', [(90, 3600), (100, 3600), (100, 1000)])
+def test_numbers_of_a_power_that_cannot_be_written_keep_their_digits(power, scale):
+    """1/3600^100 is a number of the expression, and it is zero to the computer."""
+    result = heated('S_0*(t/(%d*w_0))^%d' % (scale, power), {'S_0': 1e5, 'w_0': 1.0}, minutes=scale / 60, intervals=2)
+    exact = 1e5 * scale / (power + 1)
+    assert of(result, 'made:T')[-1] == pytest.approx(exact * 0.1, rel=2e-6)
+    assert abs(of(result, 'field:T')[-1][0] - 300 - exact / 3e6) <= estimate(result)['maximum'][-1]
+
+
+def clean(produced, values, seconds, cells=4, wall=None, intervals=1):
+    """A species that is not there when the time begins."""
+    units = {'S_0': 'kg/(m3*s)', 't_m': 's', 'w_0': 's', 'c_w': KG}
+    model = Species(sizes=('10',), produced=produced, transient=True, parameters=tuple((n, units[n]) for n in values))
+    model.temperature_on('left', wall) if wall else model.gradient_on('left')
+    model.gradient_on('right')
+    model.start_at('0')
+    return run(model, cells, {D: (1e-5, DIFF), **{n: (v, units[n]) for n, v in values.items()}}, (seconds, 's', intervals, 1e-5))
+
+
+@pytest.mark.parametrize('source, exact, steps', [
+    ('S_0*exp(-((t-t_m)/w_0)^2)', 60 * ROOT_PI, 400), ('S_0/(1+exp(-(t-t_m)/w_0))', 1800.0, 400), ('4*S_0/(exp((t-t_m)/w_0)+exp(-(t-t_m)/w_0))^2', 120.0, 400)])
+def test_a_pulse_in_a_clean_body_is_followed(source, exact, steps):
+    """The tail of the pulse grows by hundreds of orders of magnitude, and only its last values matter."""
+    result = clean(source, {'S_0': 1e-2, 't_m': 1800.0, 'w_0': 5.0 if 'S_0/(1+' in source else 60.0}, 3600)
+    found = of(result, 'field:' + RHO)[-1]
+    np.testing.assert_allclose(found, 1e-2 * exact, rtol=1e-4)
+    assert np.max(np.abs(found - 1e-2 * exact)) <= estimate(result, RHO)['maximum'][-1] and report(result)['time']['steps'] < steps
+
+
+def test_a_pulse_of_the_surroundings_enters_a_clean_body():
+    """The amount that a short pulse at the wall leaves in a thick body: D^(1/2) times its half integral."""
+    result = clean(None, {'c_w': 2.0, 't_m': 60.0, 'w_0': 2.0}, 90, 100, 'c_w*exp(-((t-t_m)/w_0)^2)', 3)
+    s = np.linspace(0, math.sqrt(90), 200001)
+    exact = 2 * trapezoid(2 * np.exp(-((90 - s ** 2 - 60) / 2) ** 2), s) * math.sqrt(1e-5 / math.pi)
+    assert of(result, 'stored:' + RHO)[-1] == pytest.approx(exact, rel=5e-3) and report(result)['time']['steps'] < 1000
+
+
+STEP = '(1+(k_0-x)/abs(k_0-x))/2'
+TRIANGLE = '(1-abs(t-t_m)/w_0+abs(1-abs(t-t_m)/w_0))/2'
+
+
+@pytest.mark.parametrize('box', [STEP, '(k_0-x+abs(k_0-x))/(2*abs(k_0-x))'])
+def test_a_sum_of_two_simple_sources_stays_a_sum(box):
+    """A triangle in time by a line in place, and a logistic by a box. As one fraction, place and time would no longer be apart."""
+    model = Deduction(sizes=('10',), transient=True, parameters=[('T_0', 'K'), ('S_0', 'W/m3'), ('t_m', 's'), ('w_0', 's'), ('b', 'm'), ('k_0', 'm'), ('t_n', 's'), ('w_n', 's')],
+                      source='S_0*%s*(1+x/b)+S_0*%s/(1+exp((t-t_n)/w_n))' % (TRIANGLE, box))
+    for side in ('left', 'right'):
+        model.gradient_on(side)
+    model.start_at('T_0')
+    result = run(model, 15, {**SOLID, 'T_0': (300.0, 'K'), 'S_0': (1e6, 'W/m3'), 't_m': (12.0, 's'), 'w_0': (2.5, 's'), 'b': (0.03, 'm'), 'k_0': (0.0498, 'm'), 't_n': (59.8, 's'), 'w_n': (4.18, 's')}, (100, 's', 2, 1e-5))
+    exact = 2.5 * (0.1 + 0.005 / 0.03) + 0.0498 * 4.18 * (np.logaddexp(0, 59.8 / 4.18) - np.logaddexp(0, -40.2 / 4.18))
+    assert of(result, 'made:T')[-1] == pytest.approx(1e6 * exact, rel=1e-5)
+
+
+@pytest.mark.parametrize('cells', [20])
+def test_a_step_at_a_face_beside_a_peak_that_moves(cells):
+    """0.05 is not the edge of a cell to the last digit: what is left between them is counted as doubt, and nothing is refused."""
+    result = placed('S_0*(1+(x-x_0)/abs(x-x_0))/2*exp(-((x-v*t)/b)^2)', {'S_0': 1e6, 'x_0': 0.05, 'v': 1e-3, 'b': 5e-3}, 100, cells)
+    x = np.linspace(0.05, 0.1, 20001)
+    exact = trapezoid(5 * ROOT_PI / 2 * (erf((0.1 - x) / 5e-3) + erf(x / 5e-3)), x)
+    assert of(result, 'made:T')[-1] == pytest.approx(1e6 * exact, rel=1e-5)
+
+
+def test_the_exponent_may_be_a_datum_of_each_region():
+    """No model is written this way yet; the watch that limits the steps must not fail because of it."""
+    t, a, n = (sp.Symbol(s, real=True) for s in 'tan')
+    watch = changes.Watch(((t - a) / 3) ** n, 't')
+    rows = watch.prepare({'a': np.array([5.0, 5.0]), 'n': np.array([2.0, 1.5])}, {}, 0.0, 100.0)
+    assert watch.allows(rows, 50.0, 50.1) and not watch.allows(rows, 5.5, 100.0)
+
+
+@pytest.mark.parametrize('change', [
+    lambda e: e['recipe']['time'].update(unit='minz'), lambda e: e['fields'][0].update(totalUnit='W/mz'), lambda e: e['recipe'].update(extra=1), lambda e: e['recipe'].pop('values'),
+    lambda e: e['recipe']['time'].update(extra=1), lambda e: e['recipe']['time'].update(intervals=4.0), lambda e: e['recipe']['mesh']['x'].update(cells=6.0), lambda e: e['recipe']['values']['k'].update(text=15),
+    lambda e: e['time'].update(smallest=True), lambda e: e['axes'][0].update(smallest=True), lambda e: e['axes'][0].update(largest=1.0)])
+def test_the_reader_refuses_other_units_and_other_recipes(sample, change):
+    broken = copy.deepcopy(sample)
+    change(broken['procedencia']['spatial'])
+    with pytest.raises(ErrorResultados):
+        leer_resultados(broken)

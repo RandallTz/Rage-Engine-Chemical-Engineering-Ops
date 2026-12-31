@@ -137,6 +137,9 @@ class Watch:
                 continue
             if part.is_Pow and t in part.exp.free_symbols:
                 self._add('exponential', part.exp * sp.log(part.base), t)
+            elif part.is_Pow and not part.exp.is_number:        # one exponent for each region
+                self._add('exponential', part.exp * sp.log(part.base), t)
+                self._add('root', part.base, t)
             elif part.is_Pow:
                 if -1 < part.exp < 0:
                     self._add('exponential', part.exp * sp.log(part.base), t)

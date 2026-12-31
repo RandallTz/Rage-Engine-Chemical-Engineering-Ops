@@ -20,6 +20,8 @@ export type SpatialEvidence={version:1|2;time?:SpatialTime;sourceSignature:strin
   notices:{code:string;field:string;sides:string[];message:string}[]};
 const NOTICES=['corner_jump','corner_layer','side_jump','material_point','reaction_layer','uneven_data','negative_values','time_layer','start_jump'],KINDS=['value','flux','closed','exchange'];
 // Largest tolerance of each check of a solved result, as in core/resultados/spatial.py.
+/** Seconds in the units of time that the interface offers. Python checks the duration in any other. */
+const SECONDS:Record<string,number>={ms:1e-3,s:1,min:60,h:3600,day:86400};
 const LIMITS={residual:1e-10,balance:1e-9};
 type Obj=Record<string,unknown>;
 const object=(v:unknown):v is Obj=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -54,6 +56,7 @@ export function readSpatialEvidence(result:ConjuntoResultados,fail:(path:string,
     if(!exact(time,['axis','duration','tolerance','checkTolerance','steps','rejected','smallest','largest','checkSteps'])||axis.rol!=='tiempo'||axis.unidadSI!=='s'||time.axis!==axis.id||instants.length!==chosen.intervals+1)return reject('The instants are not those of the recipe.');
     const {duration,tolerance,checkTolerance,steps,rejected,smallest,largest,checkSteps}=time as unknown as SpatialTime,last=instants.length-1;
     if(!finite(duration)||duration<=0||instants.some((t,n)=>!close(t,instants[0]+duration*n/last,Math.abs(instants[0])+duration)))reject('The instants divide the duration in equal parts.');
+    const unit=Object.hasOwn(SECONDS,chosen.unit)?SECONDS[chosen.unit]:undefined;if(unit&&!close(duration,Number(chosen.duration)*unit,duration))reject('The duration is not that of the recipe.');
     if(tolerance!==Number(chosen.tolerance)||!finite(checkTolerance)||checkTolerance<=0||checkTolerance>=tolerance)reject('The check mesh uses a smaller tolerance than the one chosen.');
     if(![steps,rejected,checkSteps].every(Number.isInteger)||steps<last||checkSteps<last||rejected<0||!finite(smallest)||smallest<=0||!finite(largest)||smallest>largest||largest>duration/last*(1+1e-9))reject('Every interval has at least one step.');
     if(result.series.some(s=>s.ejes[0]!==axis.id))reject('Every series of a result in time has one value for each instant.');
@@ -62,6 +65,8 @@ export function readSpatialEvidence(result:ConjuntoResultados,fail:(path:string,
     const axis=places[n];
     if(!exact(row,['id','edges','cells','smallest','largest'])||axis.id!==row.id||axis.rol!=='coordenada'||!Array.isArray(row.edges)||row.edges.length!==axis.valores.length+1||row.cells!==axis.valores.length||!row.edges.every(e=>finite(e)))reject('The mesh is not that of the result.');
     axis.valores.forEach((c,i)=>{const [a,b]=[row.edges[i],row.edges[i+1]];if(b<=a||!close(c,(a+b)/2,Math.abs(row.edges[0])+Math.abs(row.edges.at(-1)!)))reject('The published coordinates are the cell centres.');});
+    const widths=row.edges.slice(1).map((e,i)=>e-row.edges[i]),length=row.edges.at(-1)!-row.edges[0],[least,most]=widths.reduce(([a,b],w)=>[Math.min(a,w),Math.max(b,w)],[Infinity,0]);
+    if(!finite(row.smallest,0)||!finite(row.largest,0)||!close(row.smallest,least,length)||!close(row.largest,most,length))reject('The smallest and largest cells follow from the edges.');
   });
   if(evidence.cells!==axes.reduce((n,a)=>n*a.cells,1)||evidence.checkCells!==evidence.cells*3**axes.length)reject('The cell counts disagree with the mesh.');
   const series=new Map(result.series.map(row=>[row.id,row])),names=axes.map(a=>a.id),{fields,sides}=evidence;
@@ -113,7 +118,7 @@ export function readSpatialEvidence(result:ConjuntoResultados,fail:(path:string,
     if(Math.abs(sum+storing-made)>1e-8*(exchanged+Math.abs(made)+Math.abs(storing)))reject('The flow through the sides does not balance the production.');
     if(tests.some(id=>!result.verificaciones.some(c=>c.id===id+row.id&&c.tolerancia<=LIMITS.balance)))reject('The checks of the solution are missing.');
     const found:unknown=timed?{maximum:history.maximum[moment],rootMeanSquare:history.rootMeanSquare[moment],location:history.location[moment],sides:Object.fromEntries(Object.entries(history.sides).map(([id,list])=>[id,list[moment]]))}:history;
-    if(!exact(found,['maximum','rootMeanSquare','location','sides'])||!finite(found.maximum,0)||!finite(found.rootMeanSquare,0)||found.rootMeanSquare>found.maximum*(1+1e-9)||!Array.isArray(found.location)||found.location.length!==axes.length||!found.location.every(v=>finite(v))||!object(found.sides)||!same(Object.keys(found.sides).sort(),[...ids].sort())||!Object.values(found.sides).every(v=>finite(v,0)))reject('Invalid error estimate.');
+    if(!exact(found,['maximum','rootMeanSquare','location','sides'])||!finite(found.maximum,0)||!finite(found.rootMeanSquare,0)||found.rootMeanSquare>found.maximum*(1+1e-9)||!Array.isArray(found.location)||found.location.length!==axes.length||!found.location.every((v,n)=>finite(v,places[n].valores[0])&&v<=places[n].valores.at(-1)!)||!object(found.sides)||!same(Object.keys(found.sides).sort(),[...ids].sort())||!Object.values(found.sides).every(v=>finite(v,0)))reject('Invalid error estimate.');
     });
   });
   if(!result.verificaciones.some(row=>row.id==='linear_residual'&&row.tolerancia<=LIMITS.residual))reject('The checks of the solution are missing.');
