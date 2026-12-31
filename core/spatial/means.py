@@ -223,7 +223,7 @@ def _sharp(place):
 
 
 def _gauss(expressions, data, low, high, rule):
-    """(expressions, pieces): the means, the means of the squares, and what the values differ."""
+    """(expressions, pieces): the means, the roots of the mean squares, and what the values differ."""
     pieces = len(low[next(iter(low))])
     if pieces > AT_ONCE:
         rows = [slice(a, a + AT_ONCE) for a in range(0, pieces, AT_ONCE)]
@@ -239,7 +239,9 @@ def _gauss(expressions, data, low, high, rule):
     environment = {**{k: v[:, None] if np.ndim(v) else v for k, v in data.items()}, **places}
     shape = (len(low[names[0]]), len(weight))
     values = np.stack([np.broadcast_to(np.asarray(evaluate(e, environment), dtype=float), shape) for e in expressions])
-    return values @ weight, values ** 2 @ weight, np.max(values, axis=2) - np.min(values, axis=2)
+    size = np.max(np.abs(values), axis=2)
+    size = np.where((size > 0) & np.isfinite(size), size, 1.0)       # the square of 1e160 cannot be written
+    return values @ weight, size * np.sqrt((values / size[..., None]) ** 2 @ weight), np.max(values, axis=2) - np.min(values, axis=2)
 
 
 @lru_cache(maxsize=256)
@@ -268,7 +270,7 @@ def means(expressions, environment, low, high, place, body=True):
     if not changing:
         return result, spreads
     joined, slopes = zip(*(_prepared(expressions[i], tuple(moving)) for i in changing))
-    doubt = np.zeros(len(joined))
+    doubt, unit = np.zeros(len(joined)), None
     total, squares, sure = (np.zeros((len(joined), count)) for _ in range(3))      # ``sure``: the mean of |f| is at least this
     cell, part = np.arange(count), np.ones(count)
     first, last, looks = {n: low[n] for n in moving}, {n: high[n] for n in moving}, 0
@@ -286,6 +288,9 @@ def means(expressions, environment, low, high, place, body=True):
             least = np.maximum(np.maximum(lowest, -highest), 0.0)
             known = sure + np.stack([np.bincount(cell, row * part, count) for row in least])
             finer, square, seen = _gauss(joined, data, first, last, FOUR)
+            if unit is None:        # of each expression, so that its squares can be written
+                unit = np.max(np.where(np.isfinite(square), square, 0.0), axis=1)
+                unit = np.where(unit > 0, unit, 1.0)
             apart = np.maximum(*(np.abs(finer - _gauss(joined, data, first, last, rule)[0]) for rule in (THREE, ENDS)))
             precision = PRECISION * 100.0 ** min(looks // max(PATIENCE, 10 * count), 2)
             allowed = precision * known
@@ -302,7 +307,7 @@ def means(expressions, environment, low, high, place, body=True):
                 raise _sharp(place)
             for k in range(len(joined)):
                 total[k] += np.bincount(cell[done], (finer[k] * part)[done], count)
-                squares[k] += np.bincount(cell[done], (square[k] * part)[done], count)
+                squares[k] += np.bincount(cell[done], ((square[k] / unit[k]) ** 2 * part)[done], count)
                 sure[k] += np.bincount(cell[done], (least[k] * part)[done], count)
             left = ~done
             if not np.any(left):
@@ -330,7 +335,7 @@ def means(expressions, environment, low, high, place, body=True):
                 ends[n] = np.concatenate([np.where(np.isnan(middle), b, middle), b])
             first, last = begins, ends
         result[changing] = total
-        spreads[changing] = np.sqrt(np.maximum(squares - total ** 2, 0.0))
+        spreads[changing] = unit[:, None] * np.sqrt(np.maximum(squares - (total / unit[:, None]) ** 2, 0.0))
     return result, spreads
 
 

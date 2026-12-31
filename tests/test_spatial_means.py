@@ -197,6 +197,28 @@ def test_powers_along_two_axes_beside_numbers_that_cannot_be_written(scale, w, f
     assert float(of(result, 'production:T')) == pytest.approx((scale * w) ** 2 / (first + 1) / (second + 1), rel=1e-6)
 
 
+@pytest.mark.filterwarnings('error')
+def test_a_source_whose_factors_have_no_square_keeps_its_notice():
+    """b^30/(b+y)^30 changes much inside a cell. Its factor of y is 1e159, and the square of that has no number: the notice was lost."""
+    values = {'b': 4.6914e-6, 'S_0': 8.9017e-56, 'a': 3.2067e-4}
+    units = {'b': 'm', 'S_0': 'W/m3', 'a': 'm', 'k': 'W/(m*K)', 'T_w': 'K'}
+    for source in ('b^30*S_0*x^25/(a^25*(b+y)^30)', 'S_0*b^30/(b+y)^30'):
+        used = {n: v for n, v in values.items() if n in source}
+        model = Deduction(sizes=('10', '5'), source=source, parameters=[(n, units[n]) for n in used] + [('T_w', 'K')])
+        for side in ('left', 'right', 'bottom', 'top'):
+            model.temperature_on(side, 'T_w')
+        result = run(model, (4, 4), {**{n: (v, units[n]) for n, v in used.items()}, 'T_w': (300.0, 'K'), 'k': (10.0, 'W/(m*K)')})
+        assert 'uneven_data' in [n['code'] for n in result['procedencia']['spatial']['notices']]
+
+
+def test_the_spread_of_a_large_expression_is_that_of_a_plain_one():
+    x, edges = symbol('x'), np.linspace(0, 1, 5)
+    ends = {'x': edges[:-1]}, {'x': edges[1:]}
+    plain, large = (means([size * sp.exp(3 * x)], {}, *ends, 'test')[1][0] for size in (sp.Integer(1), sp.Integer(10) ** 200))
+    assert large == pytest.approx(plain * 1e200, rel=1e-9)
+    assert plain == pytest.approx(np.sqrt([quad(lambda u: math.exp(6 * u), a, b)[0] * 4 - (quad(lambda u: math.exp(3 * u), a, b)[0] * 4) ** 2 for a, b in zip(edges, edges[1:])]), rel=1e-6)
+
+
 def test_a_source_without_a_finite_amount_is_refused():
     refused('not_integrated', lambda: heated('S_0*(w/x)^2', {'S_0': 1.0, 'w': 0.01}, 20))
 

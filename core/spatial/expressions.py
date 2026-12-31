@@ -203,13 +203,14 @@ def groups_of(expression, names):
     return sorted((({s.name for s in inside}, parts[0] if len(parts) == 1 else sp.Mul(*parts, evaluate=False)) for inside, parts in groups), key=lambda g: (len(g[0]) > 0, sorted(g[0])))
 
 
-def separated(expression, time, axes):
-    """[(factor without position, factor with position)] whose products add up to the expression, or None when no such sum was found."""
+def separated(expression, time, axes, joined=False):
+    """[(factor without position, factor with position)] whose products add up to the expression, or None when no such sum was found.
+    With ``joined`` what depends on neither is kept beside the position."""
     def split(term):
         groups = groups_of(term, {time, *axes})
         if any(time in names and len(names) > 1 for names, _ in groups):
             return None
-        return tuple(sp.Mul(*(f for names, f in groups if bool(names & set(axes)) == placed), evaluate=False) for placed in (False, True))
+        return tuple(sp.Mul(*(f for names, f in groups if (time not in names if joined else bool(names & set(axes))) == placed), evaluate=False) for placed in (False, True))
     for terms in ([expression], sp.Add.make_args(expression), sp.Add.make_args(sp.expand_mul(expression, deep=False))):
         parts = [split(term) for term in terms]
         if len(parts) <= MAX_STEPS and all(parts):

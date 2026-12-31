@@ -216,6 +216,7 @@ SEEN = 3e-3         # how well the inner means must repeat the mean of the whole
 PLAIN = 1e140       # a factor between 1/PLAIN and PLAIN keeps its digits beside any other, and in its square
 GIVEN = 1000        # largest exponent written as a number: a whole power has bounds of its own, whatever the sign of its base
 NEAR = 10.0         # times the largest value found: how much larger one that was not found may be
+KEPT = 64           # intervals between turns whose means are kept
 LOOKS, SOME = 200, 64       # intervals of time, and places of each region, where the largest value is looked for
 UNEVEN = 0.5        # standard deviation of a term inside its cells, over its size, from which the result says that the mesh does not follow it
 
@@ -459,7 +460,10 @@ class Data:
                         found[n], spread[n] = self.value(e, environment, place, count, tails), 0.0
                 mean = math.prod(m[0] for m, _ in rows)
                 found[changing[0]] = np.where(np.abs(mean) < NOTHING, 0.0, mean) if body and tails else mean
-                spread[changing[0]] = np.sqrt(np.maximum(math.prod(m[0] ** 2 + s[0] ** 2 for m, s in rows) - mean ** 2, 0.0))
+                # The root of the product of the mean squares, less the square of the mean, with no square of a large number.
+                whole = [np.hypot(m[0], s[0]) for m, s in rows]
+                part = math.prod(np.abs(m[0]) / np.where(w > 0, w, 1.0) for (m, _), w in zip(rows, whole))
+                spread[changing[0]] = math.prod(whole) * np.sqrt(np.maximum(1.0 - part ** 2, 0.0))
                 return found, spread
         # Places that are the same for these expressions, as the cells of one column for a function of x, are averaged once.
         used = [n for n, a in enumerate(axes) if a in names]
@@ -479,12 +483,36 @@ class Data:
     def _once(self, name, mesh, build):
         """``build()``, kept while the mesh and the interval between turns are the same."""
         key, kept = bisect_left(self.stops, self.inside), self.kept.get(name)
-        if kept is None or kept[0] is not mesh or kept[1] != key:
-            kept = self.kept[name] = (mesh, key, build())
-        return kept[2]
+        if kept is None or kept[0] is not mesh:
+            kept = self.kept[name] = (mesh, {})
+        if key not in kept[1]:
+            while len(kept[1]) >= KEPT:
+                del kept[1][next(iter(kept[1]))]
+            kept[1][key] = build()
+        return kept[1][key]
 
-    def supplies(self, mesh):
-        """(source, gamma) alone: what may change with time by itself."""
+    def _apart(self, expression, data, centres, sizes, path):
+        """([(factor of time, factor of place)], means of the factors of place), or (None, None) where place and time are mixed or a factor alone keeps no digits."""
+        time, axes, before = self.problem.time, self.problem.axes, None
+        # a^n beside (a + x)^-n: where a factor of place is too large or too small, the numbers beside it may bring it back.
+        for joined in (False, True):
+            parts = separated(expression, time, axes, joined)
+            if parts is None or parts == before:
+                break
+            try:
+                places = self.means([p for _, p in parts], data, centres, sizes, path, tails=False)[0]
+            except SpatialError as error:
+                if error.code not in ('not_integrated', 'not_finite'):
+                    raise
+            else:
+                with np.errstate(divide='ignore'):
+                    if np.all(np.abs(np.log(np.max(np.abs(places), axis=1))) < math.log(PLAIN)):
+                        return parts, places
+            before = parts
+        return None, None
+
+    def _supplies(self, mesh):
+        """The means that stay, and [(0 or 1, field, places, function of the instant, [(factor of time, its data, means of its factor of place)] or None)]."""
         problem, time, axes = self.problem, symbol(self.problem.time), {symbol(a) for a in self.problem.axes}
         order = {field: i for i, field in enumerate(problem.fields)}
 
@@ -501,26 +529,22 @@ class Data:
                     still[which][i, at] = self.means([expression], data, centres, sizes, path)[0][0]
                     continue
                 mixed = partial(self._at_all, (which, i, path), expression, data, centres, sizes, path)
-                parts, places = separated(expression, problem.time, problem.axes) if expression.free_symbols & axes else [(expression, None)], None
-                if parts is not None:
-                    try:
-                        places = self.means([p for _, p in parts], data, centres, sizes, path, tails=False)[0] if parts[0][1] is not None else [1.0]
-                    except SpatialError as error:
-                        if error.code not in ('not_integrated', 'not_finite'):
-                            raise
-                with np.errstate(divide='ignore'):
-                    whole = places is None or parts[0][1] is not None and not np.all(np.abs(np.log(np.max(np.abs(places), axis=1))) < math.log(PLAIN))
-                if whole:
-                    # Place and time are mixed, or a factor of place alone is nothing or keeps no digits.
-                    moving.append((which, i, at, mixed))
+                parts, places = self._apart(expression, data, centres, sizes, path) if expression.free_symbols & axes else ([(expression, None)], [1.0])
+                if parts is None:
+                    moving.append((which, i, at, mixed, None))
                     continue
                 with np.errstate(all='ignore'):
-                    moving.append((which, i, at, partial(self._at_now, [(*fixed(factor, data, time), place) for (factor, _), place in zip(parts, places)], path, len(centres), mixed)))
+                    apart = [(*fixed(factor, data, time), place) for (factor, _), place in zip(parts, places)]
+                    moving.append((which, i, at, partial(self._at_now, apart, path, len(centres), mixed), apart))
             return still, moving
-        still, moving = self._once('supplies', mesh, build)
+        return self._once('supplies', mesh, build)
+
+    def supplies(self, mesh):
+        """(source, gamma) alone: what may change with time by itself."""
+        still, moving = self._supplies(mesh)
         found = [part.copy() if any(row[0] == which for row in moving) else part for which, part in enumerate(still)]       # the same array says that nothing changed
-        now = {problem.time: self.constants[problem.time]}
-        for which, i, at, value in moving:
+        now = {self.problem.time: self.constants[self.problem.time]}
+        for which, i, at, value, _ in moving:
             found[which][i, at] = value(now)
         # The tail of a function such as exp(-t^2) ends in numbers with only a few digits, and no balance closes with them.
         for which in {row[0] for row in moving}:
@@ -529,40 +553,58 @@ class Data:
 
     def peaks(self, mesh):
         """The instants at which each source and given amount is about its largest, from bounds over intervals of time that are halved where it may be larger."""
-        problem, outer, found = self.problem, slice(mesh.inner, None), set()
-        rows = [(b.source, mesh.centres, mesh.regions) for b in problem.balances]
-        for c in problem.conditions:
-            at = mesh.on(c.side)
-            rows.append((c.gamma, mesh.face_centres[outer][at], mesh.regions[mesh.owner[outer]][at]))
-        for expression, points, regions in rows:
-            if symbol(problem.time) not in expression.free_symbols:
-                continue
-            joined = gathered(steps(expression))
-            some = np.concatenate([np.flatnonzero(regions == r)[np.unique(np.linspace(0, np.sum(regions == r) - 1, SOME).astype(int))] for r in np.unique(regions)])
-            points, regions, best, when, left = points[some], regions[some], 0.0, None, []
+        time, found = self.problem.time, set()
+        for row in range(len(self._supplies(mesh)[1])):
+            best, when, left = 0.0, None, []
 
             def look(begins, ends):
                 nonlocal best, when
                 middle = (begins + ends) / 2
-                environment = self.at(middle, middle).environment(points, regions)
-                values = np.abs(evaluate(joined, environment))
-                low, high = bounds(joined, {**environment, problem.time: (begins, ends)})
-                largest = float(np.max(np.where(np.isfinite(values), values, 0.0)))
+                largest, most = self.at(middle, middle)._largest(mesh, row, begins, ends)
                 if largest > best:
                     best, when = largest, middle
-                heapq.heappush(left, (-float(np.max(np.maximum(np.abs(low), np.abs(high)))), begins - ends, begins, ends))
+                heapq.heappush(left, (-most, begins - ends, begins, ends))
             with np.errstate(all='ignore'):
                 for pair in zip(self.stops, self.stops[1:]):
                     look(*pair)
                 for _ in range(LOOKS):
-                    most, _, begins, ends = heapq.heappop(left)
-                    if -most <= NEAR * best:
+                    if -left[0][0] <= NEAR * best:
                         break
+                    _, _, begins, ends = heapq.heappop(left)
                     look(begins, (begins + ends) / 2)
                     look((begins + ends) / 2, ends)
             if when is not None:
                 found.add(when)
+            if -left[0][0] > NEAR * best:       # it may lie between the places where it was looked for: its means at this instant say how large it is
+                found.add((left[0][2] + left[0][3]) / 2)
         return tuple(sorted(found))
+
+    def _largest(self, mesh, row, begins, ends):
+        """(a value that one source or given amount has at this instant, the most that it may be between two instants)."""
+        problem, time = self.problem, self.problem.time
+        which, i, at, value, apart = self._supplies(mesh)[1][row]
+        if apart is not None:
+            most, now = 0.0, 0.0
+            for factor, data, place in apart:
+                # The means of the cells, so that a source thinner than one of them is seen.
+                place = np.abs(place) if any(np.ndim(v) for v in data.values()) else np.max(np.abs(place))
+                low, high = bounds(factor, {**data, time: (begins, ends)})
+                most = most + np.maximum(np.abs(low), np.abs(high)) * place
+            now = np.abs(sum(np.nan_to_num(evaluate(factor, {**data, time: self.constants[time]})) * place for factor, data, place in apart))
+            return float(np.max(np.where(np.isfinite(now), now, 0.0))), float(np.max(np.nan_to_num(most, nan=np.inf)))
+        expression = problem.balances[i].source if which == 0 else next(c.gamma for c in problem.conditions if problem.fields[i] == c.field and np.array_equal(mesh.on(c.side), at))
+        outer = slice(mesh.inner, None)
+        points, regions, sizes = (mesh.centres, mesh.regions, mesh.cell_sizes) if which == 0 else (mesh.face_centres[outer][at], mesh.regions[mesh.owner[outer]][at], None if mesh.face_sizes is None else mesh.face_sizes[at])
+        joined, most = gathered(steps(expression)), 0.0
+        some = np.concatenate([np.flatnonzero(regions == r)[np.unique(np.linspace(0, np.sum(regions == r) - 1, SOME).astype(int))] for r in np.unique(regions)])
+        now = np.abs(evaluate(joined, self.environment(points[some], regions[some])))
+        for r in np.unique(regions):
+            inside = np.flatnonzero(regions == r)
+            half = 0.0 if sizes is None else sizes[inside] / 2
+            spans = {a: (low, high) for a, low, high in zip(problem.axes, np.min(points[inside] - half, axis=0), np.max(points[inside] + half, axis=0))}
+            low, high = bounds(joined, {**self.environment(points[inside[:1]], regions[inside[:1]]), **spans, time: (begins, ends)})
+            most = max(most, float(np.max(np.nan_to_num(np.maximum(np.abs(low), np.abs(high)), nan=np.inf))))
+        return float(np.max(np.where(np.isfinite(now), now, 0.0))), most
 
     def ahead(self, mesh, instants):
         """Prepare several instants of one step, all in the interval of this one: the means of what mixes place and time are found together."""
