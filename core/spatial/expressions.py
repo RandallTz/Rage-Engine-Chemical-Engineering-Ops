@@ -149,6 +149,17 @@ def settled(expression, operation=lambda e: sp.cancel(sp.together(e))):
     return operation(expression.xreplace(names)).xreplace({name: part for part, name in names.items()})
 
 
+def proportion(above, below):
+    """``above / below`` with common factors cancelled, also when one has exp(a) where the other has exp(-a)."""
+    quotient, names = above / below, {}
+    for part in sorted(quotient.atoms(sp.exp), key=sp.default_sort_key):
+        if part not in names:
+            name = sp.Dummy(positive=True)
+            names[part], names[sp.exp(-part.args[0])] = name, 1 / name
+    parts = {name: part for part, name in names.items() if name.is_Symbol}
+    return settled(quotient.xreplace(names)).xreplace(parts)
+
+
 def _vanishes(expression):
     """Whether a sum is zero whatever its symbols are. One point where it is not is enough to know that it is not."""
     if not expression.is_Add:

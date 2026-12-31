@@ -8,7 +8,7 @@ from sympy import Mul
 from core import unidades as un
 
 from .errors import SpatialError
-from .expressions import evaluate, symbol
+from .expressions import evaluate, proportion, symbol
 from .means import means, nested
 from .finite_volume import Coefficients
 from .structured import MAX_CELLS, MAX_RATIO, build
@@ -312,14 +312,17 @@ class Data:
     def _beside(self, mesh, condition, k, environment, rows, sizes):
         """How far apart what an exchange passes is, with the paths of a face apart or together: one that conducts more is held back by the exchange alone."""
         axes = {symbol(a) for a in self.problem.axes}
-        if condition.alpha == 0 or condition.beta == 0 or not (k * condition.alpha / condition.beta).free_symbols & axes and not k.free_symbols & axes:
+        if condition.alpha == 0 or condition.beta == 0:
+            return 0.0
+        # Usually beta is K itself, written in another way: the exchange coefficient is simpler than its parts, and it does not overflow with them.
+        exchange = proportion(k * condition.alpha, condition.beta)
+        if not (exchange.free_symbols | k.free_symbols) & axes:
             return 0.0
         reach, place = symbol('reach of the cell'), 'conditions.' + condition.side
         environment = {**environment, reach.name: mesh.owner_distance[mesh.inner:][rows]}
-        passing = k * condition.alpha / (reach * condition.alpha + condition.beta)
-        (alone, conducting, alpha, beta), _ = self.means([passing, k, condition.alpha, condition.beta], environment, mesh.face_centres[mesh.inner:][rows], sizes, place)
-        depth = environment[reach.name]
-        together = conducting * alpha / (depth * alpha + beta)
+        passing = exchange / (1 + reach * exchange * (1 / k))
+        (alone, conducting, outside), _ = self.means([passing, k, exchange], environment, mesh.face_centres[mesh.inner:][rows], sizes, place)
+        together = outside / (1 + environment[reach.name] * outside / conducting)
         return float(np.max(np.where(together != 0, np.abs(alone / np.where(together != 0, together, 1.0) - 1), 0.0)))
 
     def _nonpositive(self, mesh, field, place, values):

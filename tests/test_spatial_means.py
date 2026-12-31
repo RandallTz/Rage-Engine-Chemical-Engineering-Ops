@@ -4,6 +4,7 @@ Findings of the independent review of F7-S1, each with a reference outside the c
 """
 import copy
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,8 +13,9 @@ from scipy.integrate import quad, solve_bvp
 
 from core.resultados import ErrorResultados, leer_resultados
 from core.spatial import SpatialError, prepare, resolve
-from core.spatial.expressions import evaluate, gathered, steps, symbol
+from core.spatial.expressions import evaluate, gathered, proportion, steps, symbol
 from core.spatial.means import bounds, means, slopes_of
+from core.spatial.recipe import Data
 from spatial_models import Deduction, Species, recipe
 
 RHO, D = 'rho__dominio__None', 'D__dominio__None'
@@ -232,6 +234,27 @@ def test_a_film_that_ends_at_an_exchange_is_held_back_by_it():
     assert limited(result) == {'left', 'right'}
     free = plate('k_0+k_1*exp(-abs(y-y_0)/w)', exchange=True, k_1=1e4, w=1e-5, h_e=1e-3)      # the exchange alone decides
     assert not limited(free) and float(of(free, 'total:T:right')) == pytest.approx(100 * 0.1 * 1e-3 / 2, rel=1e-3)
+
+
+def test_an_exchange_beside_an_insulating_film():
+    """The film takes away its width, 2 w ln(k_1/k_0) where it stops the flow. K and the exchange cancel in the condition although exp(5000) has no number."""
+    result = plate('k_0/(1+k_1/k_0*exp(-abs(y-y_0)/w))', exchange=True, k_1=1e4, w=1e-5, h_e=50.0)
+    # A dense solver of the reviewer, on a mesh fitted to the film, gives 71.31 W/m; without the film it is 100 K/(2/h + L/k_0) times 0.1 m.
+    assert float(of(result, 'total:T:right')) == pytest.approx(71.31, rel=2e-3) and float(of(result, 'total:T:right')) < 100 / (2 / 50 + 0.1) * 0.1
+
+
+def test_data_of_position_need_the_sizes_of_the_cells():
+    data = object.__new__(Data)
+    data.problem = SimpleNamespace(axes=('x',))
+    with pytest.raises(SpatialError) as error:
+        data.means([symbol('x')], {}, np.zeros((2, 1)), None, 'k_0')
+    assert error.value.code == 'unknown_cell_shape'
+
+
+def test_a_proportion_of_opposite_exponentials():
+    u, k = sp.symbols('u k', positive=True)
+    assert proportion(k / (1 + 7 * sp.exp(-u)) * 3, -k * sp.exp(u) / (7 + sp.exp(u))) == -3
+    assert sp.simplify(proportion(sp.exp(u) + 1, sp.exp(-u)) - sp.exp(u) * (sp.exp(u) + 1)) == 0
 
 
 def test_a_narrow_peak_over_a_base_is_seen():
