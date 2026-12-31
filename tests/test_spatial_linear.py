@@ -496,3 +496,26 @@ def test_the_work_of_one_iteration_is_bounded(ratio, decades, monkeypatch):
         work += visits * level.matrix.nnz / matrix.nnz
         visits *= 2 if level.count <= linear_multigrid.TWICE * level.matrix.shape[0] else 1
     assert work < 7 and solver.report['iterations'] < (30 if decades == 0 else 50)
+
+
+def test_refresh_gives_every_level_the_new_values():
+    matrix = laplacian((18, 18, 18))
+    solver = factorize(matrix, ITERATIVE)
+    levels = solver._iterative.blocks[0].hierarchy.levels
+    solver.refresh(3 * matrix)
+    after = solver._iterative.blocks[0].hierarchy.levels
+    assert len(after) == len(levels) > 1
+    assert all(new.group is old.group and np.allclose(new.matrix.data, 3 * old.matrix.data) for old, new in zip(levels, after))
+
+
+def test_who_gets_a_group():
+    """The many neighbours of one hub join it, and an unknown that its own diagonal already decides joins nobody."""
+    size = 3000
+    hub = sparse.lil_matrix((size, size))
+    hub[0, 1:] = hub[1:, 0] = -1.0
+    hub.setdiag(np.append(size, np.full(size - 1, 1.001)))
+    level = factorize(hub.tocsc(), ITERATIVE)._iterative.blocks[0].hierarchy.levels[0]
+    assert level.count < 5
+    alone = np.random.default_rng(1).random(14 ** 3) < 0.3
+    level = factorize((laplacian((14, 14, 14)) + sparse.diags(1e3 * alone)).tocsc(), ITERATIVE)._iterative.blocks[0].hierarchy.levels[0]
+    assert np.all(level.group[alone] == level.count) and np.count_nonzero(level.group == level.count) < 1.1 * np.count_nonzero(alone)

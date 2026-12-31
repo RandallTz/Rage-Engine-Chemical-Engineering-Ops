@@ -389,7 +389,7 @@ class Iterative:
                 present.eliminate_zeros()
             self.parts, self.blocks = _in_order(present), []
         self.matrix = matrix
-        self._prepare(self.usual is not None and self.latest <= WORSE * self.usual + 3)
+        self._prepare(self.usual is None or self.latest <= WORSE * self.usual + 3)
 
     def _prepare(self, keep):
         old = self.blocks if keep and self.blocks else [None] * len(self.parts)
