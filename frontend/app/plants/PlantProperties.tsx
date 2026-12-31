@@ -91,7 +91,7 @@ function Declarations({ plant, edit, block }: Props & { block: Block }) {
 }
 const OTHER: Record<string, 'duty' | 'temperature'> = { duty: 'temperature', temperature: 'duty' }, PAIR = { duty: 'Heat duty', temperature: 'Outlet temperature' } as const;
 /** What "To calculate" means for a unit, by what the Engine says of it. */
-const CALCULATED_BY = { chosen: 'The Engine calculates it from the laws in its published unit.', choose: 'A published unit calculates it. Choose it in Calculation.', unavailable: 'It needs a published unit, and none can calculate it now. It can stay in the drawing, or you can declare what it achieves.' } as const;
+const CALCULATED_BY = { unknown: 'The Engine has not said yet whether it can calculate it.', chosen: 'The Engine calculates it from the laws in its published unit.', choose: 'A published unit calculates it. Choose it in Calculation.', unavailable: 'It needs a published unit, and none can calculate it now. It can stay in the drawing, or you can declare what it achieves.' } as const;
 /** Heat duty or outlet temperature: one is the result of the other. The value kept is used until the other one is written. */
 function DutyOrTemperature({ block, field, drop }: { block: Block; field: (c: ConditionId, label: string) => ReactNode; drop: (c: ConditionId) => void }) {
   const { duty, temperature } = block.conditions, both = !!duty && !!temperature, held: 'duty' | 'temperature' | null = both ? null : temperature ? 'temperature' : duty ? 'duty' : null;
@@ -121,7 +121,7 @@ function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDelet
       {block.level !== 'equipment' && !inside && <button className={styles.wide} onClick={() => onEnter(block.id)}>Open {block.level === 'stage' ? 'its operations' : 'its equipment'}</button>}</Section>
     <Section title="Where its behaviour comes from">
       <Choice label="Behaviour" value={block.basis.type} options={[{ value: 'assumed', label: 'Assumed' }, { value: 'calculated', label: 'To calculate' }]} onChange={(type) => { if (type !== block.basis.type) edit((p) => setBehaviour(p, block.id, type)); }} />
-      <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? CALCULATED_BY[engine.availability(block.id)?.status ?? 'choose'] : 'It will be calculated by the equipment inside it.'}</p>
+      <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? CALCULATED_BY[engine.availability(block.id)?.status ?? 'unknown'] : 'It will be calculated by the equipment inside it.'}</p>
       {block.basis.type === 'calculated' && !!block.basis.declarations?.length && <p className={styles.note}>{block.basis.declarations.length === 1 ? 'Its declared value is' : `Its ${block.basis.declarations.length} declared values are`} kept but not used. Choose Assumed to see {block.basis.declarations.length === 1 ? 'it' : 'them'} again.</p>}
       <Declarations plant={plant} edit={edit} block={block} /></Section>
     {block.level === 'equipment' && <Belongs plant={plant} edit={edit} block={block} onSay={onSay} />}

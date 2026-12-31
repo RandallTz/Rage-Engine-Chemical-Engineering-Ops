@@ -8,8 +8,8 @@ import type { Plant } from '../document/contract';
 import { requestCalculation } from './client';
 import type { PlantCalculation } from './contract';
 
-/** `none`: the Engine has no unit for it that can be used now. `substances`: it has, but not for the substances of this plant. */
-export type Unavailable = { why: 'none' | 'substances'; reason: string };
+/** `none`: the Engine has no unit for it that can be used now. `setup`: it has, but not for the substances or the property method of this plant. */
+export type Unavailable = { why: 'none' | 'setup'; reason: string };
 /** By kind of equipment, only what cannot be calculated. Null: the Engine has not answered, so nothing can be said. */
 export type PaletteAvailability = Readonly<Record<string, Unavailable>> | null;
 
@@ -20,7 +20,7 @@ export function samplePlant(plant: Pick<Plant, 'substances' | 'propertyPackage'>
   return { plant: next, kinds };
 }
 export function unavailableKinds(calculation: PlantCalculation, kinds: Record<string, string>): NonNullable<PaletteAvailability> {
-  return Object.fromEntries(calculation.availability.flatMap((row) => (row.status !== 'unavailable' || !kinds[row.block] ? [] : [[kinds[row.block], { why: row.options.length ? 'substances' as const : 'none' as const, reason: row.reason ?? '' }]])));
+  return Object.fromEntries(calculation.availability.flatMap((row) => (row.status !== 'unavailable' || !kinds[row.block] ? [] : [[kinds[row.block], { why: row.options.length ? 'setup' as const : 'none' as const, reason: row.reason ?? '' }]])));
 }
 export function usePaletteAvailability(plant: Plant, shown: boolean): PaletteAvailability {
   const asked = useMemo(() => JSON.stringify([plant.substances, plant.propertyPackage]), [plant.substances, plant.propertyPackage]), [known, setKnown] = useState<{ asked: string; rows: PaletteAvailability } | null>(null), [turn, setTurn] = useState(0);

@@ -18,7 +18,7 @@ export default function PlantPalette({ plant, level, parent, whole = false, onAd
   const group = (title: string, items: ReactNode[]) => { const visible = items.filter(Boolean); return visible.length ? <section key={title}>{title && <h3>{title}</h3>}<ul>{visible}</ul></section> : null; };
   const operations = Object.entries(OPERATIONS), equipment = Object.entries(EQUIPMENT);
   const purpose = parent?.level === 'stage' ? parent.kind as PurposeId : null, wanted = parent?.level === 'operation' ? OPERATIONS[parent.kind as OperationId].equipment as readonly EquipmentId[] : [];
-  const op = ([id, o]: (typeof operations)[number]) => item(id, o.label, symbolOf({ level: 'operation', kind: id })), eq = ([id, e]: (typeof equipment)[number]) => item(id, e.label, e.symbol, cannot?.[id] && (cannot[id].why === 'none' ? 'No calculation yet' : 'Not with these substances'), cannot?.[id]?.reason);
+  const op = ([id, o]: (typeof operations)[number]) => item(id, o.label, symbolOf({ level: 'operation', kind: id })), eq = ([id, e]: (typeof equipment)[number]) => item(id, e.label, e.symbol, cannot?.[id] && (cannot[id].why === 'none' ? 'No calculation yet' : 'Not with this setup'), cannot?.[id]?.reason);
   const ends = [item('raw_material', 'Raw material', 'raw_material', 'What enters the plant.'), item('product', 'Product', 'product', 'What leaves the plant.')];
   const groups = whole
     ? [group('', ends), ...(Object.keys(PURPOSES) as PurposeId[]).map((p) => group(PURPOSES[p].label, equipment.filter(([id]) => homeOf(id).purpose === p).map(eq)))]

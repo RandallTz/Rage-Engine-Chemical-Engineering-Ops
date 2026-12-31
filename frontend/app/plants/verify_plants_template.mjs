@@ -59,6 +59,10 @@ try {
   await page.route('**/plants/calculation', (r) => r.abort()); await home(); await open.click(); await page.waitForURL(/\/plants\/plant-.+phase=plant/); const all = await saved(), second = all.find((p) => p.id !== plant.id);
   assert.equal(all.length, 2); assert.equal(second.name, `${NAME} 2`); assert.ok(second.blocks.every((b) => b.template === null));
   await view('Equipment').click(); await page.getByText('once added, each one says whether it can be calculated').waitFor(); assert.deepEqual(await marked(), [], 'without the Engine nothing is said of what it can do');
+  await pick('H-101'); await data.getByText('The Engine has not said yet whether it can calculate it.').waitFor(); assert.equal(await data.getByText('A published unit calculates it.').count(), 0); await button('Close data').click();
+  // With another property method the units of these substances do not serve, and the mark blames the setup, not the substances.
+  await page.unroute('**/plants/calculation'); await page.evaluate(([k, d]) => localStorage.setItem(k, JSON.stringify({ savedAt: new Date().toISOString(), document: d })), [`rage.plant.v1.${second.id}`, { ...second, propertyPackage: { ...second.propertyPackage, id: 'mezcla-ideal' } }]); await page.goto(`${base}/plants/${second.id}?phase=plant`); await view('Equipment').click();
+  await page.locator('[data-item="heater"]').getByText('Not with this setup').waitFor(); await page.locator('[data-item="pump"]').getByText('No calculation yet').waitFor();
   await page.setViewportSize({ width: 390, height: 844 }); await home(); await open.waitFor(); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'it fits a narrow window'); await open.scrollIntoViewIfNeeded(); await shot('5-narrow');
   assert.deepEqual(noise.filter((t) => !/favicon|Download the React|Failed to load resource/.test(t)), []); console.log('plants template: opened, calculated and opened without the Engine');
 } catch (e) { await shot('error'); console.log(noise); throw e; } finally { await browser.close(); }
