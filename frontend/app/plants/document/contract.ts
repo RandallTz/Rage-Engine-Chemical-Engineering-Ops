@@ -42,7 +42,8 @@ export type Plant = {
   format: 'rage.plant'; version: 1; id: string; name: string;
   substances: Substance[]; propertyPackage: PropertyPackage | null;
   materials: Material[]; blocks: Block[]; streams: Stream[];
-  /** Presentation only. Keys: a block, a material, or `stream@block` for a boundary stream drawn inside that block. */
+  /** Presentation only. Keys: a block, a material, `stream@block` for a boundary stream drawn inside that block, or `block@*`
+   *  and `material@*` for the drawing of all the equipment. */
   layout: Record<string, [number, number]>;
 };
 
@@ -234,7 +235,7 @@ export function readPlant(value: unknown): Plant {
   if (!isObject(r.layout)) fail('plant_invalid', 'layout', 'Expected an object keyed by drawing element.');
   for (const [key, point] of Object.entries(r.layout as Obj)) {
     const [name, inside] = key.split('@');
-    if (inside === undefined ? !blocks.has(name) && !materials.has(name) : !streamIds.has(name) || !blocks.has(inside)) fail('plant_layout', `layout.${key}`, 'The drawing position belongs to nothing in this plant.');
+    if (inside === undefined || inside === '*' ? !blocks.has(name) && !materials.has(name) : !streamIds.has(name) || !blocks.has(inside)) fail('plant_layout', `layout.${key}`, 'The drawing position belongs to nothing in this plant.');
     if (!Array.isArray(point) || point.length !== 2 || point.some((x) => typeof x !== 'number' || !Number.isFinite(x))) fail('plant_layout', `layout.${key}`, 'Expected a finite [x, y] position.');
   }
   return value as Plant;

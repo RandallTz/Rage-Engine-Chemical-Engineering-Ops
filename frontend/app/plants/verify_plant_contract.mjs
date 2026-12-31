@@ -93,7 +93,7 @@ file((x) => { x.blocks = Array.from({ length: 501 }, () => x.blocks[0]); }, 'pla
 
 // What is missing.
 const none = { units: new Map(), packages: null }, says = (plant, evidence = none) => plantChecks(plant, evidence).map((f) => `${f.severity}|${f.subject}|${f.message}`), has = (rows, part) => ok(rows.some((r) => r.includes(part)), `${part}\n${rows.join('\n')}`), hasNot = (rows, part) => ok(!rows.some((r) => r.includes(part)), `${part}\n${rows.join('\n')}`);
-const blank = says(E.emptyPlant('p', 'P')); for (const part of ['Choose the substances', 'Choose how the properties', 'Add the raw material', 'Add the product', 'Add the first stage']) has(blank, part); eq(blank.length, 5);
+const blank = says(E.emptyPlant('p', 'P')); for (const part of ['Choose the substances', 'Choose how the properties', 'Add the raw material', 'Add the product', 'Add the first stage or the first equipment']) has(blank, part); eq(blank.length, 5);
 has(says(built), 'Say whether it is solid'); has(says(built), 'temperature, pressure and amount'); has(says(built), 'Give its composition'); hasNot(says(full), 'Raw material|');
 has(says(E.updateMaterial(full, id.raw, { composition: { basis: 'mass', fractions: { [water]: { text: '0.8', unit: '1' } } } })), 'adds up to 0.8, not 1'); has(says(E.updateMaterial(full, id.raw, { pieceSize: null })), 'piece size');
 eq(says(built).filter((x) => x.startsWith('unavailable|')).length, 0, 'only the Engine says which equipment it can calculate'); has(says(built), 'KT-101|Not connected: inlet, outlet.'); hasNot(says(built), 'P-101|Not connected');

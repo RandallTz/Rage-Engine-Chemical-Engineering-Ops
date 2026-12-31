@@ -4,11 +4,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Background, BackgroundVariant, BaseEdge, ConnectionLineType, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow,
-  getSmoothStepPath, getViewportForBounds, useReactFlow, useStore,
+  getSmoothStepPath, getViewportForBounds, useReactFlow, useStore, ViewportPortal,
   type Connection, type Edge, type EdgeChange, type EdgeProps, type Node, type NodeChange, type NodeProps, type ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import styles from './blockDiagram.module.css';
+import { around, corners, nearest, placeCards, type Point, type Rect } from './cards';
 import { extent, returnPath, returns, type Return } from './returns';
 
 export type DiagramSide = 'left' | 'right' | 'top' | 'bottom';
@@ -31,7 +32,9 @@ export type DiagramNode = {
 export type DiagramEnd = { node: string; port: string };
 export type DiagramEdge = { id: string; from: DiagramEnd; to: DiagramEnd; label?: string; spoken?: string; kind?: string;
   /** Lines written above the label, for example the values of a stream. */
-  note?: string[] };
+  note?: string[];
+  /** Something of this size beside the line, in a free place, joined to it by a thread. */
+  card?: { width: number; height: number; content: ReactNode } };
 export type DiagramCrumb = { id: string | null; label: string };
 export type BlockDiagramProps = {
   nodes: DiagramNode[]; edges: DiagramEdge[];
@@ -57,6 +60,8 @@ export type BlockDiagramProps = {
   headroom?: number;
   /** Height kept free at the bottom when it is fitted, for example for names under the lowest nodes. */
   footroom?: number;
+  /** Parts of the drawing that no card covers, for example the names under the nodes. */
+  reserved?: Rect[];
   /** The ground of the canvas. It moves and scales with the drawing; its colour is `--diagram-grid`. */
   ground?: { pattern: 'dots' | 'lines'; gap: number };
   /** Drawn under and over the diagram, with its position and scale. An element of `over` can take the pointer. */
@@ -97,7 +102,6 @@ function StreamView({ id, sourceX, sourceY, targetX, targetY, sourcePosition, ta
 }
 const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const fitting = (covered: number, headroom = 0, footroom = 0) => ({ padding: { top: headroom ? `${headroom}px` as const : '7%' as const, bottom: footroom ? `${footroom}px` as const : '7%' as const, left: '5%', right: covered ? `${covered + 24}px` as const : '5%' as const }, }) as const;
-type Rect = ReturnType<typeof extent>;
 /** The nodes and the lines below them are fitted as one box, never larger than their own size. */
 function useFit(content: Rect | null, covered: number, headroom: number, footroom: number) {
   const flow = useReactFlow(), width = useStore((s) => s.width), height = useStore((s) => s.height);
@@ -141,6 +145,30 @@ function View({ content, covered, headroom, footroom, ...rest }: Omit<Parameters
   const fit = useFit(content, covered, headroom, footroom);
   return <><Tools fit={fit} /><KeepInView {...rest} content={content} covered={covered} fit={fit} /></>;
 }
+/** The path of each line and the point of its label, as `StreamView` draws them. */
+function linePaths(nodes: DiagramNode[], edges: DiagramEdge[], back: Map<string, Return>): Map<string, [string, number, number]> {
+  const byId = new Map(nodes.map((n) => [n.id, n])), end = (e: DiagramEnd) => { const n = byId.get(e.node), p = n?.ports.find((x) => x.id === e.port); return n && p && { x: n.position[0] + p.x, y: n.position[1] + p.y, side: POSITIONS[p.side] }; };
+  return new Map(edges.flatMap((e) => {
+    const a = end(e.from), b = end(e.to), lane = back.get(e.id); if (!a || !b) return [];
+    const [path, x, y] = lane ? returnPath(a.x, a.y, b.x, b.y, lane) : getSmoothStepPath({ sourceX: a.x, sourceY: a.y, targetX: b.x, targetY: b.y, sourcePosition: a.side, targetPosition: b.side, borderRadius: 3, offset: 22 });
+    return [[e.id, [path, x, y] as [string, number, number]]];
+  }));
+}
+type PlacedCard = { id: string; at: Point; rect: Rect };
+function cardPlaces(nodes: DiagramNode[], edges: DiagramEdge[], reserved: Rect[]): PlacedCard[] {
+  if (!edges.some((e) => e.card)) return [];
+  const lanes = returns(nodes, edges), paths = linePaths(nodes, edges, lanes), solid: Rect[] = [...nodes.map((n) => ({ x: n.position[0], y: n.position[1], width: n.width, height: n.height })), ...reserved];
+  for (const e of edges) { const p = paths.get(e.id); if (!p) continue; const [, x, y] = p; solid.push({ x: x - 12, y: y - 10, width: 24, height: 20 }); if (e.note?.length) solid.push({ x: x - 44, y: lanes.has(e.id) ? y + 12 : y - 12 - 15 * e.note.length, width: 88, height: 15 * e.note.length }); }
+  const wishes = edges.flatMap((e) => { const p = paths.get(e.id); return e.card && p ? [{ id: e.id, at: [p[1], p[2]] as Point, width: e.card.width, height: e.card.height }] : []; });
+  const found = placeCards(wishes, solid, [...paths.values()].map(([d]) => corners(d)));
+  return wishes.map((w) => ({ id: w.id, at: w.at, rect: found.get(w.id)! }));
+}
+/** The cards, with a thread to their lines. While something is dragged each card keeps its place beside its line. */
+function Cards({ places, edges }: { places: PlacedCard[]; edges: DiagramEdge[] }) {
+  return <ViewportPortal>{places.map(({ id, at, rect }) => { const [x, y] = nearest(rect, at); return <div key={id} className={styles.cards}>
+    <svg aria-hidden="true"><line x1={at[0]} y1={at[1]} x2={x} y2={y} /></svg>
+    <div className={styles.card} data-card={id} style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}>{edges.find((e) => e.id === id)?.card?.content}</div></div>; })}</ViewportPortal>;
+}
 const nodeTypes = { block: BlockView }, edgeTypes = { stream: StreamView };
 
 function Tools({ fit }: { fit: (duration?: number) => void }) {
@@ -155,8 +183,9 @@ function Tools({ fit }: { fit: (duration?: number) => void }) {
   );
 }
 
+const NOTHING: Rect[] = [];
 function Level(props: BlockDiagramProps) {
-  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label, covered = 0, headroom = 0, footroom: names = 0, ground = { pattern: 'lines', gap: 24 }, onActivate } = props;
+  const { nodes, edges, selection, onSelect, onMove, onConnect, connectionProblem, onRejected, onDropItem, empty, label, covered = 0, headroom = 0, footroom: names = 0, reserved = NOTHING, ground = { pattern: 'lines', gap: 24 }, onActivate } = props;
   const flow = useRef<ReactFlowInstance<BlockNode, LabelledEdge> | null>(null);
   const [dragged, setDragged] = useState<Record<string, [number, number]>>({});
   const [startFitted] = useState(nodes.length > 0);
@@ -170,11 +199,16 @@ function Level(props: BlockDiagramProps) {
       handles: block.ports.map((p) => ({ id: p.id, type: p.direction === 'out' ? 'source' as const : 'target' as const, position: POSITIONS[p.side], x: p.x - PORT / 2, y: p.y - PORT / 2, width: PORT, height: PORT })),
     };
   }), [nodes, dragged, chosen, onMove]);
-  const { back, content, footroom } = useMemo(() => {
+  // The search depends on the places and sizes only, not on what the cards say.
+  const shape = edges.some((e) => e.card) ? JSON.stringify([nodes.map((n) => ({ ...n, content: null })), edges.map((e) => ({ ...e, card: e.card && { ...e.card, content: null } })), reserved]) : '';
+  const settled = useMemo(() => (shape ? cardPlaces(...JSON.parse(shape) as Parameters<typeof cardPlaces>) : []), [shape]);
+  const { back, content, footroom, cards } = useMemo(() => {
     const placed = nodes.map((n) => (Object.hasOwn(dragged, n.id) ? { ...n, position: dragged[n.id] } : n)), lanes = returns(placed, edges), all = placed.length ? extent(placed, lanes) : null;
     const under = all ? all.y + all.height - Math.max(...placed.map((n) => n.position[1] + n.height)) : 0; // The lanes can already leave room under the lowest names.
-    return { back: lanes, content: all, footroom: lanes.size && under >= names ? 8 : names };
-  }, [nodes, edges, dragged, names]);
+    const moved = settled.length && Object.keys(dragged).length ? linePaths(placed, edges, lanes) : null;
+    const beside = !moved ? settled : settled.map((c) => { const p = moved.get(c.id); return p ? { ...c, at: [p[1], p[2]] as Point, rect: { ...c.rect, x: c.rect.x + p[1] - c.at[0], y: c.rect.y + p[2] - c.at[1] } } : c; });
+    return { back: lanes, content: all && beside.length ? around([{ ...all, height: all.height + names }, ...beside.map((c) => c.rect)]) : all, footroom: beside.length || lanes.size && under >= names ? 8 : names, cards: beside };
+  }, [nodes, edges, dragged, names, settled]);
   const drawn = useMemo<LabelledEdge[]>(() => edges.map((e) => ({
     id: e.id, type: 'stream', source: e.from.node, sourceHandle: e.from.port, target: e.to.node, targetHandle: e.to.port, label: e.label, data: { kind: e.kind, note: e.note, back: back.get(e.id) },
     selected: chosen.has(e.id), ariaLabel: e.spoken ?? e.label, className: `${styles.edge} ${e.kind ? `kind-${e.kind}` : ''}`,
@@ -217,7 +251,8 @@ function Level(props: BlockDiagramProps) {
     >
       <Background variant={ground.pattern === 'dots' ? BackgroundVariant.Dots : BackgroundVariant.Lines} gap={ground.gap} size={ground.pattern === 'dots' ? 2.6 : undefined} color="var(--diagram-grid, #1b2027)" />
       {(props.under || props.over) && <Around under={props.under} over={props.over} />}
-      <View nodes={nodes} content={content} lanes={back.size} selection={selection} covered={covered} headroom={headroom} footroom={footroom} still={!Object.keys(dragged).length} start={startFitted} />
+      {cards.length > 0 && <Cards places={cards} edges={edges} />}
+      <View nodes={nodes} content={content} lanes={back.size + cards.length} selection={selection} covered={covered} headroom={headroom} footroom={footroom} still={!Object.keys(dragged).length} start={startFitted} />
       {!nodes.length && empty && <div className={styles.empty}>{empty}</div>}
     </ReactFlow>
   );

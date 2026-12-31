@@ -157,20 +157,21 @@ function SheetName({ name, onName }: { name: string; onName: (name: string) => v
     onChange={(e) => { const next = e.target.value; if (next.trim()) { setEmpty(null); onName(next); } else setEmpty(next); }} /></label>;
 }
 /** The sheets one over another, seen from the side, with a live miniature of each one. */
-export function SheetStack({ board, page, front, extent, hosts, onFront, onBoard, onProblem }: {
+export function SheetStack({ board, page, front, extent, hosts, planes, onFront, onBoard, onProblem }: {
   board: Board; page: string; front: string; onFront: (id: string) => void; onBoard: (change: (b: Board) => Board, group?: string) => void; onProblem: (text: string) => void;
   /** The part of the drawing that the miniatures show. */ extent: Rect; /** SVG content for the sheets that the page draws. */ hosts: Record<string, ReactNode>;
+  /** A sheet that the page draws in several ways is one plane for each of them. Choosing one brings the sheet to the front. */ planes?: Record<string, { id: string; name: string; current: boolean; drawing: ReactNode; extent: Rect; onOpen: () => void }[]>;
 }) {
   const list = useRef<HTMLOListElement>(null), [asking, setAsking] = useState<string | null>(null), current = board.sheets.find((s) => s.id === front), at = board.sheets.findIndex((s) => s.id === front);
   const add = useCallback(() => { let made: ReturnType<typeof addSheet>; try { made = addSheet(board); } catch (e) { onProblem((e as Error).message); return; } onBoard(() => made.board); onFront(made.id); }, [board, onBoard, onFront, onProblem]);
   return (
     <div className={styles.stack}>
-      <ol ref={list} aria-label="Sheets, from the top one to the lowest">{board.sheets.toReversed().map((s) => (
-        <li key={s.id} className={styles.paper} data-front={s.id === front} data-shown={s.visible} data-paper={s.paper}>
-          <button type="button" className={styles.plane} aria-current={s.id === front ? 'true' : undefined} onClick={() => { if (!s.visible) onBoard((b) => updateSheet(b, s.id, { visible: true })); onFront(s.id); }}>
-            <i><svg viewBox={`${extent.x} ${extent.y} ${extent.width} ${extent.height}`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">{s.kind === 'host' ? hosts[s.id] : s.marks.map((m) => (m.page === page ? <MarkView key={m.id} mark={m} /> : null))}</svg></i><strong>{s.name}</strong></button>
-          <button type="button" className={styles.eye} role="switch" aria-checked={s.visible} aria-label={`Show ${s.name}`} title={s.visible ? 'Hide this sheet' : 'Show this sheet'} onClick={() => onBoard((b) => updateSheet(b, s.id, { visible: !s.visible }))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 2 22 12Q12 22 2 12Z" /><circle cx="12" cy="12" r="3" />{!s.visible && <path d="M4 21L20 3" />}</svg></button>
-        </li>))}</ol>
+      <ol ref={list} aria-label="Sheets, from the top one to the lowest">{board.sheets.toReversed().flatMap((s) => (planes?.[s.id] ?? [null]).map((p) => { const inFront = s.id === front && (!p || p.current), box = p?.extent ?? extent; return (
+        <li key={p ? `${s.id}/${p.id}` : s.id} className={styles.paper} data-front={inFront} data-shown={s.visible} data-paper={s.paper}>
+          <button type="button" className={styles.plane} aria-current={inFront ? 'true' : undefined} onClick={() => { if (!s.visible) onBoard((b) => updateSheet(b, s.id, { visible: true })); p?.onOpen(); onFront(s.id); }}>
+            <i><svg viewBox={`${box.x} ${box.y} ${box.width} ${box.height}`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">{p ? p.drawing : s.kind === 'host' ? hosts[s.id] : s.marks.map((m) => (m.page === page ? <MarkView key={m.id} mark={m} /> : null))}</svg></i><strong>{p?.name ?? s.name}</strong></button>
+          {(!p || p.current) && <button type="button" className={styles.eye} role="switch" aria-checked={s.visible} aria-label={`Show ${s.name}`} title={s.visible ? 'Hide this sheet' : 'Show this sheet'} onClick={() => onBoard((b) => updateSheet(b, s.id, { visible: !s.visible }))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 2 22 12Q12 22 2 12Z" /><circle cx="12" cy="12" r="3" />{!s.visible && <path d="M4 21L20 3" />}</svg></button>}
+        </li>); }))}</ol>
       <button type="button" className={styles.add} onClick={add}>New sheet</button>
       {current && <section className={styles.current} aria-label={`Sheet ${current.name}`}>
         {current.kind === 'free' && <><SheetName key={current.id} name={current.name} onName={(name) => onBoard((b) => updateSheet(b, current.id, { name }), `name:${current.id}`)} />

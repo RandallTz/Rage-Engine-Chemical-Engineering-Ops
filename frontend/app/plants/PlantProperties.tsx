@@ -1,8 +1,10 @@
 'use client';
 import { useState, type ReactNode } from 'react';
-import { CONDITIONS, conditionsOf, DUTY_OR_TEMPERATURE, equipmentPorts, kindsOf, PURPOSES, STATES, type ConditionId, type MaterialState, type PurposeId } from './document/kinds';
+import { CONDITIONS, conditionsOf, OPERATIONS, type OperationId, DUTY_OR_TEMPERATURE, equipmentPorts, kindsOf, PURPOSES, STATES, type ConditionId, type MaterialState, type PurposeId } from './document/kinds';
 import { at, type Block, type Declaration, type Endpoint, type Plant, type Quantity, type RawMaterial, type Stream } from './document/contract';
 import { boundaryStreams, connect, endpoints, findBlock, freeIdentity, offeredPorts, remove, renamePlant, renameStream, rootStream, setBehaviour, streamName, updateBlock, updateMaterial } from './document/edit';
+import { connectWhole, homeOf, moveUnit, removeWhole, sameSpot, saidEmptied, WHOLE, wholeSpots, wholeStreams, type Home, type Side, type Spot } from './document/whole';
+import { nextPosition } from './plantDiagram';
 import { printed } from './engine/displayUnits';
 import { MaterialBar } from './matter';
 import { MaterialNotes, UnitSection, type Calculation } from './Calculation';
@@ -37,6 +39,33 @@ function Connections({ plant, edit, block }: Props & { block: Block }) {
     {entering.map((s) => <StreamRow key={s.id} plant={plant} edit={edit} stream={s} side="to" />)}<ConnectList plant={plant} edit={edit} level={block.parent} side="to" end={{ block: block.id }} label="Receive from" />
     {leaving.map((s) => <StreamRow key={s.id} plant={plant} edit={edit} stream={s} side="from" />)}<ConnectList plant={plant} edit={edit} level={block.parent} side="from" end={{ block: block.id }} label="Send to" />
   </Section>;
+}
+
+/** The connections of an element in the drawing of the whole plant: from end to end, whatever the stages between. */
+function WholeConnections({ plant, edit, at: own }: Props & { at: { spot: Spot; side: Side; label: string }[] }) {
+  const streams = wholeStreams(plant), spots = { from: wholeSpots(plant, 'from'), to: wholeSpots(plant, 'to') };
+  const nameOf = (s: Spot, side: Side) => spots[side].find((o) => sameSpot(o.spot, s))?.label ?? ('block' in s ? findBlock(plant, s.block)?.name : '');
+  return <>{own.map(({ spot, side, label }) => {
+    const other = side === 'from' ? 'to' : 'from', used = streams.filter((s) => sameSpot(s[side], spot)), single = 'material' in spot || spot.port !== undefined, kind = spots[side].find((o) => sameSpot(o.spot, spot))?.kind;
+    const free = spots[other].filter((o) => !o.stream && o.kind === kind && !('block' in o.spot && 'block' in spot && o.spot.block === spot.block) && !('material' in o.spot && 'material' in spot));
+    return <div key={side + label}>{used.map((s) => <div key={s.id} className={styles.streamRow}><span>{single && <em>{label}</em>}<strong>{s.name}</strong> {side === 'from' ? 'to' : 'from'} {nameOf(s[other], other)}</span><button className={styles.icon} aria-label={`Delete stream ${s.name}`} title="Delete stream" onClick={() => edit((p) => remove(p, [s.id]))}>×</button></div>)}
+      {(!single || !used.length) && <SelectField label={label} value="" empty={free.length ? 'Connect to' : 'Nothing free to connect'} options={free.map((o) => ({ value: JSON.stringify(o.spot), label: o.label }))} onChange={(v) => { if (v) edit((p) => connectWhole(p, ...(side === 'from' ? [spot, JSON.parse(v)] : [JSON.parse(v), spot]) as [Spot, Spot]).plant); }} />}</div>;
+  })}</>;
+}
+const portsOf = (plant: Plant, block: Block): { spot: Spot; side: Side; label: string }[] => (block.level !== 'equipment' ? [{ spot: { block: block.id }, side: 'to', label: 'Receive from' }, { spot: { block: block.id }, side: 'from', label: 'Send to' }]
+  : offeredPorts(plant, block).map((p) => ({ spot: { block: block.id, port: p.id }, side: p.direction === 'out' ? 'from' : 'to', label: p.kind === 'material' ? p.label : `${p.label} (${p.kind})` })));
+/** Which stage and operation a unit belongs to. Its streams follow it. */
+function Belongs({ plant, edit, block, onSay }: Props & { block: Block; onSay: (text: string | null, undo?: boolean) => void }) {
+  const operation = findBlock(plant, block.parent)!, stage = findBlock(plant, operation.parent)!, stages = plant.blocks.filter((b) => b.level === 'stage'), kinds = (Object.entries(OPERATIONS) as [OperationId, (typeof OPERATIONS)[OperationId]][]);
+  const go = (value: string) => {
+    if (!value) return; let emptied: string[] = [];
+    const wrong = edit((p) => { const made = moveUnit(p, block.id, JSON.parse(value) as Home, nextPosition); emptied = made.emptied; return made.plant; });
+    onSay(wrong ?? (emptied.length ? saidEmptied(emptied) : null), !wrong && emptied.length > 0);
+  };
+  const fits = kinds.filter(([, o]) => (o.equipment as readonly string[]).includes(block.kind)), order = [homeOf(block.kind).operation, ...fits.map(([id]) => id)].filter((id, i, all) => all.indexOf(id) === i);
+  return <Section title="Belongs to">
+    <SelectField label="Stage" value={JSON.stringify({ stage: stage.id })} options={[...stages.map((s) => ({ value: JSON.stringify({ stage: s.id }), label: s.name })), ...(Object.keys(PURPOSES) as PurposeId[]).map((p) => ({ value: JSON.stringify({ newStage: p }), label: `New stage: ${PURPOSES[p].label}` }))]} onChange={(v) => { if (v !== JSON.stringify({ stage: stage.id })) go(v); }} />
+    <SelectField label="Operation" value={JSON.stringify({ operation: operation.id })} options={[...plant.blocks.filter((b) => b.parent === stage.id).map((o) => ({ value: JSON.stringify({ operation: o.id }), label: o.name })), ...order.map((id) => ({ value: JSON.stringify({ stage: stage.id, newOperation: id }), label: `New operation: ${OPERATIONS[id].label}` }))]} onChange={go} /></Section>;
 }
 
 const DECLARATIONS = { yield: 'Yield', recovery: 'Recovery', energy_use: 'Energy use' } as const;
@@ -74,7 +103,7 @@ function DutyOrTemperature({ block, field, drop }: { block: Block; field: (c: Co
     {!both && !kept && shown === 'temperature' && <p className={styles.note}>The Engine finds the heat duty that gives it.</p>}
   </>;
 }
-function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDeleted, inside }: WithEngine & { notices: ReactNode; block: Block; inside: boolean; onEnter: (id: string) => void; onDeleted: () => void }) {
+function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDeleted, onSay, whole, inside }: WithEngine & { whole: boolean; onSay: (text: string | null, undo?: boolean) => void; notices: ReactNode; block: Block; inside: boolean; onEnter: (id: string) => void; onDeleted: () => void }) {
   const kind = kindsOf(block.level)[block.kind].label, conditions = conditionsOf(block.level, block.kind);
   const either = block.level === 'equipment' && DUTY_OR_TEMPERATURE.includes(block.kind);
   const write = (change: (next: Record<string, Quantity>) => void) => edit((p) => { const next: Record<string, Quantity> = { ...findBlock(p, block.id)!.conditions as Record<string, Quantity> }; change(next); return updateBlock(p, block.id, { conditions: next }); });
@@ -93,8 +122,9 @@ function BlockProperties({ plant, edit, engine, block, notices, onEnter, onDelet
       <p className={styles.note}>{block.basis.type === 'assumed' ? 'You declare what it achieves, with its source. Nothing is deduced.' : block.level === 'equipment' ? 'The Engine calculates it from the laws in its published unit.' : 'It will be calculated by the equipment inside it.'}</p>
       {block.basis.type === 'calculated' && !!block.basis.declarations?.length && <p className={styles.note}>{block.basis.declarations.length === 1 ? 'Its declared value is' : `Its ${block.basis.declarations.length} declared values are`} kept but not used. Choose Assumed to see {block.basis.declarations.length === 1 ? 'it' : 'them'} again.</p>}
       <Declarations plant={plant} edit={edit} block={block} /></Section>
-    <Connections plant={plant} edit={edit} block={block} />
-    <div className={styles.deleteRow}><button className={styles.danger} onClick={() => { if (!edit((p) => remove(p, [block.id]))) onDeleted(); }}>Delete {block.name}</button></div>
+    {block.level === 'equipment' && <Belongs plant={plant} edit={edit} block={block} onSay={onSay} />}
+    {whole ? <Section title="Connections"><WholeConnections plant={plant} edit={edit} at={portsOf(plant, block)} /></Section> : <Connections plant={plant} edit={edit} block={block} />}
+    <div className={styles.deleteRow}><button className={styles.danger} onClick={() => { let emptied: string[] = []; if (!edit((p) => { if (!whole) return remove(p, [block.id]); const made = removeWhole(p, [block.id]); emptied = made.emptied; return made.plant; })) { onDeleted(); if (emptied.length) onSay(saidEmptied(emptied), true); } }}>Delete {block.name}</button></div>
   </>;
 }
 export function RawMaterialProperties({ plant, edit, m }: Props & { m: RawMaterial }) {
@@ -115,7 +145,7 @@ export function RawMaterialProperties({ plant, edit, m }: Props & { m: RawMateri
 }
 
 /** Properties of the selected element. `selected` is an id of the document, already without the terminal mark. */
-export default function PlantProperties({ plant, edit, engine, level, selected, count, notices, onEnter, onDeleted }: WithEngine & { notices: ReactNode; level: string | null; selected: string | null; count: number; onEnter: (id: string) => void; onDeleted: () => void }) {
+export default function PlantProperties({ plant, edit, engine, level, selected, count, notices, onEnter, onDeleted, onSay }: WithEngine & { onSay: (text: string | null, undo?: boolean) => void; notices: ReactNode; level: string | null; selected: string | null; count: number; onEnter: (id: string) => void; onDeleted: () => void }) {
   const block = findBlock(plant, selected), material = plant.materials.find((m) => m.id === selected), stream = plant.streams.find((s) => s.id === selected), around = findBlock(plant, level);
   if (count > 1) return <div className={styles.propertiesHead}><span>Selection</span><h2>{count} elements</h2><p>Drag to move them together, or press Delete to remove them.</p></div>;
   if (material) {
@@ -124,7 +154,7 @@ export default function PlantProperties({ plant, edit, engine, level, selected, 
       <Section title="General"><TextField label="Name" value={material.name} onCommit={(name) => edit((p) => updateMaterial(p, material.id, { name }))} /></Section>
       <MaterialNotes engine={engine} id={material.id} />
       {material.role === 'raw_material' && <RawMaterialProperties plant={plant} edit={edit} m={material} />}
-      <Section title="Connection">{used ? <StreamRow plant={plant} edit={edit} stream={used} side={side} /> : <ConnectList plant={plant} edit={edit} level={null} side={side} end={{ material: material.id }} label={side === 'from' ? 'Send to' : 'Receive from'} />}</Section>
+      <Section title="Connection">{level === WHOLE ? <WholeConnections plant={plant} edit={edit} at={[{ spot: { material: material.id }, side, label: side === 'from' ? 'Send to' : 'Receive from' }]} /> : used ? <StreamRow plant={plant} edit={edit} stream={used} side={side} /> : <ConnectList plant={plant} edit={edit} level={null} side={side} end={{ material: material.id }} label={side === 'from' ? 'Send to' : 'Receive from'} />}</Section>
       <div className={styles.deleteRow}><button className={styles.danger} onClick={() => { if (!edit((p) => remove(p, [material.id]))) onDeleted(); }}>Delete {material.name}</button></div></div>;
   }
   if (stream) {
@@ -135,7 +165,7 @@ export default function PlantProperties({ plant, edit, engine, level, selected, 
       {outer && <Section title="Inside">{inner ? <StreamRow plant={plant} edit={edit} stream={inner} side={side} /> : <ConnectList plant={plant} edit={edit} level={level} side={side} end={end} label={side === 'from' ? 'Send to' : 'Receive from'} />}</Section>}
       {!outer && <div className={styles.deleteRow}><button className={styles.danger} onClick={() => { if (!edit((p) => remove(p, [stream.id]))) onDeleted(); }}>{root === stream ? 'Delete' : 'Disconnect'} stream {root.name}</button></div>}</div>;
   }
-  if (block || around) { const b = (block ?? around)!; return <BlockProperties key={b.id} engine={engine} notices={notices} plant={plant} edit={edit} block={b} inside={!block} onEnter={onEnter} onDeleted={onDeleted} />; }
+  if (block || around) { const b = (block ?? around)!; return <BlockProperties key={b.id} engine={engine} notices={notices} plant={plant} edit={edit} block={b} whole={level === WHOLE} onSay={onSay} inside={!block} onEnter={onEnter} onDeleted={onDeleted} />; }
   return <><div className={styles.propertiesHead}><span>Plant</span><h2>{plant.name}</h2><p>Select an element of the diagram to see and change its data.</p></div>
     <Section title="General"><TextField label="Name" value={plant.name} onCommit={(name) => edit((p) => renamePlant(p, name))} /></Section>
     <Section title="Contents"><dl className={styles.facts}><div><dt>Stages</dt><dd>{plant.blocks.filter((b) => b.level === 'stage').length}</dd></div><div><dt>Operations</dt><dd>{plant.blocks.filter((b) => b.level === 'operation').length}</dd></div><div><dt>Equipment</dt><dd>{plant.blocks.filter((b) => b.level === 'equipment').length}</dd></div></dl></Section></>;
