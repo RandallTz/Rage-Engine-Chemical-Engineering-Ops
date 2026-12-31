@@ -1,11 +1,12 @@
-"""Conservative finite volumes for steady balances div(K_i grad u_i) + S_i + sum_j R_ij u_j = 0 on any orthogonal mesh.
+"""Conservative finite volumes for balances C_i du_i/dt = div(K_i grad u_i) + S_i + sum_j R_ij u_j on any orthogonal mesh.
 
 Several scalar fields are solved together. Each inner face carries one flow per
 field, the series resistance of its two half cells, used with opposite signs by
 both cells. A boundary face closes its half cell with the published condition
-alpha u + beta du/dn = gamma at the face centre.
+alpha u + beta du/dn = gamma at the face centre. ``System`` is the discrete form,
+``solve`` its steady solution, and ``transient`` advances it in time.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -29,6 +30,7 @@ class Coefficients:
     beta: np.ndarray            # (m, b)
     gamma: np.ndarray           # (m, b)
     face_diffusion: np.ndarray  # (m, b), as it occurs in the condition
+    capacity: np.ndarray = None     # (m, n), positive: what a cell stores per unit of volume and of the field, only in time
     uneven: tuple = ()          # (field, what, side or None) of the data that change much inside a cell
     along: np.ndarray = None    # (m, n, axes): the coefficient of the flux along each axis, when it changes inside the cells; None is ``diffusion`` along all
     apart: tuple = ()           # per field, how far the two limits of what passes through a cell are from each other; empty is nothing
@@ -147,62 +149,109 @@ def _require_one_solution(mesh, data, sides, names):
                            'Give a value or an exchange with the surroundings on one side.')
 
 
+class System:
+    """The discrete balances of one mesh: how each change of the fields moves the flow of every face."""
+
+    def __init__(self, mesh, data):
+        self.mesh, self.data, inner = mesh, data, mesh.inner
+        self.low, self.high, self.last = mesh.owner[:inner], mesh.neighbour, mesh.owner[inner:]
+        self.area = mesh.areas[inner:]
+        for part in (data.alpha, data.beta, data.gamma):
+            if np.any(~np.isfinite(part)):
+                raise SpatialError('not_finite', 'spatial.conditions', 'The data give a condition that is not a finite number.')
+        self.fields = len(data.diffusion)
+        self.sides = [_exchange(mesh, data, i) for i in range(self.fields)]
+        self.conductance, self.half, self.exchange = [], [], []
+        for i, (fixed, coefficient, *_) in enumerate(self.sides):
+            near = data.normal(mesh, i, self.last, slice(inner, None)) / mesh.owner_distance[inner:]
+            self.conductance.append(mesh.areas[:inner] / (mesh.owner_distance[:inner] / data.normal(mesh, i, self.low, slice(inner)) + mesh.neighbour_distance / data.normal(mesh, i, self.high, slice(inner))))
+            self.half.append(near)
+            self.exchange.append(np.where(fixed, near, near * coefficient / (near + coefficient)))
+
+    def surroundings(self, field):
+        """(faces with a surrounding value, that value at them)."""
+        fixed, coefficient, supply, value = self.sides[field]
+        held = fixed | (coefficient > 0)
+        return held, np.where(fixed, value, supply / np.where(coefficient > 0, coefficient, 1.0))[held]
+
+    def follow(self, gamma):
+        """New given values and fluxes at the same sides."""
+        self.data = replace(self.data, gamma=gamma)
+        self.sides = [_exchange(self.mesh, self.data, i) for i in range(self.fields)]
+
+    def supplied(self, reference):
+        """(m, b): the flow that each side would send to a body at the reference values."""
+        rows = [np.where(fixed, near * (value - u), near * (supply - coefficient * u) / (near + coefficient))
+                for (fixed, coefficient, supply, value), near, u in zip(self.sides, self.half, reference)]
+        return self.area * np.stack(rows)
+
+    def matrix(self, stored=None):
+        """The matrix of the balances; ``stored`` (m, n) is added to its diagonal."""
+        n = self.mesh.cells
+        rows, columns, values = [], [], []
+
+        def add(i, j, at, to, amount):
+            rows.append(i * n + at)
+            columns.append(j * n + to)
+            values.append(amount)
+        for i, through in enumerate(self.conductance):
+            check()
+            add(i, i, self.low, self.high, -through)
+            add(i, i, self.high, self.low, -through)
+            diagonal = np.bincount(self.low, through, n) + np.bincount(self.high, through, n) + np.bincount(self.last, self.area * self.exchange[i], n)
+            add(i, i, np.arange(n), np.arange(n), diagonal if stored is None else diagonal + stored[i])
+            for j in range(self.fields):
+                if np.any(self.data.reaction[i, j]):
+                    add(i, j, np.arange(n), np.arange(n), -self.data.reaction[i, j] * self.mesh.volumes)
+        check()
+        return linear.matrix_of(self.fields * n, *map(np.concatenate, (rows, columns, values)))
+
+    def flows(self, change):
+        """(m, faces): the flow that a change of the fields adds to each face."""
+        inner = self.mesh.inner
+        result = np.empty((self.fields, len(self.mesh.owner)))
+        for i, row in enumerate(change):
+            result[i, :inner] = self.conductance[i] * (row[self.low] - row[self.high])
+            result[i, inner:] = self.area * self.exchange[i] * row[self.last]
+        return result
+
+    def outflow(self, flows):
+        """(m, n): what leaves each cell."""
+        n, inner = self.mesh.cells, self.mesh.inner
+        return np.stack([np.bincount(self.low, flow[:inner], n) - np.bincount(self.high, flow[:inner], n) + np.bincount(self.last, flow[inner:], n) for flow in flows])
+
+    def reacted(self, change):
+        """(m, n): what a change of the fields adds to the production of each cell."""
+        return np.einsum('ijn,jn->in', self.data.reaction, change) * self.mesh.volumes
+
+    def walls(self, values, leaving):
+        """(m, b): the value at each face of the sides."""
+        return np.stack([np.where(fixed, value, values[i, self.last] - leaving[i] / (self.area * self.half[i])) for i, (fixed, _, _, value) in enumerate(self.sides)])
+
+
 def solve(mesh, data, names):
     """Fields, flows and checks of the coupled steady balances. ``names`` are the fields as messages show them."""
     m, n, inner = len(names), mesh.cells, mesh.inner
-    low, high, last = mesh.owner[:inner], mesh.neighbour, mesh.owner[inner:]
-    area, inside = mesh.areas[inner:], mesh.areas[:inner]
-    if np.any(~np.isfinite(data.alpha)) or np.any(~np.isfinite(data.beta)) or np.any(~np.isfinite(data.gamma)):
-        raise SpatialError('not_finite', 'spatial.conditions', 'The data give a condition that is not a finite number.')
-    sides = [_exchange(mesh, data, i) for i in range(m)]
-    _require_one_solution(mesh, data, sides, names)
+    system = System(mesh, data)
+    _require_one_solution(mesh, data, system.sides, names)
     # Shift: only differences drive a flow, so the unknown is measured from a surrounding value to keep digits.
     reference, limits = np.zeros(m), []
-    for i, (fixed, coefficient, supply, value) in enumerate(sides):
-        held = fixed | (coefficient > 0)
-        walls = np.where(fixed, value, supply / np.where(coefficient > 0, coefficient, 1.0))[held]
-        reference[i] = np.mean(walls) if walls.size else 0.0
-        free = walls.size and not np.any(supply[~held]) and not np.any(data.source[i]) and not np.any(data.reaction[i])
-        limits.append((float(walls.min()), float(walls.max())) if free else None)
+    for i, (_, _, supply, _) in enumerate(system.sides):
+        held, around = system.surroundings(i)
+        reference[i] = np.mean(around) if around.size else 0.0
+        free = around.size and not np.any(supply[~held]) and not np.any(data.source[i]) and not np.any(data.reaction[i])
+        limits.append((float(around.min()), float(around.max())) if free else None)
     made = (data.source + np.einsum('ijn,j->in', data.reaction, reference)) * mesh.volumes
-    rows, columns, values = [], [], []
-
-    def add(i, j, at, to, amount):
-        rows.append(i * n + at)
-        columns.append(j * n + to)
-        values.append(amount)
-    conductance, half, exchange, supplied = [], [], [], []
-    for i, (fixed, coefficient, supply, value) in enumerate(sides):
-        check()
-        through = inside / (mesh.owner_distance[:inner] / data.normal(mesh, i, low, slice(inner)) + mesh.neighbour_distance / data.normal(mesh, i, high, slice(inner)))
-        near = data.normal(mesh, i, last, slice(inner, None)) / mesh.owner_distance[inner:]
-        total = near + coefficient
-        conductance.append(through)
-        half.append(near)
-        exchange.append(np.where(fixed, near, near * coefficient / total))
-        supplied.append(np.where(fixed, near * (value - reference[i]), near * (supply - coefficient * reference[i]) / total))
-        add(i, i, low, high, -through)
-        add(i, i, high, low, -through)
-        diagonal = np.bincount(low, through, n) + np.bincount(high, through, n) + np.bincount(last, area * exchange[i], n)
-        add(i, i, np.arange(n), np.arange(n), diagonal)
-        for j in range(m):
-            if np.any(data.reaction[i, j]):
-                add(i, j, np.arange(n), np.arange(n), -data.reaction[i, j] * mesh.volumes)
-    check()
-    matrix = linear.matrix_of(m * n, *map(np.concatenate, (rows, columns, values)))
+    matrix = system.matrix()
     invert = linear.factorize(matrix)
     check()
     # The flow of every face is accumulated from each correction, so the balances are corrected in the flows themselves:
     # a weak exchange is lost in the diagonal of the matrix, and small differences are lost in the final values.
     x, worst = np.zeros((m, n)), np.inf
     flows = np.zeros((m, len(mesh.owner)))
-    for i in range(m):
-        flows[i, inner:] = -area * supplied[i]
+    flows[:, inner:] = -system.supplied(reference)
     given = np.abs(flows[:, inner:]).copy()
-
-    def imbalance():
-        return np.stack([np.bincount(low, flow[:inner], n) - np.bincount(high, flow[:inner], n) + np.bincount(last, flow[inner:], n) for flow in flows]) - made
-    net = imbalance()
+    net = system.outflow(flows) - made
     for _ in range(CORRECTIONS + 1):
         scale = np.sum(np.abs(made), axis=1) + np.sum(given, axis=1) + np.sum(np.abs(flows[:, inner:]), axis=1)
         defect = float(np.max(np.max(np.abs(net), axis=1) / np.where(scale > 0, scale, 1.0)))
@@ -211,18 +260,16 @@ def solve(mesh, data, names):
         worst = defect
         change = invert(-net.ravel()).reshape(m, n)
         x = x + change
-        for i in range(m):
-            flows[i, :inner] += conductance[i] * (change[i, low] - change[i, high])
-            flows[i, inner:] += area * exchange[i] * change[i, last]
-        made = made + np.einsum('ijn,jn->in', data.reaction, change) * mesh.volumes
-        net = imbalance()
+        flows += system.flows(change)
+        made = made + system.reacted(change)
+        net = system.outflow(flows) - made
         check()
-    size = (abs(matrix) @ np.abs(x).ravel()).reshape(m, n) + np.abs(made) + np.stack([np.bincount(last, g, n) for g in given])
+    size = (abs(matrix) @ np.abs(x).ravel()).reshape(m, n) + np.abs(made) + np.stack([np.bincount(system.last, g, n) for g in given])
     residual = float(np.max(np.divide(np.abs(net), size, out=np.zeros_like(net), where=size > 0)))
     leaving = flows[:, inner:]
     exchanged = np.sum(np.abs(leaving), axis=1) + np.sum(np.abs(made), axis=1)
-    walls = np.stack([np.where(fixed, value, x[i, last] + reference[i] - leaving[i] / (area * half[i])) for i, (fixed, _, _, value) in enumerate(sides)])
+    values = x + reference[:, None]
 
     def relative(amount):
         return np.divide(amount, exchanged, out=np.zeros(m), where=exchanged > 0)
-    return Solution(x + reference[:, None], flows, walls, made, residual, relative(np.abs(leaving.sum(axis=1) - made.sum(axis=1))), relative(np.max(np.abs(net), axis=1)), tuple(limits))
+    return Solution(values, flows, system.walls(values, leaving), made, residual, relative(np.abs(leaving.sum(axis=1) - made.sum(axis=1))), relative(np.max(np.abs(net), axis=1)), tuple(limits))

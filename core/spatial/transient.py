@@ -1,0 +1,297 @@
+"""The discrete balances of ``finite_volume`` advanced in time, with the amounts that cross every side.
+
+The method has five implicit stages with one matrix, order four with an error
+of order three, and damps completely what is faster than the step (SDIRK of
+Hairer and Wanner, Solving Ordinary Differential Equations II, table 6.5). It
+advances from one instant to the next without earlier values, so what a step
+stores is the same weighted sum of stage flows that is counted at the sides:
+the balance of every cell closes in every step, whatever the size of the step.
+
+Steps are the interval between two results divided by a power of two. The
+results are therefore exact instants of the calculation, never interpolated,
+and a few factorizations serve many steps.
+"""
+import math
+from collections import OrderedDict
+from dataclasses import dataclass
+
+import numpy as np
+
+from core.cancellation import check
+
+from . import linear
+from .errors import SpatialError
+from .finite_volume import Solution, System
+
+GAMMA = 1 / 4
+STAGES = np.array([[1 / 4, 0, 0, 0, 0], [1 / 2, 1 / 4, 0, 0, 0], [17 / 50, -1 / 25, 1 / 4, 0, 0], [371 / 1360, -137 / 2720, 15 / 544, 1 / 4, 0], [25 / 24, -49 / 48, 125 / 16, -85 / 12, 1 / 4]])
+WEIGHTS = STAGES[-1]        # the last stage is the end of the step
+ERROR = WEIGHTS - np.array([59 / 48, -17 / 96, 225 / 32, -85 / 12, 0])
+PLACES = STAGES.sum(axis=1)
+FINEST = 60                 # an interval is divided by 2^60 at most
+KEPT = 4                    # factorizations in memory
+MAX_WORK = 2e8              # steps times unknowns
+CORRECTIONS = 4             # of each stage
+LOOKS, SHARES = (np.polynomial.legendre.leggauss(8)[k] / 2 + (0.5, 0)[k] for k in (0, 1))      # places of a step where the supply is looked at apart from the stages
+SAME = 1e-12                 # of the duration: a turn nearer than this to a result is at that result
+SMALLEST = 1e-280         # a row of smaller numbers has no digits left to check: they end at 1e-308, far from a side that has just changed
+CLOSED = 1e-13              # imbalance of a cell, relative to all that is exchanged, that needs no correction
+
+
+@dataclass(frozen=True)
+class Forcing:
+    """Sources and given amounts that change with time by themselves."""
+    supplies: object            # (instant, inside) -> (source, gamma), as they are in the interval that contains the instant ``inside``
+    turns: tuple = ()           # instants where they turn abruptly: a step ends at each one
+    ahead: object = lambda instants, inside: None   # told all the instants of a step before they are asked for
+    allows: object = lambda begins, ends: True      # whether a step may go from one instant to the other
+
+
+@dataclass(frozen=True)
+class Frame:
+    """The body at one instant, and what happened since the start."""
+    solution: Solution
+    storing: np.ndarray = None      # (m, n): rate at which each cell stores
+    stored: np.ndarray = None       # (m,): since the start
+    made: np.ndarray = None         # (m,)
+    left: np.ndarray = None         # (m, sides)
+
+
+@dataclass(frozen=True)
+class Record:
+    steps: int
+    rejected: int
+    smallest: float
+    largest: float
+    residual: float             # worst componentwise backward error of the linear systems
+    balance: np.ndarray         # (m,): worst step, relative to all that is exchanged in it
+    cell_balance: np.ndarray    # (m,): worst cell of the worst step
+    accumulated: np.ndarray     # (m,): stored + left - made at the end, relative to their size
+    limits: tuple               # per field: lowest and highest value of the start and the surroundings when nothing else drives it, or None
+    spans: np.ndarray           # (m,): range of each field, which measures the error of a step
+    path: tuple                 # (instants at which the steps begin, their sizes)
+    given: tuple = None         # what the sources, and the sides with a given flux, supplied: ((2, m) by the stages, by a finer look, its absolute value)
+
+
+def _growth(data):
+    """The fastest rate, in 1/s, at which the reactions alone could make the fields grow or turn. It does not depend on their units."""
+    if not np.any(data.reaction):
+        return 0.0
+    blocks = np.unique((data.reaction / data.capacity[:, None]).transpose(2, 0, 1), axis=0)
+    values = np.linalg.eigvals(blocks)
+    size = np.abs(values)
+    noise = 1e-12 * np.max(size, axis=1, keepdims=True)      # equal rates come out as a pair that seems to turn slowly
+    return float(np.max(np.where((np.real(values) > noise) | (np.abs(np.imag(values)) > 1e-4 * size), size, 0.0), initial=0.0))
+
+
+class _Walk:
+    def __init__(self, mesh, coefficients, start, forcing):
+        self.mesh, self.system, self.forcing = mesh, System(mesh, coefficients), forcing
+        self.m, self.n = start.shape
+        self.capacity = coefficients.capacity * mesh.volumes
+        around = [self.system.surroundings(i)[1] for i in range(self.m)]
+        self.reference = np.array([np.mean(np.concatenate([[row.mean()], walls])) for row, walls in zip(start, around)])
+        self.values, self.start = start - self.reference[:, None], start
+        self.lowest = np.array([min([row.min(), *walls]) for row, walls in zip(start, around)])
+        self.highest = np.array([max([row.max(), *walls]) for row, walls in zip(start, around)])
+        # Flows of the current state without the part that the sides supply, and its reactions. Each step adds its own change.
+        self.flowing, self.reacting = self.system.flows(self.values), self.system.reacted(self.values)
+        self.gross = self._gross()
+        self.constant = np.einsum('ijn,j->in', coefficients.reaction, self.reference) * mesh.volumes
+        self.free = np.array([not np.any(coefficients.source[i]) and not np.any(coefficients.reaction[i]) for i in range(self.m)])
+        self._take(coefficients.source, coefficients.gamma)
+        self.growth = _growth(coefficients)
+        self.factors = OrderedDict()
+        self.stored, self.made, self.left = np.zeros(self.m), np.zeros(self.m), np.zeros((self.m, len(mesh.parts)))
+        self.turned = np.zeros(self.m)      # all that was exchanged, to compare the accumulated balance
+        self.given = np.zeros((3, 2, self.m))
+        self.balance, self.cell_balance, self.residual = np.zeros(self.m), np.zeros(self.m), 0.0
+
+    def _take(self, source, gamma):
+        """Sources and given amounts of the sides at one instant."""
+        if gamma is not self.system.data.gamma:
+            self.system.follow(gamma)
+        self.supplied = self.system.supplied(self.reference)
+        self.source = source * self.mesh.volumes + self.constant
+        self.pure = np.zeros((2, self.m))
+        self.pure[0] = np.sum(source * self.mesh.volumes, axis=1)
+        for i in range(self.m):
+            held, walls = self.system.surroundings(i)
+            if walls.size:
+                self.lowest[i], self.highest[i] = min(self.lowest[i], walls.min()), max(self.highest[i], walls.max())
+            self.pure[1, i] = np.sum((self.system.area * self.system.sides[i][2])[~held])
+            self.free[i] &= not np.any(source[i]) and not np.any(self.system.sides[i][2][~held])
+
+    def _supply(self):
+        """(m, n): what the sources and the sides give to each cell by themselves."""
+        return self.source + np.stack([np.bincount(self.system.last, row, self.n) for row in self.supplied])
+
+    def _gross(self):
+        """(m, n): the flows of each cell before what enters cancels what leaves. Their rounding is the least imbalance possible."""
+        n, system = self.n, self.system
+        rows = []
+        for i, row in enumerate(np.abs(self.values)):
+            through = system.conductance[i] * (row[system.low] + row[system.high])
+            rows.append(np.bincount(system.low, through, n) + np.bincount(system.high, through, n) + np.bincount(system.last, system.area * system.exchange[i] * row[system.last], n))
+        return np.stack(rows)
+
+    def _factor(self, level, step):
+        """The matrix of a stage and its factorization."""
+        if level not in self.factors:
+            matrix = self.system.matrix(self.capacity / (GAMMA * step))
+            self.factors[level] = matrix, linear.factorize(matrix)
+            check()
+        self.factors.move_to_end(level)
+        while len(self.factors) > KEPT:
+            self.factors.popitem(last=False)
+        return self.factors[level]
+
+    def _stage(self, earlier, step, matrix, invert):
+        """Change of the fields since the start of the step that closes the balances of one stage: stored = made - outflow."""
+        inner = self.mesh.inner
+        change, best = np.zeros((self.m, self.n)), np.inf
+        flows, made = self.flowing.copy(), self.source + self.reacting
+        flows[:, inner:] -= self.supplied
+        rate = self.capacity * (change - earlier) / (GAMMA * step)
+        net = made - self.system.outflow(flows) - rate
+        for _ in range(CORRECTIONS):
+            more = invert(net.ravel()).reshape(self.m, self.n)
+            change = change + more
+            flows += self.system.flows(more)
+            made = made + self.system.reacted(more)
+            rate = self.capacity * (change - earlier) / (GAMMA * step)
+            net = made - self.system.outflow(flows) - rate
+            exchanged = np.sum(np.abs(flows[:, inner:]), axis=1) + np.sum(np.abs(made), axis=1) + np.sum(np.abs(rate), axis=1)
+            defect = float(np.max(np.max(np.abs(net), axis=1) / np.where(exchanged > 0, exchanged, 1.0)))
+            if not defect > CLOSED or defect > best / 2:
+                break
+            best = defect
+        size = (abs(matrix) @ np.abs(change).ravel()).reshape(self.m, self.n) + np.abs(made) + self.capacity * np.abs(earlier) / (GAMMA * step) \
+            + self.gross + np.stack([np.bincount(self.system.last, row, self.n) for row in np.abs(self.supplied)])
+        return change, flows, made, net, np.max(np.divide(np.abs(net), size, out=np.zeros_like(net), where=size > SMALLEST))
+
+    def attempt(self, at, step, level, tolerance):
+        """(error over the tolerance, what the step would leave) for one step."""
+        matrix, invert = self._factor(level, step)
+        speeds, rows, residual, supply, inside = [], [], 0.0, 0.0, at + step / 2
+        given = np.zeros((3, 2, self.m))
+        if self.forcing is not None:
+            self.forcing.ahead([float(at + place * step) for place in (*LOOKS, *PLACES)], inside)
+            for place, share in zip(LOOKS, SHARES):
+                self._take(*self.forcing.supplies(at + place * step, inside))
+                given[1:] += step * share * np.stack([self.pure, np.abs(self.pure)])
+                supply = supply + share * self._supply()
+        for i, place in enumerate(PLACES):
+            check()
+            if self.forcing is not None:
+                self._take(*self.forcing.supplies(at + place * step, inside))
+                supply = supply - WEIGHTS[i] * self._supply()
+                given[0] += step * WEIGHTS[i] * self.pure
+            earlier = step * sum((STAGES[i, j] * speeds[j] for j in range(i)), np.zeros((self.m, self.n)))
+            change, flows, made, net, found = self._stage(earlier, step, matrix, invert)
+            speeds.append((change - earlier) / (GAMMA * step))
+            rows.append((flows[:, self.mesh.inner:], made, net))
+            residual = max(residual, found)
+        error = step * sum(e * s for e, s in zip(ERROR, speeds))
+        # What is faster than the step is damped in the error as it is in the solution.
+        error = invert((self.capacity / (GAMMA * step) * error).ravel()).reshape(self.m, self.n)
+        # What the stages took from the sources and the sides, against a finer look at them: a change between two stages is not missed.
+        missed = np.abs(invert(supply.ravel() / GAMMA)).reshape(self.m, self.n) if self.forcing is not None else 0.0
+        values = self.values + change
+        spans = np.maximum(self.spans, np.maximum(self.highest - self.lowest, np.max(np.abs(change), axis=1)))
+        spans = np.maximum(spans, np.ptp(np.concatenate([values, self.start - self.reference[:, None]], axis=1), axis=1))
+        size = np.maximum(spans, 1e-10 * np.max(np.abs(values + self.reference[:, None]), axis=1))
+        ratio = float(np.max(np.max(np.maximum(np.abs(error), missed), axis=1) / np.where(size > 0, size, 1.0))) / tolerance
+        return (ratio if math.isfinite(ratio) else math.inf), (change, flows, made, rows, residual, spans, given)
+
+    def accept(self, step, found):
+        change, flows, made, rows, residual, self.spans, given = found
+        self.given += given
+        self.values = self.values + change
+        self.flowing += self.system.flows(change)
+        self.reacting = self.reacting + self.system.reacted(change)
+        self.gross = self._gross()
+        left = step * sum(b * row[0] for b, row in zip(WEIGHTS, rows))
+        produced = step * sum(b * row[1] for b, row in zip(WEIGHTS, rows))
+        defect = step * sum(b * row[2] for b, row in zip(WEIGHTS, rows))
+        stored = self.capacity * change
+        exchanged = np.sum(np.abs(left), axis=1) + np.sum(np.abs(produced), axis=1) + np.sum(np.abs(stored), axis=1)
+        # Near equilibrium the flows cancel: what is left of them is rounding of what they would be one by one.
+        gross = np.stack([np.sum(self.system.area * e * np.abs(row[self.system.last])) for e, row in zip(self.system.exchange, self.values)]) + np.sum(np.abs(self.supplied), axis=1)
+        scale = np.maximum(exchanged, 1e-5 * step * gross)
+        self.turned += scale
+        scale = np.where(scale > 0, scale, 1.0)
+        self.balance = np.maximum(self.balance, np.abs(stored.sum(axis=1) + left.sum(axis=1) - produced.sum(axis=1)) / scale)
+        self.cell_balance = np.maximum(self.cell_balance, np.max(np.abs(defect), axis=1) / scale)
+        self.residual = max(self.residual, residual)
+        self.stored += stored.sum(axis=1)
+        self.made += produced.sum(axis=1)
+        self.left += np.stack([np.bincount(self.mesh.part, row, len(self.mesh.parts)) for row in left])
+        self.flows, self.producing = flows, made
+
+    def frame(self):
+        leaving = self.flows[:, self.mesh.inner:]
+        storing = self.producing - self.system.outflow(self.flows)
+        values = self.values + self.reference[:, None]
+        return Frame(Solution(values, self.flows, self.system.walls(values, leaving), self.producing, self.residual, self.balance, self.cell_balance, (None,) * self.m),
+                     storing, self.stored.copy(), self.made.copy(), self.left.copy())
+
+    def begin(self):
+        """The rates at the start, before any step."""
+        self.flows, self.producing = self.flowing.copy(), self.source + self.reacting
+        self.flows[:, self.mesh.inner:] -= self.supplied
+        self.spans = np.maximum(self.highest - self.lowest, np.ptp(self.start, axis=1))
+
+
+def march(mesh, coefficients, start, instants, tolerance, keep, forcing=None, longest=None, watch=None):
+    """Advance the fields from ``start`` and call ``keep(number, Frame)`` at each instant. Returns the Record.
+
+    ``forcing`` is needed when sources or given amounts change with time and ``longest(t)`` limits the steps further.
+    ``tolerance`` is the error of one step, relative to the range of each field. ``watch(t, walk)`` is called after each step.
+    """
+    walk = _Walk(mesh, coefficients, start, forcing)
+    walk.begin()
+    keep(0, walk.frame())
+    results = {float(t): number for number, t in enumerate(instants)}
+    near = SAME * (instants[-1] - instants[0])
+    stops = sorted({*results, *(t for t in (forcing.turns if forcing else ()) if min(abs(t - r) for r in results) > near)})
+    steps, rejected, sizes, places, level, before = 0, 0, [], [], 0, None
+    for begins, ends in zip(stops, stops[1:]):
+        interval, place, whole = ends - begins, 0, 2 ** FINEST
+        if before is not None and not math.isclose(before, interval, rel_tol=1e-12):
+            walk.factors, level = OrderedDict(), min(max(0, math.ceil(level + math.log2(interval / before))), FINEST // 2)
+        before = interval
+        while place < whole:
+            at = begins + interval * (place / whole)
+            limit = min(longest(at) if longest else math.inf, 0.5 / walk.growth if walk.growth else math.inf)
+            if limit < interval:
+                level = max(level, math.ceil(math.log2(interval / limit) - 1e-9))
+            # A step of level k starts at a multiple of its own size, so it always reaches the end of the interval exactly.
+            while level < FINEST and (place % (whole >> level) or forcing and not forcing.allows(at, at + interval / 2 ** level)):
+                level += 1
+            if level > FINEST - 8:
+                raise SpatialError('step_too_small', 'spatial', 'At t = ' + format(at, '.6g') + ' s the field, a source or a given amount changes too fast to be followed with this tolerance.')
+            step = interval / 2 ** level
+            error, found = walk.attempt(at, step, level, tolerance)
+            steps += error <= 1
+            if (steps + rejected) * start.size > MAX_WORK:
+                raise SpatialError('too_many_steps', 'time', 'The calculation needs more than ' + format(int(MAX_WORK / start.size), ',') + ' steps on this mesh and only reached t = ' + format(at, '.6g')
+                                   + ' s. Use fewer cells, a shorter duration or a larger tolerance.')
+            wanted = math.log2(max(0.9 * max(error, 1e-8) ** -0.25, 1e-3)) if math.isfinite(error) else -4
+            if error > 1:
+                rejected += 1
+                level += max(1, math.ceil(-wanted))
+                continue
+            walk.accept(step, found)
+            sizes.append(step)
+            places.append(at)
+            place += whole >> level
+            if watch is not None:
+                watch(ends if place == whole else at + step, walk)
+            level = max(0, level - max(0, math.floor(wanted))) if wanted >= 1 else level
+        if ends in results:
+            keep(results[ends], walk.frame())
+    turned = np.where(walk.turned > 0, walk.turned, 1.0)
+    limits = tuple((float(low), float(high)) if free else None for low, high, free in zip(walk.lowest, walk.highest, walk.free))
+    return Record(steps, rejected, min(sizes), max(sizes), float(walk.residual), walk.balance, walk.cell_balance, np.abs(walk.stored + walk.left.sum(axis=1) - walk.made) / turned, limits, walk.spans,
+                  (np.array(places), np.array(sizes)), tuple(walk.given))

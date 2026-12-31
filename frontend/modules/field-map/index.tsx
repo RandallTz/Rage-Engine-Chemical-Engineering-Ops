@@ -8,6 +8,7 @@ export type FieldMapProps = {
   /** What the map shows, for example "Temperature". */ label: string; unit: string;
   x: FieldAxis; y: FieldAxis; values: Values;
   /** `diverging` is for a signed quantity: zero has the neutral colour. */ scale?: Scale;
+  /** Forces the limits of the colours, for example to compare several instants. Values outside take the colour of the end. */ range?: [number, number];
   /** About how many contour lines; 0 draws none. */ lines?: number;
   /** Marks the row or column that a profile shows. */ cut?: { along: 'x' | 'y'; at: number };
   /** Called with the cell that the reader chooses by a click or with Enter. */ onPick?: (cell: { i: number; j: number }) => void;
@@ -17,7 +18,7 @@ const plain = (v: number) => (v !== 0 && (Math.abs(v) >= 1e6 || Math.abs(v) < 1e
 const LEFT = 58, TOP = 10, BOTTOM = 44, BAR = 106;
 
 /** A field on a rectangular mesh: one colour for each cell, contour lines, a scale, and the value under the pointer or the arrow keys. */
-export default function FieldMap({ label, unit, x, y, values, scale = 'sequential', lines = 8, cut, onPick, format = plain }: FieldMapProps) {
+export default function FieldMap({ label, unit, x, y, values, scale = 'sequential', range: fixed, lines = 8, cut, onPick, format = plain }: FieldMapProps) {
   const box = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), help = useId(), bar = useId();
   const [width, setWidth] = useState(720), [cell, setCell] = useState<{ i: number; j: number } | null>(null);
   useEffect(() => {
@@ -25,7 +26,8 @@ export default function FieldMap({ label, unit, x, y, values, scale = 'sequentia
     watch.observe(box.current!); return () => watch.disconnect();
   }, []);
   const cx = useMemo(() => centres(x.edges), [x.edges]), cy = useMemo(() => centres(y.edges), [y.edges]);
-  const found = useMemo(() => range(values), [values]), ends = found && limits(found, scale);
+  const [least, most] = fixed ?? [];
+  const found = useMemo<[number, number] | null>(() => { const own = range(values); return own && least !== undefined && most !== undefined ? [least, most] : own; }, [values, least, most]), ends = found && limits(found, scale);
   const isolines = useMemo(() => (found ? contours(cx, cy, values, levels(found[0], found[1], lines)) : []), [found, cx, cy, values, lines]);
   const size = plotSize(x.edges, y.edges, width - LEFT - BAR, 90, 520), w = size.width, h = size.height;
   const x0 = x.edges[0], x1 = x.edges[x.edges.length - 1], y0 = y.edges[0], y1 = y.edges[y.edges.length - 1];

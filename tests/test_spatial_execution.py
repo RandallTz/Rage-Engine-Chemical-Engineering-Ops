@@ -211,9 +211,9 @@ def test_models_outside_the_executed_form_are_refused_with_their_place():
     assert prepare({'draft': radiating.draft, 'spatialExecution': None})['sides'][3]['conditions'][0]['kind'] == 'flux'
 
 
-def test_time_is_refused():
+def test_a_steady_field_in_a_balance_with_time_is_refused():
     d = closed(Deduction(steady=False, parameters=[('T_w', K)]))
-    assert preview_refusal(d.draft)['code'] == 'transient'
+    assert preview_refusal(d.draft)['code'] == 'mixed_time'
 
 
 def test_a_product_rule_form_is_not_conservative():

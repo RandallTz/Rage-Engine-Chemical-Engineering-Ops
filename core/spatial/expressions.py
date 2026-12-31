@@ -3,6 +3,8 @@
 Coefficients are sympy expressions built node by node (text is never parsed),
 and ``evaluate`` walks them with NumPy (nothing is compiled).
 """
+import math
+
 import numpy as np
 import sympy as sp
 
@@ -13,10 +15,11 @@ FUNCTIONS = {'exp': (sp.exp, np.exp), 'log': (sp.log, np.log), 'sin': (sp.sin, n
              'atan': (sp.atan, np.arctan), 'abs': (sp.Abs, np.abs)}
 _NUMERIC = {**{symbolic: numeric for symbolic, numeric in FUNCTIONS.values()}, sp.sign: np.sign}
 # Keys of a linear form: FREE, (VALUE, u), (GRADIENT, u), (SLOPE, u, axis) for the coefficient of du/dx and
-# (FLUX, u, axis) for the K of d/dx(K du/dx).
+# (FLUX, u, axis) for the K of d/dx(K du/dx). (RATE, u) is the coefficient of du/dt.
 MAX_STEPS = 20
+ROUNDING = 1e-14        # of the terms of a sum: a root of something less negative than this is the root of zero
 FREE = ('free',)
-VALUE, GRADIENT, SLOPE, FLUX = 'value', 'gradient', 'slope', 'flux'
+VALUE, GRADIENT, SLOPE, FLUX, RATE = 'value', 'gradient', 'slope', 'flux', 'rate'
 
 
 def symbol(name):
@@ -61,8 +64,6 @@ class Reader:
             name = tree['id']
             if name in self.unknowns:
                 return {(VALUE, name): sp.S.One}
-            if self.time is not None and name == self.time:
-                self.fail('transient', 'the model depends on time; only steady models are executed in space.')
             return {FREE: self.definitions.get(name, symbol(name))}
         if kind == 'suma':
             total = {}
@@ -117,7 +118,7 @@ class Reader:
     def _derivative(self, tree):
         axis, form = tree['respecto'], self._form(tree['expresion'])
         if axis == self.time:
-            self.fail('transient', 'the model has a time derivative; only steady models are executed in space.')
+            return self._rate(form, tree['orden'])
         if axis not in self.axes:
             self.fail('unsupported_form', 'a derivative with respect to ' + str(axis) + ' occurs.')
         for _ in range(tree['orden']):
@@ -142,11 +143,101 @@ class Reader:
             form = result
         return form
 
+    def _rate(self, form, order):
+        if order != 1:
+            self.fail('unsupported_form', 'a second derivative in time occurs; only balances of the first order in time are executed.')
+        result = {}
+        for key, value in form.items():
+            if value == 0:
+                continue
+            if self.depends(value, self.time) and (key != FREE or any(self.time in self.varies.get(str(s), ()) for s in value.free_symbols)):
+                self.fail('time_dependent_coefficient', 'the amount that is stored has a factor that changes with time, so its rate is not a constant times the rate of the field. '
+                          'Record in Model that this factor does not depend on time.')
+            if key == FREE:
+                result[FREE] = result.get(FREE, sp.S.Zero) + sp.diff(value, symbol(self.time))
+            elif key[0] == VALUE:
+                result[(RATE, key[1])] = value
+            else:
+                self.fail('unsupported_form', 'the rate of a gradient or of a flux occurs.')
+        return result
+
 
 def settled(expression, operation=lambda e: sp.cancel(sp.together(e))):
     """``operation`` done around the functions of the expression and not inside: exp(a + b) stays one number that can be written."""
     names = {part: sp.Dummy(real=True) for part in expression.atoms(sp.Function)}
     return operation(expression.xreplace(names)).xreplace({name: part for part, name in names.items()})
+
+
+def groups_of(expression, names):
+    """[({names in it}, factor)]: a product as factors that share none of ``names``; the one without any of them comes first, if there is one.
+
+    exp(a(x) + b(t)) is a product too. Nothing else is multiplied out: a square of a difference stays as it is written.
+    """
+    factors, names = [], {symbol(n) for n in names}
+    for factor in sp.Mul.make_args(expression):
+        inside = factor.args[0] if factor.func is sp.exp else sp.S.Zero
+        outside, inside = inside.as_independent(sp.Add) if inside.is_Mul else (sp.S.One, inside)
+        if inside.is_Add:
+            shares = {}
+            for term in inside.args:
+                key = frozenset(term.free_symbols & names)
+                shares[key] = shares.get(key, sp.S.Zero) + term
+            still = shares.pop(frozenset(), sp.S.Zero)
+            if still != 0 and shares:
+                # exp((a - b)/c) is one number that can be written, and exp(-b/c) may not be: a constant stays with the terms it is subtracted from.
+                for term in sp.Add.make_args(still):
+                    near = max(sorted(shares, key=lambda k: sorted(map(str, k))), key=lambda k: len(shares[k].free_symbols & term.free_symbols))
+                    shares[near] += term
+            elif still != 0:
+                shares = {frozenset(): still}
+            factors += [sp.exp(outside * part, evaluate=False) for part in shares.values()]
+        else:
+            factors.append(factor)
+    groups = []
+    for factor in factors:
+        inside = factor.free_symbols & names
+        alike = [g for g in groups if g[0] & inside or not g[0] and not inside]
+        joined = inside.union(*(g[0] for g in alike))
+        groups = [g for g in groups if g not in alike] + [(joined, [*(f for g in alike for f in g[1]), factor])]
+    return sorted((({s.name for s in inside}, parts[0] if len(parts) == 1 else sp.Mul(*parts, evaluate=False)) for inside, parts in groups), key=lambda g: (len(g[0]) > 0, sorted(g[0])))
+
+
+def separated(expression, time, axes):
+    """[(factor without position, factor with position)] whose products add up to the expression, or None when no such sum was found."""
+    def split(term):
+        groups = groups_of(term, {time, *axes})
+        if any(time in names and len(names) > 1 for names, _ in groups):
+            return None
+        return tuple(sp.Mul(*(f for names, f in groups if bool(names & set(axes)) == placed), evaluate=False) for placed in (False, True))
+    for terms in ([expression], sp.Add.make_args(expression), sp.Add.make_args(sp.expand_mul(expression, deep=False))):
+        parts = [split(term) for term in terms]
+        if len(parts) <= MAX_STEPS and all(parts):
+            return parts
+    return None
+
+
+def fixed(expression, environment, time):
+    """(expression, environment) with every part that does not contain ``time`` already evaluated."""
+    values = {}
+
+    def walk(part):
+        if time not in part.free_symbols:
+            value = evaluate(part, environment)
+            size = np.abs(value)
+            if (part.is_Mul or part.is_Pow) and not np.all((size > 1e-250) & (size < 1e250)):
+                # Too small or too large to keep its digits: what multiplies it may be the opposite.
+                return part.func(*(a if a.is_number else walk(a) for a in part.args), evaluate=False)
+            name = 'part ' + str(len(values))
+            values[name] = value
+            return symbol(name)
+        if part.is_Symbol:
+            return part
+        still = [a for a in part.args if time not in a.free_symbols]
+        if (part.is_Add or part.is_Mul) and len(still) > 1:
+            return part.func(walk(part.func(*still)), *(walk(a) for a in part.args if time in a.free_symbols), evaluate=False)
+        # A whole exponent or a number stays as it is: other rules hold for it than for a value.
+        return part.func(*(a if a.is_number and part.is_Pow else walk(a) for a in part.args), evaluate=False)
+    return walk(expression), values
 
 
 def _vanishes(expression):
@@ -177,26 +268,89 @@ def _apart(part):
     return part if below.is_number else sp.Abs(above) / sp.Abs(below)
 
 
+def _inside(part):
+    """The factors of what is inside an absolute value: abs(a b) turns where a does and where b does."""
+    return [f for f in sp.Mul.make_args(sp.factor_terms(part.args[0])) if not f.is_number]
+
+
+def _below(expression):
+    """What divides something in the expression, by itself or inside an absolute value."""
+    found = {f for p in expression.atoms(sp.Pow) if p.exp.is_Integer and p.exp.is_negative for f in sp.Mul.make_args(sp.factor_terms(p.base))}
+    return found | {f for part in found if isinstance(part, sp.Abs) for f in _inside(part)}
+
+
 def _steps_of(expression):
-    """The absolute values that divide something."""
-    below = [p.base for p in expression.atoms(sp.Pow) if p.exp.is_Integer and p.exp.is_negative]
-    return sorted({f for b in below for f in sp.Mul.make_args(sp.factor_terms(b)) if isinstance(f, sp.Abs)}, key=str)
+    """What is inside an absolute value and also divides something."""
+    below = _below(expression)
+    return sorted({f for part in expression.atoms(sp.Abs) for f in _inside(part) if f in below or -f in below}, key=str)
+
+
+def _signed(expression, inside, sign):
+    """The expression where ``inside`` has the given sign."""
+    def one(part):
+        factors = _inside(part)
+        if inside not in factors and -inside not in factors:
+            return part
+        return sign * inside * sp.Abs(sp.cancel(part.args[0] / inside))
+    return expression.replace(lambda e: isinstance(e, sp.Abs), one)
+
+
+def _simplified(expression, inside):
+    """``settled`` for what ``inside`` divides: every other power of a sum stays as it is written."""
+    def closed(part):
+        return part.is_Function or part.is_Pow and part.exp.is_Integer and abs(part.exp) > 1 and part.base.is_Add and not settled(part.base / inside).is_number
+
+    def within(part):
+        if not {inside, -inside} & _below(part):
+            return part
+        return part.func(*(_simplified(a, inside) for a in part.args)) if closed(part) else part.func(*(within(a) for a in part.args)) if part.args else part
+    expression = within(expression)
+    names = {p: sp.Dummy(real=True) for p in expression.atoms(sp.Pow) if closed(p)}
+    return settled(expression.xreplace(names)).xreplace({name: p for p, name in names.items()})
+
+
+def _step(expression, inside):
+    """The expression with sign(inside) in the place of the quotients of ``inside`` and its absolute value. The rest keeps its form."""
+    if inside not in _steps_of(expression) and -inside not in _steps_of(expression):
+        return expression
+    if expression.is_Mul:
+        def touched(factor):
+            if any(inside in _inside(a) or -inside in _inside(a) for a in factor.atoms(sp.Abs)) or {inside, -inside} & _below(factor):
+                return True
+            return factor.is_Add and inside.free_symbols <= factor.free_symbols and inside not in _below(settled(factor / inside)) and -inside not in _below(settled(factor / inside))
+        rest = [a for a in expression.args if not touched(a)]
+        if rest:
+            return sp.Mul(*rest, _step(sp.Mul(*(a for a in expression.args if a not in rest)), inside))
+    if expression.is_Add:
+        terms = sp.Add(*(_step(a, inside) for a in expression.args))
+        if not {inside, -inside} & _below(terms):
+            return terms
+    # abs(a) = s a with s = 1 or -1, and any f(s) is (f(1) + f(-1))/2 + s (f(1) - f(-1))/2.
+    one, other = (_simplified(_signed(expression, inside, s), inside) for s in (1, -1))
+    mean, half = _simplified((one + other) / 2, inside), _simplified((one - other) / 2, inside)
+    if half == 0:
+        return mean
+    ratio = _simplified(mean / half, inside)
+    # As a product it is exactly zero where the step is, and not a difference of two equal numbers.
+    return half * (ratio + sp.sign(inside)) if ratio.is_number else mean + sp.sign(inside) * half
 
 
 def steps(expression):
-    """a/abs(a), an ideal step, written with sign(a), so that nothing is divided by zero where it jumps."""
-    if not any(p.base.has(sp.Abs) for p in expression.atoms(sp.Pow) if p.exp.is_negative):
+    """a/abs(a) or abs(a)/a, an ideal step, written with sign(a), so that nothing is divided by zero where it jumps."""
+    plain = expression.replace(lambda e: isinstance(e, sp.Abs), _apart)
+    if not _steps_of(plain):
         return expression
-    expression = settled(expression.replace(lambda e: isinstance(e, sp.Abs), _apart))
+    # Equal exponentials that are written in two ways take the form of the first, or their difference would not be seen to be zero.
+    alike, forms = {}, {}
+    for part in sorted(plain.atoms(sp.exp), key=sp.default_sort_key):
+        forms[part] = alike.setdefault(sp.expand(part.args[0]), part)
+    plain = plain.xreplace(forms)
     for _ in range(MAX_STEPS):
-        found = _steps_of(expression)
+        found = _steps_of(plain)
         if not found:
             break
-        inside = found[-1].args[0]
-        # abs(a) = s a with s = 1 or -1, and any f(s) is (f(1) + f(-1))/2 + s (f(1) - f(-1))/2.
-        one, other = (settled(expression.xreplace({found[-1]: s * inside})) for s in (1, -1))
-        expression = settled((one + other) / 2) + sp.sign(inside) * settled((one - other) / 2)
-    return expression
+        plain = _step(plain, found[-1])
+    return plain
 
 
 def _gathered(product):
@@ -206,7 +360,7 @@ def _gathered(product):
         return product
     base, power = min(sums, key=lambda a: a.as_base_exp()[1]).as_base_exp()      # a denominator first
     part = sp.exp(sum(a.args[0] for a in outside) / power)
-    inside = sp.Add(*(sp.powsimp(a * part, combine='exp') for a in base.args))
+    inside = sp.Add(*(sp.powsimp(a * part, combine='exp').replace(lambda e: e.is_Mul, _gathered) for a in base.args))
     return sp.Mul(*(a for a in product.args if a not in outside and a != base ** power), inside ** power)
 
 
@@ -218,7 +372,19 @@ def gathered(expression):
 def evaluate(expression, environment):
     """Value of a coefficient; ``environment`` maps names to numbers or arrays that broadcast together."""
     value, power = _scaled(expression, environment)
-    return value if power is None else value * np.exp(power)
+    if power is None:
+        return value
+    half = np.exp(np.where(np.asarray(value) == 0, 0.0, power) / 2)      # the whole power may be too large by itself, and zero stays zero
+    return value * half * half
+
+
+def _size(expression, environment):
+    """The size of the terms that a sum adds: its rounding is a small part of them, and not of the sum."""
+    if expression.is_Add:
+        return sum(_size(a, environment) for a in expression.args)
+    if expression.is_Mul:
+        return math.prod(_size(a, environment) for a in expression.args)
+    return np.abs(evaluate(expression, environment))
 
 
 def _scaled(expression, environment):
@@ -238,19 +404,38 @@ def _scaled(expression, environment):
         largest = np.where(np.isfinite(largest), largest, 0.0)
         return sum(np.where(np.asarray(value) == 0, 0.0, value * np.exp(np.minimum(power - largest, 0.0))) for value, power in parts), largest
     if expression.is_Mul:
-        result, total = 1.0, None
+        values, total = [], None
         for item in expression.args:
             value, power = _scaled(item, environment)
-            result = result * value
+            values.append(np.asarray(value, dtype=float))
             total = power if total is None else total if power is None else total + power
+        result = math.prod(values)
+        far = ~((np.abs(result) > 1e-250) & (np.abs(result) < 1e250))
+        if np.any(far):             # the product may be too large to be written before the factor that makes it small
+            far = far & np.all([np.isfinite(v) & (v != 0) for v in np.broadcast_arrays(*values)], axis=0)
+        if np.any(far):
+            result = np.where(far, math.prod(np.sign(v) for v in values), result)
+            total = np.where(far, sum(np.log(np.where(far, np.abs(v), 1.0)) for v in values), 0.0) + (0.0 if total is None else total)
         return result, total
     if expression.is_Pow:
         exponent = expression.exp
         exponent = int(exponent) if exponent.is_Integer else evaluate(exponent, environment)
         value, power = _scaled(expression.base, environment)
-        return np.asarray(value, dtype=float) ** exponent, None if power is None else power * exponent
+        value = np.asarray(value, dtype=float)
+        if not expression.exp.is_Integer and np.any(value < 0):
+            value = np.where((value < 0) & (-value <= ROUNDING * _size(expression.base, environment)), 0.0, value)
+        found = value ** exponent
+        if expression.exp.is_Integer and abs(exponent) > 1:
+            far = (value != 0) & np.isfinite(value) & ~((np.abs(found) > 1e-250) & (np.abs(found) < 1e250))
+            if np.any(far):         # its logarithm can be written
+                found = np.where(far, np.sign(value) ** exponent, found)
+                return found, np.where(far, exponent * np.log(np.where(far, np.abs(value), 1.0)), 0.0) + (0.0 if power is None else power * exponent)
+        return found, None if power is None else power * exponent
     if expression.func is sp.exp:
         return 1.0, np.clip(evaluate(expression.args[0], environment), -1e300, 1e300)
+    if expression.func is sp.log:
+        value, power = _scaled(expression.args[0], environment)
+        return np.log(value) + (0.0 if power is None else power), None
     if expression.func in _NUMERIC:
         return _NUMERIC[expression.func](evaluate(expression.args[0], environment)), None
     raise SpatialError('unsupported_function', str(expression.func), 'The term ' + str(expression) + ' is not evaluated in space.')

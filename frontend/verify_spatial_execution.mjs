@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { load } from './modules/load-module.mjs';
 
 const sample = JSON.parse(fs.readFileSync('testing/spatialExecution.json', 'utf8')), copy = (v) => structuredClone(v);
-const { emptySpatialDraft, fieldQuantities, fluxQuantities, openSides, spatialDraftOf, spatialSteps } = load('app/models/spatialOperations');
+const { START, hasStart, emptySpatialDraft, fieldQuantities, fluxQuantities, openSides, spatialDraftOf, spatialSteps } = load('app/models/spatialOperations');
 const selection = load('app/models/spatialSelection'), { leerResultados } = load('motores/resultados/lector'), { readSpatialRecipe } = load('motores/resultados/spatial');
 
 // 1. The panel writes the same operations as the reference deduction.
@@ -73,7 +73,7 @@ const extent = [{ id: 'x', lower: 0, upper: 0.123456 }, { id: 'y', lower: 0, upp
 assert.deepEqual(freeBox(extent, []), { x: ['0', '12.3456'], y: ['0', '7'] }); assert.deepEqual(freeBox(extent, [part('0', '6')]).x, ['6', '12.3456']); assert.deepEqual(freeBox(extent, [part('30', '50', 'mm')]).x, ['5', '12.3456']);
 assert.deepEqual(freeBox(extent, [part('0', '6'), part('8', '12.3456')]).x, ['6', '8']); assert.deepEqual(freeBox(extent, [part('', '6')]).x, ['0', '12.3456']);
 readSpatialPreview(copy(sample.meshPreview), 'plate'); assert.throws(() => readSpatialPreview(copy(sample.meshPreview), 'other')); const torn = copy(sample.meshPreview); torn.mesh.axes[0].edges[2] = 0; assert.throws(() => readSpatialPreview(torn, 'plate'));
-for (const change of [(r) => { r.version = 2; }, (r) => { r.extra = 1; }, (r) => { r.mesh.x.cells = 1.5; }, (r) => { r.values.T_w.text = 80; }, (r) => { r.regions[0].box.x = ['1']; }, (r) => { delete r.fields.k.background; }]) { const bad = copy(sample.recipe); change(bad); assert.throws(() => readSavedSpatial({ version: 1, recipe: bad })); }
+for (const change of [(r) => { r.version = 2; }, (r) => { r.time = { duration: '1', unit: 's', intervals: 2, tolerance: '1e-5' }; }, (r) => { r.extra = 1; }, (r) => { r.mesh.x.cells = 1.5; }, (r) => { r.values.T_w.text = 80; }, (r) => { r.regions[0].box.x = ['1']; }, (r) => { delete r.fields.k.background; }]) { const bad = copy(sample.recipe); change(bad); assert.throws(() => readSavedSpatial({ version: 1, recipe: bad })); }
 
 // 3. The model: the sheet that stores it, its identity, and the transport.
 const { firmaHoja } = load('app/motor/modeloHojaMotor'), { nuevaHoja, normalizarHoja, duplicarHoja } = load('app/motor/hojasMotor'), { modelRequest } = load('app/models/modelRequest');
@@ -107,5 +107,25 @@ leerResultados(copy(sample.species.result)); readSpatialPreview(copy(sample.spec
 const box = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: sample.species.result }));
 for (const text of ['Mass concentration in the body at z', 'Cut across x', 'Mass flow through each side', 'kg/s', 'Impermeable', 'Mass transfer', '648 cells']) assert.ok(box.includes(text), text);
 assert.doesNotMatch(box, /NaN|Infinity|undefined|Heat|Temperature/);
+// 6. A model that changes in time: its operations, its times and its history.
+{
+  const { before, recorded: expected, draft, preview, recipe, meshPreview, result } = sample.transient, body = before.spatial.domains[0].id, named = (name) => before.quantities.find((q) => q.name === name).id;
+  assert.deepEqual(fieldQuantities(before).map((q) => q.name), ['T(x, y, t)']);
+  const start = { ...emptySpatialDraft(), side: START, value: plain(named('T_0')) }, [step] = spatialSteps('declare_condition', start, before, [], 'r'), { reason: a, ...mine } = step(before), { reason: b, ...theirs } = strip(expected.at(-1));
+  assert.deepEqual(mine, theirs); const form = spatialDraftOf(expected.at(-1), before, (text) => plain(text ?? '')); assert.equal(form.side, START); assert.equal(form.value.text, start.value.text);
+  assert.ok(!hasStart(before, body)); assert.ok(hasStart({ ...before, definition: draft.definition }, body)); assert.deepEqual(openSides({ ...before, definition: draft.definition }, body), []);
+  assert.match(spatialSteps('declare_condition', { ...start, value: plain('') }, before, [], 'r'), /value at the start/); assert.match(spatialSteps('declare_condition', start, sample.before, [], 'r'), /does not depend on time/);
+  const empty = recipeFor(preview); assert.equal(empty.version, 2); assert.equal(empty.time.duration, ''); readSpatialRecipe(empty); assert.deepEqual(recipeFor(preview, recipe), recipe); assert.equal(recipeFor(sample.preview, recipe).time, undefined, 'a steady model has no times');
+  readSpatialPreview(copy(meshPreview), meshPreview.modelId); const lost = copy(meshPreview); lost.time.starts = []; assert.throws(() => readSpatialPreview(lost, meshPreview.modelId));
+  for (const change of [(r) => { delete r.time; }, (r) => { r.time.intervals = 1.5; }, (r) => { r.time.duration = 3; }, (r) => { r.version = 1; }]) { const bad = copy(recipe); change(bad); assert.throws(() => readSpatialRecipe(bad)); }
+  leerResultados(copy(result)); const by = (r, name) => r.series.find((s) => s.id === name).valores, of = (r) => r.procedencia.spatial;
+  for (const [name, change] of Object.entries({
+    stored: (r) => { by(r, 'stored:T')[2] = 0; }, left: (r) => { by(r, 'left:T:left')[3] += 1e6; }, zero: (r) => { by(r, 'made:T')[0] = 5; }, storing: (r) => { by(r, 'storing:T')[2] = 0; }, total: (r) => { by(r, 'total:T:left')[1] = 0; }, cold: (r) => { by(r, 'field:T')[2][1][1] = -5; }, flux: (r) => { by(r, 'flux:T:x')[2][1][1] += 1e5; },
+    instant: (r) => { r.ejes[0].valores[2] = 299; }, steps: (r) => { of(r).time.steps = 2; }, tolerance: (r) => { of(r).time.tolerance = 1e-3; }, check: (r) => { of(r).time.checkTolerance = 1e-3; }, duration: (r) => { of(r).time.duration = 60; }, none: (r) => { delete of(r).time; }, version: (r) => { of(r).version = 1; }, unresolved: (r) => { of(r).sides[0].conditions[0].unresolved = []; },
+    notices: (r) => { of(r).notices = []; }, estimate: (r) => { of(r).errorEstimate.fields.T.maximum.pop(); }, unit: (r) => { of(r).fields[0].amountUnit = 'W'; }, balance: (r) => { r.verificaciones = r.verificaciones.filter((c) => c.id !== 'accumulated_balance:T'); } })) { const bad = copy(result); change(bad); assert.throws(() => leerResultados(bad), undefined, name); }
+  const page = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result }));
+  for (const text of ['Instant shown', 't = 1,200 s', 'Temperature in the body at t = 1,200 s', 'Stored by the body', 'History', 'Heat that leaves through each side', 'Amount stored in the body since the start', 'Out through left', 'Amount, J/m', 'same meaning at every instant', ' steps, from ']) assert.ok(page.includes(text), text);
+  assert.doesNotMatch(page, /NaN|Infinity|undefined/);
+}
 const heat = (side) => sample.result.series.find((s) => s.id === `total:T:${side}`).valores; assert.ok(Math.abs(['left', 'right', 'bottom', 'top'].reduce((sum, side) => sum + heat(side), 0) - 1000) < 1e-6, '50 kW/m3 in 0.02 m2');
 console.log('spatial execution: recorded operations, mesh, data, staleness, transport, results and refusals verified');
