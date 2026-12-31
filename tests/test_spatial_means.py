@@ -161,13 +161,27 @@ def test_high_powers_of_two_coordinates_and_exponentials_beside_a_number():
     assert found.mean() == pytest.approx(math.exp(820 - 100 * math.log(3600)) / 820, rel=1e-6)
 
 
+@pytest.mark.parametrize('w', [1e-4, 4.2e-4, 1.0, 11.0, 342.8])
+def test_no_step_of_a_product_loses_its_digits(w):
+    """A half-integer power beside an integer one, and partial products that are almost zero, gave zero or a wrong amount without a notice."""
+    x, y, s = map(symbol, ('x', 'y', 'w'))
+    edges = np.linspace(0, w, 11)
+    half, _ = means([((x ** 2 + s ** 2) ** sp.Rational(99, 2)) * s ** -99], {'w': w}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+    assert half.mean() == pytest.approx(quad(lambda u: (1 + u * u) ** 49.5, 0, 1, epsabs=0, epsrel=1e-11)[0], rel=1e-6)
+    for scale, first, second in ((1000, 40, 40), (60, 50, 25)):
+        places = np.linspace(0, scale * w, 200)[1:]
+        found = evaluate((x / (scale * s)) ** first * (y / (scale * s)) ** second, {'x': places, 'y': places[::-1], 'w': w})
+        exact = np.exp(first * np.log(places / (scale * w)) + second * np.log(places[::-1] / (scale * w)))
+        assert found == pytest.approx(exact, rel=1e-10, abs=0)
+
+
 def test_bounds_hold_the_values_of_random_high_powers():
     x, w = symbol('x'), symbol('w')
     random = np.random.default_rng(4)
     bases = (x / w, (x - w) / (3600 * w), (x + 2 * w) / w, x ** 2 / w ** 2 + 1, 1 / (x / w + 3), sp.exp(x / w) / 3, 1 - x / w)
     for _ in range(150):
         size, begin = 10 ** random.uniform(-5, 4), random.uniform(-1.5, 1.2)
-        e = sp.Integer(random.choice([1, -5, 1000000])) * sp.Mul(*(bases[random.integers(len(bases))] ** int(random.choice([99, 100, -100, 45, 3])) for _ in range(random.integers(1, 4))))
+        e = sp.Integer(random.choice([1, -5, 1000000])) * sp.Mul(*(bases[random.integers(len(bases))] ** int(random.choice([99, 100, -100, 45, 3, 15])) for _ in range(random.integers(1, 4))))
         ends = begin * size, (begin + 10 ** random.uniform(-3, 0.3)) * size
         with np.errstate(all='ignore'):
             low, high = bounds(e, {'w': size, 'x': ends})
@@ -353,6 +367,12 @@ def test_numbers_too_large_are_refused_with_their_reason(change):
     model.temperature_on('left', 'T_w')
     model.gradient_on('right')
     refused('not_finite', lambda: run(model, 10, {'S_0': (1e3, 'W/m3'), 'T_w': (300.0, 'K'), 'k': (1.0, 'W/(m*K)'), **change}))
+
+
+def test_a_half_integer_power_through_the_program():
+    result = heated('S_0*((R^2+x^2)/R^2)^49.5', {'S_0': 1.0, 'R': 1e-4}, (20,), sizes=('0.01',))
+    exact = 1e-4 * quad(lambda u: (1 + u * u) ** 49.5, 0, 1, epsabs=0, epsrel=1e-11)[0]
+    assert float(of(result, 'production:T')) == pytest.approx(exact, rel=1e-6)
 
 
 def test_the_reader_refuses_a_repeated_notice_and_a_flow_against_the_values():

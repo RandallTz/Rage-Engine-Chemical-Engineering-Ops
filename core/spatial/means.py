@@ -29,7 +29,7 @@ EVERYWHERE = (-np.inf, np.inf)
 WAVES = (sp.sin, sp.cos)
 SMALLEST, LARGEST = 5e-324, 1.7e308
 ROOM = 1e-9                 # rounding of the bounds, of the largest one
-HIGH = 20                   # powers whose numbers may be too small or too large to be written
+HIGH = 10                   # powers whose numbers may be too small or too large to be written
 RISING = {sp.sinh: np.sinh, sp.tanh: np.tanh, sp.atan: np.arctan, sp.sign: np.sign}
 # Gauss points and weights on a piece of size one. A corner of the expression can make two rules agree by chance, so three rules are compared.
 FOUR = (np.polynomial.legendre.leggauss(4)[0] / 2, np.polynomial.legendre.leggauss(4)[1] / 2)
@@ -58,8 +58,8 @@ def _power(low, high, exponent):
 
 def _far(factor):
     if factor.is_Pow:
-        return factor.exp.is_Integer and abs(int(factor.exp)) >= HIGH
-    return factor.is_Rational and factor != 0 and abs(math.log(abs(factor.p)) - math.log(factor.q)) > 575
+        return factor.exp.is_Rational and abs(factor.exp) >= HIGH
+    return factor.is_Rational and factor != 0 and abs(math.log(abs(factor.p)) - math.log(factor.q)) > 345
 
 
 def _through_logarithms(factors, ranges, slopes):
@@ -72,13 +72,15 @@ def _through_logarithms(factors, ranges, slopes):
             sign = -sign if f < 0 else sign
         elif f.func is sp.exp:
             low, high = bounds(f.args[0], ranges, slopes)
-        elif f.is_Pow and f.exp.is_Integer:
-            exponent = int(f.exp)
+        elif f.is_Pow and f.exp.is_Rational:
+            exponent = int(f.exp) if f.exp.is_Integer else float(f.exp)
             first, last = bounds(f.base, ranges, slopes)
+            if not f.exp.is_Integer:
+                first, last = np.maximum(first, 0.0), np.maximum(last, 0.0)
             sizes = np.abs(first), np.abs(last)
             low, high = (exponent * np.log(v) for v in (np.where((first < 0) & (last > 0), 0.0, np.minimum(*sizes)), np.maximum(*sizes)))
             low, high = (low, high) if exponent > 0 else (high, low)
-            if exponent % 2:
+            if f.exp.is_Integer and exponent % 2:
                 sign = sign * np.where(first >= 0, 1.0, np.where(last <= 0, -1.0, 0.0))
         else:
             left.append(f)
