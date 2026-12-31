@@ -67,7 +67,7 @@ def read_operation(op):
         value, field = CLOSES[op['closes']]
         if value != ('right' in op) or field != ('symbol' in op):
             raise MathematicsError('An inlet names the transported field and its value in the entering stream; a given flux names its value; an outlet or a closed side has neither.')
-        if len(op.get('domains') or []) != 1:
+        if not isinstance(op.get('domains'), list) or len(op['domains']) != 1:
             raise MathematicsError('Select exactly one declared spatial domain.')
     elif 'closes' in op:
         raise MathematicsError('Only a condition on a flux says which flux it closes.')
@@ -362,20 +362,60 @@ def _violated(value, vector):
     return value is not None and value != 0 and not value.atoms(AppliedUndef) - vector.atoms(AppliedUndef)
 
 
+def _without_vectors(expression):
+    """Fields of an expression, without those that only give the components of a velocity."""
+    return {f for f in expression.xreplace({v: sp.Dummy() for v in expression.atoms(ChartVector)}).atoms(AppliedUndef)}
+
+
+def _moved(equation):
+    """What a balance stores and what its given velocity carries, as one scalar for each velocity."""
+    parts = [d.expr for d in equation.atoms(sp.Derivative) if any(not is_coordinate(v) for v in d.variables)]
+    parts += [a.args[1] for a in equation.atoms(Advection)]
+    return parts + [scalar for d in equation.atoms(Divergence) for scalar in _carried(d.args[0])[0].values()]
+
+
+def _solves_for_data(equation, data):
+    """Data of the velocity that this balance would determine, because nothing else in it is stored or carried.
+
+    A given field may accompany the unknown: rho_s(x) in d(rho_s w)/dt, or p(x, t) in the pressure work. The density of
+    the mixture is no unknown of a balance that also carries something else. A balance of data only is a condition on
+    the data, and it is admitted when they satisfy it: rho_s(x) with the velocity G/rho_s(x) in the total mass.
+    """
+    fields = {f for part in _moved(equation) for f in _without_vectors(part)}
+    given = {f for f in fields if f.func in data}
+    if not given or any(not f.func.__name__.startswith('rho_mixture__') for f in fields - given):
+        return set()
+    residual = sp.expand(equation.lhs - equation.rhs, deep=False)
+    if _without_vectors(residual) <= given:
+        for divergence in residual.atoms(Divergence):
+            carried, rest = _carried(divergence.args[0])
+            values = [_check_velocity(vector, scalar, sp.S.Zero)[0] for vector, scalar in carried.items()]
+            if rest != 0 or None in values:
+                return given
+            residual = residual.xreplace({divergence: sp.Add(*values)})
+        if sp.simplify(residual.doit()) == 0:
+            return set()
+    return given
+
+
 def _data_as_unknown(graph, created):
     """A field given as data of a velocity cannot become the unknown that the same velocity carries or that diffuses."""
     data = {f.func for n in graph.nodes.values() if n.rule == 'prescribed_velocity' for f in n.equation.rhs.atoms(AppliedUndef)}
     if not data:
         return
     for key in created:
-        equation = graph.nodes[key].equation
-        if not isinstance(equation, sp.Equality) or graph.nodes[key].rule == 'prescribed_velocity':
+        node, used = graph.nodes[key], set()
+        if not isinstance(node.equation, sp.Equality) or node.rule == 'prescribed_velocity':
             continue
-        moved = [g.args[0] for g in equation.atoms(Gradient)] + [a.args[1] for a in equation.atoms(Advection)] + [d.args[0] for d in equation.atoms(StateDifferential)]
-        moved += [d.expr for d in equation.atoms(sp.Derivative) if any(not is_coordinate(v) for v in d.variables)]
-        used = sorted({str(f) for e in moved for f in e.atoms(AppliedUndef) if f.func in data and f not in {q for v in e.atoms(ChartVector) for q in v.atoms(AppliedUndef)}})
+        # The potential of a flux, or the state of a heat capacity, is an unknown by itself.
+        for operator in node.equation.atoms(Gradient, *((StateDifferential,) if node.rule == 'heat_capacity' else ())):
+            fields = _without_vectors(operator.args[0])
+            if fields and all(f.func in data for f in fields):
+                used |= fields
+        if node.kind == 'balance':
+            used |= _solves_for_data(node.equation, data)
         if used:
-            raise MathematicsError('The given velocity depends on ' + ', '.join(used) + ', and this step makes it an unknown of a balance. The velocity would no longer be given data.')
+            raise MathematicsError('The given velocity depends on ' + ', '.join(sorted(map(str, used))) + ', and this step makes it an unknown of a balance. The velocity would no longer be given data.')
 
 
 def recheck(graph, created):

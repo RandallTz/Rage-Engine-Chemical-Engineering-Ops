@@ -377,6 +377,62 @@ class SpeciesTest(Checks):
         text = ' '.join(m.row(rows['outlet'])['derivation']['assumptions'])
         self.assertIn('only the diffusive flux', text)
 
+    def test_a_condition_keeps_the_unit_of_its_side(self):
+        """The coordinate at a side is a length: S/r at r = 3 is S/(3 m), and the document writes it as r, read at that side."""
+        D, S, feed, rho = map(mp.mpf, ('0.5', '0.8', '5', '3'))
+        profile = lambda r: r**2 + 1  # noqa: E731
+        fields = {'rho__dominio__None': (profile, ['r'])}
+        for chart, n, unit in (('cylindrical', 1, 'm2/s'), ('spherical', 2, 'm3/s')):
+            with self.subTest(chart=chart):
+                m = species(('S/r^' + str(n), '0', '0'), (('S', unit),), ('r',), chart, uppers=['3'], lowers=['1.5'])
+                m.op('declare_symbol', name='rho_f', unit='kg/m3')
+                field = m.q('rho__dominio__None(x, y, z)')
+                inlet, closed = m.close(m.closed, 'inlet', 'r_lower', symbol=field, right=m.text('rho_f')), m.close(m.closed, 'closed', 'r_upper')
+                self.homogeneous(m.model)
+                self.assertIn(r'\mathrm{m}', m.row(closed)['latex'])
+                env = {'S': S, 'D__dominio__None': D, 'rho_mixture__dominio': rho, 'rho_f': feed}
+                for key, r, by_hand in ((inlet, '1.5', D * 3 - S / mp.mpf('1.5')**n * (profile(mp.mpf('1.5')) - feed)), (closed, '3', S / mp.mpf(3)**n * 10 - D * 6)):
+                    self.small(residual(m.condition(key), {**env, 'r': mp.mpf(r)}, fields) - by_hand)
+                    self.large(by_hand)
+
+    def test_a_velocity_written_after_the_condition(self):
+        """A closed side recorded with v_r(r); then v_r = S/r is substituted in the condition itself."""
+        m = Flow(('S', 'm2/s'), ('r', 'm'))
+        m.op('declare_function', name='v_r', unit='m/s', dependencies=[m.q('r')])
+        given = m.op('declare_velocity', sources=[LAW], symbol=m.q(V), chart='cylindrical', components=[m.q('v_r(r)'), '0', '0'], reason='Given')
+        row = m.zero(m.substitute(FICK, given, V), 'c__dominio__None' + P)
+        row = m.depend(m.depend(m.depend(row, RHO), D_I), RHO_I, 'x', 'y', 'z')
+        m.body(row, ('r',), 'cylindrical', ['3'], ['1.5'])
+        closed = m.close(row, 'closed', 'r_upper')
+        relation = m.op('declare_relation', relationKind='constitutive', left=m.q('v_r(r)'), right=m.text('S/r'), reason='Line source')
+        closed = m.substitute(closed, relation, 'v_r(r)')
+        self.assertIn(r'\mathrm{m}', m.row(closed)['latex'])
+
+    def test_a_coefficient_that_varies_up_to_a_side(self):
+        """U (1 + x/L_0) in a closed side, and k (1 + x/L_0) with a given flux: q = -3 k T' at x = 2, L_0 = 1."""
+        m = species(('U*(1 + x/L_0)', '0', '0'), (('U', 'm/s'), ('L_0', 'm')))
+        closed = m.close(m.closed, 'closed', 'x_upper')
+        env = {'x': mp.mpf(2), 'L_0': mp.mpf(1), 'U': mp.mpf('0.9'), 'D__dominio__None': mp.mpf('0.4'), 'rho_mixture__dominio': mp.mpf(3)}
+        self.small(residual(m.condition(closed), env, {'rho__dominio__None': (lambda x: x**2, ['x'])}) - (3 * mp.mpf('0.9') * 4 - mp.mpf('0.4') * 4))
+        m = Flow(('k', 'W/(m*K)'), ('L_0', 'm'), ('T_w', 'K'), ('q_w', 'W/m2')).on('energy')
+        m.op('declare_function', name='T', unit='K', dependencies=[m.q(a) for a in 'xyz'])
+        first = [e['id'] for e in m.report['equations'] if e['family'] == 'energy' and e['current']][-1]
+        row = m.depend(m.depend(m.zero(first, V_E), RHO), U_S, 'x', 'y', 'z')
+        row = m.substitute(row, m.flux_law(row, Q, m.q('T(x, y, z)'), 'k*(1 + x/L_0)'), Q)
+        m.body(row, ('x',))
+        final = m.expand(row)
+        m.op('declare_condition', conditionKind='dirichlet', sources=[final], domains=[m.domain], boundary='x_lower', symbol=m.q('T(x)'), right=m.text('T_w'), reason='Held')
+        given = m.close(row, 'diffusive', 'x_upper', right='0-' + m.text('q_w'))
+        self.homogeneous(m.model)
+        env = {'x': mp.mpf(2), 'L_0': mp.mpf(1), 'k': mp.mpf(2), 'q_w': mp.mpf(100)}
+        self.small(residual(m.condition(given), env, {'T': (lambda x: x**2, ['x'])}) - (100 - 2 * 3 * 4))
+        # Solved: T = T_w + (q_w L_0 / k) log(1 + x/L_0), by hand.
+        chosen = recipe(prepare({'draft': m.draft, 'spatialExecution': None}), 64, {'k': (2, 'W/(m*K)'), 'L_0': (1, 'm'), 'T_w': (300, 'K'), 'q_w': (100, 'W/m2')})
+        field = by_id(resolve({'draft': m.draft, 'spatialExecution': chosen})['series'], 'field:T')['valores']
+        while isinstance(field[0], list):
+            field = field[0]
+        self.assertAlmostEqual(field[-1], 300 + 50 * float(mp.log(1 + 2 - mp.mpf(2) / 128)), places=2)
+
     def test_position_dependent_coefficient_stays_inside(self):
         """D(x) = D0 (1 + x): by hand, (U c)' = D0 ((1 + x) c')' is solved by c = (1 + x)^(U/D0)."""
         m = species(varying=('x',))
@@ -671,6 +727,46 @@ class ReviewTest(Checks):
         first = [e['id'] for e in m.report['equations'] if e['family'] == 'energy' and e['current']][-1]
         self.refused(m, 'an unknown of a balance', 'declare_flux_law', sources=[first], symbol=m.q(Q), potential=m.q(T), components=[m.text('k')], reason='Fourier')
 
+    def test_a_field_that_only_the_flow_carries_is_an_unknown(self):
+        """q = 0 and h = c_p T with v = U T/T_0: the energy balance would give T, with no gradient and no time derivative."""
+        m = Flow(('U', 'm/s'), ('T_0', 'K'), ('c_p', 'J/(kg*K)'))
+        m.op('declare_function', name='T', unit='K', dependencies=[m.q(a) for a in 'xyz'])
+        m.on('energy')
+        first = [e['id'] for e in m.report['equations'] if e['family'] == 'energy' and e['current']][-1]
+        row = m.substitute(first, 'energy.dominio.enthalpy-definition', U_S)
+        given = m.op('declare_velocity', sources=[row], symbol=m.q(V_E), chart='cartesian', components=[m.text('U*') + m.q('T(x, y, z)') + m.text('/T_0'), '0', '0'], reason='Given')
+        row = m.depend(m.zero(m.substitute(row, given, V_E), Q), PRESSURE)
+        relation = m.op('declare_relation', relationKind='constitutive', left=m.q(H), right=m.text('c_p*') + m.q('T(x, y, z)'), reason='Liquid')
+        for density in (row, m.depend(row, RHO)):       # the density of the mixture is not what this balance determines
+            self.refused(m, 'an unknown of a balance', 'substitute', sources=[density], relation=relation, symbol=m.q(H))
+
+    def test_a_given_density_with_its_velocity(self):
+        """v = G/rho_s(x) with rho = rho_s(x): the data satisfy the total mass, and the species is the only unknown."""
+        for arguments, steady in (('x', True), ('xt', False)):
+            m = Flow(('G', 'kg/(m2*s)'))
+            m.op('declare_function', name='rho_s', unit='kg/m3', dependencies=[m.q(a) for a in arguments])
+            name = 'rho_s(' + ', '.join(arguments) + ')'
+            given = m.op('declare_velocity', sources=[LAW], symbol=m.q(V), chart='cartesian', components=[m.text('G') + '/' + m.q(name), '0', '0'], reason='Given')
+            mass, row = m.substitute(m.total(), given, V), m.substitute(FICK, given, V)
+            row = m.op('reduce_advection', sources=[row], relation=mass)
+            relation = m.op('declare_relation', relationKind='constitutive', left=m.q(RHO), right=m.q(name), reason='Measured')
+            if not steady:      # d(rho_s)/dt is not zero, and G/rho_s cannot balance it
+                self.refused(m, 'an unknown of a balance', 'substitute', sources=[mass], relation=relation, symbol=m.q(RHO))
+                self.refused(m, 'breaks that balance', 'substitute', sources=[row], relation=relation, symbol=m.q(RHO))
+                continue
+            m.substitute(mass, relation, RHO)
+            row = m.substitute(row, relation, RHO)
+            m.body(row, ('x',))
+            key = m.expand(row)
+            density, w = lambda x: 2 + x, lambda x, t: mp.exp(-t) * (1 + x**2)
+            D, G, x, t = mp.mpf('0.4'), mp.mpf(3), mp.mpf('0.8'), mp.mpf('0.3')
+            by_hand = (density(x) * mp.diff(lambda s: w(x, s), t) + G * mp.diff(lambda s: w(s, t), x)
+                       - D * mp.diff(lambda s: density(s) * mp.diff(lambda q: w(q, t), s), x))
+            zero = (lambda x, t: mp.mpf(0), ['x', 't'])
+            fields = {'rho__dominio__None': (lambda x, t: density(x) * w(x, t), ['x', 't']), 'rho_s': (density, ['x']), 'D__dominio__None': (lambda x, t: D, ['x', 't']),
+                      'g__dominio__None': zero, 'c__dominio__None': zero}
+            self.small(residual(m.equation(key), {'x': x, 't': t, 'G': G}, fields) - by_hand, tolerance='1e-9')
+
     def test_data_that_break_the_mass_balance_are_refused(self):
         """v = a(t) x has div v = a(t): never zero by itself, although a(t) is a function."""
         m = Flow(('U', 'm/s'))
@@ -797,6 +893,20 @@ class ReviewTest(Checks):
 
 
 class RecordTest(Checks):
+    def test_blank_text_and_malformed_domains(self):
+        """The same blanks as frontend/verify_transport_operations.mjs, and a located refusal for domains that are no list."""
+        from core.mathematics.contract import read_definition
+        m = species()
+        m.close(m.closed, 'closed', 'x_upper')
+        for index, field, value, refused in ((1, 'reason', '\u0085\u001c\u00a0\u3000', True), (1, 'reason', '\ufeff', False), (1, 'reason', '\u200b', False), (-1, 'domains', 1, True), (-1, 'domains', 'x', True)):
+            changed = copy.deepcopy(m.draft['definition'])
+            changed['operations'][index][field] = value
+            with self.subTest(value=value):
+                if refused:
+                    self.assertRaises(MathematicsError, read_definition, changed)
+                else:
+                    read_definition(changed)
+
     def test_undo_redo_and_replay(self):
         m = temperature(('U', '0', '0'), ('k',))
         final = m.report
@@ -839,6 +949,18 @@ class RecordTest(Checks):
 
     def test_the_sample_of_the_interface_is_current(self):
         self.assertEqual(json.loads(SAMPLE.read_text(encoding='utf8')), json.loads(json.dumps(interface_sample())))
+
+    def test_a_row_admitted_before_keeps_its_form(self):
+        """(1/r) d(r k T')/dr = 0 at r = 3: the metre is a common factor, so the row recorded since PDE-2 is not rewritten."""
+        m = Flow(('k', 'W/(m*K)'), ('r', 'm')).on('energy')
+        m.op('declare_function', name='T', unit='K', dependencies=[m.q(a) for a in 'xyz'])
+        first = [e['id'] for e in m.report['equations'] if e['family'] == 'energy' and e['current']][-1]
+        row = m.depend(m.depend(m.zero(first, V_E), RHO), U_S, 'x', 'y', 'z')
+        row = m.substitute(row, m.op('declare_fourier_law', sources=[row], symbol=m.q(Q), potential=m.q('T(x, y, z)'), coefficient=m.text('k'), reason='Fourier'), Q)
+        m.body(row, ('r',), 'cylindrical', ['3'], ['1'])
+        key = m.op('restrict_to_boundary', sources=[m.expand(row)], domains=[m.domain], boundary='r_upper', form='value')
+        self.assertNotIn(r'\mathrm{m}', m.row(key)['latex'])
+        self.assertIn(r'\frac{k', m.row(key)['latex'])
 
     def test_documents_without_transport_keep_their_block(self):
         self.assertNotIn('transport', Deduction().report['spatial'])

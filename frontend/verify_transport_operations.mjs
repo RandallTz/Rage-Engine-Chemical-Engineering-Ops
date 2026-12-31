@@ -44,5 +44,7 @@ for (const [kind, change] of [['declare_velocity', (op) => op.components.pop()],
   ['declare_flux_condition', (op) => { op.closes = 'open'; }], ['declare_flux_condition', (op) => { delete op.right; }], ['declare_flux_condition', (op) => { op.form = 'flux'; }], ['substitute', (op) => { op.components = ['1', '2', '3']; }], ['sum_components', (op) => { op.sourceSignatures = { other: '0'.repeat(64) }; }]]) {
   const bad = copy(matter.definition); change(bad.operations[position(kind)]); assert.throws(() => readEquationWorkbench(bad), undefined, kind);
 }
+// A blank reason is the same text in both languages.
+for (const [reason, blank] of [['\u0085\u001c\u00a0\u3000', true], ['\ufeff', false], ['\u200b', false]]) { const text = copy(matter.definition); text.operations[position('declare_velocity')].reason = reason; const read = () => readEquationWorkbench(text); if (blank) assert.throws(read); else read(); }
 for (const change of [(t) => { t.conditions[0].flux = 'diffusive'; }, (t) => { t.velocities[0].equationId = 'operation.999'; }, (t) => { t.extra = []; }, (t) => { t.velocities[0].components.pop(); }]) { const bad = copy(matter); change(bad.spatial.transport); assert.throws(() => readEquationWorkbenchReport(bad)); }
 console.log('Transport operations: the panel writes what Python recorded, says which flux each condition closes, and refuses other shapes.');

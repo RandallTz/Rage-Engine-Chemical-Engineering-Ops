@@ -117,7 +117,8 @@ function readSpatialPublication(value:unknown,equations:Set<string>):SpatialPubl
 }
 const families=['matter','momentum','energy','thermodynamics','signal'];
 function object(value:unknown,required:string[],optional:string[]=[]):Record<string,unknown>{if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Expected an equation operation object.');const o=value as Record<string,unknown>;if(required.some(k=>!Object.hasOwn(o,k))||Object.keys(o).some(k=>!required.includes(k)&&!optional.includes(k)))throw new Error('Unknown or missing equation operation fields.');return o;}
-const string=(v:unknown):v is string=>typeof v==='string'&&!!v.trim();
+// Text with something besides the blanks of Python's str.strip. JavaScript's trim also removes U+FEFF and keeps U+001C to U+001F and U+0085.
+const string=(v:unknown):v is string=>typeof v==='string'&&/[^\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/.test(v);
 /** Shape of the additive edit record, mirroring core/mathematics/contract.py. */
 function readEdits(value:unknown){
   const record=object(value,['entries','cursor']);

@@ -2,14 +2,15 @@
 import copy
 import json
 import re
-from dataclasses import dataclass,field
+from dataclasses import dataclass,field,replace
 from types import MappingProxyType
 import sympy as sp
 from core.cancellation import check as check_cancelled
 from core.unidades import interpretar,unidad_SI,exact_conversion,ErrorUnidad
-from .constants import unit_basis
+from .constants import UnitBasis,unit_basis
 from .errors import MathematicsError as JournalError
 from .graph import math_latex,solve_unique
+from .operators import BOUNDARY_OPERATORS
 from .dimensions import catalog,known_unit,dimension as infer_dimension,parse_expression
 from .contract import read_definition,FORMAT,keys
 from .provenance import input_ids,source_signatures
@@ -124,6 +125,28 @@ def _reject_degenerate_relation(key,left,right):
         raise _located(key,'identity_relation','This declared relation is an identity; it states nothing about its quantities.')
     if residual.is_number and residual.is_zero is False:
         raise _located(key,'contradictory_relation','This declared relation is inconsistent; it has no solutions.')
+
+
+def _settle_side_units(graph,created,inputs,units,infer,restricts):
+    """Keep the form that models recorded before 31 December 2026 have.
+
+    A coordinate evaluated at a side carries its unit (operators.BoundaryTrace). Until then it was the bare SI
+    number, which was admitted only when the unit is a common factor of the whole equation, as in 1/r d(...)/dr = 0
+    at a side. That form has the same solutions, and saved operations are signed over it, so it stays as it was.
+    """
+    def units_of(expression):return {atom:sp.S.One for atom in expression.atoms(UnitBasis)}
+    read=[graph.nodes[source].equation for source in inputs if source not in graph.spatial_domains]
+    if any(units_of(e) for e in read) or not (restricts or any(e.has(*BOUNDARY_OPERATORS) for e in read)):return
+    for key in created:
+        node=graph.nodes[key];equation=node.equation
+        if not isinstance(equation,sp.Equality):continue
+        used=units_of(equation)
+        if not used:continue
+        plain=sp.Eq(equation.lhs.xreplace(used),equation.rhs.xreplace(used),evaluate=False)
+        try:left,right=infer(plain.lhs,units),infer(plain.rhs,units)
+        except JournalError:continue
+        if left is None or right is None or left==right:
+            graph.nodes[key]=replace(node,equation=plain,predicates=tuple(p.xreplace(units_of(p)) for p in node.predicates))
 
 
 def replay_operations(source,selected,owners,declared_units,definition,*,require_same_family=False,unit_resolver=known_unit,revision=None):
@@ -474,6 +497,7 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                 graph.add(key,equation.lhs.xreplace({symbol:replacement}).doit(),equation.rhs.xreplace({symbol:replacement}).doit(),
                           'Apply the condition and evaluate derivatives','substitution',(sources[0],condition),(op['reason'],),op['family'],predicates=guards)
                 blocking=True
+        _settle_side_units(graph,graph.nodes.keys()-previous,inputs,units,_dimension,kind in ('restrict_to_boundary','declare_condition'))
         second_law.recheck(graph,key,definition['operations'][:index+1],quantities,locations)
         transport.recheck(graph,graph.nodes.keys()-previous)
         if key in graph.nodes:

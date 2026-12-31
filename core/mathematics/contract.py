@@ -111,6 +111,7 @@ def read_definition(value):
         for k in ['symbol','relation','name','unit','left','right','reason','endpointUnit']:
             if k in op and (not isinstance(op[k],str) or not op[k].strip() or len(op[k])>500):raise JournalError('Invalid equation operation text.')
         if 'sources' in op and (not isinstance(op['sources'],list) or not op['sources'] or len(op['sources'])>160 or any(not isinstance(s,str) or not s.strip() for s in op['sources']) or len(set(op['sources']))!=len(op['sources'])):raise JournalError('Select distinct equation inputs.')
+        if 'domains' in op and not isinstance(op['domains'],list):raise JournalError('Give the selected domains as a list.')
         if 'dependencies' in op and (not isinstance(op['dependencies'],list) or len(op['dependencies'])>12 or any(not isinstance(s,str) or not s for s in op['dependencies']) or len(set(op['dependencies']))!=len(op['dependencies'])):raise JournalError('Select distinct dependency quantities (at most twelve).')
         if 'dependencies' in op and op['kind'] not in ('declare_function','change_dependencies'):raise JournalError('This operation does not accept dependencies.')
         # Quantity ids held in one partial derivative; an empty list is an explicit statement.

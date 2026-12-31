@@ -15,6 +15,7 @@ document cannot express is a located rejection, never a silent drop.
 import sympy as sp
 from sympy.core.function import AppliedUndef
 
+from .constants import UnitBasis
 from .dimensions import dimension, known_unit
 from .domains import axis_name
 from .errors import MathematicsError
@@ -232,6 +233,22 @@ def _is_condition(graph, key):
     return node.rule in ('initial_condition', 'boundary_condition') or any(node.equation.has(op) for op in BOUNDARY_OPERATORS)
 
 
+def _located_sides(equation):
+    """Both sides with a coordinate evaluated at its side (3 m) written as that coordinate.
+
+    The document has no unit literals, and the location of a condition says where its coordinate is read, as it does for
+    a traced field. A row with several locations keeps its units and is refused later.
+    """
+    places = {t.args[1:3] for t in equation.atoms(BoundaryTrace, NormalDerivative)}
+    if len(places) != 1:
+        return equation.lhs, equation.rhs
+    (coordinate, point), = places
+    if point == 0:
+        return equation.lhs, equation.rhs
+    unit = {UnitBasis('L' if is_coordinate(coordinate) else 'T'): coordinate / point}
+    return equation.lhs.xreplace(unit), equation.rhs.xreplace(unit)
+
+
 def _traced(side):
     """Fields restricted to a boundary on one side of a condition."""
     return {a.func for t in side.atoms(BoundaryTrace, NormalDerivative) for a in t.args[0].atoms(AppliedUndef)}
@@ -375,7 +392,8 @@ def to_matematico(graph, rows, units, time=None, model_id='spatial-model', revis
     for row in spatial:
         translator = _Translator(row, charts, time, declared)
         node = graph.nodes[row]
-        sides = {'id': row, 'izquierda': translator.tree(node.equation.lhs), 'derecha': translator.tree(node.equation.rhs)}
+        left, right = _located_sides(node.equation)
+        sides = {'id': row, 'izquierda': translator.tree(left), 'derecha': translator.tree(right)}
         if not _is_condition(graph, row):
             if translator.locations:
                 raise PublicationError(row + ': a boundary restriction occurs outside a declared condition.', 'boundary_outside_condition', row)

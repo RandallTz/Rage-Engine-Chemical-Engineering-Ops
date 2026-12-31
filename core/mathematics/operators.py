@@ -83,6 +83,17 @@ def _depends_on(expression,coordinate):
     return coordinate in expression.free_symbols
 
 
+def _side(coordinate,point):
+    """The coordinate on the boundary part: its SI number and its unit, so S/r at r = 3 is S/(3 m).
+
+    A length coordinate carries the metre, an angle no unit, and the symbol of an initial instant the second.
+    """
+    from .constants import UnitBasis
+    from .domains import ANGULAR,axis_name
+    if axis_name(coordinate) in ANGULAR:return point
+    return point*UnitBasis('L' if is_coordinate(coordinate) else 'T')
+
+
 class BoundaryTrace(sp.Function):
     """Restriction of a scalar expression to coordinate = point.
 
@@ -96,7 +107,7 @@ class BoundaryTrace(sp.Function):
     def eval(cls,expression,coordinate,point):
         _boundary_arguments(coordinate,point)
         if not _depends_on(expression,coordinate):return expression
-        if expression==coordinate:return point
+        if expression==coordinate:return _side(coordinate,point)
         if expression.is_Add:return sp.Add(*(cls(term,coordinate,point) for term in expression.args))
         if expression.is_Mul:return sp.Mul(*(cls(term,coordinate,point) for term in expression.args))
         if expression.is_Pow and not _depends_on(expression.exp,coordinate):return cls(expression.base,coordinate,point)**expression.exp
