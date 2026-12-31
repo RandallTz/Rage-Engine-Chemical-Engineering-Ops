@@ -141,7 +141,9 @@ const { context, page } = await open('p7', 'plant', undefined, { width: 1280, he
   },
 };
 const failed = [];
-await Promise.all(Object.entries(cases).map(([name, run]) => run().then(() => console.log(`ok: ${name}`), (e) => { failed.push(name); console.error(`FAILED: ${name}\n${e.stack}`); })));
+// Three at a time: ten pages at once wait for each other, and not for what they check.
+const waiting = Object.entries(cases), worker = async () => { for (let next; (next = waiting.shift());) await next[1]().then(() => console.log(`ok: ${next[0]}`), (e) => { failed.push(next[0]); console.error(`FAILED: ${next[0]}\n${e.stack}`); }); };
+await Promise.all([worker(), worker(), worker()]);
 await browser.close();
 assert.deepEqual(failed, []); assert.deepEqual(noise, [], 'no console errors');
 console.log(`plants recovery: ${Object.keys(cases).length} cases passed`);

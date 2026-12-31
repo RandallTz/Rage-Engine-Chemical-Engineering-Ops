@@ -67,7 +67,7 @@ export const engineCapabilities = [
     ],
     pending:[
       'Published templates: a column stage, a unit with more than one tested property package, one definition for any number of components (each component set is published separately), a notice of newer versions, automatic initial estimates, and packaging with the desktop application. Any change of core needs the units to be published again. The feed pressure and the phase of a connected stream are not compared with the published unit.',
-      'Process simulator: published mixer, splitter, cooler, column and other sizes; recycles; design specifications such as a wanted temperature; heat connections from the drawing; dynamic runs.',
+      'Process simulator: published cooler, column and other sizes; mixers and splitters of vapour; other design specifications, such as a purity; heat connections from the drawing; dynamic runs.',
       'Independent review of the flowsheet workspace repairs and browser acceptance; model-file import for the seeded fixture was not tested. Phase-compatible vapour connections, executed recycles and the column stage remain pending.',
       'Hierarchical multiphysics model instances with pinned revisions, independent state and typed physical interfaces; the current flat-region assembly is not this capability.',
       'Complete auxiliary wall and unused storage/passage provenance bridges beyond the verified workbench path; the M1 wall remains an explicit constitutive premise with no fundamental-law projection claimed.',

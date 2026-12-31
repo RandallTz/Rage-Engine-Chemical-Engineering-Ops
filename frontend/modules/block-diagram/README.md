@@ -10,6 +10,7 @@ One level of a hierarchical diagram: blocks with connection points, orthogonal l
 
 - A node gives its size, its drawing (`content`) and its ports in pixels. `canEnter` allows opening it.
 - `setDiagramItem(event, text)` starts a drag from a list; `onDropItem` receives that text and the position.
+- A line that goes back and would lie over a node goes below the nodes, in a lane of its own (`returns.ts`).
 - Undo and redo are callbacks: pair the diagram with `edit-history`.
 - Each level opens fitted to the window. While the whole drawing is in view it stays in view when something is added or the window changes.
 - `under` and `over` draw below and above the diagram, with its position and scale. `hidePath` leaves the level path to the page. `covered` is the width that a panel of the page covers on the right. `headroom` is the height covered at the top, and `footroom` the height kept free at the bottom when the drawing is fitted. `ground` chooses dots or lines and their distance; they move and scale with the drawing. The `note` of an edge writes lines above its label, for example the values of a stream. `onActivate` reports every click on a node, and Enter on a selected node that cannot be opened.
