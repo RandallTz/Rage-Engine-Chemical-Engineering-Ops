@@ -3261,20 +3261,60 @@ First executed cases: **steady heat conduction** and **steady diffusion of a spe
 
 The time goes to the factorization: 78% at 1000² and 98% at 48³. The array code in Python is not the limit. In 3D the factorization grows with about the square of the number of cells, so the first gain is an iterative solver with a multigrid preconditioner behind `linear.py`, before any compiled assembly. That solver, or a library for it, is a decision for the user; nothing was installed.
 
-**Order of the next slices.** Each one is accepted against a reference outside the code, as here.
+**PDE program (user decision, 31 December 2026, `dec-pde-program`).** The user asked for an extensive plan for partial differential equations and for its execution. The goal is coupled multiphysics in 3D with the rigour of the ODE path. The program replaces the short list of slices of F7-S1. It is worked in short sessions, several at once when their files do not overlap.
 
-| Slice | Content | Acceptance reference |
+*Rules of every slice.*
+
+1. **Deduced, never posed.** The equation comes from a local balance (matter, energy, momentum, charge) and recorded laws, assumptions and conditions. A term that the kernel cannot deduce is first a kernel task; the discretization never adds a term.
+2. **No bias.** The numerical core sees fields, fluxes, sources, sides and a mesh. No module of `core/spatial/` names a physics. Each slice is shown with at least two different physics that use the same code, or says why there is only one.
+3. **Refuse, do not guess.** A missing condition, a problem without one solution, or a form out of scope is refused before solving, with its place and what to change.
+4. **Checked outside the code.** An exact solution, a manufactured solution or a published benchmark, with the observed order of convergence in space and in time; conservation in each cell and in the whole body; and an independent review that did not write the code.
+5. **Error said with the result.** Each result carries an estimate of its error in space and time, or says that it has none.
+6. **Nothing lost.** The cases of the earlier slices and the ODE path give the same results.
+7. **The four workspaces.** Model has equations and conditions; Transform has mesh, discretization and scaling; Solve has data and method; Results has fields, totals and checks. No new screen for one example.
+
+*Tracks and slices.* D is deduction, N numerical methods, G geometry and meshes, V views, P coupled physics.
+
+| Slice | Content | Needs | Accepted against |
+|---|---|---|---|
+| D1 | Advective and diffusive flux in one local balance: ∇·(u φ) with a prescribed velocity, conservative form, and its reduction with the recorded mass balance; the flux laws of Fourier and Fick with coefficients that depend on position or on the fields; total flux conditions at an inlet and an outlet | none | reduction by hand; residual of the exact 1D advection–diffusion profile and of the Graetz equation in the published trees |
+| D2 | Typed vector and second-order tensor fields: components, divergence of a tensor, gradient of a vector, symmetric part; local momentum balance to Navier–Stokes with the recorded Newtonian law and constant density; Stokes and Darcy as recorded limits; vector conditions (no slip, given velocity, given traction, symmetry) | D1 | `sympy.vector` operators in the three charts; Poiseuille, Couette and Taylor–Green residuals |
+| D3 | Interfaces: several domains in one model, continuity of field and flux, contact resistance, partition of a species between phases, periodic sides, a condition on part of a side, radiation | none | composite wall with contact; film and slab with partition; energy crossing each interface |
+| D4 | Coupling of a field with the volumes of the ODE path: the flux integral on a side enters the balance of a well mixed volume, whose state enters the condition of that side | N1 | sphere or slab in a stirred bath of finite volume (Crank); total conserved |
+| D5 | Thermoelastic solids: local momentum of a solid, Hooke's law with thermal strain, plane stress and plane strain | D2 | thick cylinder (Lamé) and heated plate |
+| D6 | Charge and Maxwell in the low-frequency limits (conduction, Joule heat) | D1 | coaxial conductor; Joule heat equal to V·I |
+| N1 (F7-S2) | Time: accumulation and initial condition of each field, implicit integration with error control, events of the data, time axis in Results | none | half space (erfc) for value, flux and exchange; Fourier series of a slab; order in time; conservation at each step |
+| N2 | Large linear systems: iterative solver with a multigrid preconditioner behind `linear.py`, chosen by size, with the same residual check as the direct one; unsymmetric systems included | none | same answers as the direct solver; iterations that do not grow with the mesh; time and memory table at 10⁵ and 10⁶ cells in 3D |
+| N3 (F7-S5) | Nonlinear coefficients and sources: Newton with the exact Jacobian from the published trees, damping, continuation, and detection of no solution or of more than one | N1 | Kirchhoff transform for K(T); Frank-Kamenetskii critical value; Thiele problem with order n |
+| N4 (F7-S6) | Advection: bounded second-order scheme, upwind as a fallback, and a notice of numerical diffusion | D1, N1 | exact 1D profile at Péclet from 0.1 to 10⁴; Graetz; rotating profile |
+| N5 (F7-S3) | Cylindrical and spherical coordinates: the metric in areas and volumes, regular axis and centre, axisymmetric 2D | N1 | hollow cylinder and sphere; Bessel series of a finite cylinder; Thiele effectiveness of a sphere |
+| N6 | Non-orthogonal correction, anisotropic coefficient as a tensor | G1 | manufactured solution on skewed cells; rotated anisotropic body |
+| N7 (F7-S8) | Incompressible flow: velocity and pressure on the same mesh, steady Stokes, then laminar Navier–Stokes in time | D2, N2, N4 | Poiseuille, Couette, Taylor–Green, lid-driven cavity (Ghia and others), flow past a cylinder |
+| N8 | Local refinement guided by the error estimate | N6 | L-shaped body with its known singular exponent; same error with fewer cells |
+| G1 | Unstructured meshes: triangles and tetrahedra, import of Gmsh files with named sides and regions, quality checks and a reason for each refusal | none | volumes and closure of known bodies; Laplace on a disc and a sphere |
+| G2 | Bodies for the user: rectangle, disc, box, cylinder, sphere and their joins and cuts, with the mesh made by the program | G1 | volumes and areas by formula; sides keep their names after a change of size |
+| V1 | Results in time and in 3D: film of the field, cuts, surfaces of equal value and flow lines on the scene module, a value at a point and at a line | N1 | value shown equals the value of the result; no calculation in the interface |
+| P1 | Flow with heat and species: forced convection, then buoyancy | N7 | thermal entrance in a channel; natural convection in a cavity (de Vahl Davis) |
+| P2 | Fluid and solid together, and a wall with a reaction | D3, P1 | conjugate heat transfer against a series; catalytic wall at the limit of mass transfer |
+| P3 | Equipment: jacketed vessel wall, tube of an exchanger, catalyst pellet and packed bed, joined with the units of the flowsheets | D4, P1 | the lumped unit recovered in its limit; energy and matter of the whole equipment |
+| P4 (F7-S9) | Coupled 3D multiphysics: flow, heat, species, solids and volumes in one model | all | two published benchmarks and one equipment with closed balances |
+
+*Order.* Each wave starts when the files it needs are free. A wave ends with the review of each slice, one join, the complete run and the push.
+
+| Wave | Slices at the same time | Files that each one owns |
 |---|---|---|
-| F7-S2 | Transient: accumulation and initial condition of each field, existing BDF in Solve, time axis in Results | erfc solution of a half space; Fourier series of a slab; conservation at each step |
-| F7-S3 | Cylindrical and spherical coordinates: metric in areas and volumes | hollow cylinder and sphere; Bessel series of a finite cylinder; Thiele effectiveness of a sphere |
-| F7-S4 | Interfaces between domains, contact resistance, periodic sides, conditions on part of a side | composite wall with contact; periodic manufactured solution |
-| F7-S5 | Nonlinear coefficients and sources, Newton with the ODE path's checks | Kirchhoff transform of K(T); Frank-Kamenetskii critical value |
-| F7-S6 | Advection with a given conservative flow, bounded scheme | exact 1D advection–diffusion profile; Graetz problem |
-| F7-S7 | Iterative solver for 3D; import of an unstructured mesh with non-orthogonal correction | same answers as the direct solver; manufactured solution on skewed cells |
-| F7-S8 | Vector fields: Stokes, then laminar Navier–Stokes, with pressure | Poiseuille and Couette flow; lid-driven cavity benchmark |
-| F7-S9 | Coupled 3D multiphysics: flow, heat, species and the volumes of the ODE path | natural convection in a cavity (de Vahl Davis); conjugate heat transfer against a series solution |
+| 1 | N1; N2; D1 | N1: `core/spatial/` except `linear.py`, `core/resultados/spatial.py` and the spatial screens. N2: `core/spatial/linear.py` and its measurement. D1: `core/mathematics/` and its panel rules |
+| 2 | N5; G1; D2; V1 | N5: `problem.py`, `structured.py`. G1: new mesh producers. D2: `core/mathematics/`. V1: `frontend/modules/field-map` and the scene module |
+| 3 | N3 then N4; D3; N6 | N3 and N4: reading of the problem, `finite_volume.py`. D3: publication of several domains. N6 after N4 |
+| 4 | N7; D4; G2 | N7: new module of flow. D4: join with the common compiler |
+| 5 | P1; N8; D5; D6 | |
+| 6 | P2; P3; P4 | |
 
-S2 comes first because most models need it and its deduction is already published. S3, S4 and S7 do not depend on each other.
+*What the user can do at the end of each wave.* (1) See how a wall, a plate or a block heats, cools or takes up a species in time, with finer 3D meshes. (2) Tubes, cylinders and spheres, bodies of a free shape from a file, and a film of the result. (3) Properties that change with temperature, reactions of any order, materials with contact resistance, and a fluid that carries heat or species. (4) Laminar flow inside a body, and a body joined to a tank. (5) Natural convection, and stresses of a hot solid. (6) Equipment in 3D joined to the plant.
+
+*Limits said now.* Turbulence, free surfaces, compressible flow with shocks and non-Newtonian fluids are not in the program. Turbulence models are empirical closures and need a decision of their own after N7.
+
+*Compiled code (Rust).* The deduction stays in Python. In the steady path 98% of the time in 3D is the factorization, which is already compiled, so N2 comes first. After N2 and N7 the time is measured again by parts. A part moves to a compiled language only if it takes most of the time of a real case and the arrays of its interface are already fixed (`linear.py`, the assembly of the flux and the Jacobian). Installing a tool or a library is always asked to the user.
 
 **First case delivered (claude-b, 30 December 2026; branch `claude/pde-2d-heat-conduction-defd4f`, commit `4de5584b`).** A plate of 20 × 10 cm with two materials, a source and the four kinds of side was authored in the browser with recorded operations only and went through Model, Transform, Solve and Results. *References outside the code* (`tests/test_spatial_references.py`): manufactured solution with K(x, y) and a convection eigenfunction, both of second order; Fourier series of a rectangle; two layers with convection and the exact interface temperature; the 1D wall; random materials over six decades in one, two and three dimensions, with every cell balance below 1e-11. *Path, refusals and reader:* `tests/test_spatial_execution.py`, `frontend/verify_spatial_execution.mjs`, `frontend/modules/field-map/verify_field_map.mjs`. *Independent reviews (Opus agents that did not write the code): not accepted at first; fifteen findings in two reviews, all repaired with a test each.* The ones that gave a wrong result as solved were a side closed with a second flux law, a relation substituted only in the balance, and side totals near singular points with an estimate that was too low.
 
