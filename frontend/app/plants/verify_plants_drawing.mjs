@@ -59,6 +59,7 @@ try {
   await page.locator('#plant-data').focus(); await page.keyboard.press('Control+z'); await units(6); await page.keyboard.press('Control+z'); assert.equal((await units(7)).id, made.id); await open(made.name); assert.equal(await diameter.inputValue(), '1500', 'it is back with its own'); await button('Back to the board').click(); await page.keyboard.press('Control+z'); await units(6);
   // Something added or a drawer opened while a drawing is open is seen: the drawing leaves.
   await open('D-101'); await page.locator('#plant-materials-toggle').click(); await panel('D-101').waitFor({ state: 'detached' }); await page.locator('#plant-materials-toggle').click();
+  await open('D-101'); await button('Sheets').click(); await page.getByRole('list', { name: /^Sheets/ }).getByRole('button', { name: 'Notes', exact: true }).click(); await panel('D-101').waitFor({ state: 'detached' }); await button('Back to the plant').click(); await button('Sheets').click();
 
   // The screen says what an exported plant does not carry.
   await pick('D-101'); await page.getByText('an exported plant does not carry them').waitFor();

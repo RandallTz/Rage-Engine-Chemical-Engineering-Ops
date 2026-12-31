@@ -84,7 +84,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
   const [pencil, setPencil] = useState(FIRST_PENCIL), [mark, setMark] = useState<string | null>(null), [aim, setAim] = useState<{ id: string; turn: number } | null>(null), [reading, setReading] = useState<string | null>(null), [drawing, setDrawing] = useState<string | null>(null), where = useRef<DiagramView | null>(null), asked = useRef(0);
   const models = useUnitModels(blocks.flatMap((b) => unitsInside(plant, b)).flatMap((b) => b.template ?? []), modelShown), cards = modelCards(nodes, blocks);
   const read = reading ? findBlock(plant, reading) : undefined, drawn = drawing ? findBlock(plant, drawing) : undefined, readModel = read?.template ? models.of(read.template)?.model : null;
-  const bring = (id: string) => { setFront(id); setMark(null); setAim(null); if (id !== PLANT_SHEET) setView({ level, selection: [], data: false }); if (!wide) setTray(null); };
+  const bring = (id: string) => { setDrawing(null); setFront(id); setMark(null); setAim(null); if (id !== PLANT_SHEET) setView({ level, selection: [], data: false }); if (!wide) setTray(null); };
   const put = (m: Mark, group?: string) => { const wrong = free && board.change((b) => putMark(b, free.id, m), group); if (wrong) setNotice(wrong); };
   /** Puts pictures on the sheet in front; when that is not one to draw on, on the highest one that is, or on a new one. */
   async function addPictures(files: File[], at?: [number, number]) {
