@@ -188,3 +188,11 @@ Results v0 and every other key are unchanged: a result without `runTimeline` rea
 - The timeline does not enter the physical signature here. A run session (Demo 0.3 C7) binds it into `procedencia.firma` only; `procedencia.compilation` keeps the formulation signature, which the nonlinear and DAE evidence blocks are checked against. The preview rows sent during a live run are not a result.
 
 Verification: `tests/test_run_timeline_results.py` (every termination reason, the status rule, every rejection, the v0 reading, the chart conversion of a repeated time) and `frontend/motores/resultados/verificar_run_timeline.mjs`, which the pytest runs on the same cases and which compares the TypeScript verdict with the Python one and plots the repeated time through `prepareCharts`.
+
+## Spatial field (`procedencia.spatial` v1, F7-S1, 30 December 2026)
+
+A result of motor `rage.spatial` is an ordinary v0 result with one axis of role `coordenada` per coordinate, whose values are the cell centres. The series `temperature` and one heat flux per coordinate depend on those axes; `heat:<side>`, `side_flux:<side>`, `side_temperature:<side>` and `generation` are published for the sides and the body. Heat is positive when it leaves the body, in W/m for a rectangle (per metre of depth) and W/m² for a wall.
+
+`procedencia.spatial` adds what a chart and a check need: the recipe, the cell edges and names of the axes, the condition of each side with the ids of its series, the number of cells, the error estimate, and notices. Python (`core/resultados/spatial.py`) and TypeScript (`frontend/motores/resultados/spatial.ts`) read it strictly: the centres must follow from the edges, every side occurs once with its heat, and a solved result must carry its checks within their tolerances. The error is an estimate from a mesh cut in three, not a bound. Results without the key read as before.
+
+Verification: `tests/test_spatial_execution.py`, `frontend/verify_spatial_execution.mjs` on a sample that the same test keeps current, and `frontend/modules/field-map/verify_field_map.mjs`.

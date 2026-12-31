@@ -175,6 +175,12 @@ def leer_resultados(dato):
             read_network_streams(dato)
         except (ValueError, TypeError, KeyError) as error:
             _fallo('procedencia.networkStreams', str(error))
+    if 'spatial' in proc or proc.get('motor') == 'rage.spatial':
+        from .spatial import read_spatial
+        try:
+            read_spatial(dato)
+        except (ValueError, TypeError, KeyError, StopIteration) as error:
+            _fallo('procedencia.spatial', str(error) or 'Missing evidence.')
     if 'runTimeline' in proc:
         from .run_timeline import read_run_timeline
         try:

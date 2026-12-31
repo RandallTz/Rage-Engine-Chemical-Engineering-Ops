@@ -28,6 +28,7 @@ export type ConjuntoResultados = {
     notices?: import('./notices').ResultNotices;
     /** State of each stream of a steady network, in SI. */
     networkStreams?: import('./networkStreams').NetworkStreams;
+    spatial?: import('./spatial').SpatialEvidence;
     physicalCertification?: import('../../app/motor/contratoEnsamblajeV2').CertificacionV2 | null;
     equilibrium?: NonNullable<import('../../app/motor/contratoEnsamblajeV2').RespuestaResolucionV2['resultados']>;
     diagnostics?: {codigo:string; estado:string; mensaje:string; variableIds:string[]; origen:{propietarioId:string; ruta:string}}[] };

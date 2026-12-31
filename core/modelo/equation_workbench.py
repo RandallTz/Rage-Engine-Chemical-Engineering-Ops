@@ -67,7 +67,7 @@ def fundamental_report(value,action=None):
             'execution':{'supported':False,'reason':'Fundamental laws with an unbound component index i. Declare components in this assumptions panel to instantiate their balances and enable equation operations. No physical species or numerical data has been invented.'}}
 
 
-def _unbound_report(value,action=None):
+def unbound_context(value):
     """Replay actual authoring journals with a generic index, never a fake species.
 
     Version 1 remains the immutable fundamental-law preview. Version 2 carries
@@ -99,9 +99,14 @@ def _unbound_report(value,action=None):
             module.read_journal(value[field])
             if set(value[field]['volumes'])-{owner}:raise JournalError('Unknown symbolic physical region.')
             engines[namespace]=value[field]
-    context={'id':value['modelId'],'componentes':[],'volumenes':[{'id':owner,'componenteIds':[],'supuestos':{'materia':state}}],'corrientes':streams,'motores':engines}
+    if value['version']==3:engines['equationWorkbench']=read_definition(value['definition'])
+    return {'id':value['modelId'],'componentes':[],'volumenes':[{'id':owner,'componenteIds':[],'supuestos':{'materia':state}}],'corrientes':streams,'motores':engines}
+
+
+def _unbound_report(value,action=None):
+    """Report of a symbolic draft, after one optional equation operation."""
+    context=unbound_context(value)
     if value['version']==3:
-        engines['equationWorkbench']=read_definition(value['definition'])
         return edit(context,action,unbound=True) if action is not None else describe_for_authoring(context,unbound=True)
     graph,final,locations,units=_source_graph(context,unbound=True)
     return {'format':'rage.equation-workbench-report','version':1,'modelId':value['modelId'],'draft':True,
@@ -445,7 +450,7 @@ def _admit_operation(model,definition,operation,position,unbound):
     _reject_reserved_name(operation)
     try:admit_expressions([operation[side] for side in ('left','right','coefficient') if isinstance(operation.get(side),str)])
     except JournalError as error:raise _located('operation.'+str(position),'expression_out_of_bounds',str(error)) from error
-    if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition'):
+    if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition','declare_fourier_law'):
         aliases={q['input']:q['id'] for q in describe(model,definition,unbound=unbound)['quantities']}
         for side in ('left','right','coefficient'):
             if isinstance(operation.get(side),str):operation[side]=re.sub(r'\b[A-Za-z][A-Za-z0-9_]*\b',lambda match:aliases.get(match[0],match[0]),operation[side])

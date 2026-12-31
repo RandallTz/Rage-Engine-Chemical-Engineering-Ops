@@ -29,6 +29,8 @@ import EspacioRedTermodinamica from './EspacioRedTermodinamica';
 import type {EnfoqueRed} from './destinoDiagnosticoRed';
 import {usaEnsamblajeTermodinamico} from './datosEnsamblajeTermodinamico';
 import HydraulicSolve from '../models/HydraulicSolve';
+import {SpatialSolve} from '../models/SpatialWorkspace';
+import {isSpatialModel} from '../models/spatialSelection';
 
 function Entrada({id,dato,unidades,cambiar,nombre}:{id:string;dato:DatoMotor;unidades:string[];cambiar:(d:DatoMotor)=>void;nombre:string}){return <div className={styles.entry}><input id={id} aria-label={nombre} value={dato.texto} onChange={e=>cambiar({...dato,texto:e.target.value})} placeholder="Value or expression" autoComplete="off"/><select aria-label={`Unit for ${nombre}`} value={dato.unidad} onChange={e=>cambiar({...dato,unidad:e.target.value})}>{unidades.map(u=><option key={u} value={u}>{nombreUnidad(u)}</option>)}</select></div>;}
 export default function ResolverHoja({id,enfoque}:{id:string;enfoque?:EnfoqueRed}) {
@@ -36,6 +38,7 @@ export default function ResolverHoja({id,enfoque}:{id:string;enfoque?:EnfoqueRed
   const hojas=useHojasMotor(),hoja=hojas.find(h=>h.id===id),[error,setError]=useState(''),[typedFailure,setTypedFailure]=useState<{signature:string;error:Error}|null>(null),[ejecutando,setEjecutando]=useState(false),[progreso,setProgreso]=useState(0),controller=useRef<AbortController|null>(null);
   useEffect(()=>()=>controller.current?.abort(),[]);
   if(!hoja)return <div className={styles.empty}><h1>Open a model</h1><Link href="/motor/hojas">Browse models</Link></div>;
+  if(isSpatialModel(hoja))return <SpatialSolve model={hoja}>{hoja.commonModel&&<DerivedSolve model={hoja}/>}</SpatialSolve>;
   if(hoja.commonModel)return <DerivedSolve model={hoja}/>;
   if(hoja.hydraulicNetwork)return <HydraulicSolve model={hoja}/>;
   if(hoja.transformation&&(hoja.redTermodinamica||usaEnsamblajeTermodinamico(hoja)))return <div role="alert">The selected transformation does not support this thermodynamic execution path. <Link href={`/models/${id}/transform`}>Review the selection in Transform</Link></div>;

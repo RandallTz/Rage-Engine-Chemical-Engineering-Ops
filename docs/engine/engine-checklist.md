@@ -33,7 +33,7 @@ Workspace: Shared · below multiphysics
 - [ ] Extend beyond bounded rational intervals and explicit singleton cases: arbitrary typed-literal authoring, affine references, nonrational conversions, unbounded or symbolic bounds, general inequalities, exhaustive parameter partitions, coalescing regimes, higher degrees and nonpolynomial inversions.
 - [ ] Chronological physical-control-to-proof mapping for unused adapters and remaining wall/passage bridges; the M1 energy dependency proof retains separately verified operation commutation.
 - [ ] General residual/DAE numerical lowering and adapters for additional disciplines; symbolic kernel references do not certify new product solver families.
-- [ ] *Deferred:* New spatial discretization, meshes and geometry solvers.
+- [ ] *Deferred:* Meshes of irregular shapes and geometry solvers.
 
 ## Common Engine
 
@@ -74,7 +74,7 @@ Workspace: Model → Transform → Solve → Results
 - [ ] Retire the browser solver and equation writer for 1D fields and sheets with state rules, and the notebook import; the inventory is in the roadmap under F9.
 - [ ] Complete arbitrary transformation chains and solver support for every derived equation family.
 - [ ] General numerical lowering of new physical constraints/relations, lossless passage first-law/pressure coupling and chronological physical-edit-to-proof correspondence beyond the current replayed dependency-order proof. Unsupported operations must report findings, never run earlier equations.
-- [ ] *Deferred:* Spatial engine migration and discretization extensions, until the user resumes spatial work.
+- [ ] *Deferred:* Moving the older 1D fields of the browser solver to the common spatial path.
 
 ## Matter
 
@@ -115,7 +115,7 @@ Workspace: Model · shared with Solve and Results
 - [ ] Volumetric stream flows in the equilibrium assembly and general momentum/real-fluid flow coupling.
 - [ ] General steady-state/DAE balances and inverse problems.
 - [ ] Coupled derivative/mass-matrix and general density–volume constraint lowering, nonconstant or non-mass component port-datum certification, spatial expression graphs and equilibrium volumetric closures remain unsupported by the derived explicit bridge; symbolic event location for state-dependent or nonpolynomial domains remains outside the MD-2 increment.
-- [ ] *Deferred:* Additional spatial geometries and coupled spatial transport; current priority is nonspatial thermodynamics.
+- [ ] *Deferred:* Additional spatial geometries and coupled spatial transport; steady heat conduction is the only spatial form executed so far.
 
 ## Energy
 
@@ -149,7 +149,7 @@ Workspace: Model · first law, then Solve and Results
 - [ ] Shaft connections with twist, slip, gears or losses of their own between flowsheet instances, and boundary parts with recorded wall properties so that the shared-wall heat partition is derived instead of declared (dec-contact-boundaries, open).
 - [ ] Dynamic solid-phase transitions and discontinuous pressure with a physical jump rule.
 - [ ] General steady-state/DAE execution and reliable detection of transitions missed by step sampling.
-- [ ] *Deferred:* Spatial energy transport and local material-property coupling.
+- [ ] *Deferred:* Energy carried by a flow in space, and properties that depend on the local temperature.
 
 ## Momentum
 
@@ -236,14 +236,17 @@ Workspace: Transform
 - [x] Optional nondimensionalization of supported equations derived from the model; physical and selected scaled execution retain provenance.
 - [x] Dimension and unit checks, equivalent formulations and supported invertible variable changes in the nondimensionalization core.
 - [x] Compilation inspection identifies retained variables, equation provenance and execution scales.
+- [x] Mesh and finite volumes for steady heat conduction in a wall or a rectangle (F7-S1, claude-b, 30 December 2026; reviewed by an independent agent, repaired): Transform reads the published equation, Fourier law and side conditions of the recorded deduction, shows the discrete equations, and builds a structured mesh with uniform or graded cells and rectangles of other materials. Conductivity may change with the material or with position. Every other form is refused with its place and reason.
+- [ ] Spatial execution beyond that slice: transient conduction, cylindrical (r, z), diffusion with reaction, convection with a given flow, and scaling before the mesh.
 - [ ] A general composable transformation pipeline with explicit input/output contracts and invalidation.
 - [ ] Additional mathematical transformations and solver adapters; nondimensionalization is one optional technique.
-- [ ] *Deferred:* Common-engine spatial discretization, mesh/boundary operators and reconstruction of physical fields.
+- [ ] *Deferred:* Meshes in three dimensions and of irregular shapes; Navier–Stokes in space.
 
 ## Solve & Results
 
 Workspace: Solve → Results
 
+- [x] Temperature fields (F7-S1, claude-b, 30 December 2026; reviewed by an independent agent, repaired): Solve takes each value with its unit, runs steady conduction with given temperature, given flux, insulation or convection on each side, up to 40,000 cells, and can be cancelled. Results show the map with its scale and equal-value lines, a profile along a line, the heat through each side, the energy balance and an estimate of the mesh error. Checked against a manufactured solution (second order), the Fourier series of a rectangle, two materials with the exact interface temperature, a convection side and a wall.
 - [x] Numerical data, supported method selection, missing-data diagnostics and structural degree-of-freedom inspection. Each execution path offers only the methods it runs: RK45 and BDF on the common Python path, RK45 and implicit Euler in the browser solver (RK45 only for 1D). A saved method that the path does not run stays unchanged, is explained and blocks the run until the user selects another; checked from the Solve page to the request (frontend/verificar_integration_method.mjs; review pending).
 - [x] Common Python RK45 and BDF paths within their published scopes; time integration belongs to Solve. Declared nonnegative margins guard RHS and Jacobian probes; failed dense queries rebuild the suffix, and event reintegration retries are under independent review. Tolerance-controlled finite-boundary localization, full retry coverage and implicit physical domains remain pending.
 - [x] Declared time inputs (Demo 0.3 C2, claude-a, 15 November 2026; accepted after independent re-review on 15 November 2026): an optional timeInputs map of derived selection versions 1-4 (no new version) binds a Model quantity that depends only on time (a set point r(t), a jacket temperature T_j(t)) to the datum of its starting value. Lowering appends it after the selected states as a zero-rate pseudo-state, so it reaches every compiled function through the state vector and is published as an ordinary series; selections without the key lower exactly as before. Located rejections: a declared constant symbol (time_input_constant), the pressure or volume of a package-closure volume (time_input_closure), a scaled formulation (time_input_scaling), a state or datum of the same quantity (time_input_competing); both readers reject shared ownership with states, reconstructions, algebraic unknowns, parameters, initial values or time. Evidence: without actions the held input equals the scalar datum binding within 10 (rtol |y| + atol) on every integrated state, for a heated region (RK45 and BDF, against the exact T0 + P t/(m c)) and for the Demo 0.2 CSTR (version 1, package closure, kinetics) with the jacket temperature re-recorded as a quantity of time (tests/test_time_inputs.py). Actions that change the value during a run are C6; version-4 DAE selections with time inputs were not exercised.

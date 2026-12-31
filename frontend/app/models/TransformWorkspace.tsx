@@ -1,6 +1,8 @@
 'use client';
 import Link from 'next/link';
 import DerivedExecution from './DerivedExecution';
+import {SpatialTransform} from './SpatialWorkspace';
+import {isSpatialModel} from './spatialSelection';
 import { useEffect, useRef, useState } from 'react';
 import { useHojasMotor } from '../motor/useHojasMotor';
 import { guardarHoja, leerHojas } from '../motor/hojasMotor';
@@ -24,7 +26,7 @@ type Calculation = { signature: string; pages: { respuesta: RespuestaNucleo; sol
 export default function TransformWorkspace({ id }: { id: string }) {
   const model = useHojasMotor().find(item => item.id === id);
   const signature = model ? transformationSourceSignature(model) : '';
-  const scalable = !!model && !model.commonModel && !model.hydraulicNetwork && !model.redTermodinamica && !model.ensamblaje && !balancesHoja(model).energia;
+  const scalable = !!model && !isSpatialModel(model) && !model.commonModel && !model.hydraulicNetwork && !model.redTermodinamica && !model.ensamblaje && !balancesHoja(model).energia;
   const [attempt, setAttempt] = useState(0);
   const sourceKey = scalable ? `${attempt}:${signature}` : '';
   const [source, setSource] = useState<{ key: string; document?: Documento; error?: string } | null>(null);
@@ -49,6 +51,7 @@ export default function TransformWorkspace({ id }: { id: string }) {
     return () => { active = false; controller.current?.abort(); };
   }, [document, signature]);
   if (!model) return null;
+  if(isSpatialModel(model))return <SpatialTransform model={model}>{model.commonModel&&<DerivedExecution model={model}/>}</SpatialTransform>;
   if(model.commonModel)return <>{!model.commonModel.flowsheet&&<DeducedModelSummary model={model}/>}<DerivedExecution model={model}/></>;
   const analysis = model.redTermodinamica||model.hydraulicNetwork ? null : analizarHoja(model);
   const spatial = analysis?.modo === '1d' && analysis.bloqueos.length === 0;
@@ -84,7 +87,7 @@ export default function TransformWorkspace({ id }: { id: string }) {
     <section className={styles.executionSelection} aria-label="Selected numerical formulation"><h2>Selected numerical formulation</h2><p>{model.transformation ? `${model.transformation.label}${model.transformation.sourceSignature !== signature ? ' · outdated after a physical input change' : ' · connected to Solve'}` : 'Physical formulation · no scaling selected'}</p>{model.transformation && <button className={styles.secondary} onClick={() => { try { const current = leerHojas().find(item => item.id === id); if (current) guardarHoja({ ...current, transformation: undefined, resultado: undefined, resultadoRef: undefined }); } catch { setError('The formulation selection could not be saved.'); } }}>Use physical formulation</button>}</section>
     <div className={styles.techniques}>
       <section className={styles.technique}><span className={styles.availability}>CHANGE OF SCALE</span><h2>Nondimensionalization</h2><p>Find dimensionless formulations and groups. Inspect substitutions, algebraic development and equivalence checks from the mathematical core.</p>{document ? <button className={styles.primary} disabled={busy} onClick={() => calculate()}>{busy ? 'Calculating formulations…' : 'Nondimensionalize'}</button> : <div>{scalable && !sourceState ? <p role="status">Deriving the source equations on the server…</p> : <p>{!scalable ? 'The current scaling adapter supports single-domain matter models. Energy and thermodynamic networks are not yet connected to this technique.' : 'The server could not derive the source equations from the current model and data:'}</p>}{sourceState?.error && <><p role="alert">{sourceState.error}</p><button className={styles.secondary} onClick={() => setAttempt(value => value + 1)}>Try again</button></>}<Link className={styles.secondary} href={modelUrl(id, 'solve')}>Review data in Solve →</Link></div>}</section>
-      <section className={styles.technique}><span className={styles.availability}>NUMERICAL APPROXIMATION</span><h2>Spatial discretization</h2><p>Replace spatial fields with a finite set of states. Configure the mesh here and the time integrator in Solve.</p>{spatial ? <><label htmlFor="mesh-cells">Finite-volume cells<input key={model.config.celdas} id="mesh-cells" type="number" min={4} max={160} defaultValue={model.config.celdas} onBlur={event => setCells(Number(event.target.value))}/></label><small>Fixed 1D Cartesian mesh · existing finite-volume solver. The common Python discretization engine is pending.</small></> : <small>No supported spatial field is declared. Time-only models do not need a mesh.</small>}</section>
+      <section className={styles.technique}><span className={styles.availability}>NUMERICAL APPROXIMATION</span><h2>Spatial discretization</h2><p>Replace spatial fields with a finite set of states. Configure the mesh here and the time integrator in Solve.</p>{spatial ? <><label htmlFor="mesh-cells">Finite-volume cells<input key={model.config.celdas} id="mesh-cells" type="number" min={4} max={160} defaultValue={model.config.celdas} onBlur={event => setCells(Number(event.target.value))}/></label><small>Fixed 1D Cartesian mesh · existing finite-volume solver. Temperature in a deduced body uses the common Python mesh instead.</small></> : <small>No supported spatial field is declared. Time-only models do not need a mesh.</small>}</section>
       <section className={styles.technique}><span className={styles.availability}>EXACT REFORMULATION</span><h2>Variable substitutions</h2><p>The core supports affine and declared invertible nonlinear maps. A dedicated editor on this model is not connected yet.</p><small>Core available · model editor pending</small></section>
       <section className={styles.technique}><span className={styles.availability}>OTHER MATHEMATICAL TECHNIQUES</span><h2>Reduction & reformulation</h2><p>Order reduction, operator reformulation and other mathematical techniques belong here. Each must declare its validity and distinguish exact equivalence from approximation.</p><small>Additional techniques will appear as their engines are integrated.</small></section>
     </div>
