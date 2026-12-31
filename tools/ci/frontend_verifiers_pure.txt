@@ -51,6 +51,7 @@ modules/whiteboard/verify_whiteboard.mjs
 modules/line-chart/verify_line_chart.mjs
 modules/process-symbols/verify_process_symbols.mjs
 app/plants/verify_plant_contract.mjs
+app/plants/verify_plant_whole.mjs
 app/plants/verify_plant_catalog.mjs
 app/plants/engine/verify_plant_results.mjs
 modules/unsaved-changes/verify_unsaved_changes.mjs

@@ -26,7 +26,7 @@ function Says({ column: c, show, wanted, checking }: { column: MaterialColumn; s
 export default function MaterialTable({ plant, level, engine, selected = null }: { plant: Plant; level: string | null; selected?: string | null; engine: Calculation }) {
   const [show, setShow] = useState<Show>('amount'), [basis, setBasis] = useState<Basis>('mass'), columns = engine.materials(level, basis);
   if (!plant.substances.length) return <p className={styles.quiet}>Choose the substances of the plant first. Each one gets a row here.</p>;
-  if (!columns.length) return <p className={styles.quiet}>Add a raw material and the first stage. Each one gets a column here.</p>;
+  if (!columns.length) return <p className={styles.quiet}>Add a raw material and the first stage or equipment. Each one gets a column here.</p>;
   const cell = (c: MaterialColumn, id: string) => { const share = c.values?.shares.find((s) => s.substance === id); return !c.values ? <Pending given={c.material !== null} /> : written(share?.[show] ?? null); };
   const total = (c: MaterialColumn) => (!c.values ? <Pending given={c.material !== null} /> : written(show === 'amount' ? c.values.total : c.values[show])), on = (c: MaterialColumn) => ({ 'data-on': [c.id, c.block].includes(selected ?? ''), 'data-old': !!c.values && !c.current });
   const problems = columns.filter((c) => c.values?.problems.length);

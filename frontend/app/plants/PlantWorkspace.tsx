@@ -13,8 +13,9 @@ import { useStudy } from './engine/useStudy';
 import { allFindings } from './findings';
 import { plantChecks, unitsOf } from './document/checks';
 import Deck, { type SheetBelow } from './Deck';
-import { findBlock, pathTo } from './document/edit';
+import { findBlock, pathTo, rootStream } from './document/edit';
 import { blocksInOrder } from './document/flow';
+import { wholeBlocks, WHOLE } from './document/whole';
 import { MODEL_SHEET, PLANT_SHEET, useBoard } from './useBoard';
 import PlantCover from './PlantCover';
 import LeaveDialog from './LeaveDialog';
@@ -30,6 +31,8 @@ import styles from './plants.module.css';
 
 const many = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 export type Phase = 'cover' | 'setup' | 'plant' | 'results';
+/** The way of seeing the plants that this person used last. */
+const SEEN = 'rage.plants.view', lastSeen = () => { try { return localStorage.getItem(SEEN) === 'equipment' ? WHOLE : null; } catch { return null; } };
 const ORDER: Phase[] = ['cover', 'setup', 'plant', 'results'];
 
 function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
@@ -37,7 +40,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   const { plant, edit, undo, redo, canUndo, canRedo, save, settle, loadSaved, discard, state } = usePlantDocument(opened, setLeaving);
   if (leaving !== null && state.status === 'saved') setLeaving(null); // A later save succeeded: there is nothing to ask.
   const asking = leaving !== null, engine = useEngineCatalog(), { readings, unchecked } = useUnitReadings(useMemo(() => unitsOf(plant), [plant]));
-  const [phase, setPhase] = useState(initial), [view, setView] = useState<PlantView>({ level: null, selection: [], data: false });
+  const [phase, setPhase] = useState(initial), [view, setView] = useState<PlantView>(() => ({ level: lastSeen(), selection: [], data: false })), [left, setLeft] = useState<string | null>(null);
   // The sheets over the drawing keep an undo of their own: it is the one of the sheet in front.
   const board = useBoard(plant.id), [frontSheet, setFront] = useState(PLANT_SHEET), front = board.ready && board.board.sheets.some((s) => s.id === frontSheet) ? frontSheet : PLANT_SHEET, onBoard = phase === 'plant' && front !== PLANT_SHEET && front !== MODEL_SHEET;
   const back = onBoard ? board.undo : undo, again = onBoard ? board.redo : redo;
@@ -67,9 +70,19 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   }, [back, again, settle, asking]);
   const inSetup = findings.filter((f) => f.phase !== 'plant'), progressOf = { setup: progress(inSetup, calculation), plant: progress(findings.filter((f) => f.phase === 'plant'), calculation, inSetup), results: says(calculation) };
   // Undo can remove the level shown.
-  const level = plant.blocks.some((b) => b.id === view.level) ? view.level : null, path = pathTo(plant, level);
+  const known = (id: string | null) => (id === WHOLE || plant.blocks.some((b) => b.id === id) ? id : null), level = known(view.level), path = pathTo(plant, level);
   const enter = useCallback((id: string) => setView({ level: id, selection: [], data: false }), []);
   const leave = (id: string | null) => setView({ level: id, selection: path.filter((b) => b.parent === id).map((b) => b.id), data: false });
+  // The same plant as stages or as equipment. What was selected is selected in the other one too.
+  const see = (whole: boolean) => {
+    try { localStorage.setItem(SEEN, whole ? 'equipment' : 'stages'); } catch { /* Only for this visit. */ }
+    const ids = view.selection.map((id) => id.replace(/^@|\..*$/g, '')), drawn = wholeBlocks(plant), one = ids.length === 1 ? findBlock(plant, ids[0]) : null;
+    if (whole) {
+      if (level === WHOLE) return; setLeft(level);
+      setView({ level: WHOLE, data: false, selection: ids.flatMap((id) => { const s = plant.streams.find((x) => x.id === id); return s ? [rootStream(plant, s).id] : findBlock(plant, id) ? drawn.filter((b) => pathTo(plant, b.id).some((x) => x.id === id)).map((b) => b.id) : [id]; }) });
+    } else if (level === WHOLE) setView(one ? { level: one.parent, selection: [one.id], data: false } : { level: known(left), selection: known(left) === null ? ids.filter((id) => plant.materials.some((m) => m.id === id)) : [], data: false });
+    else if (level !== null) leave(null);
+  };
   // The way back, what is beside each level and what follows, so that a person inside a stage can go on without going out.
   const following = (depth: number): SheetBelow['next'] => {
     const b = path[depth]; if (!b) return null;
@@ -77,8 +90,9 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
   };
   const below: SheetBelow[] = phase !== 'plant' ? [] : path.map((b, i) => ({ id: b.parent ?? 'stages', title: b.parent ? path[i - 1].name : 'Stages', onOpen: () => leave(b.parent), next: i === path.length - 1 ? following(i) : null,
     beside: blocksInOrder(plant, b.parent).map((x) => ({ id: x.id, title: x.name, current: x.id === b.id, onOpen: () => enter(x.id) })) }));
-  const showBlock = (id: string) => { setView({ level: (findBlock(plant, id) ?? plant.streams.find((s) => s.id === id))?.parent ?? null, selection: [id], data: true }); if (phase !== 'plant') go('plant'); };
-  const label = phase === 'plant' ? path.at(-1)?.name ?? 'Stages' : { cover: plant.name, setup: 'Setup', results: 'Results' }[phase];
+  const inWhole = (id: string) => level === WHOLE && (wholeBlocks(plant).some((b) => b.id === id) || plant.materials.some((m) => m.id === id));
+  const showBlock = (id: string) => { setView({ level: inWhole(id) ? WHOLE : (findBlock(plant, id) ?? plant.streams.find((s) => s.id === id))?.parent ?? null, selection: [id], data: true }); if (phase !== 'plant') go('plant'); };
+  const label = phase === 'plant' ? path.at(-1)?.name ?? (level === WHOLE ? 'Equipment' : 'Stages') : { cover: plant.name, setup: 'Setup', results: 'Results' }[phase];
   return (
     <div className={styles.workspace} data-environment={phase} data-plant-environment={phase === 'cover' ? undefined : phase}>
       <header className={styles.bar}>
@@ -97,10 +111,10 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
               : <button className={styles.button} onClick={() => save()}>Save again</button>}<button className={styles.button} onClick={exportCopy}>Export a copy</button></div>}
       {leaving !== null && <LeaveDialog name={plant.name} reason={state.message} onExport={exportCopy} onStay={() => setLeaving(null)} onLeave={() => { discard(); router.push(leaving); }} />}
       {phase !== 'cover' && <Environments plant={plant} current={phase} progress={progressOf} onOpen={go} />}
-      <Deck key={phase} below={below} depth={path.length} label={label}>
+      <Deck key={phase} below={below} depth={level === WHOLE ? 1 : path.length} label={label}>
         {phase === 'cover' && <PlantCover plant={plant} progress={progressOf} onOpen={go} />}
         {phase === 'setup' && <SetupPhase plant={plant} edit={edit} units={units} engine={engine} calculation={calculation} findings={findings} onNext={() => go('plant')} />}
-        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={back} redo={again} board={board} front={front} setFront={setFront} findings={findings} engine={calculation} onShow={showBlock} view={{ ...view, level }} setView={setView} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
+        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={back} redo={again} board={board} front={front} setFront={setFront} findings={findings} engine={calculation} onShow={showBlock} view={{ ...view, level }} setView={setView} onSee={see} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
         {phase === 'results' && <ResultsPhase plant={plant} edit={edit} units={units} study={study} step={sheet} setStep={setSheet} level={level} onLevel={(id) => setView({ level: id, selection: [], data: false })} findings={findings} engine={calculation} onShow={showBlock} onOpen={go} />}
       </Deck>
     </div>

@@ -3,6 +3,7 @@ import { downloadText } from '../../modules/document-store';
 import { CheckProblem, Failure, isCurrent, RunButton, RunState, says, type Calculation } from './Calculation';
 import { isPending, type Finding } from './document/checks';
 import type { Plant } from './document/contract';
+import { WHOLE } from './document/whole';
 import { resultCsv, type Decimal } from './engine/csv';
 import { calculatedBlocks } from './engine/study';
 import { UNIT_SETS, type DisplayUnits, type UnitSet } from './engine/displayUnits';
@@ -75,7 +76,7 @@ export default function ResultsPhase({ plant, edit, findings, engine, units, stu
           {tables && result && <div data-old={!current} className={styles.numbers}>{!current && <System state="todo" block>Outdated: before the last edit</System>}
             {step === 'summary' && <><Products plant={plant} result={result} units={units} /><ResultNotices plant={plant} result={result} /></>}{step === 'streams' && <StreamTables plant={plant} result={result} units={units} basis={basis} chosen={chosen('stream')} />}
             {step === 'equipment' && <EquipmentTable calculated={calculatedBlocks(engine.resultOf)} chosen={chosen('equipment')} plant={plant} result={result} units={units} onShow={onShow} />}{step === 'balances' && <BalanceTables plant={plant} result={result} units={units} />}</div>}
-          {step === 'summary' && <section className={styles.resultSection} aria-label="Materials">{result && <h3>Materials</h3>}<MaterialTable plant={plant} level={null} engine={engine} /></section>}
+          {step === 'summary' && <section className={styles.resultSection} aria-label="Materials">{result && <h3>Materials</h3>}<MaterialTable plant={plant} level={level === WHOLE ? WHOLE : null} engine={engine} /></section>}
           {step === 'study' && <StudyStep plant={plant} edit={edit} engine={engine} units={units} control={study} />}
           {step === 'versions' && <VersionsStep plant={plant} edit={edit} engine={engine} units={units} />}
         </div>

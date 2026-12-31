@@ -2,7 +2,7 @@
 import { CONDITIONS, QUANTITIES, equipmentPorts, LEAST_MIXED, type ConditionId, type QuantityId } from './kinds';
 import { boundaryStreams, childrenOf, streamName, streamsIn } from './edit';
 import { equipmentFlowsheet, FLOWSHEET_INSTANCES } from './flowsheet';
-import type { Plant, Quantity, RawMaterial } from './contract';
+import type { Block, Plant, Quantity, RawMaterial, Stream } from './contract';
 
 /** `level` is the block whose contents show the item (null: the whole plant); `select` is what to select there. */
 export type Finding = { id: string; severity: 'missing' | 'wrong' | 'unchecked' | 'unavailable'; phase: 'substances' | 'materials' | 'plant'; level: string | null; select: string | null; subject: string; message: string; /** The field that the Engine refuses, for example `conditions.pressure`. */ field?: string };
@@ -61,7 +61,7 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
   if (!raw.length) add('missing', 'materials', null, null, 'Raw material', 'Add the raw material that enters the plant.');
   for (const m of plant.materials) {
     const say = (severity: Finding['severity'], message: string) => add(severity, 'materials', null, m.id, m.name, message);
-    if (!plantStreams.some((s) => ('material' in s.from && s.from.material === m.id) || ('material' in s.to && s.to.material === m.id))) add('missing', 'plant', null, m.id, m.name, m.role === 'product' ? 'No stage delivers this product.' : 'Connect it to the stage that receives it.');
+    if (!plantStreams.some((s) => ('material' in s.from && s.from.material === m.id) || ('material' in s.to && s.to.material === m.id))) add('missing', 'plant', null, m.id, m.name, m.role === 'product' ? 'Nothing delivers this product.' : 'Connect it to what receives it.');
     if (m.role === 'product') continue;
     if (!m.state) say('missing', 'Say whether it is solid, liquid, gas or mixed.');
     const absent = ([['temperature', m.temperature], ['pressure', m.pressure], ['amount', m.amount]] as const).filter(([, v]) => !v).map(([name]) => name);
@@ -70,19 +70,24 @@ export function plantChecks(plant: Plant, evidence: Evidence): Finding[] {
     const sum = compositionProblem(m.composition); if (sum) say(sum.severity, sum.message);
   }
   if (!plant.materials.some((m) => m.role === 'product')) add('missing', 'materials', null, null, 'Product', 'Add the product that leaves the plant.');
-  if (!childrenOf(plant, null).length) add('missing', 'plant', null, null, 'Stages', 'Add the first stage of the process.');
+  if (!childrenOf(plant, null).length) add('missing', 'plant', null, null, 'Stages', 'Add the first stage or the first equipment of the process.');
 
+  const openPorts = (b: Block, entering: Stream[], leaving: Stream[]) => {
+    const used = new Set([...entering.map((s) => ('port' in s.to ? s.to.port : '')), ...leaving.map((s) => ('port' in s.from ? s.from.port : ''))]);
+    const open = equipmentPorts(b.kind).filter((p) => p.required && !used.has(p.id)).map((p) => p.label.toLowerCase());
+    if (b.kind === 'mixer' && entering.length < LEAST_MIXED) open.unshift(entering.length ? 'a second inlet' : 'two inlets');
+    return open;
+  };
+  const waiting = (id: string): boolean => childrenOf(plant, id).some((x) => { if (x.level !== 'equipment') return waiting(x.id); const { entering, leaving } = boundaryStreams(plant, x.id); return openPorts(x, entering, leaving).length > 0; });
   for (const b of plant.blocks) {
     const say = (severity: Finding['severity'], message: string) => add(severity, 'plant', b.parent, b.id, b.name, message);
     const inside = childrenOf(plant, b.id), { entering, leaving } = boundaryStreams(plant, b.id);
     if (b.level === 'equipment') {
-      const used = new Set([...entering.map((s) => ('port' in s.to ? s.to.port : '')), ...leaving.map((s) => ('port' in s.from ? s.from.port : ''))]);
-      const open = equipmentPorts(b.kind).filter((p) => p.required && !used.has(p.id)).map((p) => p.label.toLowerCase());
-      if (b.kind === 'mixer' && entering.length < LEAST_MIXED) open.unshift(entering.length ? 'a second inlet' : 'two inlets');
+      const open = openPorts(b, entering, leaving);
       if (open.length) say('missing', `Not connected: ${open.join(', ')}.`);
     } else {
-      if (!entering.length) say('missing', 'Nothing enters it.');
-      if (!leaving.length) say('missing', 'Nothing leaves it.');
+      // When its own equipment says that it is not connected, saying it again for the stage and the operation adds nothing.
+      if (!waiting(b.id)) { if (!entering.length) say('missing', 'Nothing enters it.'); if (!leaving.length) say('missing', 'Nothing leaves it.'); }
       const parts = b.level === 'stage' ? 'operation' : 'equipment';
       if (b.basis.type === 'calculated' && !inside.length) say('missing', `Open it and add the ${b.level === 'stage' ? 'operations' : 'equipment'} that calculate it, or mark it as assumed.`);
       if (inside.length) {

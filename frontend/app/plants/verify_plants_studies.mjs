@@ -46,7 +46,7 @@ try {
   await map.locator('.react-flow__node').filter({ hasText: 'Warm wine out' }).click(); await region('Streams').locator('tr[data-on=true]').getByRole('rowheader', { name: '2', exact: true }).waitFor();
   await map.locator('.react-flow__node').filter({ hasText: 'Heating' }).dblclick(); await map.getByRole('navigation', { name: 'Level' }).getByText('Heating').waitFor(); await map.locator('.react-flow__node').filter({ hasText: 'Heat' }).nth(0).waitFor(); await map.locator('.react-flow__node').filter({ hasText: '1 unit' }).dblclick();
   await map.getByText(`${brief(one.equipment[0].heat / 1000)} kW, ${brief(one.equipment[0].temperature - 273.15)} °C`).waitFor(); await map.locator('.react-flow__node').filter({ hasText: 'H-101' }).click(); await region('Equipment').locator('tr[data-on=true]').getByText('H-101').waitFor(); await shot('9-map-equipment');
-  await button('Hide the plant').click(); assert.equal(await map.count(), 0); await button('Show the plant').click(); await map.getByRole('button', { name: 'Stages' }).click(); await sheet(/Summary/);
+  await button('Hide the plant').click(); assert.equal(await map.count(), 0); await button('Show the plant').click(); await map.getByRole('navigation', { name: 'Level' }).getByRole('button', { name: 'Stages' }).click(); await sheet(/Summary/);
 
   // It is there after a reload, and a version of it can be compared and brought back.
   assert.equal((await kept()).last.result.sourceSignature, one.sourceSignature); await page.reload(); await said(/^Calculated$/); await card.waitFor(); assert.equal(answers.length, 1, 'nothing was calculated again'); await page.getByText(/^Calculated on .+, before you opened this plant\. The Engine may have changed since\.$/).waitFor(); await shot('10-earlier');

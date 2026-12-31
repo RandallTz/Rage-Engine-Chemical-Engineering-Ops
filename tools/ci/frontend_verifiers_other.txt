@@ -18,3 +18,4 @@ app/plants/verify_plants_recovery.mjs  # browser: failed saving, other windows, 
 app/plants/verify_plants_studies.mjs   # browser: mixture diagram, units, kept result, study and versions; same needs as verify_plants_calculation.mjs; 30 s
 app/plants/verify_plants_screen.mjs    # browser walkthrough of /plants: needs a served frontend, its API and Playwright Chromium (PLAYWRIGHT_MODULE); 20 s
 app/plants/verify_plants_sheets.mjs    # browser: way through the levels, whiteboard, pictures, sheets and equations; same needs as verify_plants_calculation.mjs; 30 s
+app/plants/verify_plants_views.mjs     # browser: one plant as stages and as equipment, beginning with either; same needs as verify_plants_screen.mjs; 20 s

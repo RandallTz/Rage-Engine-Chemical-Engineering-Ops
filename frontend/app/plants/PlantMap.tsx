@@ -5,7 +5,9 @@ import { isCurrent, type Calculation } from './Calculation';
 import type { Plant } from './document/contract';
 import { findBlock, pathTo, rootStream } from './document/edit';
 import type { DisplayUnits } from './engine/displayUnits';
-import { isTerminal, plantDiagram } from './plantDiagram';
+import { WHOLE } from './document/whole';
+import { documentId, isTerminal, plantDiagram } from './plantDiagram';
+import ViewSwitch from './ViewSwitch';
 import styles from './plants.module.css';
 
 const brief = (x: number) => Number(x.toPrecision(4)).toLocaleString('en', { maximumFractionDigits: 6 });
@@ -25,10 +27,10 @@ export default function PlantMap({ plant, level, engine, units, onLevel, onPick 
   const nodes = useMemo(() => drawing.nodes.map((n) => ({ ...n, position: [n.position[0] * 1.5, n.position[1] * 1.3] as [number, number] })), [drawing]), { edges } = drawing;
   const select = (ids: string[]) => {
     setSelection(ids); if (ids.length !== 1) return;
-    const id = ids[0].replace(/^@/, ''), material = plant.materials.some((m) => m.id === id), stream = plant.streams.find((s) => (material ? [s.from, s.to].some((e) => 'material' in e && e.material === id) : s.id === id));
+    const id = documentId(ids[0]), material = plant.materials.some((m) => m.id === id), stream = plant.streams.find((s) => (material ? [s.from, s.to].some((e) => 'material' in e && e.material === id) : s.id === id));
     if (stream) onPick({ kind: 'stream', id: rootStream(plant, stream).id }); else if (!isTerminal(ids[0]) && findBlock(plant, id)?.level === 'equipment') onPick({ kind: 'equipment', id });
   };
   const enter = (id: string | null) => { setSelection([]); onLevel(id); };
-  return <section className={styles.map} aria-label="The plant with its results"><BlockDiagram label={`${plant.name}, to read`} ground={{ pattern: 'lines', gap: 16 }} headroom={46} footroom={50} nodes={nodes} edges={edges} path={[{ id: null, label: 'Stages' }, ...pathTo(plant, level).map((b) => ({ id: b.id, label: b.name }))]}
-    selection={selection} onSelect={select} onEnter={enter} onLeave={enter} empty={<p>The plant has no drawing yet.</p>} /></section>;
+  return <section className={styles.map} aria-label="The plant with its results"><BlockDiagram label={`${plant.name}, to read`} ground={{ pattern: 'lines', gap: 16 }} headroom={46} footroom={50} nodes={nodes} edges={edges} path={level === WHOLE ? [{ id: WHOLE, label: 'Equipment' }] : [{ id: null, label: 'Stages' }, ...pathTo(plant, level).map((b) => ({ id: b.id, label: b.name }))]}
+    selection={selection} onSelect={select} onEnter={enter} onLeave={enter} empty={<p>The plant has no drawing yet.</p>} /><ViewSwitch level={level} onStages={() => enter(null)} onEquipment={() => enter(WHOLE)} /></section>;
 }
