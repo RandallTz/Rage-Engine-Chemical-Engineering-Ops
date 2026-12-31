@@ -1164,7 +1164,7 @@ C1 is the next item, in parallel with C4 and C5.
 
 ### After Demo 0.3
 
-- F7 spatial work (meshes, discretization, PDE solvers, mesh visualisation) stays deferred until the user resumes it.
+- F7 spatial work (meshes, discretization, PDE solvers, mesh visualisation) was resumed by the user on 30 December 2026 (`dec-spatial-2d-start`): first steady heat conduction in a rectangle with finite volumes on a structured mesh, then transient conduction, cylindrical (r, z), diffusion with reaction and convection with a given flow. Navier-Stokes and unstructured meshes are later. Equipment in 3D starts in parallel as reusable modules (`scene-3d`).
 - 3D flowsheet.
 - CAD import: STEP or STL as geometry for meshing. Drawing CAD or technical drawings inside the simulator is out of scope.
 - Equipment sizing builds on the F3 slice-5 inverse specifications, for example the diameter that meets a pressure drop. Plant design algorithms come later.
