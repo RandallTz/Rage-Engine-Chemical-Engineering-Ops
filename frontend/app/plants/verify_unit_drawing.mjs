@@ -12,10 +12,16 @@ eq([...new Set(drawn.map(S.shapeOf))].sort(), EQUIPMENT.map((k) => k.id).sort(),
 eq(written('d'), {}); eq(m.size, 0, 'looking keeps nothing');
 eq(S.keepWritten('p', 'd', 'flash-drum', { diameter: 1.2 }), null); eq(S.keepWritten('p', 'e', 'pipe', { run: 2 }), null); eq(written('d'), { diameter: 1.2 }, 'only what was written'); eq(written('e', 'pipe'), { run: 2 });
 eq(written('d', 'pipe'), {}, 'dimensions of another shape do not count'); eq(written('constructor'), {});
-S.forgetUnit('p', 'd'); eq(written('d'), {}, 'a new unit with the same identity starts from the examples'); eq(written('e', 'pipe'), { run: 2 }); S.forgetUnit('other', 'd'); eq(m.size, 1);
+// Another window wrote something else meanwhile: only what changed is written over it.
+eq(S.keepWritten('p', 'd', 'flash-drum', { height: 3 }), null); eq(written('d'), { diameter: 1.2, height: 3 }); eq(S.keepWritten('p', 'd', 'flash-drum', { diameter: 1.3 }), null); eq(written('d'), { diameter: 1.3, height: 3 });
+eq(S.keepWritten('p', 'x', 'pipe', { run: 1 }), null); eq(S.keepWritten('p', 'x', 'flash-drum', { height: 4 }), null); eq(written('x'), { height: 4 }, 'another shape begins again'); eq(S.keepWritten('p', 'x', 'flash-drum', null), null); eq(written('x'), {}); eq(S.keepWritten('p', 'd', 'flash-drum', null), null); eq(written('d'), {}); eq(written('e', 'pipe'), { run: 2 });
+// A new unit takes no identity that Undo can bring back: one with dimensions, or one met in this visit.
+const E = load('app/plants/document/edit'), W = load('app/plants/document/whole'), at = () => [0, 0]; let base = E.addBlock(E.emptyPlant('u', 'U'), null, 'separation', [0, 0]), op = E.addBlock(base.plant, base.id, 'flash', [0, 0]);
+const unit = (p, how) => (how ? W.addUnit(p, 'flash_drum', null, at, S.takenUnits('u')) : E.addBlock(p, op.id, 'flash_drum', [0, 0], S.takenUnits('u'))); eq(S.takenUnits('u'), []);
+for (const whole of [false, true]) { S.forgetDrawings('u'); eq(unit(op.plant, whole).id, 'eq1'); S.meetUnits('u', ['eq1']); eq(unit(op.plant, whole).id, 'eq2', 'met in this visit'); S.keepWritten('u', 'eq2', 'flash-drum', { diameter: 1.45 }); eq(unit(op.plant, whole).id, 'eq3', 'its dimensions are kept'); eq(S.readWritten('u', 'eq2', 'flash-drum').written, { diameter: 1.45 }); } S.forgetDrawings('u'); eq(S.takenUnits('u'), []); eq(m.size, 1);
 memory.full = true; assert.match(S.keepWritten('p', 'e', 'pipe', { run: 3 }), /could not keep/); memory.full = false; eq(written('e', 'pipe'), { run: 2 });
 const good = m.get(key); for (const [from, to] of [['"version":1', '"version":2'], ['"run":2', '"run":"2"'], ['"run":2', '"run":null'], ['"shape":"pipe"', '"form":"pipe"']]) {
-  assert.ok(good.includes(from), from); m.set(key, good.replace(from, to)); const { written: w, problem } = S.readWritten('p', 'e', 'pipe'); eq(w, {}); assert.match(problem, /cannot be read/); assert.match(S.keepWritten('p', 'e', 'pipe', { run: 5 }), /could not keep/); S.forgetUnit('p', 'e'); eq(m.get(key), good.replace(from, to), 'what cannot be read is not overwritten');
+  assert.ok(good.includes(from), from); m.set(key, good.replace(from, to)); const { written: w, problem } = S.readWritten('p', 'e', 'pipe'); eq(w, {}); assert.match(problem, /cannot be read/); assert.match(S.keepWritten('p', 'e', 'pipe', { run: 5 }), /could not keep/); eq(S.takenUnits('p'), []); eq(m.get(key), good.replace(from, to), 'what cannot be read is not overwritten');
 }
 m.set(key, good); S.forgetDrawings('p'); eq(m.size, 0, 'it goes with the plant');
 console.log(`unit drawings: ${checks} checks, ${drawn.length} kinds of equipment with a shape`);

@@ -71,7 +71,7 @@ export default function PlantLibrary() {
               ? <div><span>Delete it for good?</span><button className={styles.danger} onClick={() => { attempt(() => { plantStore.remove(row.id); forgetKept(row.id); forgetDrawings(row.id); void deleteBoard(row.id).catch(() => {}); return `Deleted "${row.name}".`; }); setAsking(null); }}>Delete</button><button className={styles.button} autoFocus onClick={() => setAsking(null)}>Keep</button></div>
               : <div><button aria-label={`Export ${row.name}`} onClick={() => attempt(() => { if (row.error) downloadText(`${row.id}.json`, plantStore.raw(row.id) ?? ''); else { const { document } = plantStore.load(row.id); downloadText(plantFileName(document), plantStore.exportText(document)); } })}>Export</button><button aria-label={`Delete ${row.name}`} onClick={() => setAsking(row.id)}>Delete</button></div>}</footer>
           </li>))}</ul>)}
-      <p className={styles.footnote}>Plants are saved only in this browser. Export a plant to keep a copy or to open it on another computer.</p>
+      <p className={styles.footnote}>Plants are saved only in this browser. Export a plant to keep a copy or to open it on another computer. The dimensions of its drawings in 3D are not in that copy.</p>
     </div>
   );
 }

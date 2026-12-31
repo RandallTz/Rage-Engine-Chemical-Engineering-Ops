@@ -22,7 +22,7 @@ import System from './System';
 import PlantPalette from './PlantPalette';
 import PlantProperties from './PlantProperties';
 import UnitDrawing from './UnitDrawing';
-import { forgetUnit } from './drawingStore';
+import { meetUnits, takenUnits } from './drawingStore';
 import type { EditPlant } from './usePlantDocument';
 import { useTall, useWide } from './useWide';
 import styles from './plants.module.css';
@@ -68,7 +68,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
   // In a wide window the box of elements stays at the left while the person draws; in a narrow one it is a drawer like the others.
   // The data take the place of the sheets, so that the drawing keeps its width.
   const piled = wide && beside && !view.data, drawer = wide && (tray === 'add' || tray === 'sheets') ? null : tray, isOpen = (id: Tray) => (wide && id === 'add' ? tools : wide && id === 'sheets' ? piled : drawer === id);
-  const toggle = (next: Tray | null) => { byHand.current = true; setTray(next); };
+  const toggle = (next: Tray | null) => { byHand.current = true; setDrawing(null); setTray(next); };
   // Given raw materials and calculated streams, by their id in the drawing. Outdated values are not drawn.
   const { calculation, result, outdated } = engine, { nodes, edges } = useMemo(() => {
     const given = calculation?.materials, made = outdated ? undefined : result?.materials;
@@ -120,7 +120,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
     const before = plantDiagram(p, WHOLE, []).nodes, kept = move(p, placesOf(before)), only = selection.length === 1 ? documentId(selection[0]) : null, role = item === 'raw_material' || item === 'product' ? item : null, size = role ? flagSize : blockSize('equipment', item);
     const far = ([x, y]: Point) => Math.hypot(x - (at?.[0] ?? Infinity), (y - (at?.[1] ?? 0))), units = before.filter((n) => findBlock(p, n.id));
     const near = only && findBlock(p, only) ? only : at ? units.toSorted((a, b) => far([a.position[0] + a.width / 2, a.position[1] + a.height / 2]) - far([b.position[0] + b.width / 2, b.position[1] + b.height / 2]))[0]?.id ?? null : units.toSorted((a, b) => b.position[0] - a.position[0])[0]?.id ?? null;
-    const made = role ? addMaterial(kept, role, nextMaterialPosition(p, role)) : addUnit(kept, item, near, nextPosition); let next = made.plant;
+    const made = role ? addMaterial(kept, role, nextMaterialPosition(p, role)) : addUnit(kept, item, near, nextPosition, takenUnits(plant.id)); let next = made.plant;
     const stage = role ? null : pathTo(next, made.id)[0].id; if (stage && !findBlock(p, stage)) next = move(next, clearProducts(next, stage));
     const put = (xy: Point) => { next = move(next, { [`${made.id}@${WHOLE}`]: xy }); };
     if (at) put([at[0] - size.width / 2, at[1] - size.height / 2]);
@@ -137,10 +137,10 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
       if (whole) { const made = addWhole(p, item, at); id = made.id; return made.plant; }
       const role = item === 'raw_material' || item === 'product' ? item : null, size = role ? flagSize : blockSize(inside, item);
       const position: Point = at ? [at[0] - size.width / 2, at[1] - size.height / 2] : role ? nextMaterialPosition(p, role) : nextPosition(p, level);
-      const made = role ? addMaterial(p, role, position) : addBlock(p, level, item, position);
+      const made = role ? addMaterial(p, role, position) : addBlock(p, level, item, position, takenUnits(plant.id));
       id = made.id; return at ? made.plant : follow(role || level ? made.plant : move(made.plant, clearProducts(made.plant, id)), level, selection.length === 1 ? selection[0].replace(/^@/, '') : null, id);
     });
-    setNotice(problem); if (!problem) { forgetUnit(plant.id, id); select([id], false); }
+    setNotice(problem); if (!problem) { setDrawing(null); select([id], false); }
   }
   const say = (text: string | null, canUndo?: boolean) => setNotice(text, canUndo ? undo : undefined);
   function drop(ids: string[]) {
@@ -149,6 +149,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
     setNotice(own.length < ids.length ? 'A stream that crosses this level is deleted in the level above.' : null);
     if (own.length) edit((p) => remove(p, own));
   }
+  useEffect(() => meetUnits(plant.id, plant.blocks.filter((b) => b.level === 'equipment').map((b) => b.id)), [plant]);
   const areas = useMemo(() => (whole ? stageAreas(plant, nodes) : []), [whole, plant, nodes]);
   const tables = useStreamTables(), lines = withTables(plant, edges, engine, tables, units, (id) => select([id]));
   const order = { wrong: 0, missing: 1, unchecked: 2, unavailable: 3 }, listed = findings.filter((f) => f.phase === 'plant').sort((a, b) => order[a.severity] - order[b.severity]);
@@ -165,7 +166,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
   return (
     <div ref={design} className={`${styles.design} ${paperClass}`} data-depth={inside} data-front={onPlant ? 'plant' : free ? 'free' : 'model'} data-plant-hidden={!plantShown} data-paper={paper} onKeyDown={(e) => { if (e.key !== 'Escape') return; if ((e.target as HTMLElement).closest('#plant-tray')) toggle(null); else if (view.data) closeData(); else if (drawer) toggle(null); else if (!onPlant) bring(PLANT_SHEET); }}>
       {wide && tools && <section className={styles.dock} aria-label={trays[0].label}>{box ?? <PlantPalette key={level} plant={plant} level={inside} parent={parent} whole={whole} onAdd={add} />}</section>}
-      <div className={styles.work} data-data={view.data}><div className={styles.canvas} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }} onDrop={(e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); void addPictures([...e.dataTransfer.files], where.current?.toDrawing(e.clientX, e.clientY)); }}>
+      <div className={styles.work} data-data={view.data}><div className={styles.canvas} inert={!!drawn} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }} onDrop={(e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); void addPictures([...e.dataTransfer.files], where.current?.toDrawing(e.clientX, e.clientY)); }}>
       <header className={styles.sheetHead}>
         <div className={styles.plate} data-plate>{onPlant && <ViewSwitch level={level} onStages={() => onSee(false)} onEquipment={() => onSee(true)} />}<h2>{parent?.name ?? (whole ? 'Equipment' : 'Stages')}</h2>{!onPlant && <p className={styles.onSheet}><span>{free ? 'You are drawing on' : 'You are reading'} <strong>{sheets.find((s) => s.id === front)?.name}</strong></span><button type="button" onClick={() => bring(PLANT_SHEET)}>Back to the plant</button></p>}{onPlant && <p>{whole ? 'All the equipment of the plant, joined from end to end. Its stages are the marked areas.' : !parent ? 'The plant from the raw material to the product. Double click a stage to open it.' : inside === 'operation' ? 'The operations inside this stage. Double click one to open it.' : 'The equipment that carries out this operation.'}</p>}</div>
         <div>{onPlant && <>{edges.length > 0 && plant.substances.length > 0 && <TablesButton tables={tables} instead="The amounts are in Materials" className={styles.button} />}<button className={styles.button} disabled={nodes.length < 2} onClick={() => { edit((p) => move(p, tidy(p, level))); }}>Tidy up</button><button className={styles.button} aria-expanded={view.data && !selection.length} onClick={() => setView({ level, selection: [], data: !(view.data && !selection.length) })}>{parent ? `Data of ${parent.name}` : 'Data of the plant'}</button></>}</div>
@@ -181,13 +182,13 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
       </div>
       {readModel && read && <ModelReader key={read.id} name={read.name} model={readModel} onClose={() => setReading(null)} />}
       {drawn && <UnitDrawing key={drawn.id} plant={plant.id} block={drawn} onClose={() => setDrawing(null)} />}
-      {drawer && <section id="plant-tray" tabIndex={-1} className={styles.tray} data-tray={drawer} aria-label={trays.find((t) => t.id === drawer)!.label}>
+      {drawer && <section id="plant-tray" inert={!!drawn} tabIndex={-1} className={styles.tray} data-tray={drawer} aria-label={trays.find((t) => t.id === drawer)!.label}>
         {drawer === 'add' && (box ?? <PlantPalette key={level} plant={plant} level={inside} parent={parent} whole={whole} onAdd={add} />)}{drawer === 'sheets' && pile}
         {tray === 'materials' && <CheckProblem engine={engine} />}{tray === 'materials' && <MaterialTable plant={plant} level={level} engine={engine} selected={chosen} />}
         {tray === 'missing' && <><CheckProblem engine={engine} /><Failure engine={engine} plant={plant} onShow={onShow} /><Proposals plant={plant} edit={edit} engine={engine} /></>}
         {tray === 'missing' && (listed.length ? <ul className={styles.missing}>{listed.map((f) => <li key={f.id}><button type="button" onClick={() => show(f)}><System state={f.severity === 'wrong' ? 'wrong' : f.severity === 'missing' ? 'todo' : 'idle'}>{SEVERITY[f.severity]}</System><strong>{f.subject}</strong><span>{f.message}</span><small>{place(f)}</small></button></li>)}</ul> : <System state={state.state} block>{state.state === 'ok' ? 'The plant is complete.' : state.text === 'Waits for Setup' ? 'Nothing is missing in the drawing. Setup still needs data.' : state.text}</System>)}
       </section>}
-        {view.data && <aside id="plant-data" tabIndex={-1} className={styles.properties} aria-label="Data"><button type="button" className={styles.close} onClick={closeData}>Close data</button>
+        {view.data && <aside id="plant-data" inert={!!drawn} tabIndex={-1} className={styles.properties} aria-label="Data"><button type="button" className={styles.close} onClick={closeData}>Close data</button>
           <PlantProperties plant={plant} edit={edit} engine={engine} level={level} selected={chosen} count={selection.length} notices={<Notices findings={findings.filter((f) => f.select !== null && f.select === (chosen ?? level) && f.severity !== 'unavailable' && !(f.id.startsWith('engine:') && f.message.startsWith('Choose the published unit')))} />} onSay={say} onDraw={setDrawing} onEnter={onEnter} onDeleted={() => (chosen && chosen !== level ? select([]) : onLeave(parent?.parent ?? null))} /></aside>}
       </div>
       {piled && <aside className={styles.rack} aria-label="Sheets">{pile}</aside>}

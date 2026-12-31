@@ -14,12 +14,12 @@ const read = (kind: EquipmentKind, texts: Texts): Values => Object.fromEntries(k
 function save(blob: Blob, name: string) { const a = document.createElement('a'), url = URL.createObjectURL(blob); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 10000); }
 
 /** One unit of a plant instead of the whole desk. `written` holds only what the person wrote; the rest are examples. */
-export type DeskUnit = { name: string; /** The kind of unit in the plant. */ what: string; shape: string; written: Values; /** Why what was kept cannot be read. */ problem: string | null; /** Keeps what is written; the reason when it cannot. */ onWrite: (written: Record<string, number>) => string | null; onClose: () => void };
+export type DeskUnit = { name: string; /** The kind of unit in the plant. */ what: string; shape: string; written: Values; /** Why what was kept cannot be read. */ problem: string | null; /** Keeps the dimensions that changed, or takes all of them away; the reason when it cannot. */ onWrite: (changed: Record<string, number> | null) => string | null; onClose: () => void };
 const start = (k: EquipmentKind, unit?: DeskUnit): Values => ({ ...examples(k), ...(unit?.shape === k.id ? Object.fromEntries(k.fields.flatMap((f) => (Object.hasOwn(unit.written, f.key) ? [[f.key, unit.written[f.key]]] : []))) : {}) });
 
 export default function EquipmentDesk({ copies = 1, unit }: { copies?: number; unit?: DeskUnit }) {
   const [id, setId] = useState<string>(unit?.shape ?? EQUIPMENT[0].id), [texts, setTexts] = useState<Record<string, Texts>>(() => Object.fromEntries(EQUIPMENT.map((k) => [k.id, written(k, start(k, unit))]))), [good, setGood] = useState<Record<string, Values>>(() => Object.fromEntries(EQUIPMENT.map((k) => { const values = start(k, unit); return [k.id, check(k, values).length ? examples(k) : values]; })));
-  const [own, setOwn] = useState<readonly string[]>(() => Object.keys(unit?.written ?? {})), [unkept, setUnkept] = useState(unit?.problem ?? null), unitName = unit?.name;
+  const [own, setOwn] = useState<readonly string[]>(() => Object.keys(unit?.written ?? {})), [loose, setLoose] = useState<readonly string[]>([]), [unkept, setUnkept] = useState(unit?.problem ?? null), unitName = unit?.name;
   const [look, setLook] = useState<StyleName>('drawing'), [dimensions, setDimensions] = useState(true), [centers, setCenters] = useState(true), [cutaway, setCutaway] = useState(true), [selected, setSelected] = useState<Selection>(null), [message, setMessage] = useState('');
   const scene = useRef<SceneHandle>(null), kind = kindOf(id);
   const problems = kind ? check(kind, read(kind, texts[kind.id]), withUnit) : [];
@@ -31,12 +31,13 @@ export default function EquipmentDesk({ copies = 1, unit }: { copies?: number; u
 
   function change(key: string, text: string) {
     if (!kind) return; const next = { ...texts[kind.id], [key]: text }, values = read(kind, next);
-    setTexts({ ...texts, [kind.id]: next }); const mine = own.includes(key) ? own : [...own, key]; setOwn(mine);
-    if (check(kind, values).length) return;
-    setGood({ ...good, [kind.id]: values }); if (unit) setUnkept(unit.onWrite(Object.fromEntries(mine.map((k) => [k, values[k]]))));
+    setTexts({ ...texts, [kind.id]: next }); if (!own.includes(key)) setOwn([...own, key]);
+    // Those refused, or not kept, until now go with this one.
+    const changed = loose.includes(key) ? loose : [...loose, key]; setLoose(changed); if (check(kind, values).length) return;
+    setGood({ ...good, [kind.id]: values }); if (!unit) return; const wrong = unit.onWrite(Object.fromEntries(changed.map((k) => [k, values[k]]))); setUnkept(wrong); if (!wrong) setLoose([]);
   }
   function choose(next: string) { setId(next); setSelected(null); setMessage(''); }
-  function restore() { if (!kind) return; setTexts({ ...texts, [kind.id]: written(kind) }); setGood({ ...good, [kind.id]: examples(kind) }); setOwn([]); if (unit) setUnkept(unit.onWrite({})); }
+  function restore() { if (!kind) return; setTexts({ ...texts, [kind.id]: written(kind) }); setGood({ ...good, [kind.id]: examples(kind) }); setOwn([]); setLoose([]); if (unit) setUnkept(unit.onWrite(null)); }
   const reach = (owner: string, dimension: string) => {
     if (!kind) { choose(owner.replace(/-\d+$/, '')); return; }
     const input = document.getElementById(`dimension-${dimension}`) as HTMLInputElement | null; input?.focus(); input?.select();
@@ -72,7 +73,7 @@ export default function EquipmentDesk({ copies = 1, unit }: { copies?: number; u
       <aside className={styles.panel}>
         {kind ? (
           <form onSubmit={(e) => e.preventDefault()}>
-            {unit ? <h3>Dimensions of the drawing</h3> : <h2>{kind.name}</h2>}<p className={styles.quiet}>{unit ? `${kind.fields.every((f) => own.includes(f.key)) ? 'Yours' : 'Those marked as example are not yours: write yours'}. Lengths in millimetres. They are kept in this browser, beside the plant.` : `${kind.summary}. Example values: write yours. Lengths in millimetres.`}</p>
+            {unit ? <h3>Dimensions of the drawing</h3> : <h2>{kind.name}</h2>}<p className={styles.quiet}>{unit ? `${kind.fields.every((f) => own.includes(f.key)) ? 'Yours' : 'Those marked as example are not yours: write yours'}. Lengths in millimetres. They are kept in this browser, beside the plant, and an exported plant does not carry them.` : `${kind.summary}. Example values: write yours. Lengths in millimetres.`}</p>
             {unkept && <p className={styles.kept} role="alert">{unkept}</p>}
             {problems.length > 0 && <p className={styles.kept} role="status">The drawing keeps the last dimensions that can be drawn{unit ? ', and only those are kept' : ''}.</p>}
             {kind.fields.map((f) => { const wrong = problems.filter((p) => p.key === f.key); return (

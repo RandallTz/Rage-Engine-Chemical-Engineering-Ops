@@ -99,7 +99,8 @@ The remaining values are those of the published unit, listed in a note. A result
 
 - `units` is keyed by the identity of the equipment: `{shape, dimensions}`. `shape` is a kind of `frontend/modules/process-equipment-3d`; `dimensions` holds only what the person wrote, in metres or as a whole number. The rest are examples and the screen marks them.
 - It changes no calculation, and no condition of the plant, such as the vessel cross-section, changes it. The screen says both.
-- It is not exported with the plant, and it is deleted with it. An entry that cannot be read is said and never overwritten. Dimensions written for a deleted unit stay for Undo; a new unit that receives its identity starts from the examples.
+- It is not exported with the plant, and it is deleted with it. An entry that cannot be read is said and never overwritten. The screen says that an exported plant does not carry it. Dimensions written for a deleted unit stay for Undo: a new unit takes no identity that has dimensions here or that was in the plant during the visit, so it starts from the examples.
+- Only the dimension that changed is written, over what the browser holds then. Two windows with the same unit keep the dimensions of both; a window that is open does not show those of the other until the drawing is opened again.
 
 ## Limits
 

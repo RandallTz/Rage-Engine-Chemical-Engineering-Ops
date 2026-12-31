@@ -36,13 +36,21 @@ export function readWritten(plant: string, unit: string, shape: string): { writt
   try { const { units } = load(plant), own = Object.hasOwn(units, unit) ? units[unit] : null; return { written: own?.shape === shape ? own.dimensions : {}, problem: null }; }
   catch { return { written: {}, problem: 'The dimensions kept in this browser cannot be read, so these are examples. The plant itself is not affected.' }; }
 }
-/** Keeps what is written for a unit, over what the browser holds now. Null, or why it was not kept. */
-export function keepWritten(plant: string, unit: string, shape: string, dimensions: Written): string | null {
+/** Keeps the dimensions that changed for a unit, over what the browser holds now: another window may have written the others.
+ *  Null takes away all of them. Returns null, or why it was not kept. */
+export function keepWritten(plant: string, unit: string, shape: string, changed: Written | null): string | null {
   try {
-    const now = load(plant), units = { ...now.units }; if (Object.keys(dimensions).length) units[unit] = { shape, dimensions }; else delete units[unit];
+    const now = load(plant), units = { ...now.units }, own = Object.hasOwn(units, unit) && units[unit].shape === shape ? units[unit].dimensions : {};
+    if (changed) units[unit] = { shape, dimensions: { ...own, ...changed } }; else delete units[unit];
     store.save({ ...now, units }, null, true); return null;
   } catch { return 'This browser could not keep the dimensions. They are lost when the drawing is closed.'; }
 }
-/** A new unit can receive the identity of a deleted one: it does not receive its dimensions. */
-export function forgetUnit(plant: string, unit: string) { try { if (store.raw(plant) !== null && Object.hasOwn(load(plant).units, unit)) keepWritten(plant, unit, '', {}); } catch { /* It cannot be read: the drawing says so. */ } }
-export const forgetDrawings = (plant: string) => { try { store.remove(plant); } catch { /* The browser does not let the page write: there was nothing. */ } };
+/** The identities of units that were in each plant during this visit. */
+const met = new Map<string, Set<string>>();
+export function meetUnits(plant: string, units: Iterable<string>) { const all = met.get(plant) ?? new Set<string>(); for (const u of units) all.add(u); met.set(plant, all); }
+/** The identities that a new unit does not take: those of deleted units, which Undo can bring back with their dimensions. */
+export function takenUnits(plant: string): string[] {
+  let written: string[] = []; try { written = Object.keys(load(plant).units); } catch { /* It cannot be read: the drawing says so. */ }
+  return [...written, ...(met.get(plant) ?? [])];
+}
+export const forgetDrawings = (plant: string) => { met.delete(plant); try { store.remove(plant); } catch { /* The browser does not let the page write: there was nothing. */ } };
