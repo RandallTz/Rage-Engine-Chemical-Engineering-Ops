@@ -2,8 +2,8 @@
 
 The file of one plant in the process simulator (`/plants`): what is processed, how the plant is divided and what is declared. It holds no equation and no result.
 
-- **Code:** `frontend/app/plants/document/`: `contract.ts` (strict reader), `kinds.ts` (vocabularies), `edit.ts` (edits), `checks.ts` (what is missing), `flow.ts` (order along the streams), `materials.ts` (places of a level where substances are shown), `flowsheet.ts` (map of the streams to equipment ports). `frontend/app/plants/engine/usePlantEngine.ts` is the one interface between the screen and the Engine. `backend/plant_document.py` checks a requested document again; `backend/plant_calculation.py`, `backend/plant_materials.py`, `backend/plant_units.py`, `backend/plant_steady.py` (heat duties, recycles and starting values) and `backend/plant_recorded.py` (what a published unit says about its steady state) calculate the plant.
-- **Tests:** `frontend/app/plants/verify_plant_contract.mjs`, `verify_plant_units.mjs` (against `core/unidades`), `verify_plant_catalog.mjs` (English text of the catalog), `verify_plants_screen.mjs`, `verify_plants_recovery.mjs` and `verify_plants_recycle.mjs` (browser); `tests/test_plant_calculation.py` and `frontend/app/plants/engine/verify_plant_engine.mjs` (calculation).
+- **Code:** `frontend/app/plants/document/`: `contract.ts` (strict reader), `kinds.ts` (vocabularies), `edit.ts` (edits), `checks.ts` (what is missing), `flow.ts` (order along the streams), `whole.ts` (the plant as all of its equipment), `materials.ts` (places of a level where substances are shown), `flowsheet.ts` (map of the streams to equipment ports). `frontend/app/plants/engine/usePlantEngine.ts` is the one interface between the screen and the Engine. `backend/plant_document.py` checks a requested document again; `backend/plant_calculation.py`, `backend/plant_materials.py`, `backend/plant_units.py`, `backend/plant_steady.py` (heat duties, recycles and starting values) and `backend/plant_recorded.py` (what a published unit says about its steady state) calculate the plant.
+- **Tests:** `frontend/app/plants/verify_plant_contract.mjs`, `verify_plant_units.mjs` (against `core/unidades`), `verify_plant_catalog.mjs` (English text of the catalog), `verify_plants_screen.mjs`, `verify_plants_recovery.mjs`, `verify_plants_recycle.mjs` and `verify_plants_views.mjs` (browser); `verify_plant_whole.mjs`; `tests/test_plant_calculation.py` and `frontend/app/plants/engine/verify_plant_engine.mjs` (calculation).
 
 ## Contents
 
@@ -15,7 +15,7 @@ The file of one plant in the process simulator (`/plants`): what is processed, h
 | `materials[]` | `raw_material`: `state` (`solid`, `liquid`, `gas`, `mixed`), `composition` (mass or mole fractions), `temperature`, `pressure`, `amount`, and `pieceSize` only for solid or mixed. `product`: a name |
 | `blocks[]` | `level` (`stage`, `operation`, `equipment`), `parent`, `kind`, `name`, `basis`, `conditions`, `template`. A parent comes before its contents |
 | `streams[]` | `parent` (the level where it is drawn), `name`, `from`, `to`. Outer streams come first |
-| `layout` | Positions of the drawing. Presentation only |
+| `layout` | Positions of the drawing. Presentation only. Keys: a block, a material, `stream@block` inside a block, and `block@*` or `material@*` in the drawing of all the equipment (added on 30 December 2026). **A key that the reader does not know, or that belongs to nothing in the plant, is left out and the plant opens**; a known key still needs a finite `[x, y]`. So a later kind of position does not change the version. This rule is of 30 December 2026: a build of before it refuses a file with keys that it does not know, but no such build was released |
 
 A quantity is `{text, unit}`: the number as typed and its unit. Null means not given yet. **An incomplete plant is valid**; `plantChecks` lists what is missing.
 
@@ -28,6 +28,7 @@ A quantity is `{text, unit}`: the number as typed and its unit. Null means not g
 - **Ports.** One stream per equipment port, from an outlet to an inlet, of the same kind (`material`, `heat`, `work`). Heat and work connect only inside one operation.
 - **Units.** Interpreted only by the [units service](units-service.md). The reader does not judge them; the screen asks the service and reports a unit of another dimension. The suggested units are not a closed list.
 - **Identities.** Any identity of the grammar is valid, including `constructor`; read objects keyed by identity with `at()`, never with a plain index.
+- **Two views.** The drawing by equipment adds nothing to the document. `document/whole.ts` writes the levels that a stream crosses, and gives a unit an operation and a stage when the person did not.
 - **Errors.** `PlantError` with `code`, `path` and `reason`.
 
 ## Map to `rage.flowsheet`

@@ -20,11 +20,15 @@ export type DisplayUnits = {
   /** The service has not answered: everything stays in SI, and says so. */
   waiting: boolean;
   unit: (m: Measure) => string; show: (m: Measure, value: number) => number;
+  /** The same amount in another unit of its kind, or null while the service has not given its factors. */
+  convert: (value: number, from: string, to: string) => number | null;
 };
 export function displayUnits(set: UnitSet, factors: Factors, choose: (set: UnitSet) => void): DisplayUnits {
   const units = UNIT_SETS[set].units, ready = Object.values(units).every((u) => factors.has(u) || (Object.values(SI) as string[]).includes(u));
   const of = (m: Measure) => (ready ? units[m] : SI[m]);
-  return { set, choose, waiting: !ready, unit: (m) => printed(of(m)), show: (m, value) => { const u = of(m), f = u === SI[m] ? null : factors.get(u)!; return f ? (value - f.offset) / f.factor : value; } };
+  const factor = (u: string) => factors.get(u) ?? ((Object.values(SI) as string[]).includes(u) ? { factor: 1, offset: 0 } : null);
+  const convert = (value: number, from: string, to: string) => { const a = factor(from), b = factor(to); return from === to ? value : a && b ? (value * a.factor + a.offset - b.offset) / b.factor : null; };
+  return { set, choose, convert, waiting: !ready, unit: (m) => printed(of(m)), show: (m, value) => { const u = of(m), f = u === SI[m] ? null : factors.get(u)!; return f ? (value - f.offset) / f.factor : value; } };
 }
 export function readFactors(body: unknown): Factors {
   const rows = (body as { resultados?: { unidad: string; valida: boolean; factor?: number; desplazamiento?: number }[] })?.resultados ?? [];

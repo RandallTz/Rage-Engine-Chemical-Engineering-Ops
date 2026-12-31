@@ -12,8 +12,9 @@ export function identities(plant: Plant): Set<string> {
   for (const block of plant.blocks) for (const d of block.basis.declarations ?? []) ids.add(d.id);
   return ids;
 }
-export function freeIdentity(plant: Plant, prefix: string): string {
-  const used = identities(plant); let n = 1;
+/** `reserved`: identities that are out of the plant now and come back, for example those of streams that are drawn again. */
+export function freeIdentity(plant: Plant, prefix: string, reserved: Iterable<string> = []): string {
+  const used = identities(plant); for (const id of reserved) used.add(id); let n = 1;
   while (used.has(prefix + n)) n++;
   return prefix + n;
 }
@@ -62,8 +63,8 @@ export function addMaterial(plant: Plant, role: Material['role'], position: Poin
   const material: Material = role === 'product' ? { id, role, name } : { id, role, name, state: null, composition: { basis: 'mass', fractions: {} }, temperature: null, pressure: null, amount: null, pieceSize: null };
   return { plant: finish({ ...plant, materials: [...plant.materials, material], layout: { ...plant.layout, [id]: position } }), id };
 }
-export function connect(plant: Plant, parent: string | null, from: Endpoint, to: Endpoint): { plant: Plant; id: string } {
-  const id = freeIdentity(plant, 's'), continues = 'boundary' in from || 'boundary' in to;
+export function connect(plant: Plant, parent: string | null, from: Endpoint, to: Endpoint, reserved: Iterable<string> = []): { plant: Plant; id: string } {
+  const id = freeIdentity(plant, 's', reserved), continues = 'boundary' in from || 'boundary' in to;
   const names = new Set(plant.streams.map((s) => s.name)); let n = 1; while (names.has(String(n))) n++;
   return { plant: finish({ ...plant, streams: [...plant.streams, { id, parent, name: continues ? null : String(n), from, to }] }), id };
 }

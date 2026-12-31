@@ -7,7 +7,7 @@ import type { EngineFinding } from './engine/usePlantEngine';
 /** What the document already says about the same element, for each code of the Engine. The rest is new. */
 const SAID: Record<string, RegExp> = {
   temperature: /^Give its .*temperature/, pressure: /^Give its .*pressure/, amount: /^Give its .*amount/, composition: /^Give its composition/,
-  not_connected: /^Connect it|^No stage delivers/, open_port: /^Not connected/, assumed: /^It is assumed/,
+  not_connected: /^Connect it|^Nothing delivers/, open_port: /^Not connected/, assumed: /^It is assumed/,
 };
 /** These are limits of what the Engine covers, not mistakes of the person. */
 const LIMITS = ['state', 'substance_without_data'];
