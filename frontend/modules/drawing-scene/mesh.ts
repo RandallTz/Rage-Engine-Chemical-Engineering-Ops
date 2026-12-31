@@ -171,10 +171,15 @@ export function cast(mesh: Mesh, origin: V3, direction: V3): number | null {
 }
 /** A round neck from `end` back to the surface of another mesh, with the true curve where the two meet. */
 export function neck(target: Mesh, end: V3, direction: V3, outer: number, inner = 0, steps = 36): Mesh {
-  const m = empty(), { across, side } = frame(direction), back = scale(direction, -1);
+  const m = empty(), { across, side } = frame(direction), back = scale(direction, -1), P = target.positions;
+  // Only the triangles that come near the axis of the neck can be met.
+  const close: Mesh = { ...target, triangles: target.triangles.filter(([i, j, k]) => {
+    const c = scale(add(add(P[i], P[j]), P[k]), 1 / 3), size = Math.sqrt(Math.max(...[i, j, k].map((q) => { const d = sub(P[q], c); return dot(d, d); }))), d = sub(c, end), l = dot(d, direction);
+    return dot(d, d) - l * l <= (outer * 1.001 + size) ** 2;
+  }) };
   const rows = (r: number) => {
     const top: number[] = [], root: number[] = [];
-    for (let j = 0; j < steps; j++) { const a = (j * 2 * Math.PI) / steps, p = along(along(end, across, r * Math.cos(a)), side, r * Math.sin(a)); top.push(point(m, p)); root.push(point(m, along(p, back, cast(target, p, back) ?? 0))); }
+    for (let j = 0; j < steps; j++) { const a = (j * 2 * Math.PI) / steps, p = along(along(end, across, r * Math.cos(a)), side, r * Math.sin(a)); top.push(point(m, p)); root.push(point(m, along(p, back, cast(close, p, back) ?? 0))); }
     return { top, root };
   };
   const O = rows(outer), I = inner > 0 ? rows(inner) : null;
