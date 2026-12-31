@@ -23,6 +23,7 @@ export default function Portada() {
         <p>One idea. Different ways to explore it.</p>
         <div className="minimal-tool-links">
           <Link href="/models">Models <span aria-hidden="true">↗</span></Link>
+          <Link href="/equipment-3d">Equipment in 3D <span aria-hidden="true">↗</span></Link>
           <Link href="/checklist">Checklist <span aria-hidden="true">↗</span></Link>
         </div>
       </section>

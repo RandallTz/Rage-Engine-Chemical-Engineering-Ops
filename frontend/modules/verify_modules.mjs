@@ -7,7 +7,7 @@ import ts from 'typescript';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 /** Packages a module may use. Adding one is a decision: check its licence and name it in the module's README. */
-const PACKAGES = ['react', 'react-dom', '@xyflow/react'];
+const PACKAGES = ['react', 'react-dom', '@xyflow/react', 'three'];
 export function problems(file, source) {
   const found = [];
   const check = (id) => {

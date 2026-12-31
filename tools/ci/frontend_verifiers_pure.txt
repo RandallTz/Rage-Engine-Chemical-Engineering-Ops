@@ -54,3 +54,5 @@ app/plants/verify_plant_contract.mjs
 app/plants/verify_plant_catalog.mjs
 app/plants/engine/verify_plant_results.mjs
 modules/unsaved-changes/verify_unsaved_changes.mjs
+modules/drawing-scene/verify_drawing_scene.mjs
+modules/process-equipment-3d/verify_process_equipment_3d.mjs

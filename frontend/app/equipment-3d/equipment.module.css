@@ -1,0 +1,48 @@
+/* The drawing is the page; everything else is a thin beige frame around it, as in the plant screen. */
+.theme { --ink: #000; --muted: #565956; --hair: #c8c9c6; --frame: #f6f4ef; --bad: #b3261e; --edge: clamp(14px, 2.2vw, 32px); flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--frame); color: var(--ink); color-scheme: light; font-family: var(--font-archivo), Archivo, Arial, sans-serif; font-size: 15px; line-height: 1.4; }
+.theme :focus-visible { outline: 3px solid #000; outline-offset: 2px; }
+.theme button, .theme select, .theme label:has(input) { cursor: pointer; }
+.desk { flex: 1; min-height: 0; display: grid; grid-template: 'head head' auto 'board panel' minmax(0, 1fr) 'tools panel' auto / minmax(0, 1fr) 330px; }
+.head { grid-area: head; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 34px; padding: 0 var(--edge) 12px; }
+.head h1 { font-size: 26px; line-height: 1; font-weight: 800; font-stretch: 112%; letter-spacing: -.035em; }
+.kinds { display: flex; flex-wrap: wrap; gap: 2px 22px; }
+.kinds button { padding: 5px 0; font-weight: 500; border-bottom: 3px solid transparent; }
+.kinds button:is(:hover, [aria-pressed='true']) { border-color: #000; }
+.kinds button[aria-pressed='true'] { font-weight: 700; }
+.board { grid-area: board; position: relative; min-width: 0; min-height: 0; border: 2px solid #000; border-left: 0; }
+.tools { grid-area: tools; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; min-height: 54px; padding: 8px var(--edge); font-size: 14px; font-weight: 500; }
+.tools > span:not(:empty) { display: inline-flex; }
+.tools button { min-height: 34px; padding: 4px 12px; background: #fff; border: 1.5px solid #000; font-weight: 600; }
+.tools button + button { border-left: 0; }
+@media (hover: hover) { .tools button:hover { background: #000; color: #fff; } }
+.tools label { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; }
+.tools label[data-off='true'] { color: #767976; }
+.tools input { width: 17px; height: 17px; accent-color: #000; }
+.tools select { min-height: 34px; padding: 3px 8px; background: #fff; border: 1.5px solid #000; border-radius: 0; font: inherit; }
+.saved { color: var(--muted); }
+.panel { grid-area: panel; overflow-y: auto; padding: 18px 20px 26px; border-top: 2px solid #000; background: #fff; scrollbar-width: thin; scrollbar-color: #000 transparent; }
+.panel h2 { font-size: 27px; line-height: 1; font-weight: 700; font-stretch: 70%; letter-spacing: -.02em; }
+.panel h3 { margin: 26px 0 8px; font-weight: 700; }
+.quiet { margin: 8px 0 14px; color: var(--muted); font-size: 14px; }
+.kept { margin: 0 0 12px; padding: 8px 10px; border: 2px solid var(--bad); font-size: 14px; font-weight: 500; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr) 108px; align-items: center; gap: 3px 12px; padding: 6px 0; border-top: 1px solid var(--hair); }
+.field label { font-size: 14px; line-height: 1.25; }
+.field > span { display: flex; align-items: baseline; gap: 6px; }
+.field input { width: 100%; min-width: 0; min-height: 32px; padding: 3px 7px; font: inherit; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; background: #fff; border: 1.5px solid #000; border-radius: 0; }
+.field input[aria-invalid='true'] { border-color: var(--bad); box-shadow: inset 0 -3px var(--bad); }
+.field abbr { width: 24px; color: var(--muted); font-size: 13px; text-decoration: none; }
+.field p { grid-column: 1 / -1; color: var(--bad); font-size: 14px; font-weight: 500; }
+.restore { margin-top: 12px; font-size: 14px; font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
+.parts { display: flex; flex-wrap: wrap; gap: 6px; }
+.parts button { padding: 4px 9px; border: 1.5px solid var(--hair); font-size: 14px; }
+.parts button:hover { border-color: #000; }
+.parts button[aria-pressed='true'] { background: #1f62c9; border-color: #1f62c9; color: #fff; }
+.note { margin-top: 24px; color: var(--muted); font-size: 13px; }
+@media (max-width: 860px) {
+  .theme { flex: none; }
+  .desk { display: flex; flex-direction: column; }
+  .kinds { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; gap: 20px; }
+  .kinds button { white-space: nowrap; }
+  .board { height: min(68vh, 560px); flex-shrink: 0; border-width: 2px 0; }
+  .panel { overflow: visible; }
+}
