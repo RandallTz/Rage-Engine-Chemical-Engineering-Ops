@@ -127,5 +127,14 @@ assert.doesNotMatch(box, /NaN|Infinity|undefined|Heat|Temperature/);
   for (const text of ['Instant shown', 't = 1,200 s', 'Temperature in the body at t = 1,200 s', 'Stored by the body', 'History', 'Heat that leaves through each side', 'Amount stored in the body since the start', 'Out through left', 'Amount, J/m', 'same meaning at every instant', ' steps, from ']) assert.ok(page.includes(text), text);
   assert.doesNotMatch(page, /NaN|Infinity|undefined/);
 }
+// 7. What solved the equations of each mesh. Results saved before it was published still open.
+for (const saved of [sample.result, sample.transient.result]) {
+  const rows = (r) => r.procedencia.spatial.linearSystems, older = copy(saved); delete older.procedencia.spatial.linearSystems; leerResultados(older);
+  const plainPage = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: older })); assert.ok(!plainPage.includes('The equations were solved'));
+  assert.ok(renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: saved })).includes('a direct method (sparse LU) on both meshes'));
+  const mixed = copy(saved); rows(mixed).check = [{ ...rows(mixed).check[0], reasons: ['It stopped.'] }, { method: 'multigrid_krylov', matrices: 1, solutions: 3, iterations: 40, reasons: [] }]; leerResultados(mixed);
+  const told = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: mixed })); assert.ok(told.includes('those of the check mesh with a direct method (sparse LU) and an iterative method')); assert.ok(told.includes('replaced the iterative one: It stopped.'));
+  for (const change of [(r) => { r.procedencia.metodo = 'finite_volume_multigrid_krylov'; }, (r) => { delete rows(r).check; }, (r) => { rows(r).check = []; }, (r) => { rows(r).chosen[0].method = 'other'; }, (r) => { rows(r).chosen[0].iterations = 2; }, (r) => { rows(r).check[0].solutions = -1; }, (r) => { rows(r).check[0].reasons = ['']; }, (r) => { rows(r).check.push(rows(r).check[0]); }, (r) => { rows(r).check = null; }]) { const bad = copy(saved); change(bad); assert.throws(() => leerResultados(bad)); }
+}
 const heat = (side) => sample.result.series.find((s) => s.id === `total:T:${side}`).valores; assert.ok(Math.abs(['left', 'right', 'bottom', 'top'].reduce((sum, side) => sum + heat(side), 0) - 1000) < 1e-6, '50 kW/m3 in 0.02 m2');
 console.log('spatial execution: recorded operations, mesh, data, staleness, transport, results and refusals verified');

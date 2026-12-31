@@ -136,7 +136,7 @@ def test_cancelling_stops_the_calculation(plate):
     (('values', 'h', 'unit'), 'W/m2', 'wrong_unit'), (('values', 'h', 'unit'), 'nonsense', 'invalid_unit'), (('values', 'T_w', 'text'), '-300', 'below_absolute_zero'),
     (('values', 'q_w', 'text'), '-1e6', 'below_absolute_zero'), (('fields', 'k', 'background'), '', 'uncovered_cell'), (('fields', 'k', 'background'), '0', 'nonpositive_diffusion'),
     (('fields', 'k', 'regions'), {}, 'missing_data'), (('values', 'extra'), {'text': '1', 'unit': 'K'}, 'unknown_quantity'), (('values',), {}, 'missing_data'),
-    (('mesh', 'x', 'cells'), 0, 'invalid_cells'), (('mesh', 'x', 'cells'), 5000, 'too_many_cells'), (('mesh', 'x', 'ratio'), '1e5', 'invalid_ratio'),
+    (('mesh', 'x', 'cells'), 0, 'invalid_cells'), (('mesh', 'x', 'cells'), 20_000, 'too_many_cells'), (('mesh', 'x', 'ratio'), '1e5', 'invalid_ratio'),
     (('mesh', 'x', 'cells'), 1, 'too_few_cells'), (('mesh',), {'x': {'cells': 5, 'ratio': '1'}}, 'invalid_recipe'), (('sourceSignature',), 'old', 'outdated_recipe'),
     (('regions', 0, 'box', 'x'), ['5', '30'], 'region_outside_domain'), (('regions', 0, 'unit'), 's', 'wrong_unit'),
 ])
@@ -151,7 +151,7 @@ def test_overlapping_regions_are_refused(plate):
 
 def test_the_largest_mesh_is_stated(plate):
     assert prepare({'draft': plate, 'spatialExecution': None})['limits']['cells'] == MAX_CELLS[2]
-    assert prepare(request_for(plate, cells=(200, 200)))['mesh']['cells'] == MAX_CELLS[2]
+    assert prepare(request_for(plate, cells=(400, 250)))['mesh']['cells'] == MAX_CELLS[2]
 
 
 def test_http_refusals_are_located(plate):
@@ -487,3 +487,40 @@ def test_no_notice_where_nothing_flows():
     result = solved(model, 10, regions=[('a', {'x': ['0', '5'], 'y': ['0', '5']}), ('b', {'x': ['5', '10'], 'y': ['5', '10']})],
                     values={'T_w': (400.0, K)}, fields={'k': ('1', {'a': '100', 'b': '100'}, KAPPA)})
     assert notices(result) == ([], set())
+
+
+def solved_plate(cells=(12, 10)):
+    model = Deduction(sizes=('10', '6'), parameters=[('T_w', 'K'), ('T_c', 'K')])
+    for side in ('left', 'right', 'bottom', 'top'):
+        model.temperature_on(side, 'T_c' if side == 'top' else 'T_w')
+    return resolve(request_for(model.draft, cells=cells, fields=None, regions=(), values={'k': (15.0, 'W/(m*K)'), 'T_w': (300.0, 'K'), 'T_c': (400.0, 'K')}))
+
+
+def test_the_result_names_the_linear_method_of_each_mesh(monkeypatch):
+    from core.spatial import linear
+    evidence = lambda r: (r['procedencia']['metodo'], {k: [(row['method'], len(row['reasons'])) for row in rows] for k, rows in r['procedencia']['spatial']['linearSystems'].items()})
+    assert evidence(solved_plate()) == ('finite_volume_sparse_lu', {'chosen': [('sparse_lu', 0)], 'check': [('sparse_lu', 0)]})
+    # The iteration on the check mesh only, then a failure of it that the direct solution replaces.
+    monkeypatch.setattr(linear.Solver, '_choice', lambda self: linear.ITERATIVE if self._matrix.shape[0] > 120 else linear.DIRECT)
+    assert evidence(solved_plate()) == ('finite_volume_sparse_lu', {'chosen': [('sparse_lu', 0)], 'check': [('multigrid_krylov', 0)]})
+
+    def fail(matrix):
+        raise linear.NotConverged('a reason')
+    monkeypatch.setattr(linear, 'Iterative', fail)
+    result = solved_plate()
+    assert evidence(result) == ('finite_volume_sparse_lu', {'chosen': [('sparse_lu', 0)], 'check': [('sparse_lu', 1)]})
+    assert 'a reason' in result['procedencia']['spatial']['linearSystems']['check'][0]['reasons'][0]
+
+
+def test_the_reader_checks_the_linear_methods_and_opens_older_results():
+    result = solved_plate()
+    older = copy.deepcopy(result)
+    del older['procedencia']['spatial']['linearSystems']
+    leer_resultados(older)
+    rows = lambda r: r['procedencia']['spatial']['linearSystems']
+    for change in (lambda r: r['procedencia'].update(metodo='finite_volume_multigrid_krylov'), lambda r: rows(r).pop('check'), lambda r: rows(r)['check'].clear(), lambda r: rows(r)['chosen'][0].update(method='other'),
+                   lambda r: rows(r)['chosen'][0].update(iterations=3), lambda r: rows(r)['check'][0].update(solutions=-1), lambda r: rows(r)['check'][0].update(reasons=['']), lambda r: rows(r)['check'].append(dict(rows(r)['check'][0]))):
+        wrong = copy.deepcopy(result)
+        change(wrong)
+        with pytest.raises(ErrorResultados):
+            leer_resultados(wrong)

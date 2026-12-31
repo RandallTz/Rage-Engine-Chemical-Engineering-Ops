@@ -25,11 +25,13 @@ from .linear_multigrid import Iterative, NotConverged, defect
 DIRECT, ITERATIVE = 'sparse_lu', 'multigrid_krylov'
 ACCURACY = 1e-10        # componentwise backward error of a solution
 MEMORY = 4_000          # MB that one linear system may use
+PREFERRED = 2_000       # MB above which the LU is not chosen for its speed, only to replace an iteration that failed
 SHORT, LONGEST = 1.0, 120.0     # s: a direct solution predicted below SHORT is always taken; one above LONGEST never is
 SMALL = 2_000           # unknowns solved directly without a prediction
 ATTEMPTS = 3            # failures of the iteration in a row after which refreshed values are solved directly
 REFINEMENTS = 3         # of a direct solution that is not accurate enough
 EXCHANGES = 4           # times the memory of the LU that row exchanges may need, at most
+REASONS = 3             # different reasons that ``used`` keeps
 WALKED, BODIES = 500, 10         # cost: bodies with fewer unknowns are cheap; the largest ones stand for the rest
 LOG = logging.getLogger(__name__)
 _OBSERVED = ContextVar('linear_reports', default=None)
@@ -38,6 +40,17 @@ _OBSERVED = ContextVar('linear_reports', default=None)
 def matrix_of(size, rows, columns, values):
     """The sparse matrix of the coordinates; repeated entries are added."""
     return sparse.coo_matrix((values, (rows, columns)), shape=(size, size)).tocsc()
+
+
+def used(reports):
+    """One row for each method that solved the systems of these reports, with why it replaced another."""
+    rows = []
+    for method in (DIRECT, ITERATIVE):
+        found = [r['used'][method] for r in reports if method in r['used']]
+        if found:
+            reasons = list(dict.fromkeys(text for r in reports for text in r['replaced'])) if method == DIRECT else []
+            rows.append({'method': method, **{key: sum(row[key] for row in found) for key in ('matrices', 'solutions', 'iterations')}, 'reasons': reasons[:REASONS]})
+    return rows
 
 
 @contextmanager
@@ -113,11 +126,12 @@ class Solver:
 
     Use one solver per thread. A lock keeps two threads from mixing their work, but one of them waits for the other, and is
     not cancelled until the other one ends; a refresh in one changes the matrix that the other one solves. ``report`` counts since the solver was made; its method,
-    reason and backward error are those of the latest matrix.
+    reason and backward error are those of the latest matrix. ``used`` in it counts for each method, and ``replaced`` holds the
+    reasons of every iteration that failed.
     """
 
     def __init__(self, matrix, method=None, solutions=3):
-        self.report = {'method': None, 'unknowns': matrix.shape[0], 'reason': None, 'solutions': 0, 'iterations': 0, 'backwardError': None}
+        self.report = {'method': None, 'unknowns': matrix.shape[0], 'reason': None, 'solutions': 0, 'iterations': 0, 'backwardError': None, 'used': {}, 'replaced': []}
         if _OBSERVED.get() is not None:
             _OBSERVED.get().append(self.report)
         self._lock = RLock()
@@ -149,12 +163,14 @@ class Solver:
                     iterative.refresh(matrix)
                 self._iterative = iterative
                 self.report['method'], self.report['reason'] = ITERATIVE, None
+                self._count(ITERATIVE, 'matrices')
             except NotConverged as error:
                 self._fall_back(error)
             except MemoryError as error:
                 raise self._too_large() from error
         elif self._choice_made == ITERATIVE:
             self.report['reason'] = 'The iterative solution failed ' + str(self._failures) + ' times in a row with the earlier values.'
+            self.report['replaced'].append(self.report['reason'])
         if self._iterative is None:
             self._factorize()
         self._ready = True
@@ -174,6 +190,8 @@ class Solver:
             try:
                 found, count, error = self._iterative.solve(right, ACCURACY)
                 self.report['iterations'] += count
+                self._count(ITERATIVE, 'solutions')
+                self._count(ITERATIVE, 'iterations', count)
                 self.report['backwardError'] = max(error, self.report['backwardError'] or 0.0)
                 self._ready, self._failures = True, 0
                 return self._representable(found)
@@ -183,7 +201,16 @@ class Solver:
                 self._ready = True
             except MemoryError as error:
                 raise self._too_large() from error
+        self._count(DIRECT, 'solutions')
         return self._direct(right)
+
+    @property
+    def memory(self):
+        """Predicted MB of what is kept to solve with this matrix."""
+        return self._predicted()[self._iterative is not None][1]
+
+    def _count(self, method, what, amount=1):
+        self.report['used'].setdefault(method, {'matrices': 0, 'solutions': 0, 'iterations': 0})[what] += amount
 
     def _predicted(self):
         if self._cost is None:
@@ -195,7 +222,7 @@ class Solver:
             return DIRECT
         (seconds, space), (other_seconds, other_space) = self._predicted()
         each = other_seconds / 4        # the iteration takes about as long to prepare as to solve once
-        if space <= MEMORY and seconds + 1e-4 * space * self._expected <= max(SHORT, each * (1 + self._expected)):
+        if space <= min(MEMORY, PREFERRED) and seconds + 1e-4 * space * self._expected <= max(SHORT, each * (1 + self._expected)):
             return DIRECT
         if other_space > MEMORY:
             raise self._too_large()
@@ -215,6 +242,7 @@ class Solver:
                                + '), and a direct solution, which would need about ' + format(space / 1000, '.2g') + ' GB and ' + format(seconds, '.2g')
                                + ' s, does not replace it. Choose fewer cells or review the data.') from error
         self.report['reason'] = 'The iterative solution did not converge: ' + str(error) + '.'
+        self.report['replaced'].append(self.report['reason'])
         self.report['backwardError'] = None
         LOG.warning('Direct solution of %d unknowns. %s', self._matrix.shape[0], self.report['reason'])
 
@@ -227,6 +255,7 @@ class Solver:
         self.report['method'] = DIRECT
         how = {} if pivots else {'permc_spec': 'MMD_AT_PLUS_A', 'diag_pivot_thresh': 0.0, 'options': {'SymmetricMode': True}}
         self._pivots = pivots
+        self._count(DIRECT, 'matrices')
         try:
             self._solve = splu(self._matrix.tocsc(), **how).solve
         except RuntimeError as error:

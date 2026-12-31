@@ -11,6 +11,7 @@ from core import unidades as un
 from core.cancellation import check
 from core.resultados import conjunto, eje, leer_resultados, serie
 
+from . import linear
 from .errors import SpatialError
 from .finite_volume import solve
 from .notices import notices, time_layers
@@ -21,8 +22,7 @@ from .transient import Forcing, Frame, march
 
 PREVIEW = 'rage.spatial-discretization'
 ENGINE = 'rage.spatial'
-METHOD = 'finite_volume_sparse_lu'
-METHOD_IN_TIME = 'finite_volume_sdirk4_sparse_lu'
+METHOD, METHOD_IN_TIME = 'finite_volume_', 'finite_volume_sdirk4_'      # and the linear methods used on the chosen mesh
 RICHARDSON = 1.5    # 1/(1 - 3^-p) for p = 1; the factor of a second-order error is 1.125
 RESIDUAL_TOLERANCE = 1e-10
 BALANCE_TOLERANCE = 1e-9
@@ -258,30 +258,32 @@ def resolve(request):
         data = data.during(times.instants[0], times.instants[-1])
         data = data.at(times.begins, (data.stops[0] + data.stops[1]) / 2)
     first = problem.balances[0].field
-    sides, found = [(c.side, c.axis, c.end) for c in problem.conditions if c.field == first], []
+    sides, found, systems = [(c.side, c.axis, c.end) for c in problem.conditions if c.field == first], [], []
     for number, which in enumerate((grid, grid.refined(REFINEMENT))):
         check()
         mesh = to_mesh(which, sides)
         coefficients = data.coefficients(mesh)
         if times is None:
-            with np.errstate(all='ignore'):
+            with np.errstate(all='ignore'), linear.observed() as reports:
                 solution = solve(mesh, coefficients, problem.fields)
             _writable(solution)
             if number == 0:
                 _admissible(problem, solution)
             frames, views, record, seen, checks = [Frame(solution)], [_view(mesh, solution, grid, number)], None, None, _checks(problem, solution)
         else:
-            frames, views, record, seen = _march(problem, data, grid, mesh, coefficients, times, found[0][4] if number else None)
+            with linear.observed() as reports:
+                frames, views, record, seen = _march(problem, data, grid, mesh, coefficients, times, found[0][4] if number else None)
             checks = _checks_in_time(problem, record, views, times.tolerance * CHECK_TOLERANCE ** number)
         failed = [row for row in checks if not row['valor'] <= row['tolerancia']]
         if failed:
             _fail('not_accurate', 'spatial', 'The solution on the ' + ('chosen', 'check')[number] + ' mesh is not accurate enough: ' + '; '.join(row['descripcion'] + ' is ' + format(row['valor'], '.2e') for row in failed)
                   + '. The numbers of this problem (cell sizes, flux coefficients, exchange with the surroundings) differ too much for this calculation.')
         found.append((mesh, coefficients, frames, views, record, seen, checks))
+        systems.append(linear.used(reports))
     if times is not None and problem.driven_in_time:
         _same_supply(problem, found[0][4], found[1][4])
     check()
-    return _publish(model_id, problem, recipe, grid, data, times, *found)
+    return _publish(model_id, problem, recipe, grid, data, times, systems, *found)
 
 
 def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen):
@@ -305,7 +307,7 @@ def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen):
     return list(found.values()), marked
 
 
-def _publish(model_id, problem, recipe, grid, data, times, chosen, finer):
+def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, finer):
     mesh, coefficients, frames, views, record, seen, checks = chosen
     axes, rows, in_time = problem.axes, _field_rows(problem), times is not None
     lead, over = ([problem.time], lambda values: values) if in_time else ([], lambda values: values[0])
@@ -346,11 +348,11 @@ def _publish(model_id, problem, recipe, grid, data, times, chosen, finer):
               'axes': [_axis_summary(axis, edges) for axis, edges in zip(axes, grid.edges)], 'cells': grid.cells, 'checkCells': grid.cells * REFINEMENT ** len(axes),
               'regions': grid.regions.tolist(), 'sides': _side_rows(problem, lambda c: {'field': c.field, 'kind': c.kind, 'meshDependent': (c.field, c.side) in marked,
                                                                                          **({'unresolved': early.get((c.field, c.side), [])} if in_time else {})}),
-              'errorEstimate': _estimate(problem, mesh, views, finer[3], in_time), 'notices': found}
+              'errorEstimate': _estimate(problem, mesh, views, finer[3], in_time), 'notices': found, 'linearSystems': {'chosen': systems[0], 'check': systems[1]}}
     if in_time:
         report['time'] = {'axis': problem.time, 'duration': times.duration, 'tolerance': times.tolerance, 'checkTolerance': times.tolerance * CHECK_TOLERANCE, 'steps': record.steps, 'rejected': record.rejected,
                           'smallest': record.smallest, 'largest': record.largest, 'checkSteps': finer[4].steps}
     found_axes = [eje(axis, axis, 'coordenada', 'm', grid.centres[n]) for n, axis in enumerate(axes)]
-    result = conjunto(str(model_id) + '.spatial', 'Fields in time' if in_time else 'Steady fields', 'resuelto', {'motor': ENGINE, 'metodo': METHOD_IN_TIME if in_time else METHOD, 'firma': None, 'spatial': report},
+    result = conjunto(str(model_id) + '.spatial', 'Fields in time' if in_time else 'Steady fields', 'resuelto', {'motor': ENGINE, 'metodo': (METHOD_IN_TIME if in_time else METHOD) + '_and_'.join(row['method'] for row in systems[0]), 'firma': None, 'spatial': report},
                       ([eje(problem.time, problem.time, 'tiempo', 's', times.instants)] if in_time else []) + found_axes, series, verificaciones=checks, modeloId=model_id)
     return leer_resultados(result)

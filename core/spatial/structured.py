@@ -7,8 +7,8 @@ import numpy as np
 from .errors import SpatialError
 from .mesh import Mesh, check
 
-MAX_CELLS = {1: 10_000, 2: 40_000, 3: 4_096}    # of the chosen mesh, by number of coordinates
-MAX_CELLS_IN_TIME = {1: 2_000, 2: 10_000, 3: 1_000}     # when the system is solved at many instants
+MAX_CELLS = {1: 10_000, 2: 100_000, 3: 64_000}    # of the chosen mesh, by number of coordinates
+MAX_CELLS_IN_TIME = {1: 2_000, 2: 10_000, 3: 1_728}     # when the system is solved at many instants
 REFINEMENT = 3      # parts of each cell of the check mesh
 MAX_RATIO = 1000.0
 
