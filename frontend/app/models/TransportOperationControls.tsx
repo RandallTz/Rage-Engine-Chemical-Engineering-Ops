@@ -1,0 +1,38 @@
+'use client';
+import {currentExpression,type EquationFamily,type EquationWorkbenchReport,type ExpressionDraft} from './equationWorkbench';
+import {bodyOf,CHART_AXES,chartsOf,CLOSES,massBalances,only,TERMS,transportQuantities,type Chart,type Direction,type TransportDraft} from './transportOperations';
+import styles from '../motor/motor.module.css';
+import ui from './equationWorkbench.module.css';
+
+const HELP:Record<string,string>={
+  sum_components:'Select the fundamental balance of every component of the region. Their sum is the balance of the total mass: the diffusive fluxes add up to zero because the velocity is the mass-average velocity, and reactions conserve mass.',
+  declare_velocity:'The velocity is data here: it is recorded as given, not deduced from the momentum balance. It is recorded and then substituted in the selected balance.',
+  reduce_advection:'Uses the balance of the total mass to change ∇·(ρ f v) into ρ v·∇f. Without that balance the divergence stays as it is. Substitute the same velocity in both first.',
+  apply_heat_capacity:'Replaces the change of the specific energy by the heat capacity times the change of the temperature. First take the velocity out of the divergence.',
+  declare_flux_law:'The flux is minus a coefficient times the gradient of a potential. The coefficient can change with position, with the fields or with the direction. It is recorded and then substituted in the selected balance.',
+  declare_flux_condition:'Select the balance before it is written in coordinates, with its velocity and its flux law substituted. A total flux needs the balance with the velocity still inside the divergence.'};
+const DIRECTIONS:[Direction,string][]=[['same','Same in every direction'],['axes','One value along each axis'],['tensor','With terms between axes']];
+/** The fields of the transport operations, inside the existing operation panel. */
+export default function TransportOperationControls({kind,family,draft,change,report,editing}:{kind:string;family:EquationFamily;draft:TransportDraft;change:(draft:TransportDraft)=>void;report:EquationWorkbenchReport;editing:boolean}){
+  const set=(part:Partial<TransportDraft>)=>change({...draft,...part}),axes=CHART_AXES[draft.chart];
+  const expression=(label:string,value:ExpressionDraft,put:(next:ExpressionDraft)=>void,hint?:string)=><label key={label} className={styles.diffusionChoice}>{label}<input aria-label={label} value={currentExpression(value,report.quantities)} onChange={event=>put({text:event.target.value,quantities:report.quantities})}/>{hint&&<span className={styles.groupHint}>{hint}</span>}</label>;
+  const component=(n:number,label:string,hint?:string)=>expression(label,draft.components[n],next=>set({components:draft.components.map((row,i)=>i===n?next:row)}),hint);
+  const pick=(label:string,value:string,rows:{id:string;name:string;unit:string|null}[],put:(id:string)=>void,hint?:string)=><label className={styles.diffusionChoice}>{label}<select aria-label={label} value={only(value,rows)} onChange={event=>put(event.target.value)}><option value="">Select a quantity</option>{rows.map(q=><option key={q.id} value={q.id}>{q.name} · {q.unit??'unit not declared'}</option>)}</select>{hint&&<span className={styles.groupHint}>{hint}</span>}</label>;
+  const quantity=(label:string,hint?:string)=>pick(label,draft.quantity,transportQuantities(kind,report,family),id=>set({quantity:id}),hint);
+  const chart=<label className={styles.diffusionChoice}>Coordinates<select aria-label="Coordinates of the components" value={draft.chart} onChange={event=>set({chart:event.target.value as Chart})}>{[...new Set([draft.chart,...chartsOf(report)])].map(value=><option key={value} value={value}>{value} · {CHART_AXES[value].join(', ')}</option>)}</select></label>;
+  const help=<p className={styles.groupHint}>{HELP[kind]}</p>;
+  if(kind==='sum_components')return <>{help}{quantity('Density of the mixture')}</>;
+  if(kind==='declare_velocity')return <>{help}{quantity('Velocity of the balance')}{chart}{axes.map((axis,n)=>component(n,`Velocity along ${axis}`,n===0?'A declared quantity in m/s, for example U, or an expression of the coordinates.':undefined))}</>;
+  if(kind==='reduce_advection')return <>{help}<label className={styles.diffusionChoice}>Balance of the total mass<select aria-label="Balance of the total mass" value={draft.relation} onChange={event=>set({relation:event.target.value})}><option value="">Select the balance</option>{massBalances(report).map(row=><option key={row.id} value={row.id}>{row.title} · {row.id}</option>)}</select></label></>;
+  if(kind==='apply_heat_capacity')return <>{help}{quantity('Specific energy of the balance')}{pick('Temperature field',draft.temperature,transportQuantities('temperature',report,family),id=>set({temperature:id}),'Declare it first: Dependent quantity, in K, that depends on x, y, z and t.')}{expression('Heat capacity',draft.coefficient,coefficient=>set({coefficient}),'A declared constant such as c_p in J/(kg*K), or a function of the temperature.')}</>;
+  if(kind==='declare_flux_law')return <>{help}{quantity('Flux of the balance')}{expression('Potential',draft.potential,potential=>set({potential}),family==='matter'?'The field whose gradient drives the flux, for example the mass fraction: density of the component / density of the mixture.':'The field whose gradient drives the flux: the temperature.')}
+    <div className={ui.toolGroup} role="group" aria-label="Direction of the coefficient"><div>{DIRECTIONS.map(([value,label])=><button key={value} aria-pressed={draft.direction===value} onClick={()=>set({direction:value})}>{label}</button>)}</div></div>
+    {draft.direction!=='same'&&chart}{TERMS[draft.direction].map(([a,b],n)=>component(n,draft.direction==='same'?'Coefficient':a===b?`Coefficient along ${axes[a]}`:`Coefficient between ${axes[a]} and ${axes[b]}`,n===0?(draft.direction==='same'?'A declared quantity or an expression, for example k.':'Write 0 where the flux along an axis is neglected; that is recorded as an assumption.'):undefined))}</>;
+  const domain=bodyOf(draft,report),sides=report.spatial?.domains.find(d=>d.id===domain)?.parts??[],choice=CLOSES.find(([value])=>value===draft.closes)!;
+  return <>{help}{(report.spatial?.domains.length??0)>1&&<label className={styles.diffusionChoice}>Body<select aria-label="Body" value={domain} onChange={event=>set({domain:event.target.value,side:''})}>{report.spatial!.domains.map(d=><option key={d.id} value={d.id}>{d.id}</option>)}</select></label>}
+    <label className={styles.diffusionChoice}>Side<select aria-label="Side of the body" value={draft.side} disabled={editing} onChange={event=>set({side:event.target.value})}><option value="">Select a side</option>{sides.map(part=><option key={part.name} value={part.name}>{part.name} · {part.coordinate} = {part.point} m</option>)}</select></label>
+    <div className={ui.toolGroup} role="group" aria-label="Flux that the condition closes"><div>{CLOSES.map(([value,label])=><button key={value} aria-pressed={draft.closes===value} onClick={()=>set({closes:value})}>{label}</button>)}</div></div><p className={styles.groupHint} role="note">{choice[2]}</p>
+    {draft.closes==='inlet'&&pick('Quantity that the stream carries',draft.quantity,transportQuantities('carried',report,family),id=>set({quantity:id}))}
+    {draft.closes==='inlet'&&expression('Value in the entering stream',draft.value,value=>set({value}),'A declared quantity with the same unit.')}
+    {['total','diffusive'].includes(draft.closes)&&expression(draft.closes==='total'?'Total flux that leaves the body':'Diffusive flux that leaves the body',draft.value,value=>set({value}),'Positive when it leaves the body.')}</>;
+}

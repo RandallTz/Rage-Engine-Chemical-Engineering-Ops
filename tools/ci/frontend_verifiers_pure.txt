@@ -58,5 +58,6 @@ app/plants/verify_unit_drawing.mjs
 modules/unsaved-changes/verify_unsaved_changes.mjs
 modules/field-map/verify_field_map.mjs
 verify_spatial_execution.mjs
+verify_transport_operations.mjs
 modules/drawing-scene/verify_drawing_scene.mjs
 modules/process-equipment-3d/verify_process_equipment_3d.mjs

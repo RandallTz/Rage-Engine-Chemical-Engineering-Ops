@@ -84,7 +84,8 @@ CLASSES = {
         sp.Pow, sp.exp, sp.log, sp.sin, sp.cos, sp.tan, sp.cot, sp.Abs, sp.Min, sp.Max, sp.Derivative,
         sp.Heaviside, sp.Eq, sp.Ne, sp.Lt, sp.Le, sp.Gt, sp.Ge, sp.And, sp.Or, sp.Not, sp.Contains, sp.Union,
         operators.Divergence, operators.Gradient, operators.VolumeIntegral, operators.BoundaryFlux, operators.StateDifferential,
-        operators.BoundaryTrace, operators.NormalDerivative, operators.NormalComponent, HoldsOnInterval, HoldsForState)}}
+        operators.BoundaryTrace, operators.NormalDerivative, operators.NormalComponent,
+        operators.ChartVector, operators.ChartTensor, operators.Contraction, operators.Advection, operators.ComponentSum, HoldsOnInterval, HoldsForState)}}
 _CLASS_NAMES = {cls: name for name, (cls, _) in CLASSES.items()}
 
 # Recorded types: dataclasses by field order, other objects by their attributes. A module that owns

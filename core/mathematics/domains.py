@@ -270,6 +270,14 @@ def chart_axes(chart,scope=''):
     return tuple(sp.Symbol(name+scope,real=True) for name in CHARTS[chart])
 
 
+def chart_of(axes):
+    """Name of the chart with these three axes."""
+    names=tuple(axis_name(a) for a in axes)
+    found=next((chart for chart,row in CHARTS.items() if row==names),None)
+    if found is None:raise MathematicsError('The axes '+', '.join(names)+' are not those of a supported orthogonal chart.')
+    return found
+
+
 def scale_factors(chart,axes=None):
     """Lamé factors h_i of the orthogonal chart (same metric as the matter producer)."""
     axes=axes or chart_axes(chart)

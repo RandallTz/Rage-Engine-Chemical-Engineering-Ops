@@ -10,6 +10,7 @@ from core.mathematics.contract import FORMAT,read_definition as read_operation_d
 from core.mathematics.provenance import input_ids
 from core.mathematics.expression_bounds import admit_expressions
 from core.mathematics.source_range import range_findings
+from core.mathematics.transport import RULES as TRANSPORT_RULES
 from core.mathematics.source_edit import replace_operation,step_edit,without_edits,located
 from core.expresiones_motor import FUNCIONES
 from .operation_journal import JournalError,keys,replay
@@ -448,12 +449,16 @@ def _admit_operation(model,definition,operation,position,unbound):
     """Checks of newly typed text, and its listed quantity identifiers replaced by stable ones."""
     read_operation_definition({'format':FORMAT,'version':1,'operations':[operation],'cursor':1})
     _reject_reserved_name(operation)
-    try:admit_expressions([operation[side] for side in ('left','right','coefficient') if isinstance(operation.get(side),str)])
+    texts=[operation[side] for side in ('left','right','coefficient') if isinstance(operation.get(side),str)]+list(operation.get('components',[]))
+    typed_potential=operation['kind']=='declare_flux_law'
+    try:admit_expressions(texts+([operation['potential']] if typed_potential else []))
     except JournalError as error:raise _located('operation.'+str(position),'expression_out_of_bounds',str(error)) from error
-    if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition','declare_fourier_law'):
+    if operation.get('kind') in ('declare_relation','declare_rate','multiply','divide','declare_condition','declare_fourier_law',*TRANSPORT_RULES):
         aliases={q['input']:q['id'] for q in describe(model,definition,unbound=unbound)['quantities']}
-        for side in ('left','right','coefficient'):
-            if isinstance(operation.get(side),str):operation[side]=re.sub(r'\b[A-Za-z][A-Za-z0-9_]*\b',lambda match:aliases.get(match[0],match[0]),operation[side])
+        def stable(text):return re.sub(r'\b[A-Za-z][A-Za-z0-9_]*\b',lambda match:aliases.get(match[0],match[0]),text)
+        for side in ('left','right','coefficient',*(('potential',) if typed_potential else ())):
+            if isinstance(operation.get(side),str):operation[side]=stable(operation[side])
+        if 'components' in operation:operation['components']=[stable(text) for text in operation['components']]
     return operation
 
 

@@ -83,6 +83,17 @@ def _depends_on(expression,coordinate):
     return coordinate in expression.free_symbols
 
 
+def _side(coordinate,point):
+    """The coordinate on the boundary part: its SI number and its unit, so S/r at r = 3 is S/(3 m).
+
+    A length coordinate carries the metre, an angle no unit, and the symbol of an initial instant the second.
+    """
+    from .constants import UnitBasis
+    from .domains import ANGULAR,axis_name
+    if axis_name(coordinate) in ANGULAR:return point
+    return point*UnitBasis('L' if is_coordinate(coordinate) else 'T')
+
+
 class BoundaryTrace(sp.Function):
     """Restriction of a scalar expression to coordinate = point.
 
@@ -96,7 +107,7 @@ class BoundaryTrace(sp.Function):
     def eval(cls,expression,coordinate,point):
         _boundary_arguments(coordinate,point)
         if not _depends_on(expression,coordinate):return expression
-        if expression==coordinate:return point
+        if expression==coordinate:return _side(coordinate,point)
         if expression.is_Add:return sp.Add(*(cls(term,coordinate,point) for term in expression.args))
         if expression.is_Mul:return sp.Mul(*(cls(term,coordinate,point) for term in expression.args))
         if expression.is_Pow and not _depends_on(expression.exp,coordinate):return cls(expression.base,coordinate,point)**expression.exp
@@ -168,6 +179,8 @@ class NormalComponent(sp.Function):
         if expression==0:return sp.S.Zero
         if expression.is_Add:return sp.Add(*(cls(term,coordinate,point,sign) for term in expression.args))
         if isinstance(expression,Gradient):return NormalDerivative(expression.args[0],coordinate,point,sign)
+        typed=_typed_normal(expression,coordinate,point,sign)
+        if typed is not None:return typed
         if expression.is_Mul:
             gradients=[factor for factor in expression.args if isinstance(factor,Gradient)]
             if len(gradients)==1:
@@ -193,6 +206,150 @@ class NormalComponent(sp.Function):
 
 
 BOUNDARY_OPERATORS=(BoundaryTrace,NormalDerivative,NormalComponent)
+
+
+# --- Typed vectors and tensors in the axes of one chart (D1, 31 December 2026) -----
+# Physical components along the unit vectors of an orthogonal chart. The last
+# argument names the chart axes: it only says what the basis is, so an axis is a
+# free symbol of the vector only when a component depends on it.
+
+def _spatial(expression):
+    return any(is_coordinate(s) for s in expression.free_symbols)
+
+
+def _components_latex(printer,components):
+    return r',\,'.join(printer._print(c) for c in components)
+
+
+class ChartVector(sp.Function):
+    """Vector field given by its three physical components and the axes of its chart."""
+    nargs=4
+    is_commutative=True      # a list of components: its order with scalars has no meaning
+
+    @classmethod
+    def eval(cls,a,b,c,axes):
+        if not isinstance(axes,sp.Tuple) or len(axes)!=3 or any(not isinstance(s,sp.Symbol) for s in axes):
+            raise TypeError('A chart vector needs the three axes of its chart.')
+        if a==0 and b==0 and c==0:return sp.S.Zero
+
+    @property
+    def components(self):return self.args[:3]
+
+    @property
+    def axes(self):return tuple(self.args[3])
+
+    @property
+    def free_symbols(self):return set().union(*(c.free_symbols for c in self.components))
+
+    def _eval_derivative(self,symbol):
+        if symbol in self.axes:return sp.Derivative(self,symbol,evaluate=False)   # the unit vectors may turn
+        return type(self)(*(sp.diff(c,symbol) for c in self.components),self.args[3])
+
+    def _latex(self,printer,exp=None):
+        terms=[printer.parenthesize(c,1000)+r'\,\mathbf e_{'+printer._print(a)+'}' for a,c in zip(self.axes,self.components) if c!=0]
+        return r'\left('+'+'.join(terms)+r'\right)'
+
+
+class ChartTensor(sp.Function):
+    """Second-order tensor by its nine physical components, row by row, and the axes of its chart."""
+    nargs=10
+    is_commutative=True
+
+    @classmethod
+    def eval(cls,*args):
+        if not isinstance(args[9],sp.Tuple) or len(args[9])!=3:raise TypeError('A chart tensor needs the three axes of its chart.')
+        if all(c==0 for c in args[:9]):return sp.S.Zero
+
+    @property
+    def rows(self):return tuple(tuple(self.args[3*i:3*i+3]) for i in range(3))
+
+    @property
+    def axes(self):return tuple(self.args[9])
+
+    @property
+    def free_symbols(self):return set().union(*(c.free_symbols for c in self.args[:9]))
+
+    def _latex(self,printer,exp=None):
+        body=r'\\'.join('&'.join(printer._print(c) for c in row) for row in self.rows)
+        return r'\begin{pmatrix}'+body+r'\end{pmatrix}_{'+_components_latex(printer,self.axes)+'}'
+
+
+class Contraction(sp.Function):
+    """Product K.g of a chart tensor and the gradient g of a scalar."""
+    nargs=2
+
+    @classmethod
+    def eval(cls,tensor,vector):
+        if tensor==0 or vector==0:return sp.S.Zero
+
+    def _eval_derivative(self,symbol):return sp.Derivative(self,symbol,evaluate=False)
+
+    def _latex(self,printer,exp=None):return printer._print(self.args[0])+r'\!\cdot '+printer._print(self.args[1])
+
+
+class Advection(sp.Function):
+    """v.grad(u) of a scalar u along a vector field v. Factors that do not depend on position leave it."""
+    nargs=2
+
+    @classmethod
+    def eval(cls,velocity,scalar):
+        if velocity==0 or not _spatial(scalar):return sp.S.Zero
+        if scalar.is_Add:return sp.Add(*(cls(velocity,term) for term in scalar.args))
+        if scalar.is_Mul:
+            outside=[f for f in scalar.args if not _spatial(f)]
+            if outside:return sp.Mul(*outside)*cls(velocity,sp.Mul(*(f for f in scalar.args if _spatial(f))))
+
+    def _eval_derivative(self,symbol):return sp.Derivative(self,symbol,evaluate=False)
+
+    def _latex(self,printer,exp=None):return printer._print(self.args[0])+r'\!\cdot\!\nabla '+printer.parenthesize(self.args[1],1000)
+
+
+class ComponentSum(sp.Function):
+    """Sum over the generic component index i of an expression that carries it."""
+    nargs=1
+
+    @classmethod
+    def eval(cls,expression):
+        if expression==0:return sp.S.Zero
+        if expression.is_Add:return sp.Add(*(cls(term) for term in expression.args))
+        coefficient,rest=expression.as_coeff_Mul()
+        if coefficient!=1:return coefficient*cls(rest)
+
+    def _eval_derivative(self,symbol):return type(self)(sp.diff(self.args[0],symbol))
+
+    def _latex(self,printer,exp=None):return r'\sum_{i} '+printer.parenthesize(self.args[0],1000)
+
+
+CHART_TYPES=(ChartVector,ChartTensor,Contraction)
+
+
+def vector_components(vector):
+    """Physical components of a typed vector: a chart vector, or a tensor times a gradient.
+
+    ``None`` when the gradient is taken of a field written on another chart: its derivative along these axes would be a
+    false zero.
+    """
+    if isinstance(vector,ChartVector):return vector.components
+    from .domains import chart_of,scale_factors
+    tensor,gradient=vector.args
+    if not isinstance(tensor,ChartTensor) or not isinstance(gradient,Gradient):return None
+    axes,potential=tensor.axes,gradient.args[0]
+    if any(is_coordinate(s) and s not in axes for s in potential.free_symbols):return None
+    slopes=[sp.Derivative(potential,a)/h if a in potential.free_symbols else sp.S.Zero for a,h in zip(axes,scale_factors(chart_of(axes),axes))]
+    return tuple(sp.Add(*(k*g for k,g in zip(row,slopes))) for row in tensor.rows)
+
+
+def _typed_normal(expression,coordinate,point,sign):
+    """n.(a V) of a typed vector on a side of its chart, or None."""
+    factors=sp.Mul.make_args(expression)
+    vectors=[f for f in factors if isinstance(f,(ChartVector,Contraction))]
+    if len(vectors)!=1:return None
+    vector=vectors[0]
+    axes=vector.axes if isinstance(vector,ChartVector) else getattr(vector.args[0],'axes',())
+    components=vector_components(vector) if coordinate in axes else None
+    if components is None:return None
+    scalar=sp.Mul(*(f for f in factors if f is not vector))
+    return sign*BoundaryTrace(scalar*components[axes.index(coordinate)],coordinate,point)
 
 
 # --- Spatial content detection (PDE-0, 5 November 2026) -------------------------
@@ -226,7 +383,7 @@ def spatial_content(expression,time=None,declared=()):
     def visit(node):
         nonlocal derivatives
         if isinstance(node,(VolumeIntegral,BoundaryFlux)):return
-        if isinstance(node,(Divergence,Gradient,*BOUNDARY_OPERATORS)):operators.add(type(node).__name__)
+        if isinstance(node,(Divergence,Gradient,Advection,*BOUNDARY_OPERATORS)):operators.add(type(node).__name__)
         if isinstance(node,sp.Derivative):
             spatial=[v for v,_ in node.variable_count if is_coordinate(v,time,declared)]
             if spatial:derivatives=True;coordinates.update(spatial)

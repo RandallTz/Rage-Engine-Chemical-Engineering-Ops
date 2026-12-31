@@ -15,11 +15,12 @@ document cannot express is a located rejection, never a silent drop.
 import sympy as sp
 from sympy.core.function import AppliedUndef
 
+from .constants import UnitBasis
 from .dimensions import dimension, known_unit
 from .domains import axis_name
 from .errors import MathematicsError
 from .expansion import _gradient_terms
-from .operators import (BOUNDARY_OPERATORS, BoundaryFlux, BoundaryTrace, Divergence, Gradient, NormalComponent,
+from .operators import (Advection, BOUNDARY_OPERATORS, BoundaryFlux, BoundaryTrace, CHART_TYPES, ChartTensor, Divergence, Gradient, NormalComponent,
                         NormalDerivative, VolumeIntegral, discretization_message, field_coordinates, is_coordinate,
                         requires_discretization, spatial_content)
 
@@ -121,6 +122,9 @@ class _Translator:
             for variable, order in e.variable_count:
                 result = {'tipo': 'derivada', 'expresion': result, 'respecto': str(variable), 'orden': int(order)}
             return result
+        if isinstance(e, (Divergence, Advection, *CHART_TYPES)) and e.has(Advection, *CHART_TYPES):
+            self.fail('a vector or tensor with recorded components is published by its components only; expand the spatial operators in the declared chart '
+                      '(expand_spatial_operators) before publishing.', 'unexpanded_vector')
         if isinstance(e, (Divergence, Gradient)):
             inner = e.args[0]
             coordinates = [str(c) for c in spatial_content(inner, None, tuple(a for a in inner.free_symbols if is_coordinate(a)))['coordinates']]
@@ -227,6 +231,22 @@ def _time_symbol(graph, rows, units, time):
 def _is_condition(graph, key):
     node = graph.nodes[key]
     return node.rule in ('initial_condition', 'boundary_condition') or any(node.equation.has(op) for op in BOUNDARY_OPERATORS)
+
+
+def _located_sides(equation):
+    """Both sides with a coordinate evaluated at its side (3 m) written as that coordinate.
+
+    The document has no unit literals, and the location of a condition says where its coordinate is read, as it does for
+    a traced field. A row with several locations keeps its units and is refused later.
+    """
+    places = {t.args[1:3] for t in equation.atoms(BoundaryTrace, NormalDerivative)}
+    if len(places) != 1:
+        return equation.lhs, equation.rhs
+    (coordinate, point), = places
+    if point == 0:
+        return equation.lhs, equation.rhs
+    unit = {UnitBasis('L' if is_coordinate(coordinate) else 'T'): coordinate / point}
+    return equation.lhs.xreplace(unit), equation.rhs.xreplace(unit)
 
 
 def _traced(side):
@@ -372,7 +392,8 @@ def to_matematico(graph, rows, units, time=None, model_id='spatial-model', revis
     for row in spatial:
         translator = _Translator(row, charts, time, declared)
         node = graph.nodes[row]
-        sides = {'id': row, 'izquierda': translator.tree(node.equation.lhs), 'derecha': translator.tree(node.equation.rhs)}
+        left, right = _located_sides(node.equation)
+        sides = {'id': row, 'izquierda': translator.tree(left), 'derecha': translator.tree(right)}
         if not _is_condition(graph, row):
             if translator.locations:
                 raise PublicationError(row + ': a boundary restriction occurs outside a declared condition.', 'boundary_outside_condition', row)
@@ -526,4 +547,31 @@ def spatial_publication(graph, rows, units, time=None, model_id='spatial-model',
         block['matematico'] = None
         block['adapterFindings'] = [error.finding()]
     block['values'] = values
+    transport = _transport_record(graph, spatial_ids)
+    if transport:
+        block['transport'] = transport
     return block
+
+
+def _transport_record(graph, rows):
+    """What the published trees no longer show: the given velocity, the flux laws and which flux each condition closes.
+
+    Additive (D1, 31 December 2026): the key is present only when a published row descends from one of these records.
+    """
+    used = _ancestry(graph, rows)
+    velocities, laws, conditions = [], [], []
+    for key, node in graph.nodes.items():
+        if key not in used:
+            continue
+        if node.rule == 'prescribed_velocity':
+            vector = node.equation.rhs
+            velocities.append({'equationId': key, 'axes': [str(a) for a in vector.axes], 'components': [str(c) for c in vector.components]} if vector != 0
+                              else {'equationId': key, 'axes': [], 'components': []})
+        elif node.rule == 'flux_law':
+            tensor = next(iter(node.equation.rhs.atoms(ChartTensor)), None)
+            laws.append({'equationId': key, 'directional': tensor is not None, 'axes': [str(a) for a in tensor.axes] if tensor is not None else []})
+        elif node.rule == 'boundary_condition' and isinstance(node.source, dict) and 'closes' in node.source:
+            conditions.append({'equationId': key, 'closes': node.source['closes'], 'flux': node.source['flux']})
+    if not (velocities or laws or conditions):
+        return None
+    return {'velocities': velocities, 'fluxLaws': laws, 'conditions': conditions}

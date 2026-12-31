@@ -15,19 +15,22 @@ into chart derivatives on a declared spatial domain (PDE-1):
 2. each divergence of a gradient flux sum_j a_j grad(u_j) is replaced by one
    recorded Lame-factor identity of the orthogonal chart,
    div(a grad u) = (1/H) sum_i d_i(H a / h_i^2 du/dxi_i), H = h_1 h_2 h_3,
-   summed over the active coordinates and kept in conservative form.
+   summed over the active coordinates and kept in conservative form;
+3. (D1, 31 December 2026) a divergence that also carries typed vectors, a
+   scalar times a chart vector (advection) or a tensor times a gradient, is
+   replaced in the same way with its physical components F_i,
+   div F = (1/H) sum_i d_i(H F_i / h_i), and v.grad(u) by sum_i (v_i/h_i) d_i u.
 
-Vector terms that are not a scalar times a gradient have no typed vector
-structure here and are rejected with a located message, as is a gradient left
-outside a divergence. Nothing is discretized or solved: the result still
+Vector terms without a typed structure are rejected with a located message, as
+is a gradient left outside a divergence. Nothing is discretized or solved: the result still
 carries spatial derivatives, so Solve keeps its requires_discretization
 diagnostic (PDE-0).
 """
 import sympy as sp
 from core.unidades import unidad_SI
 from .errors import MathematicsError as JournalError
-from .operators import (Divergence, Gradient, VolumeIntegral, BoundaryFlux, BOUNDARY_OPERATORS,
-                        field_coordinates, is_coordinate)
+from .operators import (Advection, ChartVector, Contraction, Divergence, Gradient, VolumeIntegral, BoundaryFlux, BOUNDARY_OPERATORS,
+                        CHART_TYPES, field_coordinates, is_coordinate, vector_components)
 from .domains import axis_scope, scale_factors
 
 FOURIER_SOURCE = {
@@ -133,20 +136,74 @@ def _gradient_terms(flux, location):
     return terms
 
 
-def expand_spatial_operators(graph, key, source, domain_id, family):
-    """Restate fields in the chart and expand each divergence of a gradient flux by its Lame-factor identity."""
-    equation = graph.nodes[source].equation
-    if not isinstance(equation, sp.Equality):raise JournalError('Expand an equation, not a domain condition.')
-    if domain_id not in graph.spatial_domains:raise JournalError('Select a declared spatial domain; ' + str(domain_id) + ' is not one.')
+def typed_vector_terms(flux, location):
+    """Split a flux into (coefficient, vector) pairs; a vector is a gradient, a chart vector or a tensor times a gradient."""
+    terms = []
+    for term in sp.Add.make_args(sp.expand(flux, deep=False)):
+        factors = sp.Mul.make_args(term)
+        vectors = [f for f in factors if isinstance(f, (Gradient, ChartVector, Contraction))]
+        coefficient = sp.Mul(*(f for f in factors if not isinstance(f, (Gradient, ChartVector, Contraction))))
+        if len(vectors) != 1 or coefficient.has(Gradient, Divergence, *CHART_TYPES) or isinstance(vectors[0], Gradient) and vectors[0].args[0].has(Gradient, Divergence, *CHART_TYPES):
+            raise JournalError('The term ' + str(term) + ' under the divergence ' + location + ' is neither a scalar times a gradient nor a scalar times a vector '
+                               'with recorded components; it is an untyped vector field. Record its flux law, its given velocity, or that it is zero, and substitute it first.')
+        terms.append((coefficient, vectors[0]))
+    return terms
+
+
+def _on_chart(vector, domain, domain_id):
+    axes = vector.axes if isinstance(vector, ChartVector) else vector.args[0].axes
+    if tuple(axes) != tuple(domain.axes):
+        raise JournalError('The components of ' + str(vector) + ' are written on the axes ' + ', '.join(map(str, axes)) + ' and ' + domain_id + ' has the axes '
+                           + ', '.join(map(str, domain.axes)) + '. Record the components on the chart of the domain.')
+
+
+def _component_parts(coefficient, vector, domain, domain_id):
+    """Components of coefficient * vector along the unit vectors of the chart, each as the list of its terms.
+
+    Only the products of a tensor give several terms: every one has its own derivative, so that it keeps one gradient.
+    """
+    if isinstance(vector, Gradient):
+        h = scale_factors(domain.chart, domain.axes)
+        return tuple((coefficient * sp.diff(vector.args[0], axis) / scale,) for axis, scale in zip(domain.axes, h))
+    _on_chart(vector, domain, domain_id)
+    components = vector_components(vector)
+    if components is None:
+        raise JournalError('The gradient in ' + str(vector) + ' is of a field that is not written in the coordinates of ' + domain_id + '.')
+    split = sp.Add.make_args if isinstance(vector, Contraction) else lambda c: (c,)
+    return tuple(tuple(coefficient * part for part in split(component)) for component in components)
+
+
+def _expand_components(terms, domain, domain_id, H, h, location, notes):
+    """(1/H) sum_i d_i(H F_i/h_i) of typed terms. An axis without dependence still counts through the metric."""
+    active, expansion = set(domain.coordinates), sp.S.Zero
+    for coefficient, vector in terms:
+        for axis, scale, parts in zip(domain.axes, h, _component_parts(coefficient, vector, domain, domain_id)):
+            component = sp.Add(*parts)
+            if component == 0:continue
+            if axis not in active:
+                left = sp.simplify(sp.diff(H / scale * component, axis) / H)
+                if left != 0:
+                    raise JournalError('The term ' + str(coefficient * vector) + ' ' + location + ' has a component along ' + str(axis)
+                                       + ' whose divergence is not zero (' + str(left) + '), but ' + str(axis) + ' is not an active coordinate of ' + domain_id + '.')
+                notes.append('The flux ' + str(component) + ' along ' + str(axis) + ' has no divergence; it passes through the sides across ' + str(axis) + ', which this body does not model'
+                             + ('. If those sides are insulated, the reduced body has another coefficient' if isinstance(vector, Contraction) else ''))
+                continue
+            for part in parts:
+                outside, inside = (H / scale * part).as_independent(axis, as_Add=False)
+                if axis not in inside.free_symbols:continue
+                expansion += outside / H * sp.Derivative(inside, axis)
+    return expansion
+
+
+def restate_fields(graph, key, source, domain_id, family):
+    """Write every field of an equation in the active coordinates of a domain.
+
+    Returns the current row, the recorded restatements and the map of the restated fields. Shared by the interior
+    expansion and by the conditions on a side, so that both mean the same field.
+    """
     domain = graph.spatial_domains[domain_id]
     active = set(domain.coordinates)
-    chart = LABELS[domain.chart]
-    if equation.has(VolumeIntegral, BoundaryFlux):
-        raise JournalError('Expand the local differential form of the law: volume integrals and boundary fluxes are not pointwise operators. Apply Gauss and localize first.')
-    if equation.has(*BOUNDARY_OPERATORS):
-        raise JournalError('Boundary relations are expanded by expand_normal_derivative, not by the interior operator expansion.')
-    if not equation.atoms(Divergence):
-        raise JournalError('The selected equation has no divergence to expand on spatial domain ' + domain_id + '.')
+    equation = graph.nodes[source].equation
     for derivative in sorted(equation.atoms(sp.Derivative), key=sp.default_sort_key):
         for variable, _ in derivative.variable_count:
             if is_coordinate(variable, declared=domain.axes) and variable not in active:
@@ -166,13 +223,31 @@ def expand_spatial_operators(graph, key, source, domain_id, family):
     current = source
     if restated:
         current = key + '.chart'
-        graph.substitute(current, source, restated, 'Restate each field in the ' + chart + ' chart of ' + domain_id, inputs=tuple(created))
-    equation = graph.nodes[current].equation
-    stray = [str(s) for s in equation.free_symbols if is_coordinate(s, declared=domain.axes) and s not in active]
+        graph.substitute(current, source, restated, 'Restate each field in the ' + LABELS[domain.chart] + ' chart of ' + domain_id, inputs=tuple(created))
+    stray = [str(s) for s in graph.nodes[current].equation.free_symbols if is_coordinate(s, declared=domain.axes) and s not in active]
     if stray:
         raise JournalError('Coordinate ' + ', '.join(sorted(stray)) + ' occurs explicitly but is not active on ' + domain_id
                            + '; the equation cannot be restated in the active coordinates.')
-    targets = sorted(equation.atoms(Divergence), key=sp.default_sort_key)
+    return current, created, restated
+
+
+def expand_spatial_operators(graph, key, source, domain_id, family):
+    """Restate fields in the chart and expand each divergence of a gradient flux by its Lame-factor identity."""
+    equation = graph.nodes[source].equation
+    if not isinstance(equation, sp.Equality):raise JournalError('Expand an equation, not a domain condition.')
+    if domain_id not in graph.spatial_domains:raise JournalError('Select a declared spatial domain; ' + str(domain_id) + ' is not one.')
+    domain = graph.spatial_domains[domain_id]
+    active = set(domain.coordinates)
+    chart = LABELS[domain.chart]
+    if equation.has(VolumeIntegral, BoundaryFlux):
+        raise JournalError('Expand the local differential form of the law: volume integrals and boundary fluxes are not pointwise operators. Apply Gauss and localize first.')
+    if equation.has(*BOUNDARY_OPERATORS):
+        raise JournalError('Boundary relations are expanded by expand_normal_derivative, not by the interior operator expansion.')
+    if not equation.atoms(Divergence, Advection):
+        raise JournalError('The selected equation has no divergence to expand on spatial domain ' + domain_id + '.')
+    current, created, restated = restate_fields(graph, key, source, domain_id, family)
+    equation = graph.nodes[current].equation
+    targets = sorted(equation.atoms(Divergence, Advection), key=sp.default_sort_key)
     dummies = {target: sp.Dummy() for target in targets}
     if equation.xreplace(dummies).has(Gradient):
         raise JournalError('A gradient occurs outside a divergence; a vector equation is not expanded here. Project it on a normal (restrict_to_boundary) or contract it first.')
@@ -183,6 +258,10 @@ def expand_spatial_operators(graph, key, source, domain_id, family):
     for index, target in enumerate(targets):
         if target.args[0].has(Divergence):raise JournalError('Nested divergences are not expanded; expand the inner flux first.')
         expansion = sp.S.Zero
+        if target.has(*CHART_TYPES) or isinstance(target, Advection):
+            replacements[target] = _record_components(graph, key + '.identity.' + str(index + 1), target, domain, domain_id, H, h, factors, family)
+            created.append(key + '.identity.' + str(index + 1))
+            continue
         for coefficient, potential in _gradient_terms(target.args[0], 'in ' + str(target)):
             for axis, scale in zip(domain.axes, h):
                 if axis not in active:continue
@@ -202,4 +281,31 @@ def expand_spatial_operators(graph, key, source, domain_id, family):
     graph.substitute(key, current, replacements, 'Substitute the ' + chart + ' expansion of each divergence',
                      inputs=tuple(c for c in created if '.identity.' in c))
     if restated:created.append(current)
+    result = graph.nodes[key].equation
+    if equation.has(*CHART_TYPES) and isinstance(result, sp.Equality) and result.lhs == 0 and result.rhs == 0:
+        raise JournalError('Every term of this balance is zero on ' + domain_id + ': it holds identically and gives no equation for the body.')
     return key, tuple(created)
+
+
+def _record_components(graph, identity, target, domain, domain_id, H, h, factors, family):
+    """Record the expansion of a divergence with typed vectors, or of v.grad(u), and return it."""
+    chart, coordinates, notes = LABELS[domain.chart], ', '.join(map(str, domain.coordinates)), []
+    if isinstance(target, Advection):
+        velocity, scalar = target.args
+        if not isinstance(velocity, ChartVector):raise JournalError('The velocity ' + str(velocity) + ' has no recorded components. Record the given velocity first.')
+        _on_chart(velocity, domain, domain_id)
+        expansion = sp.Add(*(component / scale * sp.Derivative(scalar, axis) for axis, scale, component in zip(domain.axes, h, velocity.components)
+                             if axis in domain.coordinates and axis in scalar.free_symbols))
+        title = 'Expand the derivative along the velocity in the ' + chart + ' chart'
+        formula = 'v.grad(u) = sum_i (v_i/h_i) du/dxi_i over the active coordinates ' + coordinates
+    else:
+        location = 'in ' + str(target)
+        expansion = _expand_components(typed_vector_terms(target.args[0], location), domain, domain_id, H, h, location, notes)
+        title = 'Expand the divergence of a flux with recorded components in the ' + chart + ' chart'
+        formula = 'div F = (1/H) sum_i d/dxi_i(H F_i/h_i) over the active coordinates ' + coordinates + ', kept in conservative form'
+    conditions = ['Orthogonal ' + chart + ' chart with Lame factors ' + factors + ', H = ' + str(H) + ': ' + formula,
+                  'Fluxes continuously differentiable in the interior of ' + domain_id, *notes]
+    if domain.chart != 'cartesian':
+        conditions.append('Valid away from r = 0, where the ' + chart + ' chart is singular (axis or centre)')
+    graph.add(identity, target, expansion, title, 'operator_identity', (domain_id,), tuple(conditions), family, kind='definition')
+    return expansion
