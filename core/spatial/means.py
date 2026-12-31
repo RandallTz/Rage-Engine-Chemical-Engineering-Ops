@@ -5,6 +5,8 @@ where needed until bounds that hold on each whole piece (interval arithmetic)
 show that the expression has no unseen change there; only then is the piece
 integrated, with four Gauss points along each coordinate.
 """
+import math
+
 import numpy as np
 import sympy as sp
 
@@ -26,6 +28,7 @@ MAX_PIECES = 4_000_000      # examined for one mesh
 EVERYWHERE = (-np.inf, np.inf)
 WAVES = (sp.sin, sp.cos)
 SMALLEST, LARGEST = 5e-324, 1.7e308
+HIGH = 20                   # powers whose numbers may be too small or too large to be written
 RISING = {sp.sinh: np.sinh, sp.tanh: np.tanh, sp.atan: np.arctan, sp.sign: np.sign}
 # Gauss points and weights on a piece of size one. A corner of the expression can make two rules agree by chance, so three rules are compared.
 FOUR = (np.polynomial.legendre.leggauss(4)[0] / 2, np.polynomial.legendre.leggauss(4)[1] / 2)
@@ -52,6 +55,28 @@ def _power(low, high, exponent):
     return _ordered(np.maximum(low, 0.0) ** exponent, np.maximum(high, 0.0) ** exponent)
 
 
+def _high_powers(factors, ranges, slopes):
+    """(bounds, factors left): (x/(3600 w))^100 arrives as 3600^(-100) w^(-100) x^100, and none of the three may have a number. Their bases are multiplied first."""
+    powers = [f for f in factors if f.is_Pow and f.exp.is_Integer and abs(int(f.exp)) >= HIGH]
+    if not powers:
+        return None, factors
+    most = max(abs(int(f.exp)) for f in powers)
+    powers = [f for f in powers if abs(int(f.exp)) == most]
+    left, low, high, negative = [f for f in factors if f not in powers], np.float64(1.0), np.float64(1.0), False
+    for f in [f for f in left if f.is_Rational and f != 0]:
+        size = np.exp((math.log(abs(f.p)) - math.log(f.q)) / most)
+        left.remove(f)
+        low, high, negative = low * size, high * size, f < 0
+    for f in powers:
+        base = bounds(f.base, ranges, slopes)
+        first, last = base if f.exp > 0 else _power(*base, -1)
+        corners = [low * first, low * last, high * first, high * last]
+        low, high = _ordered(*(np.where(np.isnan(c), 0.0, c) for c in corners))
+    low, high = _power(low, high, most)
+    low, high = np.where(high > 0, np.minimum(low, LARGEST), low), np.where(high == 0, SMALLEST, high)
+    return ((-high, -low) if negative else (low, high)), left
+
+
 def bounds(expression, ranges, slopes=None):
     """(lowest, highest) of ``expression`` while each name takes any value of its range: never too narrow (up to rounding), often too wide.
 
@@ -67,7 +92,8 @@ def bounds(expression, ranges, slopes=None):
         # The exponents are added first: the factors alone may be too small or too large to be written.
         exponent = sp.Add(*(a.args[0] for a in expression.args if a.func is sp.exp), evaluate=False)
         expression = sp.Mul(*(a for a in expression.args if a.func is not sp.exp), sp.exp(exponent, evaluate=False), evaluate=False)
-    parts = [bounds(a, ranges, slopes) for a in expression.args]
+    together, factors = _high_powers(expression.args, ranges, slopes) if expression.is_Mul else (None, expression.args)
+    parts = ([together] if together else []) + [bounds(a, ranges, slopes) for a in factors]
     if expression.is_Add:
         low, high = (sum(p[k] for p in parts) for k in (0, 1))
         low, high = np.where(np.isnan(low), -np.inf, low), np.where(np.isnan(high), np.inf, high)

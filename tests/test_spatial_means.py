@@ -137,6 +137,16 @@ def test_shapes_that_do_not_follow_the_cells(source, exact):
     assert float(of(heated(source, values, (30, 30), ('10', '10')), 'production:T')) == pytest.approx(1e6 * exact, rel=1e-5)
 
 
+@pytest.mark.parametrize('scale, w', [(3600, 1.0), (3600, 1e-3), (1000, 1e-4), (12, 1e-6)])
+@pytest.mark.parametrize('power', [20, 60, 90, 100, 151])
+def test_a_high_power_of_a_quotient_with_a_number(scale, w, power):
+    """x/(3600 w) to a high power is kept as 3600^(-100) w^(-100) x^100, factors that cannot be written: the amount was lost without a notice."""
+    x, y, edges = symbol('x'), symbol('w'), np.linspace(0, scale * w, 11)
+    for sign in (1, -1):
+        found, _ = means([sign * 1000000 * (x / (scale * y)) ** power], {'w': w}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+        assert found.sum() / 10 == pytest.approx(sign * 1e6 / (power + 1), rel=1e-6)
+
+
 def test_a_source_without_a_finite_amount_is_refused():
     refused('not_integrated', lambda: heated('S_0*(w/x)^2', {'S_0': 1.0, 'w': 0.01}, 20))
 

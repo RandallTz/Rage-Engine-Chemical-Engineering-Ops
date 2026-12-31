@@ -3,6 +3,8 @@
 Coefficients are sympy expressions built node by node (text is never parsed),
 and ``evaluate`` walks them with NumPy (nothing is compiled).
 """
+import math
+
 import numpy as np
 import sympy as sp
 
@@ -237,6 +239,10 @@ def _scaled(expression, environment):
     if expression.is_Symbol:
         return environment[expression.name], None
     if not expression.args:
+        if expression.is_Rational and expression != 0:
+            size = math.log(abs(expression.p)) - math.log(expression.q)
+            if abs(size) > 575:         # 3600^(-100) is not zero
+                return float(sp.sign(expression)), size
         return float(expression), None
     if expression.is_Add:
         parts = [_scaled(a, environment) for a in expression.args]
@@ -249,17 +255,32 @@ def _scaled(expression, environment):
         largest = np.where(np.isfinite(largest), largest, 0.0)
         return sum(np.where(np.asarray(value) == 0, 0.0, value * np.exp(np.minimum(power - largest, 0.0))) for value, power in parts), largest
     if expression.is_Mul:
-        result, total = 1.0, None
+        values, total = [], None
         for item in expression.args:
             value, power = _scaled(item, environment)
-            result = result * value
+            values.append(np.asarray(value, dtype=float))
             total = power if total is None else total if power is None else total + power
+        result = math.prod(values)
+        far = ~((np.abs(result) > 1e-250) & (np.abs(result) < 1e250))
+        if np.any(far):             # the product may be too large to be written before the factor that makes it small
+            far = far & np.all([np.isfinite(v) & (v != 0) for v in np.broadcast_arrays(*values)], axis=0)
+        if np.any(far):
+            result = np.where(far, math.prod(np.sign(v) for v in values), result)
+            total = np.where(far, sum(np.log(np.where(far, np.abs(v), 1.0)) for v in values), 0.0) + (0.0 if total is None else total)
         return result, total
     if expression.is_Pow:
         exponent = expression.exp
         exponent = int(exponent) if exponent.is_Integer else evaluate(exponent, environment)
         value, power = _scaled(expression.base, environment)
-        return np.asarray(value, dtype=float) ** exponent, None if power is None else power * exponent
+        value = np.asarray(value, dtype=float)
+        with np.errstate(over='ignore'):
+            found = value ** exponent
+        if expression.exp.is_Integer and abs(exponent) > 1:
+            far = (value != 0) & np.isfinite(value) & ~((np.abs(found) > 1e-250) & (np.abs(found) < 1e250))
+            if np.any(far):         # its logarithm can be written
+                found = np.where(far, np.sign(value) ** exponent, found)
+                return found, np.where(far, exponent * np.log(np.where(far, np.abs(value), 1.0)), 0.0) + (0.0 if power is None else power * exponent)
+        return found, None if power is None else power * exponent
     if expression.func is sp.exp:
         return 1.0, np.clip(evaluate(expression.args[0], environment), -1e300, 1e300)
     if expression.func in _NUMERIC:
