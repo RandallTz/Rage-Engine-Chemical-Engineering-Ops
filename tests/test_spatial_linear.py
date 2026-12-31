@@ -3,6 +3,7 @@
 The systems come from the finite volumes of random bodies or are written here; no answer is compared with the code under test.
 """
 import logging
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -632,3 +633,24 @@ def test_threads_that_share_a_solver_wait_for_each_other(method):
     with ThreadPoolExecutor(4) as pool:
         together = list(pool.map(solver, sides))
     assert all(np.array_equal(one, other) for one, other in zip(alone, together))
+
+
+@pytest.mark.parametrize('method', [DIRECT, ITERATIVE])
+@pytest.mark.parametrize('form', ['coo', 'dia', 'csr'])
+def test_a_refresh_takes_any_sparse_format(method, form):
+    matrix, right = laplacian((8, 8, 8)), np.ones(512)
+    solver = factorize(matrix.asformat(form), method)
+    for factor in (2.0, 4.0):
+        found = solver.refresh(matrix=(factor * matrix).asformat(form))(right=right)
+        assert np.max(linear_multigrid.defect(factor * matrix, found, right)[1]) <= linear.ACCURACY
+    if method == ITERATIVE:
+        with stoppable(lambda: True), pytest.raises(Cancelled):
+            solver(right)
+        assert np.allclose(solver(right), found, rtol=1e-8)
+
+
+def test_the_error_of_a_solution_is_measured_without_warnings():
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        for wrong in (np.nan, np.inf, 1e308):
+            assert linear_multigrid.defect(sparse.diags([1e10, 1.0], format='csc'), np.array([wrong, 1.0]), np.ones(2))[1][0] == np.inf

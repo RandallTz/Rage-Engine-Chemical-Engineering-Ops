@@ -10,7 +10,8 @@ diagonal and off-diagonal terms <= 0, or close to that (M-matrices, what conserv
 * Each coarse problem is solved approximately with two steps of the same method (K-cycle). This keeps the number of
   iterations independent of the mesh, also when the coefficients jump by many decades.
 * A matrix that is not symmetric is balanced first with one weight per equation and one per unknown, so that constants
-  nearly solve it and its transpose. The units of the fields then do not matter.
+  nearly solve it and its transpose. The units of the fields then do not matter, unless they make
+  the two directions of a coupling differ by some 1e20 or more: that can be refused.
 """
 import numpy as np
 import scipy.sparse as sparse
@@ -364,10 +365,11 @@ def _in_order(matrix):
 
 def defect(matrix, found, right):
     """(residual, componentwise backward error of each row) of a solution. What is not a finite number has an infinite error."""
-    rest = right - matrix @ found
-    size = abs(matrix) @ np.abs(found) + np.abs(right)
-    size = np.maximum(size, TINY * np.max(size, initial=0.0))
-    errors = np.divide(np.abs(rest), size, out=np.zeros_like(rest), where=size > 0)
+    with np.errstate(all='ignore'):
+        rest = right - matrix @ found
+        size = abs(matrix) @ np.abs(found) + np.abs(right)
+        size = np.maximum(size, TINY * np.max(size, initial=0.0))
+        errors = np.divide(np.abs(rest), size, out=np.zeros_like(rest), where=size > 0)
     errors[~(np.isfinite(found) & np.isfinite(rest) & np.isfinite(size))] = np.inf
     return rest, errors
 

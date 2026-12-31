@@ -93,9 +93,9 @@ def _walk(matrix, start):
 
 def _alone(action):
     @wraps(action)
-    def run(self, argument):
+    def run(self, *args, **kwargs):
         with self._lock:
-            return action(self, argument)
+            return action(self, *args, **kwargs)
     return run
 
 
@@ -111,8 +111,8 @@ class Solver:
     A solution is accepted by its backward error. That cannot tell a singular matrix from one that is singular within
     rounding, so a problem without one solution must be refused before it comes here.
 
-    Use one solver per thread. A lock keeps two threads from mixing their work, but one of them waits for the other, and a
-    refresh in one changes the matrix that the other one solves. ``report`` counts since the solver was made; its method,
+    Use one solver per thread. A lock keeps two threads from mixing their work, but one of them waits for the other, and is
+    not cancelled until the other one ends; a refresh in one changes the matrix that the other one solves. ``report`` counts since the solver was made; its method,
     reason and backward error are those of the latest matrix.
     """
 
@@ -127,6 +127,8 @@ class Solver:
 
     @_alone
     def refresh(self, matrix):
+        if matrix.format not in ('csc', 'csr'):
+            matrix = matrix.tocsc()
         old, iterative, choice, predicted = self._matrix, self._iterative, self._choice_made, self._cost
         # Nothing of the earlier matrix answers if this one is refused or the preparation is cancelled.
         self._ready, self._matrix, self._solve, self._iterative = False, matrix, None, None
