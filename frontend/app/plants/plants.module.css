@@ -64,6 +64,14 @@
 .theme .newPlant input:not([type='file']) { flex: 1 1 300px; width: auto; min-height: 60px; padding: 4px 0; font-size: clamp(24px, 2.8vw, 42px); font-weight: 600; letter-spacing: -.03em; border: 0; border-bottom: 4px solid #000; }
 .newPlant input:focus-visible { outline: 0; box-shadow: 0 4px #000; }
 .newPlant button { min-height: 60px; padding-inline: 26px; }
+.templates { margin: 0 0 6vh; }
+.templates h2 { margin-bottom: 12px; font-size: 16px; font-weight: 600; }
+.templates li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; align-items: center; gap: 18px 40px; padding: 22px 0; border-block: 2px solid #000; }
+.templates h3 { font-size: 34px; line-height: .95; letter-spacing: -.025em; font-weight: 700; font-stretch: 62%; }
+.templates p { margin-top: 10px; max-width: 46ch; }
+.templates li > div:nth-child(2) { display: flex; flex-direction: column; gap: 14px; font-size: 14px; }
+.templates button { min-height: 60px; padding-inline: 26px; }
+@media (max-width: 860px) { .templates li { grid-template-columns: minmax(0, 1fr); } .templates button { justify-self: start; } }
 .message { margin-bottom: 24px; padding: 12px 18px; border: 2px solid #000; }
 .message[data-failed='true'] { border-color: var(--bad); }
 div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
@@ -81,7 +89,7 @@ div.message { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16p
 .covers footer > div { position: relative; z-index: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; font-size: 14px; }
 .covers footer button:not([class]) { font-weight: 600; text-decoration: underline; text-underline-offset: .2em; min-height: 26px; }
 .covers small { color: var(--muted); }
-.noPlants { padding: 26px 0; border-top: 2px solid #000; font-size: 20px; font-weight: 500; }
+.noPlants { padding: 0 0 26px; font-size: 20px; font-weight: 500; }
 .footnote { margin-top: 28px; color: var(--muted); }
 .notice { margin: 12vh var(--edge); max-width: 720px; }
 .notice h1 { font-size: 44px; line-height: 1; font-weight: 800; margin-bottom: 16px; }

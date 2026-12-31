@@ -20,3 +20,4 @@ app/plants/verify_plants_screen.mjs    # browser walkthrough of /plants: needs a
 app/plants/verify_plants_sheets.mjs    # browser: way through the levels, whiteboard, pictures, sheets and equations; same needs as verify_plants_calculation.mjs; 30 s
 app/plants/verify_plants_views.mjs     # browser: one plant as stages and as equipment, beginning with either; same needs as verify_plants_screen.mjs; 20 s
 app/plants/verify_plants_tables.mjs    # browser: the table of each stream on the drawing, in every unit, before and after a calculation; same needs as verify_plants_screen.mjs; 40 s
+app/plants/verify_plants_template.mjs  # browser: the finished plant of the list, opened as a copy, calculated, and opened without the Engine; same needs as verify_plants_calculation.mjs; 40 s

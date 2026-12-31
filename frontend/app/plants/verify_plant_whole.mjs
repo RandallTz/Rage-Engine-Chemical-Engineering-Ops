@@ -52,4 +52,10 @@ refused(() => W.connectWhole(done, from(hot), to(hot)), 'plant_self_connection')
 { const g = D.plantDiagram(p, W.WHOLE, []), still = E.move(p, D.placesOf(g.nodes)); same(still); eq(D.plantDiagram(still, W.WHOLE, []).nodes.map((n) => n.position), g.nodes.map((n) => n.position)); eq(D.plantDiagram(still, null, []).nodes.map((n) => n.position), D.plantDiagram(p, null, []).nodes.map((n) => n.position), 'the stages do not move');
   let q = still; for (const kind of ['pump', 'valve', 'mixer', 'splitter', 'tank', 'cooler']) [q] = unit(q, kind, r); const { nodes } = D.plantDiagram(q, W.WHOLE, []); for (const m of nodes) for (const n of nodes) if (m.id < n.id) ok(m.position[0] >= n.position[0] + n.width || n.position[0] >= m.position[0] + m.width || m.position[1] >= n.position[1] + n.height || n.position[1] >= m.position[1] + m.height, `${m.label} over ${n.label}`);
   refused(() => readPlant({ ...p, layout: { ...p.layout, 'ghost@*': [0, 0] } }), 'plant_layout'); eq(D.stageAreas(p, g.nodes).map((z) => z.name), ['Preparation', 'Reaction', 'Separation']); }
+// The finished plants of the list: valid, joined from end to end, with nothing missing in the document and nothing that only the Engine gives.
+for (const t of load('app/plants/templates').TEMPLATES) {
+  const made = same(t.build('copy')), other = t.build('other'), drawn = equipmentFlowsheet(made); eq([made.id, made.name], ['copy', t.name]); eq({ ...other, id: 'copy' }, made, 'always the same plant');
+  eq(drawn.unresolved, [], t.name); ok(drawn.recycles.length === 1 && drawn.connections.length + drawn.exposures.length === W.wholeStreams(made).length, `${t.name}: every stream has its two ends`); ok(made.blocks.every((b) => b.template === null));
+  eq(plantChecks(made, none).filter((f) => f.severity !== 'note' && f.severity !== 'pending').map((f) => f.message), [], t.name);
+}
 console.log(`plant as equipment: ${checks} checks passed`);
