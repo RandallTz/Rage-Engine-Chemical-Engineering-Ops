@@ -138,10 +138,21 @@ def _key(path):
     return os.path.normcase(os.path.realpath(path))
 
 
+# Code that no stored template or published unit can run: only a request with a spatial recipe, or a result that
+# declares itself spatial, reaches it. tests/test_compiled_templates.py fails when another module imports it.
+SEPARATE = ('core.spatial', 'core.resultados.spatial')
+
+
+def _separate(name):
+    return any(name == other or name.startswith(other + '.') for other in SEPARATE)
+
+
 def _compute_code():
     digest = hashlib.sha256()
     files = {}
     for name in _modules('core'):
+        if _separate(name):
+            continue
         specification = importlib.util.find_spec(name)
         code = specification.loader.get_code(name)
         if code is None:
@@ -155,7 +166,7 @@ def _compute_code():
 
 
 def code_version():
-    """Digest of every module of `core`, or None when the running code may differ from the files.
+    """Digest of every module of `core` that a template can run, or None when the running code may differ from the files.
 
     A development server keeps running old code after a file is edited. Its results must not be
     stored under the version of the new files, so an edit during the process turns the store off.
