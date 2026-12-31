@@ -86,7 +86,7 @@ try {
   await page.locator('#plant-tray').getByRole('button', { name: /E-101 ?Not connected/ }).click(); await sheet('Cooking'); await page.getByRole('heading', { name: 'Heat exchanger' }).waitFor();
 
   // Results: no number of the process.
-  await button('Next: Results').click(); await page.getByText('Nothing has been calculated yet').waitFor(); assert.match(await page.getByRole('row', { name: /^Water/ }).innerText(), /\b400\b/); await shot('5-results');
+  await button('Next: Results').click(); await page.getByText('Nothing has been calculated yet').waitFor(); assert.match(await page.locator('section[aria-label^="Sheet:"]').getByRole('row', { name: /^Water/ }).innerText(), /\b400\b/); await shot('5-results');
 
   // Reload, export, delete and import.
   const kept = (await stored())[0]; await page.reload(); await page.getByText('Nothing has been calculated yet').waitFor(); assert.deepEqual((await stored())[0], kept);

@@ -6,8 +6,10 @@ import { addSheet, BoardTools, dropMarks, FIRST_PENCIL, newId, paperClass, putMa
 import { isPending, type Finding } from './document/checks';
 import { levelInside, type Plant } from './document/contract';
 import { addBlock, addMaterial, childrenOf, connect, findBlock, follow, move, pathTo, remove, rootStream, type Point } from './document/edit';
-import { blockSize, clearProducts, documentId, endpointOf, flagSize, isTerminal, joinWhole, nextMaterialPosition, nextPosition, placesOf, plantDiagram, stageAreas, terminalId, tidy } from './plantDiagram';
+import { blockSize, clearProducts, documentId, endpointOf, flagSize, isTerminal, joinWhole, namesOf, nextMaterialPosition, nextPosition, placesOf, plantDiagram, stageAreas, terminalId, tidy } from './plantDiagram';
 import { addUnit, followWhole, removeWhole, saidEmptied, WHOLE, wholeBlocks } from './document/whole';
+import { TablesButton, useStreamTables, withTables } from './StreamTable';
+import type { DisplayUnits } from './engine/displayUnits';
 import ViewSwitch from './ViewSwitch';
 import { CheckProblem, Failure, progress, Proposals, RunButton, RunState, type Calculation } from './Calculation';
 import MaterialTable from './MaterialTable';
@@ -20,7 +22,7 @@ import System from './System';
 import PlantPalette from './PlantPalette';
 import PlantProperties from './PlantProperties';
 import type { EditPlant } from './usePlantDocument';
-import { useWide } from './useWide';
+import { useTall, useWide } from './useWide';
 import styles from './plants.module.css';
 
 /** `data`: whether the data of the selection, or of the level when nothing is selected, are open. */
@@ -39,12 +41,12 @@ const placed = (v: DiagramView) => ({ transform: `translate(${v.x}px, ${v.y}px) 
 const StageAreas = ({ areas, view }: { areas: Area[]; view: DiagramView }) => <div className={styles.areas} style={placed(view)} aria-hidden="true">{areas.map((a) => <i key={a.id} style={{ left: a.x, top: a.y, width: a.width, height: a.height }} />)}</div>;
 const StageNames = ({ areas, view, onOpen }: { areas: Area[]; view: DiagramView; onOpen: (id: string) => void }) => <div className={styles.areas} style={placed(view)}>{areas.map((a) => <button key={a.id} type="button" aria-label={`Open the stage ${a.name}`} style={{ left: a.x, top: a.y, maxWidth: a.width }} onClick={() => onOpen(a.id)}>{a.name}</button>)}</div>;
 
-export default function PlantPhase({ board, front, setFront, plant, edit, undo, redo, findings, engine, view, setView, onSee, onEnter, onLeave, onNext, onShow }: {
-  board: PlantBoard; front: string; setFront: (id: string) => void; plant: Plant; edit: EditPlant; undo: () => void; redo: () => void; findings: Finding[]; engine: Calculation; onShow: (block: string) => void;
+export default function PlantPhase({ board, front, setFront, plant, edit, undo, redo, findings, engine, units, view, setView, onSee, onEnter, onLeave, onNext, onShow }: {
+  board: PlantBoard; front: string; setFront: (id: string) => void; plant: Plant; edit: EditPlant; undo: () => void; redo: () => void; findings: Finding[]; engine: Calculation; units: DisplayUnits; onShow: (block: string) => void;
   view: PlantView; setView: (view: PlantView) => void; onSee: (whole: boolean) => void; onEnter: (id: string) => void; onLeave: (id: string | null) => void; onNext: () => void;
 }) {
   const { level } = view, parent = findBlock(plant, level), whole = level === WHOLE, inside = whole ? 'equipment' as const : levelInside(parent)!, blocks = whole ? wholeBlocks(plant) : childrenOf(plant, level), bare = !blocks.length, empty = bare && (parent !== null || !plant.materials.length);
-  const wide = useWide(), [tools, setTools] = useState(true), [said, setSaid] = useState<{ level: string | null; text: string; undo?: () => void } | null>(null), [beside, setBeside] = useState(() => matchMedia('(min-width: 1180px)').matches), [tray, setTray] = useState<Tray | null>(bare ? 'add' : null), [seen, setSeen] = useState(level);
+  const wide = useWide(), tall = useTall(), [tools, setTools] = useState(true), [said, setSaid] = useState<{ level: string | null; text: string; undo?: () => void } | null>(null), [beside, setBeside] = useState(() => matchMedia('(min-width: 1180px)').matches), [tray, setTray] = useState<Tray | null>(bare ? 'add' : null), [seen, setSeen] = useState(level);
   if (seen !== level) { setSeen(level); setTray(bare ? 'add' : tray === 'add' ? null : tray); }
   const setNotice = useCallback((text: string | null, undo?: () => void) => setSaid(text === null ? null : { level, text, undo }), [level]), notice = said?.level === level ? said : null;
   const design = useRef<HTMLDivElement>(null), byHand = useRef(false), keyed = useRef(false), wanted = useRef<string | null>(null);
@@ -143,6 +145,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
     if (own.length) edit((p) => remove(p, own));
   }
   const areas = useMemo(() => (whole ? stageAreas(plant, nodes) : []), [whole, plant, nodes]);
+  const tables = useStreamTables(), lines = withTables(plant, edges, engine, tables, units, (id) => select([id]));
   const order = { wrong: 0, missing: 1, unchecked: 2, unavailable: 3 }, listed = findings.filter((f) => f.phase === 'plant').sort((a, b) => order[a.severity] - order[b.severity]);
   const state = progress(listed, engine, findings.filter((f) => f.phase !== 'plant'));
   const pending = listed.filter(isPending).length, chosen = selection.length === 1 ? documentId(selection[0]) : null;
@@ -160,9 +163,9 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
       <div className={styles.work} data-data={view.data}><div className={styles.canvas} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }} onDrop={(e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); void addPictures([...e.dataTransfer.files], where.current?.toDrawing(e.clientX, e.clientY)); }}>
       <header className={styles.sheetHead}>
         <div className={styles.plate}>{onPlant && <ViewSwitch level={level} onStages={() => onSee(false)} onEquipment={() => onSee(true)} />}<h2>{parent?.name ?? (whole ? 'Equipment' : 'Stages')}</h2>{!onPlant && <p className={styles.onSheet}><span>{free ? 'You are drawing on' : 'You are reading'} <strong>{sheets.find((s) => s.id === front)?.name}</strong></span><button type="button" onClick={() => bring(PLANT_SHEET)}>Back to the plant</button></p>}{onPlant && <p>{whole ? 'All the equipment of the plant, joined from end to end. Its stages are the marked areas.' : !parent ? 'The plant from the raw material to the product. Double click a stage to open it.' : inside === 'operation' ? 'The operations inside this stage. Double click one to open it.' : 'The equipment that carries out this operation.'}</p>}</div>
-        <div>{onPlant && <><button className={styles.button} disabled={nodes.length < 2} onClick={() => { edit((p) => move(p, tidy(p, level))); }}>Tidy up</button><button className={styles.button} aria-expanded={view.data && !selection.length} onClick={() => setView({ level, selection: [], data: !(view.data && !selection.length) })}>{parent ? `Data of ${parent.name}` : 'Data of the plant'}</button></>}</div>
+        <div>{onPlant && <>{edges.length > 0 && plant.substances.length > 0 && <TablesButton tables={tables} className={styles.button} />}<button className={styles.button} disabled={nodes.length < 2} onClick={() => { edit((p) => move(p, tidy(p, level))); }}>Tidy up</button><button className={styles.button} aria-expanded={view.data && !selection.length} onClick={() => setView({ level, selection: [], data: !(view.data && !selection.length) })}>{parent ? `Data of ${parent.name}` : 'Data of the plant'}</button></>}</div>
       </header>
-        <BlockDiagram under={(v) => <>{whole && plantShown && <StageAreas areas={areas} view={v} />}{layers(0, at)(v)}</>} over={(v) => <>{whole && plantShown && onPlant && <StageNames areas={areas} view={v} onOpen={onEnter} />}{layers(at + 1, sheets.length)(v)}</>} ground={onPlant || paper !== 'graph' ? { pattern: 'dots', gap: DOTS[inside] } : { pattern: 'lines', gap: 20 }} headroom={wide ? HEAD : 0} label={`Diagram of ${parent?.name ?? plant.name}`} hidePath nodes={nodes} edges={edges} path={whole ? [{ id: WHOLE, label: 'Equipment' }] : [{ id: null, label: plant.name }, ...pathTo(plant, level).map((b) => ({ id: b.id, label: b.name }))]}
+        <BlockDiagram under={(v) => <>{whole && plantShown && <StageAreas areas={areas} view={v} />}{layers(0, at)(v)}</>} over={(v) => <>{whole && plantShown && onPlant && <StageNames areas={areas} view={v} onOpen={onEnter} />}{layers(at + 1, sheets.length)(v)}</>} ground={onPlant || paper !== 'graph' ? { pattern: 'dots', gap: DOTS[inside] } : { pattern: 'lines', gap: 20 }} headroom={!wide ? 0 : tall && tables.on && edges.length ? HEAD + 60 : HEAD} label={`Diagram of ${parent?.name ?? plant.name}`} hidePath nodes={nodes} edges={lines} reserved={namesOf(nodes, areas)} path={whole ? [{ id: WHOLE, label: 'Equipment' }] : [{ id: null, label: plant.name }, ...pathTo(plant, level).map((b) => ({ id: b.id, label: b.name }))]}
           covered={view.data ? PANEL : 0} selection={selection} onSelect={select} onActivate={(id, byKey) => { if (selection.length === 1 && selection[0] === id) { keyed.current = !!byKey; select([id]); } }} onEnter={onEnter} onLeave={onLeave} onUndo={undo} onRedo={redo} onDelete={onPlant ? drop : undefined} onDropItem={onPlant ? add : undefined} onRejected={setNotice}
           onMove={!onPlant ? undefined : (positions) => edit((p) => move(p, whole ? { ...placesOf(nodes), ...Object.fromEntries(Object.entries(positions).map(([id, xy]) => [`${id}@${WHOLE}`, xy])) } : Object.fromEntries(Object.entries(positions).map(([id, xy]) => [isTerminal(id) ? `${id.slice(1)}@${level}` : id, xy]))), `move:${Object.keys(positions).sort().join()}`)}
           connectionProblem={(from, to) => { try { join(plant, from, to); return null; } catch (e) { return (e as { reason?: string }).reason ?? (e as Error).message; } }}

@@ -111,6 +111,10 @@ function placeWhole(plant: Plant, nodes: DiagramNode[], edges: DiagramEdge[]): D
 }
 /** The place of everything in the drawing of the whole plant, to keep it still while something is added. */
 export const placesOf = (nodes: DiagramNode[]): Record<string, Point> => Object.fromEntries(nodes.filter((n) => !isTerminal(n.id)).map((n) => [`${n.id}@${WHOLE}`, n.position]));
+/** The names under the equipment and over the areas: no table covers them. */
+export const namesOf = (nodes: DiagramNode[], areas: { name: string; x: number; y: number }[] = []) => [
+  ...nodes.filter((n) => n.canEnter === false).map((n) => ({ x: n.position[0] + n.width / 2 - 62, y: n.position[1] + n.height, width: 124, height: 48 })),
+  ...areas.map((a) => ({ x: a.x, y: a.y - 26, width: 26 + a.name.length * 9, height: 26 }))];
 /** The part of the drawing that the equipment of each stage takes. */
 export function stageAreas(plant: Plant, nodes: DiagramNode[]): { id: string; name: string; x: number; y: number; width: number; height: number }[] {
   return childrenOf(plant, null).flatMap((s) => {

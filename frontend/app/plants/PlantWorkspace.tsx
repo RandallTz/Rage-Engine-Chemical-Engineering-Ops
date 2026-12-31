@@ -114,7 +114,7 @@ function Open({ opened, initial }: { opened: OpenedPlant; initial: Phase }) {
       <Deck key={phase} below={below} depth={level === WHOLE ? 1 : path.length} label={label}>
         {phase === 'cover' && <PlantCover plant={plant} progress={progressOf} onOpen={go} />}
         {phase === 'setup' && <SetupPhase plant={plant} edit={edit} units={units} engine={engine} calculation={calculation} findings={findings} onNext={() => go('plant')} />}
-        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={back} redo={again} board={board} front={front} setFront={setFront} findings={findings} engine={calculation} onShow={showBlock} view={{ ...view, level }} setView={setView} onSee={see} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
+        {phase === 'plant' && <PlantPhase plant={plant} edit={edit} undo={back} redo={again} board={board} front={front} setFront={setFront} findings={findings} engine={calculation} units={units} onShow={showBlock} view={{ ...view, level }} setView={setView} onSee={see} onEnter={enter} onLeave={leave} onNext={() => go('results')} />}
         {phase === 'results' && <ResultsPhase plant={plant} edit={edit} units={units} study={study} step={sheet} setStep={setSheet} level={level} onLevel={(id) => setView({ level: id, selection: [], data: false })} findings={findings} engine={calculation} onShow={showBlock} onOpen={go} />}
       </Deck>
     </div>

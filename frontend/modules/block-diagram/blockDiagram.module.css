@@ -39,3 +39,5 @@
 .note { position: absolute; display: flex; flex-direction: column; align-items: center; padding: 1px 4px; background: var(--diagram-bar, #181c22); color: var(--diagram-text, #e7e9ed); font-size: 11px; line-height: 1.25; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
 /* Beside the diagram: nothing here takes the pointer unless it says so. */
 .under, .over { position: absolute; inset: 0; pointer-events: none; overflow: hidden; } .under { z-index: 0; } .over { z-index: 4; }
+.cards { position: absolute; top: 0; left: 0; width: 0; height: 0; } .cards > svg { position: absolute; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.cards line { stroke: var(--diagram-muted, #97a1ad); stroke-width: 1.2; stroke-dasharray: 2 3; } .card { position: absolute; pointer-events: auto; }

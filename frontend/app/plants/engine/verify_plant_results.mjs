@@ -78,4 +78,13 @@ eq([ethanol.complete, ethanol.azeotropes.length, ethanol.rows.includes(null), et
 const butanol = readMixture(sample('txy-agua-butanol-competencia-ll'), 'Txy'); ok(butanol.rows.includes(null), 'a hole is not joined'); eq(butanol.notes, ['Part of the diagram is outside the range of the property method and is not drawn.', 'In part of the range two liquids form before the mixture boils.']); ok(readMixture(sample('pxy-benceno-tolueno-ideal'), 'Pxy').rows.every((r) => r.level > 100 && r.level < 5e5));
 assert.throws(() => readMixture(sample('rechazo-par-sin-parametros'), 'Txy'), /no data for this pair/); assert.throws(() => readMixture(sample('rechazo-presion-fuera-de-dominio'), 'Txy'), /outside the range/); checks += 2;
 eq(mixtureRequest({ model: { id: 'm', version: '1' }, axis: '1', other: '2', cut: 'Pxy', value: 60, unit: 'degC' }).corte, { tipo: 'Pxy', T: { valor: 60, unidad: 'degC' } });
+// The tables on the drawing: each unit says what it shows, and data that cannot be converted keep their own unit.
+{ const { streamRows, TABLE_UNITS } = load('app/plants/StreamTable'), two = { substances: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] }, all = displayUnits('plant', new Map([['kg/h', { factor: 1 / 3600, offset: 0 }], ['kmol/h', { factor: 1 / 3.6, offset: 0 }]]), () => {}), bare = displayUnits('plant', new Map(), () => {});
+  const v = (basis, unit) => ({ basis, unit, total: 3600, fraction: 1, percent: 100, shares: [{ substance: 'a', amount: 3600, fraction: 1, percent: 100 }] });
+  let t = streamRows(two, v('mass', 'kg/h'), 'kg/s', all.convert); assert.ok(Math.abs(t.total - 1) < 1e-12 && t.unit === 'kg/s' && !t.other); assert.equal(t.rows[1].value, null, 'a substance without data is not zero');
+  t = streamRows(two, v('mass', 'kg/h'), 'kg/s', bare.convert); assert.deepEqual([t.total, t.unit, t.other], [3600, 'kg/h', true], 'without the units service');
+  t = streamRows(two, v('mass', 'kg'), 'kg/h', all.convert); assert.deepEqual([t.total, t.unit, t.other], [3600, 'kg', true], 'the amount of a batch is not a flow');
+  t = streamRows(two, v('mass', 'kg/h'), 'kmol/h', all.convert); assert.deepEqual([t.total, t.unit, t.other], [3600, 'kg/h', true], 'mass is never written as moles');
+  t = streamRows(two, v('mass', 'kg/h'), 'percent-mole', all.convert); assert.deepEqual([t.total, t.unit, t.other], [100, '% by mass', true]);
+  t = streamRows(two, null, 'kg/h', all.convert); assert.ok(t.total === null && t.rows.every((r) => r.value === null)); assert.equal(Object.keys(TABLE_UNITS).length, 8); }
 console.log(`plant results: ${checks} checks of kept results, units, studies, table and mixture diagrams`);
