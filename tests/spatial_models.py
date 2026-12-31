@@ -17,16 +17,24 @@ FLUX = 'heat_flux_energy__dominio(x, y, z, t)'
 SOURCE = 'energy_source_density__dominio(x, y, z, t)'
 
 
-def blank_draft(*energy_actions):
+def blank_draft(*energy_actions, material=()):
     energy = {'format': 'rage.energy-derivation', 'version': 1, 'volumes': {}}
     for action in ('start', 'pressure_stress', 'no_kinetic', 'no_viscous_work', 'no_body_work', *energy_actions):
         energy = energy_derivation.edit_journal(energy, OWNER, {'kind': action})
-    material = material_derivation.edit_journal({'format': 'rage.material-derivation', 'version': 1, 'volumes': {}}, OWNER, {'kind': 'start'})
-    return {'format': 'rage.fundamental-equations', 'version': 3, 'modelId': 'plate', 'materialJournal': material['volumes'][OWNER], 'ports': [],
+    journal = material_derivation.edit_journal({'format': 'rage.material-derivation', 'version': 1, 'volumes': {}}, OWNER, {'kind': 'start'})
+    for action in material:
+        if action == 'fick':        # the choice of the Model panel "Diffusion relation"
+            entry = journal['volumes'][OWNER]
+            state = material_derivation.replay_volume(entry)[-1]
+            entry['operations'].append({'id': 'fick', 'title': 'Apply: Fick', 'changes': {'campo': {**state['campo'], 'difusion': 'fick'}}})
+        else:
+            journal = material_derivation.edit_journal(journal, OWNER, {'kind': action})
+    return {'format': 'rage.fundamental-equations', 'version': 3, 'modelId': 'plate', 'materialJournal': journal['volumes'][OWNER], 'ports': [],
             'energyJournal': energy, 'definition': {'format': 'rage.equation-workbench', 'version': 1, 'operations': [], 'cursor': 0}}
 
 
 class Deduction:
+    family, flux = 'energy', FLUX
     """Local first law -> steady conduction in a Cartesian box, one recorded operation at a time."""
 
     def __init__(self, sizes=('20', '10'), unit='cm', source=None, conductivity='k', varying=False, steady=True, expand=True, parameters=(), axes=None,
@@ -56,16 +64,19 @@ class Deduction:
         self.balance = row
         self.fourier = self.op('declare_fourier_law', sources=[row], symbol=self.q(FLUX), potential=self.q(self.temperature), coefficient=self.text(conductivity), reason='Isotropic solid')
         row = self.op('substitute', sources=[row], relation=self.fourier, symbol=self.q(FLUX))
-        parts = [{'name': name, 'coordinate': self.q(a), 'end': end} for a, names in zip(self.axes, (('left', 'right'), ('bottom', 'top'), ('back', 'front')))
-                 for name, end in zip(names, ('lower', 'upper'))]
-        self.domain = self.op('declare_spatial_domain', sources=[row], chart=chart, coordinates=[self.q(a) for a in self.axes],
-                              intervals=[{'lower': '0', 'upper': s, 'lowerOpen': False, 'upperOpen': False, 'endpointUnit': unit} for s in sizes], parts=parts, reason='Plate')
-        self.equation = self.op('expand_spatial_operators', sources=[row], domains=[self.domain]) if expand else row
+        self.domain, self.equation = self._body(row, sizes, unit, chart, expand)
         if divide:
             self.equation = self.op('divide', sources=[self.equation], right=self.text(divide))
 
+    def _body(self, row, sizes, unit, chart='cartesian', expand=True):
+        parts = [{'name': name, 'coordinate': self.q(a), 'end': end} for a, names in zip(self.axes, (('left', 'right'), ('bottom', 'top'), ('back', 'front')))
+                 for name, end in zip(names, ('lower', 'upper'))]
+        domain = self.op('declare_spatial_domain', sources=[row], chart=chart, coordinates=[self.q(a) for a in self.axes],
+                              intervals=[{'lower': '0', 'upper': s, 'lowerOpen': False, 'upperOpen': False, 'endpointUnit': unit} for s in sizes], parts=parts, reason='Plate')
+        return domain, self.op('expand_spatial_operators', sources=[row], domains=[domain]) if expand else row
+
     def op(self, kind, **fields):
-        self.report = fundamental_report(self.draft, {'kind': 'append', 'operation': {'family': 'energy', 'kind': kind, **fields}})
+        self.report = fundamental_report(self.draft, {'kind': 'append', 'operation': {'family': self.family, 'kind': kind, **fields}})
         self.draft['definition'] = self.report['definition']
         return 'operation.' + str(self.report['definition']['cursor'])
 
@@ -98,14 +109,50 @@ class Deduction:
     def flux_on(self, side, value):
         before = {q['name'] for q in self.report['quantities']}
         condition = self.op('declare_condition', conditionKind='neumann', form='flux', sources=[self.balance], domains=[self.domain], boundary=side,
-                            symbol=self.q(FLUX), right=self.text(value), reason='Given heat flux')
+                            symbol=self.q(self.flux), right=self.text(value), reason='Given heat flux')
         return self._close(before, condition, side)
 
     def convection_on(self, side, coefficient='h', ambient='T_inf'):
         before = {q['name'] for q in self.report['quantities']}
-        condition = self.op('declare_condition', conditionKind='robin', form='flux', sources=[self.balance], domains=[self.domain], boundary=side, symbol=self.q(FLUX),
+        condition = self.op('declare_condition', conditionKind='robin', form='flux', sources=[self.balance], domains=[self.domain], boundary=side, symbol=self.q(self.flux),
                             potential=self.q(self.temperature), coefficient=self.text(coefficient), right=self.text(ambient), reason='Newton cooling')
         return self._close(before, condition, side)
+
+
+RHO, D_I, J_I = ('%s__dominio__None(x, y, z, t)' % n for n in ('rho', 'D', 'j'))
+PRODUCED, CONSUMED = ('%s__dominio__None(x, y, z, t)' % n for n in 'gc')
+
+
+class Species(Deduction):
+    """Local balance of a generic species with Fick's law -> steady diffusion with production and consumption."""
+    family, flux = 'matter', J_I
+
+    def __init__(self, sizes=('20', '10'), unit='cm', produced=None, consumed=None, varying=False, parameters=()):
+        self.axes = ('x', 'y', 'z')[:len(sizes)]
+        self.draft = blank_draft(material=('fick', 'no_convection'))
+        self.report = fundamental_report(self.draft)
+        self.balance = 'matter.dominio.generic.local'
+        row = 'matter.dominio.generic.terms'
+        for name, dimension in parameters:
+            self.op('declare_symbol', name=name, unit=dimension)
+        field = '(' + ', '.join(self.axes) + ')'
+        self.temperature = 'rho__dominio__None' + field      # the unknown, under the name the conditions of the base class use
+        self.fourier = self._steady('matter.dominio.generic.fick', varying)
+        row = self._steady(row, varying)
+        for symbol, value in ((PRODUCED, produced), (CONSUMED, consumed)):
+            if value is None:
+                row = self.op('apply_zero', sources=[row], symbol=self.q(symbol), reason='None')
+            else:
+                value = self.text(value.replace('rho', '@')).replace('@', self.q(self.temperature))
+                relation = self.op('declare_relation', relationKind='constitutive', left=self.q(symbol), right=value, reason='Declared rate')
+                row = self.op('substitute', sources=[row], relation=relation, symbol=self.q(symbol))
+        self.domain, self.equation = self._body(row, sizes, unit)
+
+    def _steady(self, row, varying):
+        axes = [self.q(a) for a in self.axes]
+        for name, on, reason in ((RHO, axes, 'Steady state'), (D_I, axes if varying else [], 'Property'), ('rho_mixture__dominio(x, y, z, t)', [], 'Dilute')):
+            row = self.op('change_dependencies', sources=[row], symbol=self.q(name), dependencies=on, reason=reason)
+        return row
 
 
 def recipe(preview, cells, values=None, fields=None, regions=(), ratios=None, edges=None):
@@ -137,7 +184,23 @@ def interface_sample():
                     {'k': ('200', {'steel': '15'}, 'W/(m*K)')}, regions=[('steel', {'x': ['12', '20'], 'y': ['0', '10']})])
     request = {'draft': model.draft, 'spatialExecution': chosen}
     return {'draft': model.draft, 'before': before, 'recorded': model.draft['definition']['operations'][before['definition']['cursor']:],
-            'preview': empty, 'meshPreview': prepare(request), 'recipe': chosen, 'result': resolve(request)}
+            'preview': empty, 'meshPreview': prepare(request), 'recipe': chosen, 'result': resolve(request), 'species': species_sample(keep)}
+
+
+def species_sample(keep):
+    """A species that is consumed in a box: another physics and a third coordinate through the same interface."""
+    from core.spatial import prepare, resolve
+    model = Species(sizes=('4', '3', '2'), consumed='k_r*rho', parameters=(('k_r', '1/s'), ('c_w', 'kg/m3'), ('c_inf', 'kg/m3'), ('h_m', 'm/s'), ('j_w', 'kg/(m2*s)')))
+    before = {k: model.report[k] for k in keep}
+    model.temperature_on('left', 'c_w')
+    model.flux_on('bottom', '-j_w')
+    model.convection_on('top', 'h_m', 'c_inf')
+    for side in ('right', 'back', 'front'):
+        model.gradient_on(side)
+    chosen = recipe(prepare({'draft': model.draft, 'spatialExecution': None}), [4, 3, 2], {'k_r': (1e-3, '1/s'), 'c_w': (2, 'kg/m3'), 'c_inf': (1, 'kg/m3'), 'h_m': (1e-4, 'm/s'),
+                                                                                      'j_w': (1e-5, 'kg/(m2*s)'), 'D__dominio__None': (1e-6, 'm2/s')})
+    request = {'draft': model.draft, 'spatialExecution': chosen}
+    return {'before': before, 'recorded': model.draft['definition']['operations'][before['definition']['cursor']:], 'meshPreview': prepare(request), 'result': resolve(request)}
 
 
 if __name__ == '__main__':

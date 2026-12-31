@@ -53,7 +53,7 @@ export default function ResultadosHoja({id}:{id:string}){
   if(!r)return <div className={styles.page}><NavegacionHoja id={id} actual="resultados"/>{rejection}{error?<div role="alert" className={styles.error}>{error}<Link href={`/motor/hojas/${id}/resolver`}>Return to Solve</Link></div>:<div className={styles.empty}>Loading results…</div>}</div>;
   if(r.version===4){
     try{validateSavedSteady(r,id,signature);}catch(failure){return <p role="alert">{(failure as Error).message}</p>;}
-    return <div className={styles.page}><NavegacionHoja id={id} actual="resultados"/><h1>Temperature field</h1>{rejection}<SpatialResults result={r.commonResult!}/><PublishedChecks checks={r.commonResult!.verificaciones}/></div>;
+    return <div className={styles.page}><NavegacionHoja id={id} actual="resultados"/><h1>Fields in the body</h1>{rejection}<SpatialResults result={r.commonResult!}/><PublishedChecks checks={r.commonResult!.verificaciones}/></div>;
   }
   if(r.version===3){
     try{validateSavedIndexedResult(r,id,signature);}catch(failure){return <p role="alert">{(failure as Error).message}</p>;}

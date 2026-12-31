@@ -11,7 +11,7 @@ from core.cancellation import Cancelled, stoppable
 from core.modelo.equation_workbench import fundamental_report
 from core.resultados import ErrorResultados, leer_resultados
 from core.spatial import SpatialError, prepare, resolve
-from core.spatial.mesh import MAX_CELLS, spaced_edges
+from core.spatial.structured import MAX_CELLS, spaced_edges
 from spatial_models import SAMPLE, Deduction, blank_draft, interface_sample, recipe
 
 K, W3, W2, H, KAPPA = 'K', 'W/m3', 'W/m2', 'W/(m2*K)', 'W/(m*K)'
@@ -59,10 +59,10 @@ def changed(request, *path, value):
 
 def test_preview_reads_everything_from_the_deduction(plate):
     empty = prepare({'draft': plate, 'spatialExecution': None})
-    assert empty['mesh'] is None and [s['kind'] for s in empty['sides']] == ['temperature', 'insulated', 'flux', 'convection']
+    assert empty['mesh'] is None and [c['kind'] for s in empty['sides'] for c in s['conditions']] == ['value', 'closed', 'flux', 'exchange']
     assert {d['id']: d['varies'] for d in empty['data']} == {'S_0': False, 'T_inf': False, 'T_w': False, 'h': False, 'k': True, 'q_w': False}
-    assert {d['id'] for d in empty['data'] if d['absoluteTemperature']} == {'T_w', 'T_inf'}
-    assert empty['heatUnit'] == 'W/m' and 'S_P' in empty['scheme'][0]['latex']
+    assert {d['id'] for d in empty['data'] if d['absolute']} == {'T_w', 'T_inf'}
+    assert [(f['id'], f['family'], f['unit'], f['fluxUnit'], f['totalUnit']) for f in empty['fields']] == [('T', 'energy', 'K', 'W/m^2', 'W/m')] and 'S_P' in empty['scheme'][0]['latex']
     request = request_for(plate)
     request['spatialExecution']['values'] = {}                     # Transform needs no data
     mesh = prepare(request)['mesh']
@@ -89,11 +89,11 @@ def test_http_routes_solve_and_publish_a_readable_result(plate):
     assert describe_compilation(copy.deepcopy(request))['mesh']['cells'] == 200
     result = json.loads(json.dumps(resolver_modelo(request)))
     leer_resultados(result)
-    heat = {s['id'].split(':')[1]: s['valores'] for s in result['series'] if s['id'].startswith('heat:')}
+    heat = {s['id'].split(':')[2]: s['valores'] for s in result['series'] if s['id'].startswith('total:')}
     assert heat['bottom'] == pytest.approx(-400) and heat['right'] == 0
     assert sum(heat.values()) == pytest.approx(2000, rel=1e-10)
     tampered = copy.deepcopy(result)
-    next(s for s in tampered['series'] if s['id'] == 'heat:top')['valores'] *= 1.01
+    next(s for s in tampered['series'] if s['id'] == 'total:T:top')['valores'] *= 1.01
     with pytest.raises(ErrorResultados, match='integral of its flux'):
         leer_resultados(tampered)
     tampered = copy.deepcopy(result)
@@ -116,7 +116,7 @@ def test_a_uniform_body_reports_no_invented_imbalance():
     for side in ('left', 'right', 'bottom', 'top'):
         d.temperature_on(side, 'T_w')
     result = resolve(request_for(d.draft, values={'k': ('400', KAPPA), 'T_w': ('26.85', 'degC')}, fields={}, regions=()))
-    assert np.allclose(next(s['valores'] for s in result['series'] if s['id'] == 'temperature'), 300, rtol=1e-13, atol=0)
+    assert np.allclose(next(s['valores'] for s in result['series'] if s['id'] == 'field:T'), 300, rtol=1e-13, atol=0)
 
 
 def test_cancelling_stops_the_calculation(plate):
@@ -134,7 +134,7 @@ def test_cancelling_stops_the_calculation(plate):
 @pytest.mark.parametrize('path, value, code', [
     (('values', 'h', 'text'), '', 'missing_data'), (('values', 'h', 'text'), 'nan', 'invalid_number'), (('values', 'h', 'text'), '-5', 'negative_exchange'),
     (('values', 'h', 'unit'), 'W/m2', 'wrong_unit'), (('values', 'h', 'unit'), 'nonsense', 'invalid_unit'), (('values', 'T_w', 'text'), '-300', 'below_absolute_zero'),
-    (('values', 'q_w', 'text'), '-1e6', 'below_absolute_zero'), (('fields', 'k', 'background'), '', 'uncovered_cell'), (('fields', 'k', 'background'), '0', 'nonpositive_conductivity'),
+    (('values', 'q_w', 'text'), '-1e6', 'below_absolute_zero'), (('fields', 'k', 'background'), '', 'uncovered_cell'), (('fields', 'k', 'background'), '0', 'nonpositive_diffusion'),
     (('fields', 'k', 'regions'), {}, 'missing_data'), (('values', 'extra'), {'text': '1', 'unit': 'K'}, 'unknown_quantity'), (('values',), {}, 'missing_data'),
     (('mesh', 'x', 'cells'), 0, 'invalid_cells'), (('mesh', 'x', 'cells'), 5000, 'too_many_cells'), (('mesh', 'x', 'ratio'), '1e5', 'invalid_ratio'),
     (('mesh', 'x', 'cells'), 1, 'too_few_cells'), (('mesh',), {'x': {'cells': 5, 'ratio': '1'}}, 'invalid_recipe'), (('sourceSignature',), 'old', 'outdated_recipe'),
@@ -150,8 +150,8 @@ def test_overlapping_regions_are_refused(plate):
 
 
 def test_the_largest_mesh_is_stated(plate):
-    assert prepare({'draft': plate, 'spatialExecution': None})['limits']['cells'] == MAX_CELLS
-    assert prepare(request_for(plate, cells=(200, 200)))['mesh']['cells'] == MAX_CELLS
+    assert prepare({'draft': plate, 'spatialExecution': None})['limits']['cells'] == MAX_CELLS[2]
+    assert prepare(request_for(plate, cells=(200, 200)))['mesh']['cells'] == MAX_CELLS[2]
 
 
 def test_http_refusals_are_located(plate):
@@ -190,7 +190,7 @@ def test_only_fluxes_have_no_unique_solution():
     d.flux_on('top', 'q_w')
     values = {'k': ('2', KAPPA), 'S_0': ('1e4', W3), 'q_w': ('1000', W2)}
     row = refused(request_for(d.draft, values=values, fields={}, regions=()))
-    assert row['code'] == 'undetermined_temperature'
+    assert row['code'] == 'undetermined_field'
     row = refused(request_for(d.draft, values={**values, 'q_w': ('900', W2)}, fields={}, regions=()))
     assert row['code'] == 'no_steady_state' and '200' in row['message'] and '180' in row['message']
 
@@ -203,23 +203,17 @@ def test_models_outside_the_executed_form_are_refused_with_their_place():
     d.temperature_on('top', 'T_w')
     d.gradient_on('top')
     assert preview_refusal(d.draft)['code'] == 'repeated_condition'
-    assert preview_refusal(closed(Deduction(conductivity='k_0*T(x, y)/T_w', parameters=[('k_0', KAPPA), ('T_w', K)])).draft)['code'] in ('nonlinear', 'temperature_dependent')
-    assert preview_refusal(closed(Deduction(source='S_0*T(x, y)/T_w', parameters=[('S_0', W3), ('T_w', K)])).draft)['code'] == 'source_depends_on_temperature'
+    assert preview_refusal(closed(Deduction(conductivity='k_0*T(x, y)/T_w', parameters=[('k_0', KAPPA), ('T_w', K)])).draft)['code'] == 'nonlinear'
+    growing = closed(Deduction(source='S_0*T(x, y)/T_w', parameters=[('S_0', W3), ('T_w', K)]))
+    assert refused(request_for(growing.draft, values={'k': ('1', KAPPA), 'S_0': ('10', W3), 'T_w': ('300', K)}, fields={}, regions=()))['code'] == 'growing_source'
     radiating = closed(Deduction(parameters=[('T_w', K), ('s_r', 'W/(m2*K^4)')]), skip=('top',))
     radiating.flux_on('top', 's_r*T_w^4')
-    assert prepare({'draft': radiating.draft, 'spatialExecution': None})['sides'][3]['kind'] == 'flux'
+    assert prepare({'draft': radiating.draft, 'spatialExecution': None})['sides'][3]['conditions'][0]['kind'] == 'flux'
 
 
 def test_time_is_refused():
     d = closed(Deduction(steady=False, parameters=[('T_w', K)]))
     assert preview_refusal(d.draft)['code'] == 'transient'
-
-
-def test_three_coordinates_are_read_but_not_executed():
-    d = Deduction(sizes=('1', '1', '1'), unit='m', parameters=[('T_w', K)])
-    for side in ('left', 'right', 'bottom', 'top', 'back', 'front'):
-        d.temperature_on(side, 'T_w')
-    assert preview_refusal(d.draft)['code'] == 'dimension_limit'
 
 
 def test_a_product_rule_form_is_not_conservative():
@@ -228,7 +222,7 @@ def test_a_product_rule_form_is_not_conservative():
     from core.spatial.expressions import Reader
     tree = {'tipo': 'producto', 'argumentos': [{'tipo': 'simbolo', 'id': 'k'}, {'tipo': 'derivada', 'expresion': {'tipo': 'simbolo', 'id': 'T'}, 'respecto': 'x', 'orden': 2}]}
     with pytest.raises(SpatialError) as caught:
-        Reader('T', ('x', 'y'), {'k': ('x', 'y')}).read(tree, 'row')
+        Reader(['T'], ('x', 'y'), {'k': ('x', 'y')}).read(tree, 'row')
     assert caught.value.code == 'not_conservative'
     assert prepare({'draft': d.draft, 'spatialExecution': None})['data'][0]['id'] == 'T_w'
 
@@ -236,7 +230,7 @@ def test_a_product_rule_form_is_not_conservative():
 def test_a_mixture_of_forms_is_refused_by_the_reader():
     from core.spatial.expressions import Reader
     t, x = {'tipo': 'simbolo', 'id': 'T'}, lambda e, a: {'tipo': 'derivada', 'expresion': e, 'respecto': a, 'orden': 1}
-    reader = Reader('T', ('x', 'y'), {})
+    reader = Reader(['T'], ('x', 'y'), {})
     for tree, code in ((x(x(t, 'x'), 'y'), 'cross_derivative'), ({'tipo': 'producto', 'argumentos': [t, x(t, 'x')]}, 'nonlinear'),
                        ({'tipo': 'potencia', 'base': t, 'exponente': {'tipo': 'numero', 'valor': 4}}, 'nonlinear'), (x(x(x(t, 'x'), 'x'), 'x'), 'unsupported_form')):
         with pytest.raises(SpatialError) as caught:
@@ -258,7 +252,7 @@ def test_a_relation_recorded_for_the_conductivity_reaches_the_conditions():
         d.convection_on('top')
         values = {'k_0': ('2', KAPPA), 'b': ('3', '1/m'), 'T_w': ('400', K), 'T_inf': ('300', K), 'h': ('20', H)}
         results.append(resolve(request_for(d.draft, values=values, fields={}, regions=())))
-    a, b = (np.array(next(s['valores'] for s in r['series'] if s['id'] == 'temperature')) for r in results)
+    a, b = (np.array(next(s['valores'] for s in r['series'] if s['id'] == 'field:T')) for r in results)
     np.testing.assert_allclose(a, b, rtol=1e-13)
 
 
@@ -319,7 +313,7 @@ def stopped(code, action):
 
 
 def heat(result, side):
-    return next(s['valores'] for s in result['series'] if s['id'] == 'heat:' + side)
+    return next(s['valores'] for s in result['series'] if s['id'] == 'total:T:' + side)
 
 
 def test_a_side_closed_with_another_fourier_law_is_refused():
@@ -328,7 +322,7 @@ def test_a_side_closed_with_another_fourier_law_is_refused():
     model.fourier = model.op('declare_fourier_law', sources=[model.balance], symbol=model.q('heat_flux_energy__dominio(x, y, z, t)'), potential=model.q('T(x)'),
                              coefficient=model.text('k_2'), reason='Another solid')
     model.flux_on('right', 'q_w')
-    assert 'another Fourier' in stopped('several_fourier_laws', lambda: prepare({'draft': model.draft, 'spatialExecution': None}))
+    assert 'another flux law' in stopped('several_flux_laws', lambda: prepare({'draft': model.draft, 'spatialExecution': None}))
 
 
 def test_a_relation_substituted_in_the_balance_is_not_asked_again():
@@ -366,7 +360,7 @@ def test_a_thin_weakly_cooled_plate_is_solved_accurately(size, unit, k, h, sourc
     result = solved(model, cells, values={'k': (k, KAPPA), 'h': (h, H), 'S_0': (source, W3), 'T_inf': (300.0, K)})
     total = source * float(size) / 1000
     assert heat(result, 'right') == pytest.approx(total, rel=1e-12)
-    assert next(s['valores'] for s in result['series'] if s['id'] == 'side_temperature:right') == pytest.approx(300 + total / h, rel=1e-12)
+    assert next(s['valores'] for s in result['series'] if s['id'] == 'side_value:T:right') == pytest.approx(300 + total / h, rel=1e-12)
     assert all(row['valor'] <= row['tolerancia'] for row in result['verificaciones'])
 
 
@@ -402,7 +396,7 @@ def test_a_region_without_cells_is_refused():
 
 def notices(result):
     evidence = result['procedencia']['spatial']
-    return [n['code'] for n in evidence['notices']], {s['id'] for s in evidence['sides'] if s['meshDependent']}
+    return [n['code'] for n in evidence['notices']], {s['id'] for s in evidence['sides'] if s['conditions'][0]['meshDependent']}
 
 
 @pytest.mark.parametrize('h, expected', [(10.0, []), (1e5, ['corner_layer'])])
@@ -428,7 +422,7 @@ def test_materials_that_touch_at_one_point(ratio, expected):
                     values={'T_w': (400.0, K), 'T_inf': (300.0, K)}, fields={'k': ('1', {'a': repr(ratio), 'b': repr(ratio)}, KAPPA)})
     codes, marked = notices(result)
     assert codes == expected and marked == ({'left', 'right'} if expected else set())
-    error, estimate = abs(heat(result, 'right') - 100 * ratio ** 0.5), result['procedencia']['spatial']['errorEstimate']['sides']['right']
+    error, estimate = abs(heat(result, 'right') - 100 * ratio ** 0.5), result['procedencia']['spatial']['errorEstimate']['fields']['T']['sides']['right']
     assert (estimate >= error) == (not expected), (estimate, error)
 
 
@@ -439,12 +433,18 @@ def test_the_reader_rejects_altered_evidence():
     def series(result, name):
         return next(s for s in result['series'] if s['id'] == name)
     changes = {
-        'temperature': lambda r, e: series(r, 'temperature')['valores'][0].__setitem__(0, -5.0), 'regions': lambda r, e: e.update(regions='x'), 'region': lambda r, e: e['regions'][0].__setitem__(0, 7),
+        'mark': lambda r, e: e['sides'][0]['conditions'][0].update(meshDependent=True), 'moved region': lambda r, e: e['regions'][0].__setitem__(0, 0),
+        'untold jump': lambda r, e: e['notices'].append({'code': 'corner_jump', 'field': 'T', 'sides': ['left'], 'message': 'x'}),
+        'false negative': lambda r, e: e['notices'].append({'code': 'negative_values', 'field': 'T', 'sides': [], 'message': 'x'}),
+        'second check': lambda r, e: r['verificaciones'].insert(0, {**r['verificaciones'][0]}), 'factor': lambda r, e: e['errorEstimate'].update(factor=100),
+        'reversed flux': lambda r, e: series(r, 'flux:T:x').update(valores=[[-v for v in row] for row in series(r, 'flux:T:x')['valores']]),
+        'one flux': lambda r, e: series(r, 'flux:T:y')['valores'][3].__setitem__(2, 1e4),
+        'temperature': lambda r, e: series(r, 'field:T')['valores'][0].__setitem__(0, -5.0), 'regions': lambda r, e: e.update(regions='x'), 'region': lambda r, e: e['regions'][0].__setitem__(0, 7),
         'recipe': lambda r, e: e.update(recipe={}), 'cells': lambda r, e: e['recipe']['mesh']['x'].update(cells=9), 'signature': lambda r, e: e.update(sourceSignature=None),
-        'unknown': lambda r, e: e.update(unknown=3), 'unit': lambda r, e: e.update(heatUnit='K'), 'smallest': lambda r, e: e['axes'][0].update(smallest=-1.0),
-        'insulated': lambda r, e: e['sides'][0].update(kind='insulated'), 'rms': lambda r, e: e['errorEstimate'].update(rootMeanSquare=1e9), 'method': lambda r, e: e['errorEstimate'].update(method='exact'),
-        'location': lambda r, e: e['errorEstimate'].update(location=[9.0, 9.0]), 'tolerance': lambda r, e: r['verificaciones'][0].update(valor=1e3, tolerancia=1e9),
-        'wall': lambda r, e: r['series'].remove(series(r, 'side_temperature:left')), 'motor': lambda r, e: r['procedencia'].update(motor='other')}
+        'unknown': lambda r, e: e['fields'][0].update(id='q'), 'unit': lambda r, e: e['fields'][0].update(totalUnit='K'), 'smallest': lambda r, e: e['axes'][0].update(smallest=-1.0),
+        'insulated': lambda r, e: e['sides'][0]['conditions'][0].update(kind='closed'), 'rms': lambda r, e: e['errorEstimate']['fields']['T'].update(rootMeanSquare=1e9), 'method': lambda r, e: e['errorEstimate'].update(method='exact'),
+        'location': lambda r, e: e['errorEstimate']['fields']['T'].update(location=[9.0, 9.0]), 'tolerance': lambda r, e: r['verificaciones'][0].update(valor=1e3, tolerancia=1e9),
+        'wall': lambda r, e: r['series'].remove(series(r, 'side_value:T:left')), 'motor': lambda r, e: r['procedencia'].update(motor='other')}
     for name, change in changes.items():
         bad = copy.deepcopy(sample)
         change(bad, bad['procedencia']['spatial'])

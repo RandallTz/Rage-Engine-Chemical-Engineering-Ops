@@ -11,12 +11,12 @@ import AssessmentText from './AssessmentText';
 import Progress from './Progress';
 import {problemText} from './english';
 import {loadSpatial,previewSpatial,recipeFor,setRegions,solveSpatial,spatialSourceSignature,withRecipe,type LoadedSpatial,type SpatialPreview} from './spatialSelection';
-import type {SpatialRecipe} from '../../motores/resultados/spatial';
+import type {Nested,SpatialRecipe} from '../../motores/resultados/spatial';
+import {spatialWords} from './spatialWords';
 import {modelUrl} from './workflow';
 import styles from './workspace.module.css';
 import ui from './spatialWorkspace.module.css';
 
-export const SIDE_KIND={temperature:'Given temperature',flux:'Given heat flux',insulated:'Insulated',convection:'Convection'} as const;
 const UNITS:Record<string,string[]>={K:['K','degC'],m:['m','cm','mm']};
 const brief=(v:number)=>Number(v.toPrecision(4)).toString();
 /** Reads the published problem again when the deduction changes. An answer for an earlier deduction is never shown. */
@@ -38,8 +38,8 @@ function Refusal({error,retry,id,children}:{error:Error;retry:()=>void;id:string
 /** The published problem: what the discretization reads. */
 function Problem({preview}:{preview:SpatialPreview}){
   return <section className={styles.executionSelection} aria-label="Published spatial problem"><h2>Problem to discretize</h2>
-    <FormulaMateria bloque latex={preview.equation.latex} lectura="Field equation"/>
-    <table className={ui.table}><thead><tr><th>Side</th><th>Place</th><th>Condition</th><th>Equation from the deduction</th></tr></thead><tbody>{preview.sides.map(side=>{const axis=preview.axes.find(a=>a.id===side.axis)!;return <tr key={side.id}><td>{side.id}</td><td>{side.axis} = {brief(side.end==='lower'?axis.lower:axis.upper)} m</td><td>{SIDE_KIND[side.kind]}</td><td><FormulaMateria latex={side.latex} lectura={`Condition on ${side.id}`}/></td></tr>;})}</tbody></table>
+    {preview.fields.map((field,n)=>{const words=spatialWords(field,preview.fields);return <div key={field.id}>{preview.fields.length>1&&<h3>{words.field}</h3>}<FormulaMateria bloque latex={field.equation.latex} lectura="Field equation"/>
+      <table className={ui.table}><thead><tr><th>Side</th><th>Place</th><th>Condition</th><th>Equation from the deduction</th></tr></thead><tbody>{preview.sides.map(side=>{const axis=preview.axes.find(a=>a.id===side.axis)!,condition=side.conditions[n];return <tr key={side.id}><td>{side.id}</td><td>{side.axis} = {brief(side.end==='lower'?axis.lower:axis.upper)} m</td><td>{words.kind[condition.kind]}</td><td><FormulaMateria latex={condition.latex} lectura={`Condition on ${side.id}`}/></td></tr>;})}</tbody></table></div>;})}
   </section>;
 }
 /** The cells and the regions, in the proportions of the body. */
@@ -48,7 +48,7 @@ function MeshDrawing({preview}:{preview:SpatialPreview}){
   const H=y?Math.min(420,Math.max(60,W*tall/wide)):60,scale=y&&W*tall/wide>420?420/tall*wide:W;
   const px=(v:number)=>(v-x.edges[0])/wide*scale,py=(v:number)=>y?H-(v-y.edges[0])/tall*H:0;
   const thin=(edges:number[])=>{const step=Math.max(1,Math.ceil((edges.length-1)/80));return {step,shown:edges.filter((_,i)=>i%step===0||i===edges.length-1)};},a=thin(x.edges),b=y?thin(y.edges):{step:1,shown:[]};
-  const region=(i:number,j:number)=>y?(mesh.regions as number[][])[i][j]:(mesh.regions as number[])[i];
+  const z=mesh.axes[2],half=z?Math.floor(z.cells/2):0,region=(i:number,j:number)=>[i,...(y?[j]:[]),...(z?[half]:[])].reduce<Nested>((row,k)=>(row as Nested[])[k],mesh.regions) as number;
   const tints=['#dbe8e0','#e9dfcb','#d7e0ee','#ead6d6','#e1dbec','#dfe6c9'];
   const blocks:{key:string;x:number;y:number;w:number;h:number;fill:string}[]=[];
   // Neighbouring cells of one region along x are drawn as one rectangle.
@@ -56,6 +56,7 @@ function MeshDrawing({preview}:{preview:SpatialPreview}){
   return <figure className={ui.mesh}><svg viewBox={`-1 -1 ${scale+2} ${H+2}`} width={scale} role="img" aria-label={`Mesh of ${mesh.cells} cells`}>
     {blocks.map(({key,...rect})=><rect key={key} x={rect.x} y={rect.y} width={rect.w} height={rect.h} fill={rect.fill}/>)}
     {a.shown.map(v=><path key={`x${v}`} d={`M${px(v)} 0V${H}`}/>)}{b.shown.map(v=><path key={`y${v}`} d={`M0 ${py(v)}H${scale}`}/>)}<rect width={scale} height={H} className={ui.frame}/></svg>
+    {z&&<figcaption>The drawing is a cut across z = {brief((z.edges[half]+z.edges[half+1])/2)} m, through the middle layer of {z.cells}.</figcaption>}
     {(a.step>1||b.step>1)&&<figcaption>The drawing shows one line in every {Math.max(a.step,b.step)}; the mesh has all of them.</figcaption>}</figure>;
 }
 function Units({unit,label,change,units}:{unit:string;label:string;change:(unit:string)=>void;units?:string[]}){
@@ -93,19 +94,19 @@ function MeshForm({model,loaded,show}:{model:HojaMotor;loaded:LoadedSpatial;show
   }
   const total=axes.reduce((count,axis)=>{const row=recipe.mesh[axis.id];return count*('cells' in row?row.cells:row.edges.length-1);},1);
   return <section className={styles.executionSelection} aria-label="Spatial discretization"><h2>Mesh and discretization</h2>
-    <p>The body is divided in cells and the balance is written for each one, so the heat that leaves a cell enters its neighbour exactly. Up to {preview.limits.cells.toLocaleString('en')} cells.</p>
+    <p>The body is divided in cells and the balance is written for each one, so what leaves a cell enters its neighbour exactly. Up to {preview.limits.cells.toLocaleString('en')} cells.</p>
     {loaded.outdated&&<p role="alert" className={styles.error}>The deduction changed after this mesh was chosen. Your mesh and data are kept below: review them and use them again.</p>}
     {loaded.problem&&<p role="alert" className={styles.error}>The stored mesh no longer applies. {problemText(loaded.problem)}</p>}
     <div className={ui.fields}>{axes.map(axis=>{const row=recipe.mesh[axis.id];return <fieldset key={axis.id}><legend>Along {axis.id} · {brief(axis.upper-axis.lower)} m</legend>{'cells' in row?<><label>Cells<input type="number" min={1} max={preview.limits.cells} value={row.cells||''} onChange={e=>setMesh(axis.id,{cells:Math.round(Number(e.target.value))})}/></label><label>Last cell ÷ first cell<input value={row.ratio} inputMode="decimal" onChange={e=>setMesh(axis.id,{ratio:e.target.value})}/><small>1 gives equal cells. 0.1 makes the last ones ten times smaller.</small></label></>:<><p>{row.edges.length-1} cells with given limits.</p><button className={styles.secondary} onClick={()=>setMesh(axis.id,{})}>Use equal cells</button></>}</fieldset>;})}</div>
-    {(varying||recipe.regions.length>0)&&<><h3>Regions</h3><p>A region is a rectangle with its own value of {preview.data.filter(d=>d.varies).map(d=>d.id).join(', ')||'the data that vary in space'}, for example another material. A later region covers an earlier one. The mesh follows their limits.</p>
+    {(varying||recipe.regions.length>0)&&<><h3>Regions</h3><p>A region is {axes.length>2?'a box':axes.length>1?'a rectangle':'a part of the coordinate'} with its own value of {preview.data.filter(d=>d.varies).map(d=>d.id).join(', ')||'the data that vary in space'}, for example another material. A later region covers an earlier one. The mesh follows their limits.</p>
       {recipe.regions.map(row=><fieldset key={row.id} className={ui.region}><legend>{row.name||row.id}</legend><label>Name<input value={row.name} onChange={e=>region(row.id,{name:e.target.value})}/></label>{axes.map(axis=>([0,1] as const).map(k=><label key={axis.id+k}>{axis.id} {k?'to':'from'}<input inputMode="decimal" value={row.box[axis.id][k]} onChange={e=>region(row.id,{box:{...row.box,[axis.id]:row.box[axis.id].map((v,i)=>i===k?e.target.value:v) as [string,string]}})}/></label>))}<label>Unit<Units unit={row.unit} units={UNITS.m} label={`Unit of ${row.name}`} change={unit=>region(row.id,{unit})}/></label><button className={styles.secondary} onClick={()=>setRecipe(r=>setRegions(r,r.regions.filter(other=>other.id!==row.id)))}>Remove</button></fieldset>)}
       <button className={styles.secondary} disabled={recipe.regions.length>=preview.limits.regions} onClick={addRegion}>Add a region</button></>}
     {error&&<><p role="alert" className={styles.error}>{problemText(error)}</p></>}
     <p className={ui.actions}><button className={styles.primary} disabled={busy||saved||!Number.isFinite(total)||total<1} onClick={()=>void use()}>{busy?'Preparing the mesh…':saved?'Mesh in use':'Use this mesh'}</button> {saved?<Link href={modelUrl(model.id,'solve')}>Continue to Solve →</Link>:<span>{total.toLocaleString('en')} cells before following the regions</span>}</p>
     {saved&&preview.mesh&&<><MeshDrawing preview={preview}/><table className={ui.table}><thead><tr><th>Coordinate</th><th>Cells</th><th>Smallest cell, m</th><th>Largest cell, m</th></tr></thead><tbody>{preview.mesh.axes.map(axis=><tr key={axis.id}><td>{axis.id}</td><td>{axis.cells}</td><td>{brief(axis.smallest)}</td><td>{brief(axis.largest)}</td></tr>)}</tbody></table>
-      <p>{preview.mesh.cells.toLocaleString('en')} cells and as many unknown temperatures. Solve also runs a mesh of {preview.mesh.checkCells.toLocaleString('en')} cells to estimate the error.</p></>}
+      <p>{preview.mesh.cells.toLocaleString('en')} cells, with one unknown value of each field in each cell. Solve also runs a mesh of {preview.mesh.checkCells.toLocaleString('en')} cells to estimate the error.</p></>}
     <h3>Discrete equations</h3><dl className={ui.scheme}>{preview.scheme.map(row=><div key={row.title}><dt>{row.title}</dt><dd><FormulaMateria bloque latex={row.latex} lectura={row.title}/></dd></div>)}</dl>
-    <p>Q is the heat that leaves the cell P through a face, A the area of the face, d the distance from the centre of a cell to the face and V the volume of the cell.</p>
+    <p>Q is the flow that leaves the cell P through a face, K the coefficient of the flux law, S the source, R what a balance gains for each unit of a field, A the area of the face, d the distance from the centre of a cell to the face and V the volume of the cell.</p>
   </section>;
 }
 
@@ -137,13 +138,13 @@ function SolveForm({model,preview}:{model:HojaMotor;preview:SpatialPreview}){
     }catch(failure){if(!abort.signal.aborted){setError(failure as Error);try{await saveRejectedAttempt(model.id,pin,failure,abort.signal);}catch(storage){if(!abort.signal.aborted)setError(storage as Error);}}}
     finally{if(controller.current===abort)setBusy(false);}
   }
-  const label=(d:SpatialPreview['data'][number])=><FormulaMateria latex={d.latex} lectura={d.id}/>,units=(d:SpatialPreview['data'][number])=>d.absoluteTemperature?UNITS.K:undefined;
+  const label=(d:SpatialPreview['data'][number])=><FormulaMateria latex={d.latex} lectura={d.id}/>,units=(d:SpatialPreview['data'][number])=>d.absolute?UNITS.K:undefined;
   return <><Problem preview={preview}/><section className={styles.executionSelection} aria-label="Spatial solution"><h2>Data</h2><p>{preview.mesh!.cells.toLocaleString('en')} cells · <Link href={modelUrl(model.id,'transform')}>Review the mesh in Transform →</Link></p>
     {constants.length>0&&<table className={ui.table}><thead><tr><th>Quantity</th><th>Value</th><th>Unit</th></tr></thead><tbody>{constants.map(d=><tr key={d.id}><td>{label(d)}</td><td><input aria-label={d.id} inputMode="decimal" value={recipe.values[d.id].text} onChange={e=>value(d.id,{text:e.target.value})}/></td><td><Units unit={recipe.values[d.id].unit} units={units(d)} label={`Unit of ${d.id}`} change={unit=>value(d.id,{unit})}/></td></tr>)}</tbody></table>}
     {varying.map(d=><div key={d.id}><h3>{label(d)} by region</h3><table className={ui.table}><thead><tr><th>Region</th><th>Value</th></tr></thead><tbody>{recipe.regions.map(r=><tr key={r.id}><td>{r.name}</td><td><input aria-label={`${d.id} in ${r.name}`} inputMode="decimal" value={recipe.fields[d.id].regions[r.id]} onChange={e=>field(d.id,{regions:{...recipe.fields[d.id].regions,[r.id]:e.target.value}})}/></td></tr>)}<tr><td>{recipe.regions.length?'Rest of the body':'Whole body'}</td><td><input aria-label={`${d.id} in the rest of the body`} inputMode="decimal" value={recipe.fields[d.id].background} onChange={e=>field(d.id,{background:e.target.value})}/></td></tr></tbody></table><label className={ui.fieldUnit}>Unit <Units unit={recipe.fields[d.id].unit} units={units(d)} label={`Unit of ${d.id}`} change={unit=>field(d.id,{unit})}/></label></div>)}
     {missing.length>0&&<p>Missing: {missing.join(', ')}.</p>}
     {error&&<><p role="alert" className={styles.error}>{problemText(error)}</p><AssessmentText error={error}/></>}
     <p className={ui.actions}><button className={styles.primary} disabled={busy||missing.length>0} onClick={()=>void run()}>Solve</button></p>{busy&&<Progress label="Solving the mesh and the finer mesh of the error estimate…" onCancel={()=>{controller.current?.abort();setBusy(false);}}/>}
-    <p>Finite volumes with a direct sparse solver. There is no tolerance to choose: the result reports its residual, its heat balance and the estimated error of the mesh.</p>
+    <p>Finite volumes with a direct sparse solver. There is no tolerance to choose: the result reports its residual, its balance and the estimated error of the mesh.</p>
   </section></>;
 }

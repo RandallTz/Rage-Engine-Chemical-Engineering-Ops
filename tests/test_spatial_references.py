@@ -9,7 +9,8 @@ import numpy as np
 import pytest
 
 from core.spatial import finite_volume, prepare, resolve
-from core.spatial.mesh import Mesh, spaced_edges
+from core.spatial.finite_volume import Coefficients
+from core.spatial.structured import Grid, spaced_edges, to_mesh
 from spatial_models import Deduction, recipe
 
 K, W3, W2, H = 'K', 'W/m3', 'W/m2', 'W/(m2*K)'
@@ -21,7 +22,7 @@ def run(deduction, cells, **options):
     return resolve({'draft': deduction.draft, 'spatialExecution': recipe(preview, cells, **options)})
 
 
-def field(result, name='temperature'):
+def field(result, name='field:T'):
     return np.array(next(s['valores'] for s in result['series'] if s['id'] == name))
 
 
@@ -30,7 +31,7 @@ def centres(result):
 
 
 def heats(result):
-    return {s['id'].split(':')[1]: s['valores'] for s in result['series'] if s['id'].startswith('heat:')}
+    return {s['id'].split(':')[2]: s['valores'] for s in result['series'] if s['id'].startswith('total:')}
 
 
 def report(result):
@@ -58,8 +59,8 @@ def test_two_layers_with_convection_have_the_exact_interface_temperature():
     np.testing.assert_allclose(field(result), exact, rtol=1e-12)
     assert heats(result)['right'] == pytest.approx(flux, rel=1e-11)
     assert heats(result)['left'] == pytest.approx(-flux, rel=1e-11)
-    assert field(result, 'side_temperature:right') == pytest.approx(300 + flux / 10, rel=1e-12)
-    assert check(result, 'maximum_principle') == 0
+    assert field(result, 'side_value:T:right') == pytest.approx(300 + flux / 10, rel=1e-12)
+    assert check(result, 'maximum_principle:T') == 0
 
 
 def test_one_dimensional_generation_with_convection_is_second_order():
@@ -73,7 +74,7 @@ def test_one_dimensional_generation_with_convection_is_second_order():
         x = np.array(result['ejes'][0]['valores'])
         errors.append(np.max(np.abs(field(result) - (290 + 5e3 * 0.1 / 25 + 5e3 * (0.01 - x ** 2) / 4))))
         assert heats(result)['right'] == pytest.approx(500, rel=1e-11)       # all the generation leaves there
-        assert report(result)['errorEstimate']['maximum'] >= errors[-1]
+        assert report(result)['errorEstimate']['fields']['T']['maximum'] >= errors[-1]
     assert np.log2(errors[0] / errors[1]) == pytest.approx(2, abs=0.05) and np.log2(errors[1] / errors[2]) == pytest.approx(2, abs=0.05)
 
 
@@ -97,8 +98,8 @@ def test_manufactured_solution_with_varying_conductivity_is_second_order():
         x, y = centres(result)
         errors.append(np.max(np.abs(field(result) - (300 + a * np.exp(p * x + r * y)))))
         heat_errors.append(abs(heats(result)['right'] - exact_right))
-        assert check(result, 'energy_balance') < 1e-11
-        assert report(result)['errorEstimate']['maximum'] >= errors[-1]
+        assert check(result, 'balance:T') < 1e-11
+        assert report(result)['errorEstimate']['fields']['T']['maximum'] >= errors[-1]
     orders = [math.log2(errors[n] / errors[n + 1]) for n in range(2)]
     assert orders[-1] == pytest.approx(2, abs=0.15), (errors, orders)
     assert math.log2(heat_errors[0] / heat_errors[1]) > 1.8
@@ -127,8 +128,8 @@ def test_fourier_series_of_a_rectangle_with_one_hot_side():
         errors.append(np.max(np.abs(field(result) - (293.15 + 100 * plate_series(x, y, 0.2, 0.1)))[away]))
     assert errors[-1] < 0.05 and math.log2(errors[1] / errors[2]) == pytest.approx(2, abs=0.2), errors
     assert {tuple(n['sides']) for n in report(result)['notices']} == {('left', 'top'), ('right', 'top')}
-    assert {s['id'] for s in report(result)['sides'] if s['meshDependent']} == {'left', 'right', 'top'}
-    assert check(result, 'maximum_principle') == 0 and check(result, 'energy_balance') < 1e-11
+    assert {s['id'] for s in report(result)['sides'] if s['conditions'][0]['meshDependent']} == {'left', 'right', 'top'}
+    assert check(result, 'maximum_principle:T') == 0 and check(result, 'balance:T') < 1e-11
 
 
 def test_two_materials_side_by_side_are_exact_in_two_dimensions_and_along_either_axis():
@@ -160,60 +161,63 @@ def test_dividing_the_balance_by_the_conductivity_keeps_the_physical_heat():
 
 # --- the numerical core alone ----------------------------------------------------------------------------------
 
-def side(name, axis, end, alpha, beta, gamma, k):
-    return finite_volume.Boundary(name, axis, end, *(np.asarray(v, dtype=float) for v in (alpha, beta, gamma, k)))
-
-
 def uniform(sizes, cells):
-    return Mesh(tuple(spaced_edges(0.0, s, n, 1.0, [], '') for s, n in zip(sizes, cells)), np.full(cells, -1))
+    return Grid(tuple(spaced_edges(0.0, s, n, 1.0, [], '') for s, n in zip(sizes, cells)), np.full(cells, -1))
+
+
+def solve_box(grid, diffusion, source, conditions, reaction=None):
+    """``conditions``: per field, {(axis, end): (alpha, beta, gamma) at the face centres}; numbers or functions of the coordinates."""
+    ends = [(n, end) for n in range(len(grid.shape)) for end in ('lower', 'upper')]
+    mesh = to_mesh(grid, [(str(axis) + end, axis, end) for axis, end in ends])
+    walls, owners, m = mesh.face_centres[mesh.inner:], mesh.owner[mesh.inner:], len(conditions)
+    at = lambda value, points: np.broadcast_to(value(*points.T) if callable(value) else np.asarray(value, dtype=float).ravel(), len(points)).copy()
+    diffusion = np.stack([at(k, mesh.centres) for k in diffusion])
+    robin = np.empty((3, m, len(walls)))
+    for i, rows in enumerate(conditions):
+        for place, values in rows.items():
+            faces = mesh.on(str(place[0]) + place[1])
+            for part, value in enumerate(values):
+                robin[part, i, faces] = at(value, walls[faces])
+    full = np.zeros((m, m, mesh.cells)) if reaction is None else np.stack([np.stack([at(r, mesh.centres) for r in row]) for row in reaction])
+    data = Coefficients(diffusion, np.stack([at(f, mesh.centres) for f in source]), full, *robin, diffusion[:, owners])
+    return mesh, finite_volume.solve(mesh, data, ['u' + str(i) for i in range(m)])
+
+
+def leaving(mesh, found, name, field=0):
+    return float(found.flows[field, mesh.inner + mesh.on(name)].sum())
 
 
 def test_convection_eigenfunction_is_second_order():
     """T - T_inf = cos(m x) cosh(m y) with m tan(m a) = h/k: insulated at x = 0 and y = 0, convection at x = a."""
     a, b, m, k = 0.3, 0.2, 4.0, 1.7
     h = k * m * math.tan(m * a)
-    errors = []
+    exact, errors = lambda x, y: 300 + 50 * np.cos(m * x) * np.cosh(m * y), []
     for n in (12, 24, 48):
-        mesh = uniform((a, b), (n, n))
-        x, y = mesh.centres
-        found = finite_volume.solve(mesh, k, 0.0, [side('left', 0, 'lower', 0, 1, 0, k), side('right', 0, 'upper', h, k, h * 300, k), side('bottom', 1, 'lower', 0, 1, 0, k),
-                                                   side('top', 1, 'upper', 1, 0, 300 + 50 * np.cos(m * x) * math.cosh(m * b), k)])
-        errors.append(np.max(np.abs(found.temperature - 300 - 50 * np.outer(np.cos(m * x), np.cosh(m * y)))))
-        exact = h * 50 * math.cos(m * a) * math.sinh(m * b) / m
-        assert found.sides['right']['heat'] == pytest.approx(exact, rel=3 / n ** 2)
+        mesh, found = solve_box(uniform((a, b), (n, n)), [k], [0.0], [{(0, 'lower'): (0, 1, 0), (0, 'upper'): (h, k, h * 300), (1, 'lower'): (0, 1, 0), (1, 'upper'): (1, 0, exact)}])
+        errors.append(np.max(np.abs(found.values[0] - exact(*mesh.centres.T))))
+        assert leaving(mesh, found, '0upper') == pytest.approx(h * 50 * math.cos(m * a) * math.sinh(m * b) / m, rel=3 / n ** 2)
     assert math.log2(errors[1] / errors[2]) == pytest.approx(2, abs=0.1), errors
 
 
-def test_random_materials_conserve_heat_in_one_two_and_three_dimensions():
-    """Conductivities over six decades and very unequal cells: every cell balance closes, not only the total."""
+def test_random_coefficients_conserve_in_one_two_and_three_dimensions():
+    """Coefficients over six decades and very unequal cells: every cell balance closes, not only the total."""
     random = np.random.default_rng(7)
     for shape in ((40,), (17, 23), (7, 9, 8)):
-        edges = tuple(np.concatenate([[0.0], np.cumsum(random.uniform(0.01, 1, n))]) for n in shape)
-        mesh = Mesh(edges, np.full(shape, -1))
-        k, s = 10 ** random.uniform(-3, 3, shape), random.uniform(-1e3, 1e3, shape)
-        sides = []
+        grid = Grid(tuple(np.concatenate([[0.0], np.cumsum(random.uniform(0.01, 1, n))]) for n in shape), np.full(shape, -1))
+        k, s = 10 ** random.uniform(-3, 3, shape), random.uniform(-1e3, 1e3, shape) + 1e4
+        rows = {}
         for axis in range(len(shape)):
-            rest = shape[:axis] + shape[axis + 1:]
-            low = np.take(k, 0, axis)
-            sides += [side('l' + str(axis), axis, 'lower', 1, 0, random.uniform(300, 400, rest), low), side('u' + str(axis), axis, 'upper', 5.0, np.take(k, -1, axis), 5.0 * 350, np.take(k, -1, axis))]
-        found = finite_volume.solve(mesh, k, s + 1e4, sides)
-        assert found.balance < 1e-11 and found.cell_balance < 1e-11 and found.residual < 1e-14
-        assert sum(v['heat'] for v in found.sides.values()) == pytest.approx(found.generation, rel=1e-9)
+            rows[(axis, 'lower')] = (1, 0, random.uniform(300, 400, shape[:axis] + shape[axis + 1:]))
+            rows[(axis, 'upper')] = (5.0, np.take(k, -1, axis), 5.0 * 350)
+        mesh, found = solve_box(grid, [k], [s], [rows])
+        assert found.balance[0] < 1e-11 and found.cell_balance[0] < 1e-11 and found.residual < 1e-14
+        assert found.flows[0, mesh.inner:].sum() == pytest.approx(float(np.sum(s.ravel() * mesh.volumes)), rel=1e-9)
 
 
 def test_three_dimensional_assembly_is_second_order():
-    errors = []
+    exact, errors = lambda x, y, z: 300 + np.sin(2 * x) * np.exp(y) * np.cos(z), []
     for n in (6, 12, 24):
-        mesh = uniform((1, 1, 1), (n, n, n))
-        x, y, z = (c.reshape(s) for c, s in zip(mesh.centres, ((-1, 1, 1), (1, -1, 1), (1, 1, -1))))
-        exact = lambda x, y, z: 300 + np.sin(2 * x) * np.exp(y) * np.cos(z)
-        sides = []
-        for axis, name in enumerate('xyz'):
-            for end, value in (('lower', 0.0), ('upper', 1.0)):
-                place = [x, y, z]
-                place[axis] = np.full((1, 1, 1), value)
-                sides.append(side(name + end, axis, end, 1, 0, np.squeeze(exact(*place), axis), 2.0))
         # div grad T = (-4 + 1 - 1)(T - 300)
-        found = finite_volume.solve(mesh, 2.0, 2.0 * 4 * (exact(x, y, z) - 300), sides)
-        errors.append(np.mean((found.temperature - exact(x, y, z)) ** 2) ** 0.5)
+        mesh, found = solve_box(uniform((1, 1, 1), (n, n, n)), [2.0], [lambda x, y, z: 8 * (exact(x, y, z) - 300)], [{(a, e): (1, 0, exact) for a in range(3) for e in ('lower', 'upper')}])
+        errors.append(np.mean((found.values[0] - exact(*mesh.centres.T)) ** 2) ** 0.5)
     assert math.log2(errors[1] / errors[2]) == pytest.approx(2, abs=0.2), errors

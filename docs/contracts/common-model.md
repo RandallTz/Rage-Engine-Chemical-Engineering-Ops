@@ -804,9 +804,12 @@ Indexed material connections currently require the recorded discharge pressure a
 
 - `sourceSignature` covers the published spatial block and the applied operations, not the model identity: a copy keeps its recipe, and a changed deduction makes it `outdated_recipe`.
 - `mesh` gives, for each coordinate, `{cells,ratio}` or explicit edges. `regions` are named boxes. `values` holds `{text,unit}` for each published quantity that is uniform; `fields` holds, for a quantity that depends on position, `{unit,background,regions}`. An empty text is missing data, never zero.
+- The preview lists `fields[]`, one row per unknown with its symbol, family, units, balance and flux law, and `sides[]`, `data[]` and `scheme[]` for all of them; apart from `family`, nothing in it depends on the physical family. The largest mesh it states is shared by the fields.
 - The sheet stores the recipe under the optional key `spatialSelection` `{version:1,recipe}`. Sheets without it keep their signature. With it, the recipe enters the sheet signature, so new data outdate a saved result.
 
-The design, limits and refusals are in the [roadmap](../engine/multiphysics-roadmap.md#f7-s1-spatial-execution-on-structured-meshes-design-30-december-2026-dec-spatial-2d-start).
+The mesh behind the recipe is `rage.mesh` v1, internal to Python (`core/spatial/mesh.py`): `volumes`, `centres`, `regions`, `owner`, `neighbour`, `areas`, `normals`, `face_centres`, `owner_distance`, `neighbour_distance`, `parts` and `part`. Inner faces come first, and a normal points from owner to neighbour. It has no dimension limit and no notion of rows; the structured mesh is one producer.
+
+The design, capability matrix, limits and refusals are in the [roadmap](../engine/multiphysics-roadmap.md#f7-s1-spatial-execution-on-structured-meshes-design-30-december-2026-dec-spatial-2d-start).
 
 ## Flowsheet of recorded template instances (Demo 0.2, 6 November 2026)
 

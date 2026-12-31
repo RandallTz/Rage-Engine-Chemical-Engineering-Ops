@@ -1,4 +1,4 @@
-"""Published v2 trees as linear forms in the unknown, and their numerical evaluation.
+"""Published v2 trees as linear forms in the unknown fields, and their numerical evaluation.
 
 Coefficients are sympy expressions built node by node (text is never parsed),
 and ``evaluate`` walks them with NumPy (nothing is compiled).
@@ -12,9 +12,10 @@ FUNCTIONS = {'exp': (sp.exp, np.exp), 'log': (sp.log, np.log), 'sin': (sp.sin, n
              'tan': (sp.tan, np.tan), 'tanh': (sp.tanh, np.tanh), 'sinh': (sp.sinh, np.sinh), 'cosh': (sp.cosh, np.cosh),
              'atan': (sp.atan, np.arctan), 'abs': (sp.Abs, np.abs)}
 _NUMERIC = {symbolic: numeric for symbolic, numeric in FUNCTIONS.values()}
-# Keys of a linear form. The rest are pairs: ('slope', axis) is the coefficient of dT/dx and
-# ('flux', axis) the K of d/dx(K dT/dx).
-FREE, VALUE, GRADIENT = 'free', 'value', 'gradient'
+# Keys of a linear form: FREE, (VALUE, u), (GRADIENT, u), (SLOPE, u, axis) for the coefficient of du/dx and
+# (FLUX, u, axis) for the K of d/dx(K du/dx).
+FREE = ('free',)
+VALUE, GRADIENT, SLOPE, FLUX = 'value', 'gradient', 'slope', 'flux'
 
 
 def symbol(name):
@@ -24,8 +25,8 @@ def symbol(name):
 class Reader:
     """Reads trees of one published problem. ``varies`` maps a symbol id to the coordinates it depends on."""
 
-    def __init__(self, unknown, axes, varies, time=None, definitions=None):
-        self.unknown, self.axes, self.varies, self.time = unknown, axes, varies, time
+    def __init__(self, unknowns, axes, varies, time=None, definitions=None):
+        self.unknowns, self.axes, self.varies, self.time = unknowns, axes, varies, time
         self.definitions = definitions or {}
         self.place = ''
 
@@ -39,12 +40,6 @@ class Reader:
         self.place = place
         return {key: value for key, value in self._form(tree).items() if value != 0}
 
-    def scalar(self, tree, place):
-        form = self.read(tree, place)
-        if set(form) - {FREE}:
-            self.fail('unsupported_form', 'the temperature occurs where only data are expected.')
-        return form.get(FREE, sp.S.Zero)
-
     def _constant(self, form, message):
         if any(value != 0 for key, value in form.items() if key != FREE):
             self.fail('nonlinear', message)
@@ -52,9 +47,9 @@ class Reader:
 
     def _scaled(self, form, factor):
         for key in form:
-            if key[0] == 'flux' and form[key] != 0 and self.depends(factor, key[1]):
-                self.fail('not_conservative', 'a factor that varies along ' + key[1] + ' multiplies the divergence of the flux. '
-                          'Keep the balance in its conservative form (the local first law before it is divided or multiplied).')
+            if key[0] == FLUX and form[key] != 0 and self.depends(factor, key[2]):
+                self.fail('not_conservative', 'a factor that varies along ' + key[2] + ' multiplies the divergence of the flux. '
+                          'Keep the balance in its conservative form (the local law before it is divided or multiplied).')
         return {key: value * factor for key, value in form.items()}
 
     def _form(self, tree):
@@ -63,8 +58,8 @@ class Reader:
             return {FREE: sp.Integer(tree['valor']) if isinstance(tree['valor'], int) else sp.Rational(repr(tree['valor']))}
         if kind == 'simbolo':
             name = tree['id']
-            if name == self.unknown:
-                return {VALUE: sp.S.One}
+            if name in self.unknowns:
+                return {(VALUE, name): sp.S.One}
             if self.time is not None and name == self.time:
                 self.fail('transient', 'the model depends on time; only steady models are executed in space.')
             return {FREE: self.definitions.get(name, symbol(name))}
@@ -80,40 +75,40 @@ class Reader:
                 form = self._form(item)
                 if any(value != 0 for key, value in form.items() if key != FREE):
                     if result is not None:
-                        self.fail('nonlinear', 'the temperature multiplies itself or its gradient; only linear conduction is executed.')
+                        self.fail('nonlinear', 'an unknown field multiplies itself, its gradient or another unknown; only linear balances are executed.')
                     result = form
                 else:
                     factor *= form.get(FREE, sp.S.Zero)
             return {FREE: factor} if result is None else self._scaled(result, factor)
         if kind == 'cociente':
-            below = self._constant(self._form(tree['denominador']), 'the temperature occurs in a denominator; only linear conduction is executed.')
+            below = self._constant(self._form(tree['denominador']), 'an unknown field occurs in a denominator; only linear balances are executed.')
             if below == 0:
                 self.fail('division_by_zero', 'the published equation divides by zero.')
             return self._scaled(self._form(tree['numerador']), 1 / below)
         if kind == 'potencia':
-            message = 'the temperature occurs in a power (for example radiation); only linear conduction is executed.'
+            message = 'an unknown field occurs in a power; only linear balances are executed.'
             return {FREE: self._constant(self._form(tree['base']), message) ** self._constant(self._form(tree['exponente']), message)}
         if kind == 'funcion':
             if tree['nombre'] not in FUNCTIONS:
                 self.fail('unsupported_function', 'the function ' + str(tree['nombre']) + ' is not evaluated in space.')
-            arguments = [self._constant(self._form(a), 'the temperature occurs inside ' + tree['nombre'] + '; only linear conduction is executed.')
+            arguments = [self._constant(self._form(a), 'an unknown field occurs inside ' + tree['nombre'] + '; only linear balances are executed.')
                          for a in tree['argumentos']]
             return {FREE: FUNCTIONS[tree['nombre']][0](*arguments)}
         if kind == 'llamada':
             inside = [self._form(a) for a in tree['argumentos']]
             if any(key != FREE and value != 0 for form in inside for key, value in form.items()):
-                self.fail('temperature_dependent', tree['funcionId'] + ' depends on the temperature; the conductivity and the source must be independent of it.')
+                self.fail('nonlinear', tree['funcionId'] + ' depends on an unknown field; only linear balances are executed.')
             self.fail('unsupported_function', tree['funcionId'] + ' is an unknown function of data; declare it as a field of the coordinates or as a constant.')
         if kind == 'gradiente':
-            form = self._form(tree['expresion'])
-            if {key for key, value in form.items() if value != 0} != {VALUE} or any(self.depends(form[VALUE], a) for a in self.axes):
-                self.fail('unsupported_form', 'a gradient of something other than the temperature occurs.')
-            return {GRADIENT: form[VALUE]}
+            form = {key: value for key, value in self._form(tree['expresion']).items() if value != 0}
+            if not form or any(key[0] != VALUE or any(self.depends(value, a) for a in self.axes) for key, value in form.items()):
+                self.fail('unsupported_form', 'a gradient of something other than the unknown fields occurs.')
+            return {(GRADIENT, key[1]): value for key, value in form.items()}
         if kind == 'divergencia':
             form = {key: value for key, value in self._form(tree['expresion']).items() if value != 0}
-            if set(form) != {GRADIENT} or set(tree['coordenadas']) != set(self.axes):
-                self.fail('unsupported_form', 'a divergence of something other than the conductive flux occurs.')
-            return {('flux', axis): form[GRADIENT] for axis in self.axes}
+            if not form or any(key[0] != GRADIENT for key in form) or set(tree['coordenadas']) != set(self.axes):
+                self.fail('unsupported_form', 'a divergence of something other than a gradient flux occurs.')
+            return {(FLUX, key[1], axis): value for key, value in form.items() for axis in self.axes}
         if kind == 'derivada':
             return self._derivative(tree)
         self.fail('unsupported_form', 'the term ' + str(kind) + ' is not executed in space.')
@@ -134,14 +129,14 @@ class Reader:
                         self.fail('not_conservative', 'the derivative of a material property along ' + axis + ' occurs by itself. '
                                   'Keep the divergence of the flux in its conservative form (do not expand the product).')
                     target, derived = FREE, sp.diff(value, symbol(axis))
-                elif key == VALUE and not self.depends(value, axis):
-                    target, derived = ('slope', axis), value
-                elif key == ('slope', axis):
-                    target, derived = ('flux', axis), value
-                elif key[0] == 'slope':
-                    self.fail('cross_derivative', 'a mixed derivative (' + key[1] + ', ' + axis + ') occurs; only isotropic conduction along the axes is executed.')
+                elif key[0] == VALUE and not self.depends(value, axis):
+                    target, derived = (SLOPE, key[1], axis), value
+                elif key[0] == SLOPE and key[2] == axis:
+                    target, derived = (FLUX, key[1], axis), value
+                elif key[0] == SLOPE:
+                    self.fail('cross_derivative', 'a mixed derivative (' + key[2] + ', ' + axis + ') occurs; only isotropic fluxes are executed.')
                 else:
-                    self.fail('unsupported_form', 'a derivative of higher order than conduction occurs.')
+                    self.fail('unsupported_form', 'a derivative of an order above the second occurs.')
                 result[target] = result.get(target, sp.S.Zero) + derived
             form = result
         return form

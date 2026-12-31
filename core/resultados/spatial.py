@@ -1,11 +1,16 @@
 """Strict reader of `procedencia.spatial` version 1 (docs/contracts/results-format.md)."""
 import math
 
-FIELDS = {'version', 'sourceSignature', 'recipe', 'unknown', 'axes', 'cells', 'checkCells', 'regions', 'heatUnit', 'sides', 'errorEstimate', 'notices'}
-KINDS = ('temperature', 'flux', 'insulated', 'convection')
-NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point')
-# Largest value of each check of a solved result, relative ones without unit.
-TOLERANCES = {'linear_residual': 1e-10, 'energy_balance': 1e-9, 'cell_balance': 1e-9}
+import numpy as np
+
+from core import unidades as un
+
+FIELDS = {'version', 'sourceSignature', 'recipe', 'fields', 'axes', 'cells', 'checkCells', 'regions', 'sides', 'errorEstimate', 'notices'}
+KINDS = ('value', 'flux', 'closed', 'exchange')
+NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reaction_layer', 'negative_values')
+# Largest value of each check of a solved result, all relative.
+RESIDUAL, BALANCE, BEYOND = 1e-10, 1e-9, 1e-9
+RICHARDSON = 1.5
 
 
 def _number(value, least=None):
@@ -19,22 +24,23 @@ def _close(a, b, scale):
 
 
 def _flat(values):
-    return [_number(v) for row in values for v in (row if isinstance(row, list) else [row])]
+    return [v for row in values for v in _flat(row)] if isinstance(values, list) else [_number(values)]
 
 
-def read_spatial(result):
-    value = result['procedencia']['spatial']
-    if not isinstance(value, dict) or set(value) != FIELDS or type(value['version']) is not int or value['version'] != 1:
-        raise ValueError('Expected spatial evidence version 1 with exactly its fields.')
-    if result['procedencia']['motor'] != 'rage.spatial' or not isinstance(value['sourceSignature'], str) or not value['sourceSignature'] or not isinstance(value['unknown'], str):
-        raise ValueError('The evidence has no engine, deduction or unknown.')
-    recipe = value['recipe']
-    if not isinstance(recipe, dict) or recipe.get('format') != 'rage.spatial-execution' or recipe.get('sourceSignature') != value['sourceSignature']:
-        raise ValueError('The evidence and its recipe do not match.')
+def _shape(values):
+    """Sizes of a complete nested list; a number has none."""
+    if not isinstance(values, list):
+        return ()
+    inner = {_shape(row) for row in values}
+    if len(inner) != 1:
+        raise ValueError('A field has a row of another length.')
+    return (len(values), *inner.pop())
+
+
+def _axes(result, value, recipe):
     axes = [a for a in result['ejes'] if a['rol'] == 'coordenada']
-    if len(axes) != len(result['ejes']) or not 1 <= len(axes) <= 2 or [a['id'] for a in axes] != [row['id'] for row in value['axes']]:
+    if len(axes) != len(result['ejes']) or not 1 <= len(axes) <= 3 or [a['id'] for a in axes] != [row['id'] for row in value['axes']]:
         raise ValueError('The axes of the mesh are those of the result.')
-    count = 1
     for axis, row in zip(axes, value['axes']):
         edges = [_number(e) for e in row['edges']]
         if len(edges) != len(axis['valores']) + 1 or row['cells'] != len(axis['valores']) or any(b <= a for a, b in zip(edges, edges[1:])):
@@ -47,54 +53,129 @@ def read_spatial(result):
         chosen = recipe['mesh'][row['id']]
         if row['cells'] != (len(chosen['edges']) - 1 if 'edges' in chosen else chosen['cells']):
             raise ValueError('The mesh is that of the recipe.')
-        count *= row['cells']
-    if value['cells'] != count or value['checkCells'] != count * 3 ** len(axes):
+    return axes
+
+
+def read_spatial(result):
+    value = result['procedencia']['spatial']
+    if not isinstance(value, dict) or set(value) != FIELDS or type(value['version']) is not int or value['version'] != 1:
+        raise ValueError('Expected spatial evidence version 1 with exactly its fields.')
+    if result['procedencia']['motor'] != 'rage.spatial' or not isinstance(value['sourceSignature'], str) or not value['sourceSignature']:
+        raise ValueError('The evidence has no engine or deduction.')
+    recipe = value['recipe']
+    if not isinstance(recipe, dict) or recipe.get('format') != 'rage.spatial-execution' or recipe.get('sourceSignature') != value['sourceSignature']:
+        raise ValueError('The evidence and its recipe do not match.')
+    axes = _axes(result, value, recipe)
+    shape = tuple(len(a['valores']) for a in axes)
+    if value['cells'] != math.prod(shape) or value['checkCells'] != value['cells'] * 3 ** len(axes):
         raise ValueError('The cell counts disagree with the mesh.')
-    regions = value['regions'] if len(axes) == 2 else [value['regions']]
-    if len(regions) != (len(axes[0]['valores']) if len(axes) == 2 else 1) or any(len(row) != len(axes[-1]['valores']) for row in regions) \
-            or any(type(v) is not int or not -1 <= v < len(recipe['regions']) for row in regions for v in row):
+    if _shape(value['regions']) != shape or any(type(v) is not int or not -1 <= v < len(recipe['regions']) for v in _flat(value['regions'])):
         raise ValueError('Every cell has the background or one region of the recipe.')
-    if value['heatUnit'] != ('W/m' if len(axes) == 2 else 'W/m^2'):
-        raise ValueError('The heat is per metre of depth in a rectangle and per square metre in a wall.')
-    series = {s['id']: s for s in result['series']}
-    field = series.get('temperature')
-    if field is None or field['ejes'] != [a['id'] for a in axes] or field['unidadSI'] != 'K':
-        raise ValueError('The temperature field is missing.')
-    if min(_flat(field['valores'])) <= 0 or any(series.get('heat_flux_' + a['id'], {}).get('ejes') != [b['id'] for b in axes] for a in axes):
-        raise ValueError('The temperatures are positive and every coordinate has its heat flux.')
-    if len(value['sides']) != 2 * len(axes) or {(s['axis'], s['end']) for s in value['sides']} != {(a['id'], e) for a in axes for e in ('lower', 'upper')}:
+    _regions(value, axes, recipe, shape)
+    fields, sides = [row['id'] for row in value['fields']], value['sides']
+    if not fields or len(set(fields)) != len(fields) or any(set(row) != {'id', 'latex', 'family', 'unit', 'fluxUnit', 'totalUnit'} for row in value['fields']):
+        raise ValueError('Every field occurs once with its units.')
+    if len(sides) != 2 * len(axes) or {(s['axis'], s['end']) for s in sides} != {(a['id'], e) for a in axes for e in ('lower', 'upper')} or len({s['id'] for s in sides}) != len(sides):
         raise ValueError('Every side of the domain occurs once.')
-    heats, exchanged = [], 0.0
-    for side in value['sides']:
-        if set(side) != {'id', 'axis', 'end', 'kind', 'meshDependent'} or side['kind'] not in KINDS or type(side['meshDependent']) is not bool:
-            raise ValueError('Invalid side.')
-        heat, flux = _number(series['heat:' + side['id']]['valores']), series['side_flux:' + side['id']]['valores']
-        other = next((row for row in value['axes'] if row['id'] != side['axis']), None)
-        faces = [_number(flux)] if other is None else [_number(q) * (b - a) for q, a, b in zip(flux, other['edges'], other['edges'][1:])]
-        exchanged += sum(map(abs, faces))
-        wall = series['side_temperature:' + side['id']]['valores']
-        if min(_flat(wall if isinstance(wall, list) else [wall])) <= 0 or side['kind'] == 'insulated' and any(faces):
-            raise ValueError('A side has a positive temperature, and no heat where it is insulated.')
-        if not _close(heat, sum(faces), sum(map(abs, faces))):
-            raise ValueError('The heat of a side is the integral of its flux.')
-        heats.append(heat)
-    generation = _number(series['generation']['valores'])
-    if not set(TOLERANCES) <= {c['id'] for c in result['verificaciones']} or any(c['tolerancia'] > TOLERANCES.get(c['id'], 1e-6 * max(_flat(field['valores']))) for c in result['verificaciones']):
-        raise ValueError('The checks of the solution are missing.')
-    if result['estado'] == 'resuelto' and any(_number(c['valor'], 0) > c['tolerancia'] for c in result['verificaciones']):
-        raise ValueError('A solved spatial result meets all its checks.')
-    exchanged += abs(generation)
-    if abs(sum(heats) - generation) > 1e-8 * exchanged:
-        raise ValueError('The heat through the sides does not balance the generation.')
+    for side in sides:
+        if set(side) != {'id', 'axis', 'end', 'conditions'} or [c['field'] for c in side['conditions']] != fields \
+                or any(set(c) != {'field', 'kind', 'meshDependent'} or c['kind'] not in KINDS or type(c['meshDependent']) is not bool for c in side['conditions']):
+            raise ValueError('Every side has one condition for each field.')
     estimate = value['errorEstimate']
-    if set(estimate) != {'method', 'factor', 'maximum', 'rootMeanSquare', 'location', 'sides'} or set(estimate['sides']) != {s['id'] for s in value['sides']}:
+    if set(estimate) != {'method', 'factor', 'fields'} or estimate['method'] != 'cells_cut_in_three' or set(estimate['fields']) != set(fields):
         raise ValueError('Invalid error estimate.')
-    for number in (estimate['factor'], estimate['maximum'], estimate['rootMeanSquare'], *estimate['sides'].values()):
-        _number(number, 0)
-    if estimate['method'] != 'cells_cut_in_three' or estimate['rootMeanSquare'] > estimate['maximum'] * (1 + 1e-9) or len(estimate['location']) != len(axes) \
+    if estimate['factor'] != RICHARDSON or len({c['id'] for c in result['verificaciones']}) != len(result['verificaciones']):
+        raise ValueError('Every check occurs once, and the estimate states its factor.')
+    series, checks = {s['id']: s for s in result['series']}, {c['id']: c for c in result['verificaciones']}
+    if result['estado'] == 'resuelto' and any(_number(c['valor'], 0) > c['tolerancia'] for c in checks.values()):
+        raise ValueError('A solved spatial result meets all its checks.')
+    if checks.get('linear_residual', {'tolerancia': 1})['tolerancia'] > RESIDUAL:
+        raise ValueError('The checks of the solution are missing.')
+    for number, row in enumerate(value['fields']):
+        _field(row, number, value, axes, shape, series, checks, estimate['fields'][row['id']])
+    for notice in value['notices']:
+        if set(notice) != {'code', 'field', 'sides', 'message'} or notice['code'] not in NOTICES or notice['field'] not in fields or not set(notice['sides']) <= {s['id'] for s in sides}:
+            raise ValueError('Invalid notice.')
+    if {(n['field'], s) for n in value['notices'] for s in n['sides']} != {(c['field'], s['id']) for s in sides for c in s['conditions'] if c['meshDependent']}:
+        raise ValueError('A total depends on the mesh exactly where a notice says so.')
+    return value
+
+
+def _regions(value, axes, recipe, shape):
+    """Every cell belongs to the box of the recipe that holds its centre."""
+    expected = np.full(shape, -1)
+    for index, region in enumerate(recipe['regions']):
+        inside = np.ones(shape, dtype=bool)
+        for number, axis in enumerate(axes):
+            low, high = (un.a_SI(float(limit), region['unit']) for limit in region['box'][axis['id']])
+            centres = np.array(axis['valores'])
+            inside &= ((centres > low) & (centres < high)).reshape([-1 if n == number else 1 for n in range(len(shape))])
+        expected[inside] = index
+    if not np.array_equal(expected, np.array(value['regions'])):
+        raise ValueError('The regions are not those of the recipe.')
+
+
+def _flux_agrees(flux, lower, upper, axis):
+    """The flux of a cell is the mean of its two faces, so from the lower side it leads to the flux of the upper one."""
+    lines = np.moveaxis(np.array(flux), axis, 0)
+    signs = (-1.0) ** np.arange(len(lines))[::-1]
+    reached = 2 * np.tensordot(signs, lines, 1) - (-1.0) ** len(lines) * np.array(lower)
+    size = 2 * np.sum(np.abs(lines), axis=0) + np.abs(lower) + np.abs(upper)
+    return bool(np.all(np.abs(reached - np.array(upper)) <= 1e-6 * size))
+
+
+def _field(row, number, value, axes, shape, series, checks, estimate):
+    name, names = row['id'], [a['id'] for a in axes]
+
+    def read(key, along, unit):
+        found = series.get(key)
+        if found is None or found['ejes'] != along or found['unidadSI'] != unit or _shape(found['valores']) != tuple(shape[names.index(a)] for a in along):
+            raise ValueError('The series ' + key + ' is missing or has other axes or units.')
+        return _flat(found['valores'])
+    values = read('field:' + name, names, row['unit'])
+    for axis in names:
+        read('flux:' + name + ':' + axis, names, row['fluxUnit'])
+    flux, total = (un.interpretar(row[k])['dimension'] for k in ('fluxUnit', 'totalUnit'))
+    if {k: v for k, v in flux.items() if k != 'L' and v} != {k: v for k, v in total.items() if k != 'L' and v} or total.get('L', 0) - flux.get('L', 0) != len(axes) - 1:
+        raise ValueError('A total is a flux times the size of the side.')
+    absolute = row['unit'] == 'K'
+    if absolute and min(values) <= 0:
+        raise ValueError('An absolute temperature is positive.')
+    negative = row['unit'] != 'K' and min(values) < -1e-12 * max(map(abs, values))
+    if negative != any(n.get('code') == 'negative_values' and n.get('field') == name for n in value['notices']):
+        raise ValueError('Negative values are reported exactly where they occur.')
+    for number_of, axis in enumerate(names):
+        ends = {s['end']: series.get('side_flux:' + name + ':' + s['id'], {}).get('valores') for s in value['sides'] if s['axis'] == axis}
+        if any(v is None or _shape(v) != tuple(n for a, n in enumerate(shape) if a != number_of) for v in ends.values()) \
+                or not _flux_agrees(series['flux:' + name + ':' + axis]['valores'], ends['lower'], ends['upper'], number_of):
+            raise ValueError('The flux inside the body does not lead to the flux of its sides.')
+    totals, exchanged = [], 0.0
+    widths = {r['id']: [b - a for a, b in zip(r['edges'], r['edges'][1:])] for r in value['axes']}
+    for side in value['sides']:
+        along, kind, place = [a for a in names if a != side['axis']], side['conditions'][number]['kind'], name + ':' + side['id']
+        areas = [1.0]
+        for axis in along:
+            areas = [a * w for a in areas for w in widths[axis]]
+        faces = [q * a for q, a in zip(read('side_flux:' + place, along, row['fluxUnit']), areas)]
+        walls, leaving = read('side_value:' + place, along, row['unit']), read('total:' + place, [], row['totalUnit'])[0]
+        if absolute and min(walls) <= 0 or kind == 'closed' and any(faces):
+            raise ValueError('A closed side has no flow, and an absolute temperature is positive.')
+        if not _close(leaving, sum(faces), sum(map(abs, faces))):
+            raise ValueError('The total of a side is the integral of its flux.')
+        totals.append(leaving)
+        exchanged += sum(map(abs, faces))
+    production = read('production:' + name, [], row['totalUnit'])[0]
+    if abs(sum(totals) - production) > 1e-8 * (exchanged + abs(production)):
+        raise ValueError('The flow through the sides does not balance the production.')
+    for key, most in (('balance:', BALANCE), ('cell_balance:', BALANCE)):
+        if checks.get(key + name, {'tolerancia': 1})['tolerancia'] > most:
+            raise ValueError('The checks of the solution are missing.')
+    if 'maximum_principle:' + name in checks and checks['maximum_principle:' + name]['tolerancia'] > 2 * BEYOND * max(map(abs, values)):
+        raise ValueError('The check of the extreme values is too loose.')
+    if set(estimate) != {'maximum', 'rootMeanSquare', 'location', 'sides'} or set(estimate['sides']) != {s['id'] for s in value['sides']}:
+        raise ValueError('Invalid error estimate.')
+    for amount in (estimate['maximum'], estimate['rootMeanSquare'], *estimate['sides'].values()):
+        _number(amount, 0)
+    if estimate['rootMeanSquare'] > estimate['maximum'] * (1 + 1e-9) or len(estimate['location']) != len(axes) \
             or any(not a['valores'][0] <= _number(x) <= a['valores'][-1] for a, x in zip(axes, estimate['location'])):
         raise ValueError('Invalid error estimate.')
-    for notice in value['notices']:
-        if set(notice) != {'code', 'sides', 'message'} or notice['code'] not in NOTICES or not set(notice['sides']) <= {s['id'] for s in value['sides']}:
-            raise ValueError('Invalid notice.')
-    return value

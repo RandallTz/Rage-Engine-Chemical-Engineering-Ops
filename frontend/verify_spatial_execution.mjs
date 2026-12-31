@@ -25,27 +25,45 @@ const write = (kind, part, inputs = [], reason = 'r') => {
 };
 const domain = report.spatial.domains[0].id;
 assert.deepEqual(openSides(report, domain), ['left', 'right', 'bottom', 'top']); assert.equal(fluxQuantities(report).length, 1); assert.deepEqual(fieldQuantities(report).map((q) => q.name), ['T(x, y)']);
-const cases = [['left', { condition: 'temperature', value: plain(id('T_w')) }], ['right', { condition: 'insulated' }], ['bottom', { condition: 'flux', value: plain('-' + id('q_w')) }], ['top', { condition: 'convection', value: plain(id('T_inf')), exchange: plain(id('h')) }]];
+const cases = [['left', { condition: 'value', value: plain(id('T_w')) }], ['right', { condition: 'closed' }], ['bottom', { condition: 'flux', value: plain('-' + id('q_w')) }], ['top', { condition: 'exchange', value: plain(id('T_inf')), exchange: plain(id('h')) }]];
 let position = 0;
 for (const [side, part] of cases) {
   const written = write('declare_condition', { side, ...part }), expected = recorded.slice(position, position + written.length);
   written.forEach((op, n) => { const { reason: a, ...mine } = op, { reason: b, ...theirs } = expected[n]; if (n === 2) theirs.symbol = 'normal'; assert.deepEqual(mine, theirs, `${side} ${n}`); });
   // Reading a recorded condition back gives the same form.
-  const form = spatialDraftOf(expected[0], report, (text) => plain(text ?? '')); assert.equal(form.side, side); assert.equal(form.condition, part.condition); assert.equal(form.value.text, part.condition === 'insulated' ? '0' : part.value.text);
+  const form = spatialDraftOf(expected[0], report, (text) => plain(text ?? '')); assert.equal(form.side, side); assert.equal(form.condition, part.condition); assert.equal(form.value.text, part.condition === 'closed' ? '0' : part.value.text);
   position += written.length; append(expected);
 }
 assert.equal(position, recorded.length); assert.deepEqual(openSides(report, domain), []);
 const earlier = sample.before.definition.operations.map(strip), body = earlier.find((op) => op.kind === 'declare_spatial_domain'), fourier = earlier.find((op) => op.kind === 'declare_fourier_law');
 const again = (op) => write(op.kind, spatialDraftOf(op, report, (text) => plain(text ?? '')), op.sources, op.reason)[0];
 assert.deepEqual(again(body), body); assert.deepEqual(again(fourier), fourier);
-for (const [kind, part, inputs, message] of [['declare_condition', { side: 'left', condition: 'flux' }, [], /heat flux/], ['declare_condition', { side: '' }, [], /side/], ['declare_condition', { side: 'top', condition: 'convection', value: plain('T_inf') }, [], /coefficient/], ['declare_spatial_domain', {}, ['x'], /ends/], ['declare_fourier_law', {}, [], /Select/]]) assert.match(write(kind, part, inputs), message);
-assert.match(write('declare_condition', { side: 'left', condition: 'insulated' }, [], ' '), /reason/);
+for (const [kind, part, inputs, message] of [['declare_condition', { side: 'left', condition: 'flux' }, [], /the flux/], ['declare_condition', { side: '' }, [], /side/], ['declare_condition', { side: 'top', condition: 'exchange', value: plain('T_inf') }, [], /coefficient/], ['declare_spatial_domain', {}, ['x'], /ends/], ['declare_fourier_law', {}, [], /Select/]]) assert.match(write(kind, part, inputs), message);
+assert.match(write('declare_condition', { side: 'left', condition: 'closed' }, [], ' '), /reason/);
+
+// The same panel closes the sides of a species balance with the diffusion relation chosen on the right.
+{
+  const { before, recorded: expected } = sample.species, body = before.spatial.domains[0].id, named = (name) => before.quantities.find((q) => q.name === name).id;
+  assert.deepEqual(openSides(before, body, 'matter').length, 6); assert.deepEqual(openSides(before, body, 'energy').length, 6);
+  const forms = [['left', { condition: 'value', value: plain(named('c_w')) }], ['bottom', { condition: 'flux', value: plain('-' + named('j_w')) }], ['top', { condition: 'exchange', value: plain(named('c_inf')), exchange: plain(named('h_m')) }], ['right', { condition: 'closed' }], ['back', { condition: 'closed' }], ['front', { condition: 'closed' }]];
+  let at = 0, current = before;
+  for (const [side, part] of forms) {
+    const steps = spatialSteps('declare_condition', { ...emptySpatialDraft(), side, ...part }, current, [], 'r', 'matter'); assert.ok(Array.isArray(steps), String(steps));
+    const end = before.spatial.domains[0].parts.find((p) => p.name === side), base = current.definition.cursor;
+    steps.forEach((step, n) => {
+      const mine = strip(step({ ...current, definition: { ...current.definition, cursor: base + n }, quantities: [...current.quantities, { id: 'normal', name: `NormalComponent(j__dominio__None(x, y, z, t), ${end.coordinate}, ${end.point}, ${end.outwardNormal})` }] })), theirs = strip(expected[at + n]);
+      delete mine.reason; delete theirs.reason; if (n === 2) theirs.symbol = 'normal'; assert.deepEqual(mine, theirs, `${side} ${n}`);
+    });
+    at += steps.length; current = { ...current, definition: { ...current.definition, operations: [...current.definition.operations, ...expected.slice(at - steps.length, at)], cursor: base + steps.length } };
+  }
+  assert.equal(at, expected.length); assert.match(spatialSteps('declare_condition', { ...emptySpatialDraft(), side: 'left' }, { ...before, equations: before.equations.filter((e) => !e.id.endsWith('.fick')) }, [], 'r', 'matter'), /Diffusion relation/);
+}
 
 // 2. Mesh and data. No value is invented, and an earlier choice survives only where it still has a meaning.
 const { recipeFor, setRegions, readSpatialPreview, isSpatialModel, readSavedSpatial, withRecipe } = selection;
 const fresh = recipeFor(sample.preview); assert.ok(Object.values(fresh.values).every((row) => row.text === '')); assert.deepEqual(fresh.fields.k, { unit: 'W/(m*K)', background: '', regions: {} }); readSpatialRecipe(fresh);
 assert.deepEqual(recipeFor(sample.preview, sample.recipe), sample.recipe);
-const other = copy(sample.preview); other.sourceSignature = 'f'.repeat(64); other.data = other.data.filter((d) => d.id !== 'q_w').concat({ id: 'q_2', latex: 'q_2', unit: 'W/m2', varies: false, positive: false, absoluteTemperature: false });
+const other = copy(sample.preview); other.sourceSignature = 'f'.repeat(64); other.data = other.data.filter((d) => d.id !== 'q_w').concat({ id: 'q_2', latex: 'q_2', unit: 'W/m2', varies: false, positive: false, absolute: false });
 const moved = recipeFor(other, sample.recipe); assert.equal(moved.sourceSignature, other.sourceSignature); assert.equal(moved.values.q_w, undefined); assert.equal(moved.values.q_2.text, ''); assert.deepEqual(moved.values.T_w, sample.recipe.values.T_w);
 const wall = { ...copy(sample.preview), axes: sample.preview.axes.slice(0, 1) }; assert.deepEqual(recipeFor(wall, sample.recipe).regions, [], 'a rectangle is no region of a wall');
 const more = setRegions(sample.recipe, [...sample.recipe.regions, { ...sample.recipe.regions[0], id: 'new' }]); assert.deepEqual(more.fields.k.regions, { steel: '15', new: '' }); assert.deepEqual(setRegions(more, []).fields.k.regions, {});
@@ -72,13 +90,17 @@ answers = [[200, sample.result]]; const result = await selection.solveSpatial(ch
 load('app/motor/resultadosMotor').validateSavedSteady(result, 'plate', pin); assert.throws(() => selection.validateSavedSpatial(result, 'plate', 'old')); assert.throws(() => selection.validateSavedSpatial({ ...result, estado: 'parcial' }, 'plate', pin));
 answers = [[200, sample.result]]; await assert.rejects(selection.solveSpatial(withRecipe(model, hotter), 'x'), /other data/); await assert.rejects(selection.solveSpatial(model, 'x'), /Transform/);
 for (const [name, change] of Object.entries({
-  field: (r) => { r.series = r.series.filter((s) => s.id !== 'temperature'); }, side: (r) => { r.procedencia.spatial.sides.pop(); }, edges: (r) => { r.procedencia.spatial.axes[0].edges[1] *= 1.01; }, cells: (r) => { r.procedencia.spatial.cells = 21; },
-  check: (r) => { r.verificaciones[1].valor = 1; }, missing: (r) => { r.verificaciones.pop(); r.verificaciones.pop(); r.verificaciones.pop(); }, heat: (r) => { r.series.find((s) => s.id === 'heat:left').valores = null; }, estimate: (r) => { r.procedencia.spatial.errorEstimate.maximum = -1; },
+  field: (r) => { r.series = r.series.filter((s) => s.id !== 'field:T'); }, side: (r) => { r.procedencia.spatial.sides.pop(); }, edges: (r) => { r.procedencia.spatial.axes[0].edges[1] *= 1.01; }, cells: (r) => { r.procedencia.spatial.cells = 21; },
+  check: (r) => { r.verificaciones[1].valor = 1; }, missing: (r) => { r.verificaciones = r.verificaciones.filter((c) => c.id !== 'balance:T'); }, total: (r) => { r.series.find((s) => s.id === 'total:T:top').valores *= 1.01; }, unit: (r) => { r.procedencia.spatial.fields[0].unit = 'kg'; }, heat: (r) => { r.series.find((s) => s.id === 'total:T:left').valores = null; }, estimate: (r) => { r.procedencia.spatial.errorEstimate.fields.T.maximum = -1; },
   engine: (r) => { delete r.procedencia.spatial; }, recipe: (r) => { r.procedencia.spatial.recipe.sourceSignature = '0'; } })) { const bad = copy(sample.result); change(bad); assert.throws(() => leerResultados(bad), undefined, name); }
 
 // 5. What the reader sees.
 const html = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: sample.result }));
-for (const text of ['Temperature in the body', 'Heat through each side', 'Positive heat leaves the body', 'one metre of depth', 'Given heat flux', 'Convection', '180 cells', 'Profile along x']) assert.ok(html.includes(text), text);
+for (const text of ['Temperature in the body', 'Heat through each side', 'A positive value leaves the body', 'one metre of depth', 'Given heat flux', 'Convection', '180 cells', 'Profile along x']) assert.ok(html.includes(text), text);
 assert.doesNotMatch(html, /NaN|Infinity|undefined/);
-const heat = (side) => sample.result.series.find((s) => s.id === `heat:${side}`).valores; assert.ok(Math.abs(['left', 'right', 'bottom', 'top'].reduce((sum, side) => sum + heat(side), 0) - 1000) < 1e-6, '50 kW/m3 in 0.02 m2');
+leerResultados(copy(sample.species.result)); readSpatialPreview(copy(sample.species.meshPreview), 'plate');
+const box = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: sample.species.result }));
+for (const text of ['Mass concentration in the body at z', 'Cut across x', 'Mass flow through each side', 'kg/s', 'Impermeable', 'Mass transfer', '648 cells']) assert.ok(box.includes(text), text);
+assert.doesNotMatch(box, /NaN|Infinity|undefined|Heat|Temperature/);
+const heat = (side) => sample.result.series.find((s) => s.id === `total:T:${side}`).valores; assert.ok(Math.abs(['left', 'right', 'bottom', 'top'].reduce((sum, side) => sum + heat(side), 0) - 1000) < 1e-6, '50 kW/m3 in 0.02 m2');
 console.log('spatial execution: recorded operations, mesh, data, staleness, transport, results and refusals verified');

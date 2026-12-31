@@ -1,198 +1,220 @@
-"""Conservative finite volumes for div(k grad T) + S = 0 on a tensor mesh of any number of axes.
+"""Conservative finite volumes for steady balances div(K_i grad u_i) + S_i + sum_j R_ij u_j = 0 on any orthogonal mesh.
 
-Each inner face carries one heat, the series resistance of its two half cells,
-used with opposite signs by both cells. Each side closes its half cell with the
-published condition alpha T + beta dT/dn = gamma at the face centre.
+Several scalar fields are solved together. Each inner face carries one flow per
+field, the series resistance of its two half cells, used with opposite signs by
+both cells. A boundary face closes its half cell with the published condition
+alpha u + beta du/dn = gamma at the face centre.
 """
 from dataclasses import dataclass
 
 import numpy as np
-import scipy.sparse as sparse
-from scipy.sparse.linalg import splu
 
 from core.cancellation import check
 
+from . import linear
 from .errors import SpatialError
 
 CORRECTIONS = 8     # of the direct solution; each one stops the loop when it no longer halves the largest cell imbalance
 
+ROUNDING = 1e-13    # of a sum of reaction terms that cancel
+
 
 @dataclass(frozen=True)
-class Boundary:
-    """One side with its data at the face centres (arrays broadcast to the shape of the side)."""
-    id: str
-    axis: int
-    end: str
-    alpha: np.ndarray
-    beta: np.ndarray
-    gamma: np.ndarray
-    conductivity: np.ndarray    # at the face, as it occurs in the condition
+class Coefficients:
+    """Plain arrays: m fields, n cells, b boundary faces (in the order of the mesh)."""
+    diffusion: np.ndarray       # (m, n), positive
+    source: np.ndarray          # (m, n)
+    reaction: np.ndarray        # (m, m, n): what field j adds to balance i, per unit of field j
+    alpha: np.ndarray           # (m, b)
+    beta: np.ndarray            # (m, b)
+    gamma: np.ndarray           # (m, b)
+    face_diffusion: np.ndarray  # (m, b), as it occurs in the condition
 
 
 @dataclass(frozen=True)
 class Solution:
-    temperature: np.ndarray
-    fluxes: tuple               # cell-centre heat flux density along each axis
-    sides: dict                 # id -> {'heat', 'flux', 'temperature'}; heat and flux are positive outwards
-    generation: float
+    values: np.ndarray          # (m, n)
+    flows: np.ndarray           # (m, faces): total through each face, positive along its normal
+    boundary_values: np.ndarray  # (m, b)
+    production: np.ndarray      # (m, n): source plus reaction, integrated on the cell
     residual: float
-    balance: float
-    cell_balance: float
-    limits: tuple | None        # lowest and highest surrounding temperature when nothing else drives heat
+    balance: np.ndarray         # (m,)
+    cell_balance: np.ndarray    # (m,)
+    limits: tuple               # per field: lowest and highest surrounding value when nothing else drives it, or None
+
+    def flux_vectors(self, mesh, field):
+        """Flux density at the cell centres: sum of F (x_f - x_P) / V, exact for a uniform flux."""
+        inner, result = mesh.inner, np.zeros((mesh.cells, mesh.dimension))
+        flow = self.flows[field]
+        for cells, sign, rows in ((mesh.owner, 1.0, slice(None)), (mesh.neighbour, -1.0, slice(None, inner))):
+            arm = mesh.face_centres[rows] - mesh.centres[cells]
+            for axis in range(mesh.dimension):
+                result[:, axis] += sign * np.bincount(cells, flow[rows] * arm[:, axis], mesh.cells)
+        return result / mesh.volumes[:, None]
 
 
-def _across(values, axis, dimensions):
-    return np.asarray(values).reshape([-1 if a == axis else 1 for a in range(dimensions)])
+def _place(mesh, face):
+    return mesh.parts[mesh.part[face]]
 
 
-def _slice(axis, index, dimensions):
-    return tuple(index if a == axis else slice(None) for a in range(dimensions))
-
-
-def _exchange(boundary, conductance):
-    """How a side acts on its cells: (fixed, h, g, wall temperature), with outward flux h T_wall - g where not fixed."""
-    alpha, beta, gamma = (np.broadcast_to(v, conductance.shape) for v in (boundary.alpha, boundary.beta, boundary.gamma))
+def _exchange(mesh, data, field):
+    """(fixed, h, g, value): outward flux h u_wall - g where the value is not fixed."""
+    alpha, beta, gamma, k = data.alpha[field], data.beta[field], data.gamma[field], data.face_diffusion[field]
     fixed = beta == 0
-    if np.any(fixed & (alpha == 0)):
-        raise SpatialError('empty_condition', boundary.id, 'With these data the condition of ' + boundary.id + ' no longer contains the temperature.')
-    with np.errstate(divide='ignore', invalid='ignore'):
-        coefficient = np.where(fixed, 0.0, boundary.conductivity * alpha / np.where(fixed, 1.0, beta))
-        supply = np.where(fixed, 0.0, boundary.conductivity * gamma / np.where(fixed, 1.0, beta))
-        value = np.where(fixed, gamma / np.where(fixed, alpha, 1.0), 0.0)
+    empty = fixed & (alpha == 0)
+    if np.any(empty):
+        name = _place(mesh, int(np.argmax(empty)))
+        raise SpatialError('empty_condition', name, 'With these data the condition of ' + name + ' no longer contains the unknown.')
+    slope = np.where(fixed, 1.0, beta)
+    coefficient, supply = np.where(fixed, 0.0, k * alpha / slope), np.where(fixed, 0.0, k * gamma / slope)
     if np.any(coefficient < 0):
-        raise SpatialError('negative_exchange', boundary.id, 'The heat transfer coefficient of ' + boundary.id + ' is negative with these data; heat would flow from cold to hot.')
-    return fixed, coefficient, supply, value
+        name = _place(mesh, int(np.argmin(coefficient)))
+        raise SpatialError('negative_exchange', name, 'The transfer coefficient of ' + name + ' is negative with these data; the flow would go from low to high.')
+    return fixed, coefficient, supply, np.where(fixed, gamma / np.where(fixed, alpha, 1.0), 0.0)
 
 
-def _outward(side, conductance, reference):
-    """(K, g) with outward flux K (T_cell - reference) - g."""
-    fixed, coefficient, supply, value = side
-    total = conductance + coefficient
-    return (np.where(fixed, conductance, conductance * coefficient / total),
-            np.where(fixed, conductance * (value - reference), conductance * (supply - coefficient * reference) / total))
+def _groups(coupled):
+    """Fields that depend on each other in both directions, from the matrix "balance i contains field j"."""
+    reach = coupled | np.eye(len(coupled), dtype=bool)
+    for middle in range(len(coupled)):
+        reach |= reach[:, middle:middle + 1] & reach[middle:middle + 1]
+    both = reach & reach.T
+    return [np.flatnonzero(row) for n, row in enumerate(both) if n == np.argmax(row)]
 
 
-def _refuse_flux_only(outer, generation):
-    # Without any temperature the outward flux of every side is -supply, so the given heats must balance the generation.
-    heats = [-area * supply for _, _, area, _, (_, _, supply, _) in outer]
-    leaving = sum(float(np.sum(heat)) for heat in heats)
-    scale = abs(generation) + sum(float(np.sum(np.abs(heat))) for heat in heats)
-    if abs(generation - leaving) > 1e-10 * scale:
-        raise SpatialError('no_steady_state', 'spatial.conditions', 'Every side has a given heat flux and they do not balance the generation: ' + format(generation, '.6g')
-                           + ' is generated and ' + format(leaving, '.6g') + ' leaves (SI). There is no steady state. Give a temperature or convection on one side.')
-    raise SpatialError('undetermined_temperature', 'spatial.conditions', 'Every side has a given heat flux. They balance the generation, so the temperature is known only up to a constant. '
-                       'Give a temperature or convection on one side.')
+def _certified(block):
+    """(dissipative, strictly) for the reaction block of fields that depend on each other.
+
+    With off-diagonal terms >= 0 the discrete system is an M-matrix when the same positive weights w make R w <= 0 in every
+    cell (or w R <= 0 in every cell). The Perron vector of the mean block is tried first: it is exact where an amount only
+    changes form. Otherwise a linear program looks for weights over the different blocks, measured with that vector, so the
+    units of the fields do not matter.
+    """
+    results = []
+    for matrix in (block, block.transpose(1, 0, 2)):
+        values, vectors = np.linalg.eig(matrix.mean(axis=2))
+        first = np.abs(np.real(vectors[:, np.argmax(np.real(values))]))
+        if not np.all(first > 0):
+            continue
+        rows = np.unique(matrix.transpose(0, 2, 1).reshape(-1, len(first)), axis=0) * first
+        rows = rows[np.any(rows != 0, axis=1)]
+        rows = rows / np.sum(np.abs(rows), axis=1)[:, None]
+        for weight in (np.ones(len(first)), linear.weights(rows)):
+            if weight is None or not np.all(weight > 0):
+                continue
+            total, terms = rows @ weight, np.abs(rows) @ weight
+            if np.all(total <= ROUNDING * terms):
+                results.append(bool(np.any(total < -ROUNDING * terms)))
+    return bool(results), any(results)
 
 
-def solve(mesh, conductivity, source, boundaries):
-    """Temperature, fluxes and checks. ``conductivity`` and ``source`` are cell arrays; every side needs one boundary."""
-    shape, dimensions = mesh.shape, len(mesh.shape)
-    widths = mesh.widths
-    k = np.broadcast_to(np.asarray(conductivity, dtype=float), shape)
-    s = np.broadcast_to(np.asarray(source, dtype=float), shape)
-    volume = np.ones(shape)
-    for axis in range(dimensions):
-        volume = volume * _across(widths[axis], axis, dimensions)
-    if {(b.axis, b.end) for b in boundaries} != {(a, e) for a in range(dimensions) for e in ('lower', 'upper')} or len(boundaries) != 2 * dimensions:
-        raise SpatialError('missing_condition', 'boundaries', 'Every side of the domain needs exactly one condition.')
-    number = np.arange(mesh.cells).reshape(shape)
-    diagonal, rhs = np.zeros(shape), s * volume
-    rows, columns, values, inner = [], [], [], []
-    for axis in range(dimensions):
+def _require_one_solution(mesh, data, sides, names):
+    """Refuse the problems whose steady solution does not exist, is not unique, or cannot be shown here to be unique."""
+    coupled = np.any(data.reaction != 0, axis=2)
+    for group in _groups(coupled):
+        block = data.reaction[np.ix_(group, group)]
+        diagonal = np.einsum('iin->in', block)
+        together = ', '.join(names[g] for g in group)
+        if np.any(diagonal > 0):
+            name = names[group[int(np.argmax(np.max(diagonal, axis=1)))]]
+            raise SpatialError('growing_source', 'spatial.fieldEquations', 'The balance of ' + name + ' has a source that grows with ' + name
+                               + '; a steady state may not exist or may not be the only one, so it is not calculated.')
+        strictly = bool(np.any(diagonal < 0))
+        if len(group) > 1:
+            dissipative, strictly = _certified(block)
+            if np.any(block - np.einsum('in,ij->ijn', diagonal, np.eye(len(group))) < 0) or not dissipative:
+                raise SpatialError('coupling_not_certified', 'spatial.fieldEquations', 'The balances of ' + together
+                                   + ' depend on each other in a way for which one steady solution is not guaranteed, so it is not calculated.')
+        if strictly or any(np.any(fixed | (coefficient > 0)) for fixed, coefficient, *_ in (sides[g] for g in group)):
+            continue
+        if len(group) == 1 and not np.any(coupled[group[0]]):
+            i, area = group[0], mesh.areas[mesh.inner:]
+            entering, made = area * sides[i][2], data.source[i] * mesh.volumes
+            scale = float(np.sum(np.abs(entering)) + np.sum(np.abs(made)))
+            if abs(float(np.sum(made) + np.sum(entering))) > 1e-10 * scale:
+                raise SpatialError('no_steady_state', 'spatial.conditions', 'Every side has a given flux of ' + together + ' and they do not balance the source: ' + format(float(np.sum(made)), '.6g')
+                                   + ' is produced and ' + format(-float(np.sum(entering)), '.6g') + ' leaves (SI). There is no steady state. Give a value or an exchange with the surroundings on one side.')
+        raise SpatialError('undetermined_field', 'spatial.conditions', 'Every side has a given flux of ' + together + ', so it is known at most up to a constant. '
+                           'Give a value or an exchange with the surroundings on one side.')
+
+
+def solve(mesh, data, names):
+    """Fields, flows and checks of the coupled steady balances. ``names`` are the fields as messages show them."""
+    m, n, inner = len(names), mesh.cells, mesh.inner
+    low, high, last = mesh.owner[:inner], mesh.neighbour, mesh.owner[inner:]
+    area, inside = mesh.areas[inner:], mesh.areas[:inner]
+    if np.any(~np.isfinite(data.alpha)) or np.any(~np.isfinite(data.beta)) or np.any(~np.isfinite(data.gamma)):
+        raise SpatialError('not_finite', 'spatial.conditions', 'The data give a condition that is not a finite number.')
+    sides = [_exchange(mesh, data, i) for i in range(m)]
+    _require_one_solution(mesh, data, sides, names)
+    # Shift: only differences drive a flow, so the unknown is measured from a surrounding value to keep digits.
+    reference, limits = np.zeros(m), []
+    for i, (fixed, coefficient, supply, value) in enumerate(sides):
+        held = fixed | (coefficient > 0)
+        walls = np.where(fixed, value, supply / np.where(coefficient > 0, coefficient, 1.0))[held]
+        reference[i] = np.mean(walls) if walls.size else 0.0
+        free = walls.size and not np.any(supply[~held]) and not np.any(data.source[i]) and not np.any(data.reaction[i])
+        limits.append((float(walls.min()), float(walls.max())) if free else None)
+    made = (data.source + np.einsum('ijn,j->in', data.reaction, reference)) * mesh.volumes
+    rows, columns, values = [], [], []
+
+    def add(i, j, at, to, amount):
+        rows.append(i * n + at)
+        columns.append(j * n + to)
+        values.append(amount)
+    conductance, half, exchange, supplied = [], [], [], []
+    for i, (fixed, coefficient, supply, value) in enumerate(sides):
         check()
-        area = volume / _across(widths[axis], axis, dimensions)
-        half = _across(widths[axis], axis, dimensions) / (2 * k)
-        low, high = _slice(axis, slice(None, -1), dimensions), _slice(axis, slice(1, None), dimensions)
-        conductance = area[low] / (half[low] + half[high])
-        inner.append(conductance)
-        diagonal[low] += conductance
-        diagonal[high] += conductance
-        a, b = number[low].ravel(), number[high].ravel()
-        rows += [a, b]
-        columns += [b, a]
-        values += [-conductance.ravel()] * 2
-    outer = []
-    for boundary in boundaries:
-        place = _slice(boundary.axis, 0 if boundary.end == 'lower' else -1, dimensions)
-        width = _across(widths[boundary.axis], boundary.axis, dimensions)
-        conductance = (2 * k / width)[place]
-        outer.append((boundary, place, (volume / width)[place], conductance, _exchange(boundary, conductance)))
-    generation = float(np.sum(s * volume))
-    for boundary, *_, (fixed, _, _, value) in outer:
-        if np.any(fixed & (value <= 0)):
-            raise SpatialError('below_absolute_zero', 'spatial.conditions', 'The given temperature of ' + boundary.id + ' is ' + format(float(np.min(value)), '.6g')
-                               + ' K; temperatures are absolute and must be positive.')
-    # For a side that is not fixed this is the surrounding temperature that would give the same heat; it may be any number.
-    walls = np.concatenate([np.ravel(np.where(fixed, value, supply / np.where(coefficient > 0, coefficient, 1.0))[fixed | (coefficient > 0)])
-                            for *_, (fixed, coefficient, supply, value) in outer])
-    if not walls.size:
-        _refuse_flux_only(outer, generation)
-    # The shift keeps digits: only differences of temperature drive heat.
-    reference = float(np.mean(walls))
-    given_heat = any(np.any(~fixed & (coefficient == 0) & (supply != 0)) for *_, (fixed, coefficient, supply, _) in outer)
-    limits = None if given_heat or np.any(s != 0) else (float(walls.min()), float(walls.max()))
-    outer = [(boundary, place, area, conductance, side, *_outward(side, conductance, reference)) for boundary, place, area, conductance, side in outer]
-    for _, place, area, _, _, exchange, supply in outer:
-        diagonal[place] += area * exchange
-        rhs[place] += area * supply
+        k = data.diffusion[i]
+        through = inside / (mesh.owner_distance[:inner] / k[low] + mesh.neighbour_distance / k[high])
+        near = k[last] / mesh.owner_distance[inner:]
+        total = near + coefficient
+        conductance.append(through)
+        half.append(near)
+        exchange.append(np.where(fixed, near, near * coefficient / total))
+        supplied.append(np.where(fixed, near * (value - reference[i]), near * (supply - coefficient * reference[i]) / total))
+        add(i, i, low, high, -through)
+        add(i, i, high, low, -through)
+        diagonal = np.bincount(low, through, n) + np.bincount(high, through, n) + np.bincount(last, area * exchange[i], n)
+        add(i, i, np.arange(n), np.arange(n), diagonal)
+        for j in range(m):
+            if np.any(data.reaction[i, j]):
+                add(i, j, np.arange(n), np.arange(n), -data.reaction[i, j] * mesh.volumes)
     check()
-    cells = number.ravel()
-    matrix = sparse.coo_matrix((np.concatenate([*values, diagonal.ravel()]), (np.concatenate([*rows, cells]), np.concatenate([*columns, cells]))),
-                               shape=(mesh.cells, mesh.cells)).tocsc()
-    right = rhs.ravel()
-    if not (np.all(np.isfinite(matrix.data)) and np.all(np.isfinite(right))):
-        raise SpatialError('not_finite', 'spatial', 'The data give coefficients that are not finite numbers.')
-    try:
-        factor = splu(matrix, permc_spec='MMD_AT_PLUS_A', diag_pivot_thresh=0.0, options={'SymmetricMode': True})
-    except RuntimeError as error:
-        raise SpatialError('singular_system', 'spatial', 'The discrete system is singular with these data.') from error
+    matrix = linear.matrix_of(m * n, *map(np.concatenate, (rows, columns, values)))
+    invert = linear.factorize(matrix)
     check()
-    # The heat of every face is accumulated from each correction, so the balances are corrected in the heats themselves:
-    # a weak cooling is lost in the diagonal of the matrix, and small differences are lost in the final temperature.
-    field = np.zeros(shape)
-    through = [np.zeros_like(conductance) for conductance in inner]
-    leaves = [-supply for *_, supply in outer]
-    worst = np.inf
+    # The flow of every face is accumulated from each correction, so the balances are corrected in the flows themselves:
+    # a weak exchange is lost in the diagonal of the matrix, and small differences are lost in the final values.
+    x, worst = np.zeros((m, n)), np.inf
+    flows = np.zeros((m, len(mesh.owner)))
+    for i in range(m):
+        flows[i, inner:] = -area * supplied[i]
+    given = np.abs(flows[:, inner:]).copy()
+
+    def imbalance():
+        return np.stack([np.bincount(low, flow[:inner], n) - np.bincount(high, flow[:inner], n) + np.bincount(last, flow[inner:], n) for flow in flows]) - made
+    net = imbalance()
     for _ in range(CORRECTIONS + 1):
-        net = -s * volume
-        for (_, place, area, *_), flux in zip(outer, leaves):
-            net[place] += area * flux
-        for axis, heat in enumerate(through):
-            net[_slice(axis, slice(None, -1), dimensions)] += heat
-            net[_slice(axis, slice(1, None), dimensions)] -= heat
-        defect = float(np.max(np.abs(net)))
+        scale = np.sum(np.abs(made), axis=1) + np.sum(given, axis=1) + np.sum(np.abs(flows[:, inner:]), axis=1)
+        defect = float(np.max(np.max(np.abs(net), axis=1) / np.where(scale > 0, scale, 1.0)))
         if defect == 0 or defect > worst / 2:
             break
         worst = defect
-        change = factor.solve(-net.ravel()).reshape(shape)
-        field = field + change
-        through = [heat + conductance * (change[_slice(axis, slice(None, -1), dimensions)] - change[_slice(axis, slice(1, None), dimensions)])
-                   for axis, (heat, conductance) in enumerate(zip(through, inner))]
-        leaves = [flux + exchange * change[place] for flux, (_, place, _, _, _, exchange, _) in zip(leaves, outer)]
+        change = invert(-net.ravel()).reshape(m, n)
+        x = x + change
+        for i in range(m):
+            flows[i, :inner] += conductance[i] * (change[i, low] - change[i, high])
+            flows[i, inner:] += area * exchange[i] * change[i, last]
+        made = made + np.einsum('ijn,jn->in', data.reaction, change) * mesh.volumes
+        net = imbalance()
         check()
-    net = -s * volume
-    x = field.ravel()
-    size = (abs(matrix) @ np.abs(x) + np.abs(right)).reshape(shape)
-    fluxes, sides, leaving, exchanged = [], {}, 0.0, abs(generation)
-    ends = {}
-    for flux, (boundary, place, area, conductance, (fixed, _, _, value), exchange, supply) in zip(leaves, outer):
-        wall = np.where(fixed, value, field[place] + reference - flux / conductance)
-        heat = float(np.sum(area * flux))
-        sides[boundary.id] = {'heat': heat, 'flux': flux, 'temperature': wall}
-        ends[(boundary.axis, boundary.end)] = flux
-        net[place] += area * flux
-        leaving += heat
-        exchanged += float(np.sum(np.abs(area * flux)))
-    for axis in range(dimensions):
-        low, high = _slice(axis, slice(None, -1), dimensions), _slice(axis, slice(1, None), dimensions)
-        heat = through[axis]
-        net[low] += heat
-        net[high] -= heat
-        area = volume / _across(widths[axis], axis, dimensions)
-        density = heat / area[low]
-        before = np.concatenate([-np.expand_dims(ends[(axis, 'lower')], axis), density], axis=axis)
-        after = np.concatenate([density, np.expand_dims(ends[(axis, 'upper')], axis)], axis=axis)
-        fluxes.append((before + after) / 2)
+    size = (abs(matrix) @ np.abs(x).ravel()).reshape(m, n) + np.abs(made) + np.stack([np.bincount(last, g, n) for g in given])
     residual = float(np.max(np.divide(np.abs(net), size, out=np.zeros_like(net), where=size > 0)))
-    return Solution(field + reference, tuple(fluxes), sides, generation, residual, abs(leaving - generation) / exchanged if exchanged else 0.0,
-                    float(np.max(np.abs(net))) / exchanged if exchanged else 0.0, limits)
+    leaving = flows[:, inner:]
+    exchanged = np.sum(np.abs(leaving), axis=1) + np.sum(np.abs(made), axis=1)
+    walls = np.stack([np.where(fixed, value, x[i, last] + reference[i] - leaving[i] / (area * half[i])) for i, (fixed, _, _, value) in enumerate(sides)])
+
+    def relative(amount):
+        return np.divide(amount, exchanged, out=np.zeros(m), where=exchanged > 0)
+    return Solution(x + reference[:, None], flows, walls, made, residual, relative(np.abs(leaving.sum(axis=1) - made.sum(axis=1))), relative(np.max(np.abs(net), axis=1)), tuple(limits))

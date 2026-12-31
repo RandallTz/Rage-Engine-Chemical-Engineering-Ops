@@ -461,6 +461,9 @@ def replay_operations(source,selected,owners,declared_units,definition,*,require
                     unit=_known_unit(symbol,units)
                     if unit is None:raise JournalError('The selected quantity needs a declared unit.')
                     units[replacement]=unit
+                    # The reduced quantity keeps the symbol of the original one, with its remaining arguments.
+                    display=graph.names.get(symbol,'');head=re.sub(r'\((\\mathbf x,)?t\)$','',display)
+                    if head!=display:graph.names.setdefault(replacement,head+('('+','.join(map(str,args))+')' if args else ''))
                 condition=key+'.condition'
                 graph.add(condition,symbol,replacement,'Declared dependency reduction' if kind=='change_dependencies' else 'Declared zero condition','assumption',(sources[0],),(op['reason'],),op['family'],kind='constraint')
                 locations[condition]=locations[sources[0]];final.append(condition)
