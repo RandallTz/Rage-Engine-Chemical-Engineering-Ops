@@ -1,0 +1,331 @@
+"""F7-N2: the iterative solver of large linear systems against the direct one, on many random problems.
+
+The systems come from the finite volumes of random bodies or are written here; no answer is compared with the code under test.
+"""
+import logging
+
+import numpy as np
+import pytest
+import scipy.sparse as sparse
+from scipy.sparse.linalg import splu
+
+from core.cancellation import Cancelled, stoppable
+from core.spatial import finite_volume, linear
+from core.spatial.errors import SpatialError
+from core.spatial.finite_volume import Coefficients
+from core.spatial.linear import DIRECT, ITERATIVE, factorize, matrix_of
+from core.spatial.mesh import Mesh, check
+from core.spatial.structured import Grid, spaced_edges, to_mesh
+
+
+def body(shape, ratio=1.0):
+    grid = Grid(tuple(spaced_edges(0.0, 1.0, n, ratio, [], 'x') for n in shape), np.full(shape, -1))
+    return to_mesh(grid, [(str(a) + end, a, end) for a in range(len(shape)) for end in ('lower', 'upper')])
+
+
+def triangles(count, seed):
+    """Equilateral triangles in a parallelogram, with the cells in a random order: no rows and no axes."""
+    height, corners, order = np.sqrt(3) / 2, [], np.random.default_rng(seed).permutation(2 * count * count)
+    for j in range(count):
+        for i in range(count):
+            a, b, c, d = ((p + q / 2, q * height) for p, q in ((i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)))
+            corners += [(a, b, c), (b, d, c)]
+    corners = np.array(corners)[np.argsort(order)]
+    seen, inner, outer = {}, [], []
+    for cell, points in enumerate(corners):
+        for k in range(3):
+            ends = points[k], points[(k + 1) % 3]
+            seen.setdefault(tuple(sorted(tuple(np.round(p, 6)) for p in ends)), []).append((cell, *ends))
+    for sides in seen.values():
+        (inner if len(sides) == 2 else outer).append(sides)
+    faces, centres = inner + outer, corners.mean(axis=1)
+    p, q = np.array([f[0][1] for f in faces]), np.array([f[0][2] for f in faces])
+    lengths = np.linalg.norm(q - p, axis=1)
+    normals = np.stack([(q - p)[:, 1], (p - q)[:, 0]], axis=1) / lengths[:, None]
+    owner, neighbour = np.array([f[0][0] for f in faces]), np.array([f[1][0] for f in inner])
+    apart = np.full(len(faces), height / 3)
+    return check(Mesh(volumes=np.full(len(corners), height / 2), centres=centres, regions=np.full(len(corners), -1), owner=owner, neighbour=neighbour, areas=lengths, normals=normals,
+                      face_centres=(p + q) / 2, owner_distance=apart, neighbour_distance=apart[:len(inner)], parts=('rim',), part=np.zeros(len(outer), dtype=int)))
+
+
+def problem(mesh, random, decades=0.0, fields=1, reaction=None, exchange=None):
+    """Random coefficients over ``decades``, sources and side values; ``exchange``: decades of a transfer coefficient on every side."""
+    cells, sides = mesh.cells, len(mesh.owner) - mesh.inner
+    diffusion = 10 ** random.uniform(-decades / 2, decades / 2, (fields, cells))
+    alpha, beta = np.ones((fields, sides)), np.zeros((fields, sides))
+    if exchange is not None:
+        alpha, beta = 10 ** random.uniform(*exchange, (fields, sides)), np.ones((fields, sides))
+    return Coefficients(diffusion, random.uniform(-1, 1, (fields, cells)), np.zeros((fields, fields, cells)) if reaction is None else reaction, alpha, beta,
+                        alpha * random.uniform(0, 1, (fields, sides)), diffusion[:, mesh.owner[mesh.inner:]])
+
+
+def system(mesh, data, monkeypatch):
+    """The matrix and the first right side that the finite volumes ask to solve."""
+    kept = {}
+
+    class Stop(Exception):
+        pass
+
+    def keep(matrix):
+        def ask(right):
+            kept.update(matrix=matrix, right=right.copy())
+            raise Stop
+        return ask
+    with monkeypatch.context() as patch:
+        patch.setattr(linear, 'factorize', keep)
+        with pytest.raises(Stop):
+            finite_volume.solve(mesh, data, ['u' + str(n) for n in range(len(data.diffusion))])
+    return kept['matrix'], kept['right']
+
+
+def both(mesh, data, monkeypatch):
+    """The complete solution with each solver, and the report of the iterative one."""
+    found, original = [], linear.Solver
+    for method in (DIRECT, ITERATIVE):
+        with monkeypatch.context() as patch:
+            patch.setattr(linear, 'factorize', lambda matrix: original(matrix, method))
+            with linear.observed() as reports:
+                found.append(finite_volume.solve(mesh, data, ['u' + str(n) for n in range(len(data.diffusion))]))
+    return *found, reports[0]
+
+
+def same(one, other, tolerance):
+    span = np.ptp(one.values, axis=1)[:, None]
+    assert np.all(np.abs(one.values - other.values) <= tolerance * span)
+    assert np.max(np.abs(one.flows - other.flows)) <= tolerance * np.max(np.abs(one.flows))
+    assert other.residual < 1e-13 and np.all(other.balance < 1e-13) and np.all(other.cell_balance < 1e-13)
+
+
+def reversible(cells, forward, back, spread, random):
+    """A <=> B with rates that change from cell to cell."""
+    one, two = forward * 10 ** random.uniform(-spread, spread, cells), back * 10 ** random.uniform(-spread, spread, cells)
+    return np.array([[-one, two], [one, -two]])
+
+
+# --- the same answer as the direct solver ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('seed', range(24))
+def test_random_bodies_give_the_field_of_the_direct_solver(seed, monkeypatch):
+    random = np.random.default_rng(seed)
+    dimension = 2 + seed % 2
+    shape = tuple(int(n) for n in random.integers(*((45, 80) if dimension == 2 else (11, 19)), dimension))
+    mesh = body(shape, float(random.choice([1, 30, 1000])))
+    data = problem(mesh, random, decades=float(random.choice([0, 2, 6, 8])), exchange=None if seed % 3 else (-2, 3))
+    direct, iterative, report = both(mesh, data, monkeypatch)
+    assert report['method'] == ITERATIVE and report['reason'] is None and report['iterations'] > 0
+    same(direct, iterative, 1e-11)
+
+
+@pytest.mark.parametrize('forward, back, spread, decades', [(1e3, 1e3, 0, 0), (1.0, 1e-3, 0, 0), (1e6, 1e3, 0, 2), (10.0, 1e5, 1, 0), (1e3, 10.0, 1, 6), (1e8, 1e2, 2, 0)])
+@pytest.mark.parametrize('shape', [(50, 50), (14, 14, 14)])
+def test_reversible_reaction_couples_two_fields_whatever_their_units(shape, forward, back, spread, decades, monkeypatch):
+    random, mesh = np.random.default_rng(5), body(shape)
+    data = problem(mesh, random, decades=decades, fields=2, reaction=reversible(mesh.cells, forward, back, spread, random))
+    monkeypatch.setattr(finite_volume, '_require_one_solution', lambda *_: None)     # its certificate is tested elsewhere
+    matrix, right = system(mesh, data, monkeypatch)
+    solver = factorize(matrix, ITERATIVE)
+    assert not solver._iterative.blocks[0].symmetric or spread == 0 and forward == back
+    x, exact = (v.reshape(2, -1) for v in (solver(right), splu(matrix.tocsc()).solve(right)))
+    assert np.all(np.max(np.abs(x - exact), axis=1) <= 1e-6 * np.max(np.abs(exact), axis=1))
+    assert solver.report['iterations'] < 100
+    direct, iterative, _ = both(mesh, data, monkeypatch)
+    same(direct, iterative, 1e-8)
+
+
+def test_a_field_that_only_feeds_another_is_solved_first(monkeypatch):
+    """Heat of a reaction: the second balance contains the first field, with a factor of 1e7 between their units."""
+    mesh, random = body((13, 13, 13)), np.random.default_rng(2)
+    reaction = np.zeros((2, 2, mesh.cells))
+    reaction[0, 0], reaction[1, 0] = -50.0, 1e7
+    data = problem(mesh, random, fields=2, reaction=reaction)
+    direct, iterative, _ = both(mesh, data, monkeypatch)
+    same(direct, iterative, 1e-12)
+    solver = factorize(system(mesh, data, monkeypatch)[0], ITERATIVE)
+    assert [int(part[0]) for part in solver._iterative.parts] == [0, mesh.cells]
+    assert all(block.symmetric for block in solver._iterative.blocks)
+
+
+@pytest.mark.parametrize('exchange, tolerance', [(1e-3, 1e-11), (1e-6, 1e-8), (1e-9, 1e-5)])
+def test_weak_exchange_is_as_good_as_with_the_direct_solver(exchange, tolerance, monkeypatch):
+    """Nearly singular. The level of the field is lost in the rounding of the diagonal, as it is with the LU; the flows are not."""
+    mesh = body((15, 15, 15))
+    data = problem(mesh, np.random.default_rng(1), exchange=(np.log10(exchange), np.log10(exchange)))
+    direct, iterative, _ = both(mesh, data, monkeypatch)
+    level = np.max(np.abs(direct.values))
+    assert np.max(np.abs(direct.values - iterative.values)) <= tolerance * level
+    assert np.max(np.abs(direct.flows - iterative.flows)) <= 1e-11 * np.max(np.abs(direct.flows))
+    assert iterative.residual < 1e-13 and np.all(iterative.balance < 1e-12)
+
+
+@pytest.mark.parametrize('speed', [10.0, 1e3, 1e5, 1e7])
+@pytest.mark.parametrize('shape', [(60, 60), (16, 16, 16)])
+def test_unsymmetric_system_of_a_closed_rotating_flow(shape, speed, monkeypatch):
+    """Upwind advection added to the diffusion, for the slice that will need it."""
+    mesh, random = body(shape), np.random.default_rng(3)
+    matrix, right = system(mesh, problem(mesh, random, decades=2), monkeypatch)
+    x, y = np.pi * mesh.face_centres[:, 0], np.pi * mesh.face_centres[:, 1]
+    velocity = np.zeros_like(mesh.face_centres)
+    velocity[:, 0], velocity[:, 1] = np.sin(x) * np.cos(y), -np.cos(x) * np.sin(y)
+    flow = (speed * np.sum(velocity * mesh.normals, axis=1) * mesh.areas)[:mesh.inner]
+    low, high, out, back = mesh.owner[:mesh.inner], mesh.neighbour, np.maximum(flow, 0), np.minimum(flow, 0)
+    matrix = matrix + matrix_of(mesh.cells, np.concatenate([low, low, high, high]), np.concatenate([low, high, low, high]), np.concatenate([out, back, -out, -back]))
+    solver, exact = factorize(matrix, ITERATIVE), splu(matrix.tocsc()).solve(right)
+    assert np.max(np.abs(solver(right) - exact)) <= 1e-9 * np.max(np.abs(exact))
+    assert solver.report['iterations'] < 80 and solver.report['backwardError'] <= linear.ACCURACY
+
+
+def test_triangles_in_a_random_order(monkeypatch):
+    """Only the matrix is read: a mesh without rows or axes needs the same iterations."""
+    counts = []
+    for size in (25, 50):
+        mesh = triangles(size, 4)
+        direct, iterative, report = both(mesh, problem(mesh, np.random.default_rng(6), decades=3), monkeypatch)
+        same(direct, iterative, 1e-12)
+        counts.append(report['iterations'] / report['solutions'])
+    assert counts[1] < 1.4 * counts[0]
+
+
+# --- cost ---------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('shapes', [((60, 60), (400, 400)), ((14, 14, 14), (50, 50, 50))])
+@pytest.mark.parametrize('ratio, decades', [(1.0, 0.0), (100.0, 0.0), (1.0, 3.0)])
+def test_iterations_do_not_grow_with_the_mesh(shapes, ratio, decades, monkeypatch):
+    counts = []
+    for shape in shapes:
+        mesh = body(shape, ratio)
+        matrix, right = system(mesh, problem(mesh, np.random.default_rng(7), decades=decades), monkeypatch)
+        solver = factorize(matrix, ITERATIVE)
+        solver(right)
+        counts.append(solver.report['iterations'])
+    assert counts[1] <= 1.5 * counts[0] + 3 and counts[1] < 60
+
+
+def test_the_choice_follows_the_width_of_the_body_not_its_dimension(monkeypatch):
+    def pattern(shape):
+        mesh = body(shape)
+        return system(mesh, problem(mesh, np.random.default_rng(0)), monkeypatch)[0]
+    for shape, method in (((3000,), DIRECT), ((200, 200), DIRECT), ((45, 45, 45), ITERATIVE), ((4, 4, 4000), DIRECT)):
+        assert factorize(pattern(shape)).report['method'] == method
+    (short, small), (long, large) = (linear.cost(pattern((n, n, n)))[0] for n in (15, 30))
+    assert 30 < long / short < 100 and 8 < large / small < 30      # n^2 and n^(4/3) of the number of cells: 64 and 16
+
+
+# --- repeated solutions, determinism, refusals ----------------------------------------------------------------------
+
+def test_refresh_keeps_the_groups_and_solves_the_new_matrix(monkeypatch):
+    mesh = body((16, 16, 16))
+    matrix, right = system(mesh, problem(mesh, np.random.default_rng(8), decades=2), monkeypatch)
+    for method in (ITERATIVE, DIRECT):
+        solver = factorize(matrix, method)
+        groups = method == ITERATIVE and solver._iterative.blocks[0].hierarchy.groups
+        for added in (1e-3, 1.0, 1e3):            # what a step in time adds to the diagonal
+            stepped = (matrix + sparse.diags(added * mesh.volumes)).tocsc()
+            assert solver.refresh(stepped) is solver
+            exact = splu(stepped).solve(right)
+            assert np.max(np.abs(solver(right) - exact)) <= 1e-9 * np.max(np.abs(exact))
+        assert not groups or solver._iterative.blocks[0].hierarchy.groups is groups
+
+
+def test_refresh_with_another_pattern_starts_again(monkeypatch):
+    systems = [system(mesh, problem(mesh, np.random.default_rng(8)), monkeypatch) for mesh in (body((50, 50)), body((14, 14, 14)))]
+    solver = factorize(systems[0][0], ITERATIVE)
+    matrix, right = systems[1]
+    exact = splu(matrix).solve(right)
+    assert np.max(np.abs(solver.refresh(matrix)(right) - exact)) <= 1e-9 * np.max(np.abs(exact))
+
+
+def test_a_coupling_that_appears_later_is_seen(monkeypatch):
+    """Same stored pattern, but the entries that join the two fields were zero in the first matrix."""
+    mesh, random = body((40, 40)), np.random.default_rng(9)
+    data = problem(mesh, random, fields=2, reaction=reversible(mesh.cells, 1e3, 1e2, 0, random))
+    matrix, right = system(mesh, data, monkeypatch)
+    rows = np.repeat(np.arange(matrix.shape[1]), np.diff(matrix.indptr))
+    apart = matrix.copy()
+    apart.data[(matrix.indices < mesh.cells) != (rows < mesh.cells)] = 0
+    solver = factorize(apart, ITERATIVE)
+    assert len(solver._iterative.blocks) == 2
+    exact = splu(matrix).solve(right)
+    assert np.max(np.abs(solver.refresh(matrix)(right) - exact)) <= 1e-8 * np.max(np.abs(exact))
+    assert len(solver._iterative.blocks) == 1
+
+
+def test_the_answer_is_the_same_in_every_run(monkeypatch):
+    mesh = body((15, 15, 15), 50.0)
+    matrix, right = system(mesh, problem(mesh, np.random.default_rng(4), decades=6), monkeypatch)
+    first, second = (factorize(matrix, ITERATIVE)(right) for _ in range(2))
+    assert np.array_equal(first, second)
+    assert not np.any(factorize(matrix, ITERATIVE)(0 * right))
+
+
+def test_cancellation_is_attended_while_preparing_and_between_iterations(monkeypatch):
+    mesh = body((16, 16, 16))
+    matrix, right = system(mesh, problem(mesh, np.random.default_rng(4)), monkeypatch)
+    with stoppable(lambda: True), pytest.raises(Cancelled):
+        factorize(matrix, ITERATIVE)
+    solver, asked = factorize(matrix, ITERATIVE), []
+    with stoppable(lambda: asked.append(1) or len(asked) > 5), pytest.raises(Cancelled):
+        solver(right)
+    assert len(asked) == 6
+
+
+def indefinite(size):
+    """A Helmholtz operator: symmetric, with many negative eigenvalues; not a balance that the iteration is for."""
+    line = sparse.diags([-np.ones(size - 1), 2 * np.ones(size), -np.ones(size - 1)], [-1, 0, 1])
+    return (sparse.kronsum(line, line) - 1.3 * sparse.identity(size * size)).tocsc()
+
+
+def test_a_failed_iteration_is_replaced_and_said(monkeypatch, caplog):
+    matrix = indefinite(60)
+    right = np.random.default_rng(1).uniform(size=matrix.shape[0])
+    monkeypatch.setattr(linear.Solver, '_choice', lambda self: ITERATIVE)
+    with caplog.at_level(logging.WARNING), linear.observed() as reports:
+        solver = factorize(matrix)
+        x = solver(right)
+    assert np.max(np.abs(matrix @ x - right)) < 1e-8 * np.max(np.abs(x))
+    assert reports == [solver.report] and solver.report['method'] == DIRECT and 'did not converge' in solver.report['reason']
+    assert 'did not converge' in caplog.text
+
+
+def test_a_failed_iteration_is_refused_when_nothing_can_replace_it(monkeypatch):
+    matrix = indefinite(60)
+    with pytest.raises(SpatialError) as refused:
+        factorize(matrix, ITERATIVE)(np.ones(matrix.shape[0]))
+    assert refused.value.code == 'not_converged'
+    monkeypatch.setattr(linear.Solver, '_choice', lambda self: ITERATIVE)
+    monkeypatch.setattr(linear, 'MEMORY', 0.1)
+    with pytest.raises(SpatialError) as refused:
+        factorize(matrix)(np.ones(matrix.shape[0]))
+    assert refused.value.code == 'not_converged' and 'GB' in str(refused.value)
+
+
+def test_a_system_that_does_not_fit_is_refused_before_it_starts(monkeypatch):
+    mesh = body((30, 30, 30))
+    matrix, _ = system(mesh, problem(mesh, np.random.default_rng(0)), monkeypatch)
+    monkeypatch.setattr(linear, 'MEMORY', 10)
+    monkeypatch.setattr(linear, 'Iterative', None)
+    monkeypatch.setattr(linear, 'splu', None)
+    with pytest.raises(SpatialError) as refused:
+        factorize(matrix)
+    assert refused.value.code == 'too_large' and '27,000' in str(refused.value) and 'fewer cells' in str(refused.value)
+
+
+def test_memory_that_runs_out_is_a_located_refusal(monkeypatch):
+    def full(*_, **__):
+        raise MemoryError
+    mesh = body((14, 14, 14))
+    matrix, _ = system(mesh, problem(mesh, np.random.default_rng(0)), monkeypatch)
+    for name, method in (('Iterative', ITERATIVE), ('splu', DIRECT)):
+        with monkeypatch.context() as patch:
+            patch.setattr(linear, name, full)
+            with pytest.raises(SpatialError) as refused:
+                factorize(matrix, method)
+            assert refused.value.code == 'too_large'
+
+
+def test_values_that_are_not_finite_and_singular_systems_are_refused():
+    with pytest.raises(SpatialError) as refused:
+        factorize(sparse.csc_matrix(np.array([[1.0, np.nan], [0.0, 1.0]])))
+    assert refused.value.code == 'not_finite'
+    with pytest.raises(SpatialError) as refused:
+        factorize(sparse.csc_matrix(np.zeros((3, 3))))
+    assert refused.value.code == 'singular_system'
