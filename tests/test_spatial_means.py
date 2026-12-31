@@ -244,7 +244,7 @@ def test_forms_that_the_editor_does_not_write_yet(small):
     at = np.linspace(0.1, 1, 7)
     for form, exact in (((1 + g * x) ** (1 / g), np.exp(np.log1p(small * at) / small)), (2 * (1 - sp.cos(g * x)) / g ** 2, (np.sin(small * at / 2) * 2 / small) ** 2),
                         ((sp.cosh(g * x) - sp.cosh(2 * g * x)) / g ** 2, -2 * np.sinh(1.5 * small * at) * np.sinh(small * at / 2) / small ** 2)):
-        best = kept(form, [{'x': at, 'g': small}])[0]
+        best = kept(form, [{'x': at, 'g': small}], {'g': small}, {'g': small, 'x': (0.0, 1.1)})[0]
         np.testing.assert_allclose(evaluate(best, {'x': at, 'g': small}), exact, rtol=1e-9)
         low, high = bounds(best, {'x': (at - 0.01, at + 0.01), 'g': small})
         assert np.all((low <= exact) & (exact <= high))
@@ -258,6 +258,48 @@ def test_a_window_between_the_centres_is_not_taken_for_lost_digits():
     """(sqrt((x-a)^2+c^2) - ...) is rounding at every centre, and 1 in a window thinner than a cell."""
     source = 'S_0/(2*d)*(sqrt((x-a+d)^2+c^2)-sqrt((x-a)^2+c^2)-sqrt((x-a-2*d)^2+c^2)+sqrt((x-a-3*d)^2+c^2))'
     assert produced(source, {'a': (0.402, 'm'), 'd': (1e-3, 'm'), 'c': (1e-9, 'm')}) == pytest.approx(3e-3, rel=1e-5)
+
+
+STEP = '(1+(x-a)/abs(x-a))/2'
+
+
+@pytest.mark.parametrize('source, values, exact', [
+    ('(x-a+abs(x-a))/(2*b)', {'a': (2.0, 'm')}, 0), (STEP, {'a': (2.0, 'm')}, 0), (STEP, {'a': (-1.0, 'm')}, 1), ('(a-x+abs(a-x))/(2*b)', {'a': (-0.7, 'm')}, 0),
+    ('(' + STEP + '-' + STEP.replace('a)', 'd)') + ')', {'a': (1.3, 'm'), 'd': (1.7, 'm')}, 0), ('(' + STEP + '-' + STEP.replace('a)', 'd)') + ')', {'a': (0.3, 'm'), 'd': (0.45, 'm')}, 0.15),
+    ('(1-1/(1+exp(2*(x-a)/d)))', {'a': (2.0, 'm'), 'd': (0.01, 'm')}, 0)])
+def test_a_zone_moved_out_of_the_body(source, values, exact):
+    """It is zero in the whole body, and was refused as if its digits were lost."""
+    if '*b)' in source:
+        values = {**values, 'b': (1.0, 'm')}
+    assert produced('S_0*' + source, values) == pytest.approx(exact, abs=1e-12)
+
+
+@pytest.mark.parametrize('least', [1e-9, 1e-12])
+def test_a_jump_of_the_conductivity_over_many_decades_keeps_its_digits(least):
+    """1 + (q - 1)(1 + tanh u)/2 is q beyond the jump, and there 1 - 1 is all that the computer sees of it."""
+    x, q = symbol('x'), sp.Rational(repr(least))
+    at = np.linspace(0.025, 0.975, 20)
+    for jump, exact in ((sp.tanh(50 * x - 15), np.tanh(50 * at - 15)), ((x - sp.Rational(3, 10)) / sp.Abs(x - sp.Rational(3, 10)), np.sign(at - 0.3))):
+        best, part, _ = kept(1 + (q - 1) * (1 + jump) / 2, [{'x': at}], {}, {'x': (0.0, 1.0)}, everywhere=True)
+        beyond = 1 / (1 + np.exp(2 * (50 * at - 15))) if jump.has(sp.tanh) else (1 - exact) / 2
+        np.testing.assert_allclose(evaluate(best, {'x': at}), least * (1 - beyond) + beyond, rtol=1e-9)
+        assert part < 1e-9
+
+
+def test_an_error_that_cannot_be_told_is_not_nothing():
+    """(log(1 + exp(a + g x)) - log(1 + exp(a)))/g is x/b for a large a, and was published as zero: exp(a) has no number."""
+    x, a, g = symbol('x'), symbol('a'), symbol('g')
+    at, data = np.linspace(0.025, 0.975, 20), {'a': 1000.0, 'g': 1e-14}
+    form = (sp.log(1 + sp.exp(a + g * x)) - sp.log(1 + sp.exp(a))) / g
+    best, part, _ = kept(form, [{'x': at, **data}], data, {'x': (0.0, 1.0), **data})
+    np.testing.assert_allclose(evaluate(best, {'x': at, **data}), at, rtol=1e-9)
+    assert part < 1e-9
+
+
+def test_an_expression_that_is_right_comes_back_as_it_is():
+    x = symbol('x')
+    for form in (1 + x, sp.exp(-x), sp.tanh(5 * x - 2) + 3, (1 + (x - 2) / sp.Abs(x - 2)) + 5 * x):
+        assert kept(form, [{'x': np.linspace(0.025, 0.975, 20)}], {}, {'x': (0.0, 1.0)})[0] is form
 
 
 def test_terms_that_balance_are_zero():

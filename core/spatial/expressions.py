@@ -532,6 +532,10 @@ def _scaled(expression, environment):
     if expression.func is sp.log:
         value, power = _scaled(expression.args[0], environment)
         return np.log(value) + (0.0 if power is None else power), None
+    if expression.func is Log1p:
+        value, power = _scaled(expression.args[0], environment)
+        whole = value if power is None else _times_exp(value, power)
+        return np.log1p(whole) if power is None else np.where(np.isposinf(whole), np.log(np.abs(value)) + power, np.log1p(whole)), None
     if expression.func in _NUMERIC:
         return _NUMERIC[expression.func](evaluate(expression.args[0], environment)), None
     raise SpatialError('unsupported_function', str(expression.func), 'The term ' + str(expression) + ' is not evaluated in space.')

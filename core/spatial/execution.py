@@ -27,6 +27,7 @@ RICHARDSON = 1.5    # 1/(1 - 3^-p) for p = 1; the factor of a second-order error
 RESIDUAL_TOLERANCE = 1e-10
 BALANCE_TOLERANCE = 1e-9
 BEYOND = 10.0       # errors of one step by which a value may pass the limits of its surroundings
+COVERED, NOTICED = 2.0, 1e-3    # times the estimated error, and of the range of a field: a difference inside a cell that is told
 SUPPLIED = 0.05         # of what the sources or the given fluxes supply: the most that two counts of it may differ
 LOOKS = 40              # instants between results at which the sides are compared with each other
 CHECK_TOLERANCE = 0.1   # tolerance of the steps on the check mesh, over the chosen one
@@ -289,24 +290,27 @@ def resolve(request):
     return _publish(model_id, problem, recipe, grid, data, times, systems, *found)
 
 
-def _uneven_in_time(problem, mesh, record):
+def _uneven_in_time(problem, mesh, record, frames, views, finer):
     """The sources and given amounts that changed much inside the cells at some step, as ``Coefficients.uneven``.
 
     What they gave while they did, inside a cell, must be a part that counts of what they gave to one: the tail of a pulse is not.
+    A smaller source counts too where it leaves the field further from the value of its cell than the estimated error says there.
     """
-    made, inside, found = *record.uneven, []
+    (made, inside, *_), found = record.uneven, []
     for i, field in enumerate(problem.fields):
         parts = [('source', None, slice(mesh.cells))] + [('condition', c.side, mesh.cells + mesh.on(c.side)) for c in problem.conditions if c.field == field]
         found += [(field, what, side) for what, side, at in parts if np.max(inside[i, at]) > RELEVANT * np.max(made[i, at])]
+        if (field, 'source', None) not in found and frames[0].within is not None and any(np.any(f.within[i] > COVERED * np.maximum(RICHARDSON * np.abs(a.values[i] - b.values[i]), NOTICED * record.spans[i])) for f, a, b in zip(frames, views, finer)):
+            found.append((field, 'source', None))
     return tuple(found)
 
 
-def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record):
+def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record, views, finer):
     """Notices of every instant after the start, once each, and those of the start itself."""
     if times is None:
         return notices(problem, data, grid, mesh, coefficients, frames[0].solution)
     found, marked = {}, set()
-    uneven = _uneven_in_time(problem, mesh, record)      # of every step
+    uneven = _uneven_in_time(problem, mesh, record, frames, views, finer) if problem.driven_in_time else ()      # of every step
     looks = [(t, n) for n, t in enumerate(times.instants) if n]
     if problem.driven_in_time:      # the sides may differ only between two results
         steps = seen['instants']
@@ -328,7 +332,7 @@ def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, fine
     mesh, coefficients, frames, views, record, seen, checks = chosen
     axes, rows, in_time = problem.axes, _field_rows(problem), times is not None
     lead, over = ([problem.time], lambda values: values) if in_time else ([], lambda values: values[0])
-    found, marked = _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record)
+    found, marked = _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record, views, finer[3])
     early = {}
     if in_time:
         early, more = time_layers(problem, data, mesh, coefficients, frames, times.instants)

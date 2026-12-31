@@ -35,6 +35,7 @@ MAX_WORK = 2e8              # steps times unknowns
 CORRECTIONS = 4             # of each stage
 LOOKS, SHARES = (np.polynomial.legendre.leggauss(8)[k] / 2 + (0.5, 0)[k] for k in (0, 1))      # places of a step where the supply is looked at apart from the stages
 SAME = 1e-12                 # of the duration: a turn nearer than this to a result is at that result
+GROUPS, HIGHEST = 10, 30.0  # of waves inside a cell: a spot as thin as a thousandth of it is 30 times higher than its spread
 SMALLEST = 1e-280         # a row of smaller numbers has no digits left to check: they end at 1e-308, far from a side that has just changed
 TINY = 1e-12                # of what the largest supply would make in the whole duration: a field that is still smaller has not begun to change
 ROUNDED = 1e-5              # with the 1e-9 that a balance may fail by, 1e-14 of the flows that it is made of: their rounding
@@ -49,7 +50,7 @@ class Forcing:
     ahead: object = lambda instants, inside: None   # told all the instants of a step before they are asked for
     allows: object = lambda begins, ends: True      # whether a step may go from one instant to the other
     peaks: tuple = ()           # instants at which each of them is about its largest
-    spreads: object = None      # (instant, inside) -> (2, m, cells and faces): their size, and how large they are inside a cell where they change much
+    spreads: object = None      # (instant, inside) -> (4, m, cells and faces): their size, how large they are inside a cell where they change much, their mean and their spread
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,7 @@ class Frame:
     stored: np.ndarray = None       # (m,): since the start
     made: np.ndarray = None         # (m,)
     left: np.ndarray = None         # (m, sides)
+    within: np.ndarray = None       # (m, n): about how far the field is, somewhere inside each cell, from the value of the cell, because of data that change there. None without such data
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,7 @@ class Record:
     path: tuple                 # (instants at which the steps begin, their sizes)
     given: tuple = None         # what the sources, and the sides with a given flux, supplied, each (2, m): by the stages, how far a finer look is from it in all the cells, and the sizes added
     highest: np.ndarray = None  # (m, cells and faces): of the sources and given amounts at any step
-    uneven: np.ndarray = None   # (2, m, cells and faces): ``Forcing.spreads`` added over the time
+    uneven: np.ndarray = None   # (4, m, cells and faces): ``Forcing.spreads`` added over the time
 
 
 def _growth(data):
@@ -89,6 +91,60 @@ def _growth(data):
     size = np.abs(values)
     noise = 1e-12 * np.max(size, axis=1, keepdims=True)      # equal rates come out as a pair that seems to turn slowly
     return float(np.max(np.where((np.real(values) > noise) | (np.abs(np.imag(values)) > 1e-4 * size), size, 0.0), initial=0.0))
+
+
+class _Within:
+    """What data that change inside the cells leave there, which no mean shows: about how much the field differs inside each cell from its mean.
+
+    A spot of amount a in a cell of size h is a(1 + 2 cos(2 pi x/h) + 2 cos(4 pi x/h) + ...), and diffusion takes away each wave of number k at
+    the rate K (2 pi k/h)^2/C. The waves are kept in groups k = 1, 2-3, 4-7, ..., as many as the height of the spot needs. How high it is follows
+    from the spread in the cell, once the slope that the cells beside it show is taken out: a smooth source leaves nothing.
+    """
+
+    def __init__(self, mesh, coefficients, fields):
+        self.mesh, axes = mesh, mesh.centres.shape[1]
+        self.capacity = coefficients.capacity
+        slowest = np.min(coefficients.diffusion, axis=0) if coefficients.diffusion.ndim == 3 else coefficients.diffusion
+        waves = 2.0 ** np.arange(GROUPS)
+        self.count = np.array([(4 * k - 1) ** axes - (2 * k - 1) ** axes for k in waves])
+        self.rate = (2 * np.pi * waves[:, None, None] / np.max(mesh.cell_sizes, axis=1)) ** 2 * slowest / self.capacity
+        self.left = np.zeros((GROUPS, fields, mesh.cells))
+        low, high = mesh.owner[:mesh.inner], mesh.neighbour[:mesh.inner]
+        self.sides, apart = (low, high), mesh.centres[high] - mesh.centres[low]
+        self.along = np.argmax(np.abs(apart), axis=1)
+        self.apart = apart[np.arange(mesh.inner), self.along]
+
+    def _excess(self, mean, spread):
+        """(how much higher than its mean, how far the mean is from those of the cells beside it)."""
+        (low, high), cells = self.sides, self.mesh.cells
+        count = np.maximum(np.bincount(low, minlength=cells) + np.bincount(high, minlength=cells), 1)
+        beside = (np.bincount(low, mean[high], cells) + np.bincount(high, mean[low], cells)) / count
+        slope, linear = (mean[high] - mean[low]) / self.apart, np.zeros(cells)
+        for axis in range(self.mesh.centres.shape[1]):
+            some = self.along == axis
+            total = np.bincount(low[some], slope[some], cells) + np.bincount(high[some], slope[some], cells)
+            linear += (total / np.maximum(np.bincount(low[some], minlength=cells) + np.bincount(high[some], minlength=cells), 1) * self.mesh.cell_sizes[:, axis]) ** 2 / 12
+        rest = np.sqrt(np.maximum(spread ** 2 - linear, 0.0))
+        rest = np.where(rest > np.sqrt(linear), rest, 0.0)
+        away = np.abs(mean - beside)
+        return np.clip(np.nan_to_num(np.sqrt(2) * rest * (rest / away), posinf=np.inf), rest, HIGHEST * rest), away
+
+    def pass_by(self, step, mean, spread):
+        """``mean``, ``spread``: (m, n), of the supplies of a step in each unit of volume and time."""
+        damped = np.exp(-self.rate * step)
+        self.left *= damped
+        if not np.any(spread):
+            return
+        with np.errstate(all='ignore'):
+            for i in range(len(mean)):
+                size = max(np.max(np.abs(mean[i])), np.max(spread[i]))
+                if not (size > 0 and np.isfinite(size)) or not np.any(spread[i]):
+                    continue
+                rest, away = self._excess(mean[i] / size, spread[i] / size)
+                for group, waves in enumerate(self.count):
+                    part = np.minimum(waves * away, rest) if group < GROUPS - 1 else rest
+                    rest = rest - part
+                    self.left[group, i] += part * size / self.capacity[i] * np.where(self.rate[group, i] * step > 1e-9, -np.expm1(-self.rate[group, i] * step) / self.rate[group, i], step)
 
 
 class _Walk:
@@ -112,7 +168,8 @@ class _Walk:
         self.factors, self.each = OrderedDict(), 0.0        # by level, and the MB of the latest
         self.stored, self.made, self.left = np.zeros(self.m), np.zeros(self.m), np.zeros((self.m, len(mesh.parts)))
         self.turned = np.zeros(self.m)      # all that was exchanged, to compare the accumulated balance
-        self.given, self.uneven = np.zeros((3, self.m, self.n + len(self.system.last))), np.zeros((2, self.m, self.n + len(self.system.last)))
+        self.given, self.uneven = np.zeros((3, self.m, self.n + len(self.system.last))), np.zeros((4, self.m, self.n + len(self.system.last)))
+        self.within = _Within(mesh, coefficients, self.m) if forcing is not None and forcing.spreads is not None and mesh.cell_sizes is not None else None
         self.largest = np.zeros_like(self.uneven[0])
         self.most = self.gross.max(axis=1)       # of the flows between cells
         self.balance, self.cell_balance, self.residual = np.zeros(self.m), np.zeros(self.m), 0.0
@@ -252,6 +309,8 @@ class _Walk:
         change, flows, made, rows, residual, self.spans, given, uneven, self.largest = found
         self.given += given
         self.uneven += uneven
+        if self.within is not None:
+            self.within.pass_by(step, uneven[2, :, :self.n] / step, uneven[3, :, :self.n] / step)
         self.values = self.values + change
         self.flowing += self.system.flows(change)
         self.reacting = self.reacting + self.system.reacted(change)
@@ -281,7 +340,7 @@ class _Walk:
         storing = self.producing - self.system.outflow(self.flows)
         values = self.values + self.reference[:, None]
         return Frame(Solution(values, self.flows, self.system.walls(values, leaving), self.producing, self.residual, self.balance, self.cell_balance, (None,) * self.m),
-                     storing, self.stored.copy(), self.made.copy(), self.left.copy())
+                     storing, self.stored.copy(), self.made.copy(), self.left.copy(), None if self.within is None else self.within.left.sum(axis=0))
 
     def begin(self):
         """The rates at the start, before any step."""

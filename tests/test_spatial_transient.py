@@ -1059,3 +1059,50 @@ def test_the_reader_refuses_other_units_and_other_recipes(sample, change):
     change(broken['procedencia']['spatial'])
     with pytest.raises(ErrorResultados):
         leer_resultados(broken)
+
+
+STEP, WINDOW = '(1+(t-t_a)/abs(t-t_a))/2', '((1+(t-t_a)/abs(t-t_a))/2-(1+(t-t_b)/abs(t-t_b))/2)'
+SWITCH = {'t_a': (3.0, 's'), 't_b': (4.0, 's')}
+
+
+@pytest.mark.parametrize('source, extra, exact', [
+    (WINDOW, {}, 1.0), (STEP, {}, 7.0), ('(1-' + STEP + ')', {}, 3.0), ('c*' + WINDOW, {'c': (2.0, '1')}, 2.0), ('c*' + STEP, {'c': (2.0, '1')}, 14.0),
+    ('x/b*' + WINDOW, {'b': (0.1, 'm')}, 0.5), ('(1+x/b)*' + WINDOW, {'b': (0.1, 'm')}, 1.5), ('(c+' + WINDOW + ')', {'c': (5.0, '1')}, 51.0),
+    ('(t-t_a+abs(t-t_a))/(2*t_b)', {}, 49 / 8)])
+def test_a_source_that_is_switched_in_time(source, extra, exact):
+    """The sign that stands for the switch does not name the time; it was taken for a number, and the source for zero."""
+    used = {n: v for n, v in SWITCH.items() if n in source}
+    result = alone('S_0*' + source, {'S_0': (1.0, 'kg/(m3*s)'), **used, **extra}, 20, (10, 's', 2, 1e-4))
+    assert of(result, 'field:' + RHO)[-1].mean() == pytest.approx(exact, rel=1e-6)
+    assert of(result, 'made:' + RHO)[-1] == pytest.approx(0.1 * exact, rel=1e-6)
+
+
+@pytest.mark.parametrize('kind, value, exact', [
+    ('flux', 'N_0*' + WINDOW, -1.0), ('flux', 'N_0*c*' + STEP, -14.0), ('value', 'r_0*' + WINDOW.replace('t_a', 't_1'), 1.0), ('value', 'r_0*c*' + STEP, 2.0),
+    ('exchange', 'r_0*' + STEP, 1 - math.exp(-7 * 0.01 / 0.1)), ('exchange', 'r_0*c*' + STEP, 2 - 2 * math.exp(-0.7)), ('exchange', 'r_0*' + WINDOW, math.exp(-0.6) * (1 - math.exp(-0.1)))])
+def test_a_side_that_is_switched_in_time(kind, value, exact):
+    """A body of 10 cm in which the field evens out at once. A given flux is the one that leaves."""
+    units = {'N_0': (0.1, 'kg/(m2*s)'), 'r_0': (1.0, 'kg/m3'), 'c': (2.0, '1'), 'h': (0.01, 'm/s'), 't_1': (1.0, 's'), **SWITCH}
+    if 't_1' in value:
+        units['t_b'] = (20.0, 's')
+    used = {n: v for n, v in units.items() if n in value or n == 'h' and kind == 'exchange'}
+    model = Species(sizes=('10',), transient=True, parameters=tuple((n, u) for n, (_, u) in used.items()))
+    {'flux': model.flux_on, 'value': model.temperature_on, 'exchange': lambda side, v: model.convection_on(side, 'h', v)}[kind]('left', value)
+    model.gradient_on('right')
+    model.start_at('0')
+    result = run(model, 20, {D: (100.0, DIFF), **used}, (10, 's', 2, 1e-5))
+    assert of(result, 'field:' + RHO)[-1].mean() == pytest.approx(exact, rel=2e-4)
+
+
+@pytest.mark.parametrize('source', [STEP, WINDOW, '(t-t_a+abs(t-t_a))/t_b'])
+def test_a_switch_after_the_end_gives_nothing(source):
+    values = {'S_0': (1.0, 'kg/(m3*s)'), **{n: v for n, v in {'t_a': (12.0, 's'), 't_b': (14.0, 's')}.items() if n in source}}
+    assert np.all(of(alone('S_0*' + source, values, 20, (10, 's', 2, 1e-4)), 'field:' + RHO) == 0)
+
+
+@pytest.mark.parametrize('width, told', [(1e-4, True), (3e-4, True), (0.05, False)])
+def test_a_thin_spot_beside_a_large_even_source(width, told):
+    """It gives less than 1 % of the supply of a cell, and with almost no diffusion the value at its centre is wrong by more than the estimate."""
+    source = 'S_0*(1+g*b/d*exp(-((x-x_0)/d)^2)*exp(-((t-t_m)/w_0)^2))'
+    values = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (0.005 if width < 0.01 else 0.05, '1'), 'b': (0.005, 'm'), 'd': (width, 'm'), 'x_0': (0.0525, 'm'), 't_m': (50.0, 's'), 'w_0': (5.0, 's')}
+    assert ('uneven_data' in codes(alone(source, values, 20, (100, 's', 1, 1e-4), 1e-11))) == told
