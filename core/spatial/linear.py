@@ -25,8 +25,9 @@ ACCURACY = 1e-10        # componentwise backward error of a solution
 MEMORY = 4_000          # MB that one linear system may use
 SHORT, LONGEST = 1.0, 120.0     # s: a direct solution predicted below SHORT is always taken; one above LONGEST never is
 SMALL = 2_000           # unknowns solved directly without a prediction
-ATTEMPTS = 3            # failures of the iteration after which refreshed values are solved directly
+ATTEMPTS = 3            # failures of the iteration in a row after which refreshed values are solved directly
 REFINEMENTS = 3         # of a direct solution that is not accurate enough
+EXCHANGES = 4           # times the memory of the LU that row exchanges may need, at most
 WALKED, BODIES = 500, 10         # cost: bodies with fewer unknowns are cheap; the largest ones stand for the rest
 LOG = logging.getLogger(__name__)
 _OBSERVED = ContextVar('linear_reports', default=None)
@@ -92,14 +93,16 @@ class Solver:
     """``solver(right) -> solution`` for a vector. ``refresh(matrix)`` takes new values.
 
     A refresh with the same pattern costs a fraction of the preparation when the iteration is used; the LU is made again.
-    The LU cannot be cancelled while it runs.
+    The LU cannot be cancelled while it runs. ``solutions`` is how many are expected with each matrix: many favour the LU.
+    A solution is accepted by its backward error. That cannot tell a singular matrix from one that is singular within
+    rounding, so a problem without one solution must be refused before it comes here.
     """
 
-    def __init__(self, matrix, method=None):
+    def __init__(self, matrix, method=None, solutions=3):
         self.report = {'method': None, 'unknowns': matrix.shape[0], 'reason': None, 'solutions': 0, 'iterations': 0, 'backwardError': None}
         if _OBSERVED.get() is not None:
             _OBSERVED.get().append(self.report)
-        self._asked, self._choice_made, self._failures = method, None, 0
+        self._asked, self._expected, self._choice_made, self._failures = method, solutions, None, 0
         self._ready, self._matrix, self._cost, self._solve, self._iterative = False, None, None, None, None
         self.refresh(matrix)
 
@@ -113,7 +116,7 @@ class Solver:
         if old is None or old.shape != matrix.shape or old.nnz != matrix.nnz or self._choice_made is None:
             self._cost, self._failures, iterative = None, 0, None
             self._choice_made = self._asked or self._choice()
-        if self._choice_made == ITERATIVE and self._failures < ATTEMPTS:
+        if self._choice_made == ITERATIVE and (self._failures < ATTEMPTS or not self._replaceable()):
             try:
                 if iterative is None:
                     iterative = Iterative(matrix)
@@ -139,13 +142,14 @@ class Solver:
             self.refresh(self._matrix)
         self.report['solutions'] += 1
         if self._iterative is not None:
+            self._ready = False     # until this ends: a cancellation can leave the groups half made
             try:
                 found, count, error = self._iterative.solve(right, ACCURACY)
                 self.report['iterations'] += count
                 self.report['backwardError'] = max(error, self.report['backwardError'] or 0.0)
+                self._ready, self._failures = True, 0
                 return found
             except NotConverged as error:
-                self._ready = False
                 self._fall_back(error)
                 self._factorize()
                 self._ready = True
@@ -162,18 +166,23 @@ class Solver:
         if self._matrix.shape[0] <= SMALL:
             return DIRECT
         (seconds, space), (other_seconds, other_space) = self._predicted()
-        if space <= MEMORY and seconds <= max(SHORT, other_seconds):
+        each = other_seconds / 4        # the iteration takes about as long to prepare as to solve once
+        if space <= MEMORY and seconds + 1e-4 * space * self._expected <= max(SHORT, each * (1 + self._expected)):
             return DIRECT
         if other_space > MEMORY:
             raise self._too_large()
         return ITERATIVE
+
+    def _replaceable(self):
+        seconds, space = self._predicted()[0]
+        return self._asked != ITERATIVE and space <= MEMORY and seconds <= LONGEST
 
     def _fall_back(self, error):
         """A failed iteration is replaced by the direct solution where that is possible, and it is said."""
         seconds, space = self._predicted()[0]
         self._iterative = None
         self._failures += 1
-        if self._asked == ITERATIVE or space > MEMORY or seconds > LONGEST:
+        if not self._replaceable():
             raise SpatialError('not_converged', 'spatial', 'The iterative solution of the ' + format(self._matrix.shape[0], ',') + ' discrete balances did not converge (' + str(error)
                                + '), and a direct solution, which would need about ' + format(space / 1000, '.2g') + ' GB and ' + format(seconds, '.2g')
                                + ' s, does not replace it. Choose fewer cells or review the data.') from error
@@ -199,6 +208,11 @@ class Solver:
 
     def _direct(self, right):
         """Solution by the factors, corrected where it is not accurate; other matrices than balances may need row exchanges."""
+        largest = float(np.max(np.abs(right), initial=0.0))
+        if largest == 0:
+            return np.zeros_like(right)
+        scale = 2.0 ** min(max(np.frexp(largest)[1], -1020), 1020)      # a power of two changes no digit
+        right = right / scale
         with np.errstate(all='ignore'):
             while True:
                 found = self._solve(right)
@@ -207,20 +221,21 @@ class Solver:
                     error = float(np.max(errors, initial=0.0))
                     if error <= ACCURACY:
                         self.report['backwardError'] = max(error, self.report['backwardError'] or 0.0)
-                        return found
+                        return scale * found
                     if turn < REFINEMENTS and np.isfinite(error):
                         found = found + self._solve(rest)
-                if self._pivots:
+                if self._pivots or EXCHANGES * self._predicted()[0][1] > MEMORY:
                     raise SpatialError('singular_system', 'spatial', 'The discrete system is singular, or too close to it, with these data.')
                 self._factorize(pivots=True)
 
 
-def factorize(matrix, method=None):
+def factorize(matrix, method=None, solutions=3):
     """A ``Solver``: a function ``right -> solution``. Raises a located refusal when the matrix is singular or too large.
 
     ``method`` (DIRECT or ITERATIVE) replaces the choice; an iteration that was asked for is not replaced when it fails.
+    ``solutions`` is the number expected with each matrix.
     """
-    return Solver(matrix, method)
+    return Solver(matrix, method, solutions)
 
 
 def pieces(count, first, second):

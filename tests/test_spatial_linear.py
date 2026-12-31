@@ -519,3 +519,59 @@ def test_who_gets_a_group():
     alone = np.random.default_rng(1).random(14 ** 3) < 0.3
     level = factorize((laplacian((14, 14, 14)) + sparse.diags(1e3 * alone)).tocsc(), ITERATIVE)._iterative.blocks[0].hierarchy.levels[0]
     assert np.all(level.group[alone] == level.count) and np.count_nonzero(level.group == level.count) < 1.1 * np.count_nonzero(alone)
+
+
+@pytest.mark.parametrize('method', [DIRECT, ITERATIVE])
+@pytest.mark.parametrize('shape, sink', [((400,), 100.0), ((400,), 1e6), ((1500,), 1e3), ((40, 40), 1e6), ((20, 20, 20), 1e6)])
+def test_a_strong_sink_through_the_finite_volumes(shape, sink, method, monkeypatch):
+    """The corrections of a decaying field are tiny: 1e-300 is a right side like any other."""
+    mesh = body(shape)
+    sides, walls = len(mesh.owner) - mesh.inner, np.zeros((1, len(mesh.owner) - mesh.inner))
+    held = (mesh.part == 0)[None]
+    data = Coefficients(np.ones((1, mesh.cells)), np.zeros((1, mesh.cells)), np.full((1, 1, mesh.cells), -sink * shape[0] ** 2), np.where(held, 1.0, 0.0), np.where(held, 0.0, 1.0), np.where(held, 1.0, 0.0), np.ones((1, sides)))
+    with monkeypatch.context() as patch:
+        patch.setattr(linear, 'factorize', lambda matrix, original=linear.Solver: original(matrix, method))
+        found = finite_volume.solve(mesh, data, ['u'])
+    assert found.residual < 1e-10 and found.cell_balance[0] < 1e-13
+    first = 2 / (sink + 1 + 2 - 1 / (1 + sink / 2 + np.sqrt(sink + sink ** 2 / 4)))      # half cell to the wall, then a power
+    assert found.values[0][0] == pytest.approx(first, rel=1e-9)
+
+
+def test_an_iteration_that_cannot_be_replaced_is_refused_every_time(monkeypatch):
+    solver = factorize(indefinite(60), ITERATIVE)
+    for _ in range(linear.ATTEMPTS + 2):
+        with pytest.raises(SpatialError) as refused:
+            solver(np.ones(3600))
+        assert refused.value.code == 'not_converged'
+    assert solver.refresh(laplacian((60, 60)))(np.ones(3600)) is not None and solver.report['method'] == ITERATIVE
+    monkeypatch.setattr(linear.Solver, '_choice', lambda self: ITERATIVE)
+    monkeypatch.setattr(linear, 'MEMORY', 0.1)
+    monkeypatch.setattr(linear, 'splu', None)
+    solver = factorize(indefinite(60))
+    for _ in range(linear.ATTEMPTS + 2):
+        with pytest.raises(SpatialError) as refused:
+            solver(np.ones(3600))
+        assert refused.value.code == 'not_converged'
+
+
+def test_cancelling_at_any_moment_of_a_solution_leaves_a_solver_that_answers():
+    along, across, right = laplacian((16, 16, 16), (1e4, 1, 1)), laplacian((16, 16, 16), (1, 1e4, 1)), np.random.default_rng(1).uniform(size=4096)
+    exact, asked = splu(across).solve(right), []
+    solver = factorize(along, ITERATIVE)
+    solver(right)
+    solver.refresh(across)
+    with stoppable(lambda: asked.append(1)):
+        solver(right)
+    assert solver._iterative.blocks[0].inherited is False       # the groups were made again inside the solution
+    for moment in range(1, len(asked) + 1, 5):
+        solver, count = factorize(along, ITERATIVE), []
+        solver(right)
+        solver.refresh(across)
+        with stoppable(lambda: count.append(1) or len(count) >= moment), pytest.raises(Cancelled):
+            solver(right)
+        assert np.allclose(solver(right), exact, rtol=1e-7)
+
+
+def test_many_solutions_with_one_matrix_favour_the_factorization():
+    matrix = laplacian((32, 32, 32))
+    assert factorize(matrix).report['method'] == ITERATIVE and factorize(matrix, solutions=100).report['method'] == DIRECT
