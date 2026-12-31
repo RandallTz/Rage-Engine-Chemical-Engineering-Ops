@@ -12,8 +12,8 @@ Conjunto de resultados v0. Genérico: no sabe de equipos ni de operaciones.
 
 - Un eje es una variable independiente: tiempo, coordenada, parámetro de una
   continuación, número de onda… (rol: tiempo | coordenada | parametro | otro).
-- Una serie depende de 0, 1 o 2 ejes; `valores` es un número, una lista o una
-  lista de listas con la forma de sus ejes (primer eje = índice exterior).
+- Una serie depende de 0, 1, 2 o 3 ejes; `valores` es un número o listas
+  anidadas con la forma de sus ejes (primer eje = índice exterior).
   Un valor no definido es null, nunca un número inventado.
 - Unidades SI con su dimensión exacta, del servicio único (core/unidades).
 """
@@ -124,8 +124,8 @@ def leer_resultados(dato):
         for k in s["ejes"]:
             if k not in largo:
                 _fallo(r + ".ejes", f"eje inexistente {k!r}")
-        if len(s["ejes"]) > 2:
-            _fallo(r + ".ejes", "una serie depende de 0, 1 o 2 ejes")
+        if len(s["ejes"]) > 3:
+            _fallo(r + ".ejes", "una serie depende de 0, 1, 2 o 3 ejes")
         _forma(s["valores"], [largo[k] for k in s["ejes"]], r + ".valores")
     for i, e in enumerate(dato["eventos"]):
         if e.get("ejeId") not in largo:
@@ -175,6 +175,12 @@ def leer_resultados(dato):
             read_network_streams(dato)
         except (ValueError, TypeError, KeyError) as error:
             _fallo('procedencia.networkStreams', str(error))
+    if 'spatial' in proc or proc.get('motor') == 'rage.spatial':
+        from .spatial import read_spatial
+        try:
+            read_spatial(dato)
+        except (ValueError, TypeError, KeyError, StopIteration) as error:
+            _fallo('procedencia.spatial', str(error) or 'Missing evidence.')
     if 'runTimeline' in proc:
         from .run_timeline import read_run_timeline
         try:

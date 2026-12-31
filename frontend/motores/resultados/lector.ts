@@ -10,6 +10,7 @@ import {readRunTimeline} from './runTimeline';
 import {readDomainMargins} from './domainMargins';
 import {readNotices} from './notices';
 import {readNetworkStreams} from './networkStreams';
+import {readSpatialEvidence} from './spatial';
 
 export class ErrorResultados extends Error { constructor(public ruta: string, motivo: string) { super(`${ruta}: ${motivo}`); } }
 const fallo = (ruta: string, motivo: string): never => { throw new ErrorResultados(ruta, motivo); };
@@ -38,7 +39,7 @@ export function leerResultados(dato: unknown): ConjuntoResultados {
     if (ids.has(s.id as string)) fallo(`series[${i}].id`, "identidad repetida");
     ids.add(s.id as string);
     const ejes = s.ejes as string[];
-    if (ejes.length > 2) fallo(`series[${i}].ejes`, "0, 1 o 2 ejes");
+    if (ejes.length > 3) fallo(`series[${i}].ejes`, "0, 1, 2 o 3 ejes");
     ejes.forEach(k => { if (!largo.has(k)) fallo(`series[${i}].ejes`, `eje inexistente ${k}`); });
     forma(s.valores, ejes.map(k => largo.get(k)!), `series[${i}].valores`);
   });
@@ -52,6 +53,7 @@ export function leerResultados(dato: unknown): ConjuntoResultados {
   if(provenance.domainMargins!==undefined)readDomainMargins(r as unknown as ConjuntoResultados,fallo);
   if(provenance.notices!==undefined)readNotices(r as unknown as ConjuntoResultados,fallo);
   if(provenance.networkStreams!==undefined)readNetworkStreams(r as unknown as ConjuntoResultados,fallo);
+  if(provenance.spatial!==undefined||provenance.motor==='rage.spatial')readSpatialEvidence(r as unknown as ConjuntoResultados,fallo);
   if(provenance.runTimeline!==undefined)readRunTimeline(r as unknown as ConjuntoResultados,fallo);
   return r as unknown as ConjuntoResultados;
 }

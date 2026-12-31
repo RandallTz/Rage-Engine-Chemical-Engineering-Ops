@@ -16,6 +16,7 @@ import CompilationSummary from './CompilationSummary';
 import { modelUrl } from './workflow';
 import styles from './workspace.module.css';
 import {currentFlowsheet,staleFlowsheet} from './flowsheetLifecycle';
+import {isSpatialModel} from './spatialSelection';
 import {InstanceNotices} from '../motor/PublishedNotice';
 
 export default function CompilationPanel({ id }: { id: string }) {
@@ -24,7 +25,7 @@ export default function CompilationPanel({ id }: { id: string }) {
   const [result, setResult] = useState<{ signature: string; report: CompilationReport;assessment?:ModelAssessment } | null>(null);
   const [failure, setFailure] = useState<{ signature: string; error:Error } | null>(null), [attempt, setAttempt] = useState(0);
   let body = '', preparationError = '';
-  if (model && !model.commonModel?.flowsheet) try { body = JSON.stringify(modelRequest(model, true)); } catch (error) { preparationError = (error as Error).message; }
+  if (model && !isSpatialModel(model) && !model.commonModel?.flowsheet) try { body = JSON.stringify(modelRequest(model, true)); } catch (error) { preparationError = (error as Error).message; }
   useEffect(() => {
     if (!body) return;
     const controller = new AbortController();
@@ -38,7 +39,8 @@ export default function CompilationPanel({ id }: { id: string }) {
     });
     return () => controller.abort();
   }, [body, signature, attempt,id]);
-  if (!model) return null;
+  // A spatial model shows its published problem and its mesh with its data.
+  if (!model || isSpatialModel(model)) return null;
   if (model.commonModel?.flowsheet) {
     const selected=currentFlowsheet(model);
     return <section className={styles.executionSelection} aria-label="Formulation entering Solve"><span className={styles.kicker}>Transform → Solve</span><h2>Formulation entering Solve</h2>

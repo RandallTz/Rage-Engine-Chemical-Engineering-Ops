@@ -798,6 +798,19 @@ Indexed results retain the common results format and indexed-network metadata. `
 
 Indexed material connections currently require the recorded discharge pressure and receiving-volume pressure to be equal positive prescribed values. Assembly rejects unequal or unresolved/variable pressures with `index_network_pressure_mismatch` at `indexSet.connections.<id>`; dynamic pressure coupling must be explicitly recorded before extending this admission. The same check applies to dynamic and steady network paths.
 
+## Spatial execution handoff (F7-S1, 30 December 2026)
+
+`{modelo|draft, spatialExecution}` goes to `/modelo/compilation` (preview `rage.spatial-discretization` v1) and to `/modelo/resolver` (result). `spatialExecution` is null, only in the preview, or the recipe `rage.spatial-execution` v1: `{format,version,sourceSignature,mesh,regions,values,fields}`.
+
+- `sourceSignature` covers the published spatial block and the applied operations, not the model identity: a copy keeps its recipe, and a changed deduction makes it `outdated_recipe`.
+- `mesh` gives, for each coordinate, `{cells,ratio}` or explicit edges. `regions` are named boxes. `values` holds `{text,unit}` for each published quantity that is uniform; `fields` holds, for a quantity that depends on position, `{unit,background,regions}`. An empty text is missing data, never zero.
+- The preview lists `fields[]`, one row per unknown with its symbol, family, units, balance and flux law, and `sides[]`, `data[]` and `scheme[]` for all of them; apart from `family`, nothing in it depends on the physical family. The largest mesh it states is shared by the fields.
+- The sheet stores the recipe under the optional key `spatialSelection` `{version:1,recipe}`. Sheets without it keep their signature. With it, the recipe enters the sheet signature, so new data outdate a saved result.
+
+The mesh behind the recipe is `rage.mesh` v1, internal to Python (`core/spatial/mesh.py`): `volumes`, `centres`, `regions`, `owner`, `neighbour`, `areas`, `normals`, `face_centres`, `owner_distance`, `neighbour_distance`, `parts` and `part`. Inner faces come first, and a normal points from owner to neighbour. It has no dimension limit and no notion of rows; the structured mesh is one producer.
+
+The design, capability matrix, limits and refusals are in the [roadmap](../engine/multiphysics-roadmap.md#f7-s1-spatial-execution-on-structured-meshes-design-30-december-2026-dec-spatial-2d-start).
+
 ## Flowsheet of recorded template instances (Demo 0.2, 6 November 2026)
 
 The optional top-level `flowsheet` is `rage.flowsheet` version 1: `{format, version, id, templates, instances, connections, exposures, recycles}`. It is additive: existing documents, `template`, `indexSet` and their formats are unchanged. The carrying common model is a shell: `volumenes`, `corrientes` and `intercambios` are empty, `motores` is `{}`, `matematico` is null and it carries no `template` or `indexSet`. Its temporal `estudio` (horizon datum in seconds, method, samples, tolerances) is shared by every instance.

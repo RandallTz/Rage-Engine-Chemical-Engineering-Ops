@@ -64,7 +64,7 @@ export const transformationSourceSignature=(h:HojaMotor)=>physicalExecutionSigna
  * signature is stored in the sheet (`resultadoRef.firma`) and as a result key. Pinned as its SHA-256 it keeps the same
  * identity (any change of the model or of the selection changes it) without exceeding the browser quota. */
 export const compactSelectionSignature=(text:string)=>`sha256:${steadySignature(text)}`;
-export const firmaHoja=(h:HojaMotor)=>h.flowsheetSelection?compactSelectionSignature(JSON.stringify([physicalExecutionSignature(h),"flowsheet-selection-v1",h.flowsheetSelection])):h.indexedSelection?compactSelectionSignature(JSON.stringify([physicalExecutionSignature(h),'indexed-selection-v1',h.indexedSelection])):h.transformation?JSON.stringify([physicalExecutionSignature(h),'selected-transformation-v1',h.transformation]):physicalExecutionSignature(h);
+export const firmaHoja=(h:HojaMotor)=>h.spatialSelection?compactSelectionSignature(JSON.stringify([physicalExecutionSignature(h),'spatial-selection-v1',h.spatialSelection])):h.flowsheetSelection?compactSelectionSignature(JSON.stringify([physicalExecutionSignature(h),"flowsheet-selection-v1",h.flowsheetSelection])):h.indexedSelection?compactSelectionSignature(JSON.stringify([physicalExecutionSignature(h),'indexed-selection-v1',h.indexedSelection])):h.transformation?JSON.stringify([physicalExecutionSignature(h),'selected-transformation-v1',h.transformation]):physicalExecutionSignature(h);
 export async function resolverHoja(h:HojaMotor,opciones:{signal?:AbortSignal;progreso?:(v:number)=>void}={}){
   if(h.equationWorkbench?.cursor)throw new Error('Equation operations require Python compilation; this legacy browser route is not connected.');
   ensureInventoryExecution(h);

@@ -116,13 +116,13 @@ function OrdinaryDerivedExecution({model}:{model:HojaMotor}){
 
 }
 
-/** PDE-5: the published spatial model, read-only. Python owns the publication; nothing is discretized here (F7). */
+/** PDE-5: the published spatial model, read-only. Python owns the publication; SpatialWorkspace discretizes the forms that F7 executes. */
 export function SpatialPublicationView({spatial,report}:{spatial:SpatialPublication;report:EquationWorkbenchReport}){
   const title=(id:string)=>report.equations.find(row=>row.id===id)?.title??id;
   const rows=(ids:SpatialPublication['fieldEquations'])=>ids.map(row=>{const equation=report.equations.find(e=>e.id===row.equationId);return {...equation!,derivation:{...equation!.derivation,inputTitles:equation!.derivation.inputIds.map(title)},description:[row.coordinates.length?'Depends on '+row.coordinates.join(', '):'',row.operators.length?'Operators: '+row.operators.join(', '):''].filter(Boolean).join(' · ')};});
   return <section className={styles.executionSelection} aria-label="Spatial model">
     <h2>Spatial model · requires discretization</h2>
-    <p>The selected equations keep spatial derivatives on a declared domain. Spatial discretization (mesh and finite-volume or finite-element states) is deferred, so Solve rejects this model with the located reason below. The physical deduction stays in Model.</p>
+    <p>The selected equations keep spatial derivatives on a declared domain. The Engine can put a mesh on steady heat conduction in a wall or a rectangle. It has no mesh for this form yet, so Solve rejects it with the located reason below. The physical deduction stays in Model.</p>
     {spatial.domains.map(domain=><dl key={domain.id} aria-label={'Spatial domain '+domain.id}><dt>Domain</dt><dd>{domain.id} · {domain.chart} chart</dd>
       {domain.coordinates.map(c=><div key={c.name}><dt>{c.name}</dt><dd>{c.lowerOpen?'(':'['}{c.lower}, {c.upper}{c.upperOpen?')':']'} {c.unit} (SI)</dd></div>)}
       {domain.parts.map(part=><div key={part.name}><dt>Boundary {part.name}</dt><dd>{part.coordinate} = {part.point} · outward normal {part.outwardNormal<0?'−':'+'}e<sub>{part.coordinate}</sub></dd></div>)}</dl>)}

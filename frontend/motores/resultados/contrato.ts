@@ -3,7 +3,7 @@
  * con unidad SI y dimensión exacta; ningún campo sabe de equipos u operaciones. */
 export type DimensionJSON = Record<string, { n: number; d: number }>;
 export type Eje = { id: string; nombre: string; rol: "tiempo" | "coordenada" | "parametro" | "otro"; unidadSI: string; dimension: DimensionJSON; valores: number[] };
-/** valores: número (sin ejes), lista (un eje) o lista de listas (dos ejes; el primero es el índice exterior). null = no definido. */
+/** valores: número (sin ejes), lista (un eje) o listas anidadas (dos o tres ejes; el primero es el índice exterior). null = no definido. */
 export type Valores = number | null | (number | null)[] | (number | null)[][];
 export type Serie = {
   id: string; nombre: string; unidadSI: string; dimension: DimensionJSON; magnitudes: string[]; ejes: string[]; valores: Valores;
@@ -28,6 +28,7 @@ export type ConjuntoResultados = {
     notices?: import('./notices').ResultNotices;
     /** State of each stream of a steady network, in SI. */
     networkStreams?: import('./networkStreams').NetworkStreams;
+    spatial?: import('./spatial').SpatialEvidence;
     physicalCertification?: import('../../app/motor/contratoEnsamblajeV2').CertificacionV2 | null;
     equilibrium?: NonNullable<import('../../app/motor/contratoEnsamblajeV2').RespuestaResolucionV2['resultados']>;
     diagnostics?: {codigo:string; estado:string; mensaje:string; variableIds:string[]; origen:{propietarioId:string; ruta:string}}[] };

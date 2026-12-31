@@ -125,6 +125,16 @@ def _not_converged(error):
     return False
 
 
+def _spatial_request(body, *, solve):
+    """Transform preview or solution of a published spatial model (core/spatial)."""
+    from core.spatial import prepare, resolve
+    from core.unidades import ErrorUnidad
+    try:
+        return resolve(body) if solve else prepare(body)
+    except (ErrorModelo, ErrorUnidad, ValueError, KeyError, TypeError, NotImplementedError) as error:
+        raise _flowsheet_failure(error) from error
+
+
 def _is_flowsheet(body, key):
     return isinstance(body, dict) and isinstance(body.get(key), dict) and 'flowsheet' in body[key]
 
@@ -383,6 +393,8 @@ def _inverse_steady(body, model):
 def resolver_modelo(cuerpo: Any = Body(...)):
     if isinstance(cuerpo, dict) and 'flowsheetExecution' in cuerpo:
         return _flowsheet_request(cuerpo, solve=True)
+    if isinstance(cuerpo, dict) and 'spatialExecution' in cuerpo:
+        return _spatial_request(cuerpo, solve=True)
     if _is_flowsheet(cuerpo, 'modelo'):
         raise HTTPException(422, FLOWSHEET_GUARD)
     if isinstance(cuerpo, dict) and 'indexedExecution' in cuerpo:
@@ -488,6 +500,8 @@ def model_assessment(body: Any = Body(...)):
 def describe_compilation(cuerpo: Any = Body(...)):
     if isinstance(cuerpo, dict) and 'flowsheetExecution' in cuerpo:
         return _flowsheet_request(cuerpo, solve=False)
+    if isinstance(cuerpo, dict) and 'spatialExecution' in cuerpo:
+        return _spatial_request(cuerpo, solve=False)
     if _is_flowsheet(cuerpo, 'modelo'):
         raise HTTPException(422, FLOWSHEET_GUARD)
     if isinstance(cuerpo, dict) and 'indexedExecution' in cuerpo:

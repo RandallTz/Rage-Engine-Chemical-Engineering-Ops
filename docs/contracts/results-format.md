@@ -24,7 +24,7 @@ Field names are part of the published JSON format and stay in Spanish ([docs/rep
 The shared publisher is `backend/assembly_results.py`, reused by native v2 and `core/compilador/network_results.py`; the latter integrates through common RK45/BDF. Native routes and their existing certificate warning remain unchanged until the compatibility-adapter step. Full adapter identity aliases and the remaining supercritical-water parity finding are tracked in [the migration contract](../engine/dynamic-assembly.md#13-v2-compatibility-adapter-contract).
 
 - **Axis (`eje`):** any independent variable: time, a coordinate, the parameter of a continuation, a wave number…
-- **Series:** depends on 0, 1 or 2 axes. Its `valores` have the shape of those axes (the first one is the outer index), and `null` means "not defined", never an invented number.
+- **Series:** depends on 0, 1, 2 or 3 axes (3 only for spatial fields). Its `valores` have the shape of those axes (the first one is the outer index), and `null` means "not defined", never an invented number.
 - **Units:** SI, with their exact dimension, given by the units service ([docs/contracts/units-service.md](units-service.md)).
 - **No bias:** no field knows about tanks, columns or reactors. The physical origin of a series is stated by `propietarioId`, `componenteId` and `faseId`, as data.
 
@@ -188,3 +188,11 @@ Results v0 and every other key are unchanged: a result without `runTimeline` rea
 - The timeline does not enter the physical signature here. A run session (Demo 0.3 C7) binds it into `procedencia.firma` only; `procedencia.compilation` keeps the formulation signature, which the nonlinear and DAE evidence blocks are checked against. The preview rows sent during a live run are not a result.
 
 Verification: `tests/test_run_timeline_results.py` (every termination reason, the status rule, every rejection, the v0 reading, the chart conversion of a repeated time) and `frontend/motores/resultados/verificar_run_timeline.mjs`, which the pytest runs on the same cases and which compares the TypeScript verdict with the Python one and plots the repeated time through `prepareCharts`.
+
+## Spatial field (`procedencia.spatial` v1, F7-S1, 31 December 2026)
+
+A result of motor `rage.spatial` is an ordinary v0 result with one axis of role `coordenada` per coordinate (one to three), whose values are the cell centres. For each field `f` it publishes `field:<f>` and one `flux:<f>:<axis>` per coordinate on those axes, and the totals `total:<f>:<side>`, `side_flux:<f>:<side>`, `side_value:<f>:<side>` and `production:<f>`. A total is positive when it leaves the body. It is per square metre with one coordinate, per metre of depth with two, and whole with three. The names state no physics; the interface words them by the family of the balance.
+
+`procedencia.spatial` adds what a chart and a check need: the recipe, the cell edges and names of the axes, the symbol, family and units of each field, the sides with the ids of their series, the error estimate by field, the number of cells, and the notices `{code, field, sides, message}`. The checks are `linear_residual`, and per field `balance:<f>`, `cell_balance:<f>` and, when it applies, `maximum_principle:<f>`. Python (`core/resultados/spatial.py`) and TypeScript (`frontend/motores/resultados/spatial.ts`) read it strictly: the centres must follow from the edges, every side occurs once for each field with its total, and a solved result must carry its checks within their tolerances. The reader does not solve the problem again, so it cannot detect a field that was altered consistently with its totals. The error is an estimate from a mesh cut in three, not a bound. Results without the key read as before.
+
+Verification: `tests/test_spatial_execution.py`, `tests/test_spatial_generality.py`, `frontend/verify_spatial_execution.mjs` on a sample that the same test keeps current, and `frontend/modules/field-map/verify_field_map.mjs`.
