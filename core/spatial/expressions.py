@@ -231,7 +231,10 @@ def gathered(expression):
 def evaluate(expression, environment):
     """Value of a coefficient; ``environment`` maps names to numbers or arrays that broadcast together."""
     value, power = _scaled(expression, environment)
-    return value if power is None else value * np.exp(power)
+    if power is None:
+        return value
+    half = np.where(np.abs(power) > 700, power / 2, 0.0)        # the exponential alone may have no number while the product has one
+    return value * np.exp(power - half) * np.exp(half)
 
 
 def _scaled(expression, environment):

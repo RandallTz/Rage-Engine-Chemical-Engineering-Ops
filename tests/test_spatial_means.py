@@ -147,6 +147,35 @@ def test_a_high_power_of_a_quotient_with_a_number(scale, w, power):
         assert found.sum() / 10 == pytest.approx(sign * 1e6 / (power + 1), rel=1e-6)
 
 
+def test_high_powers_of_two_coordinates_and_exponentials_beside_a_number():
+    """Factors with different exponents, none of which can be written: together they keep a value and bounds."""
+    x, y, w = map(symbol, ('x', 'y', 'w'))
+    edges = np.linspace(0, 1e-4, 6)
+    low, high = (np.meshgrid(e, e) for e in (edges[:-1], edges[1:]))
+    box = ({'x': low[0].ravel(), 'y': low[1].ravel()}, {'x': high[0].ravel(), 'y': high[1].ravel()})
+    found, _ = means([(x / w) ** 100 * (y / w) ** 60, ((x ** 2 + y ** 2) / (2 * w ** 2)) ** 50], {'w': 1e-4}, *box, 'test')
+    exact = quad(lambda a: math.cos(a) ** -102.0 / 102, 0, math.pi / 4, epsabs=0, epsrel=1e-11)[0] * 2 / 2 ** 50
+    assert found.mean(axis=1) == pytest.approx([1 / (101 * 61), exact], rel=1e-6)
+    edges = np.linspace(0, 0.082, 11)
+    found, _ = means([(sp.exp(x / w) / 3600) ** 100], {'w': 0.01}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+    assert found.mean() == pytest.approx(math.exp(820 - 100 * math.log(3600)) / 820, rel=1e-6)
+
+
+def test_bounds_hold_the_values_of_random_high_powers():
+    x, w = symbol('x'), symbol('w')
+    random = np.random.default_rng(4)
+    bases = (x / w, (x - w) / (3600 * w), (x + 2 * w) / w, x ** 2 / w ** 2 + 1, 1 / (x / w + 3), sp.exp(x / w) / 3, 1 - x / w)
+    for _ in range(150):
+        size, begin = 10 ** random.uniform(-5, 4), random.uniform(-1.5, 1.2)
+        e = sp.Integer(random.choice([1, -5, 1000000])) * sp.Mul(*(bases[random.integers(len(bases))] ** int(random.choice([99, 100, -100, 45, 3])) for _ in range(random.integers(1, 4))))
+        ends = begin * size, (begin + 10 ** random.uniform(-3, 0.3)) * size
+        with np.errstate(all='ignore'):
+            low, high = bounds(e, {'w': size, 'x': ends})
+            values = np.asarray(evaluate(e, {'w': size, 'x': np.linspace(*ends, 41)}), dtype=float)
+        values, room = values[np.isfinite(values)], 1e-9 * max(abs(low), abs(high))
+        assert np.all((low - room <= values) & (values <= high + room)), e
+
+
 def test_a_source_without_a_finite_amount_is_refused():
     refused('not_integrated', lambda: heated('S_0*(w/x)^2', {'S_0': 1.0, 'w': 0.01}, 20))
 
