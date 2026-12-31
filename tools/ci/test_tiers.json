@@ -429,7 +429,7 @@
     "test_spatial_publication.py": 28.0,
     "test_spatial_execution.py": 14.0,
     "test_spatial_generality.py": 9.0,
-    "test_spatial_means.py": 38.0,
+    "test_spatial_means.py": 115.0,
     "test_spatial_references.py": 6.0,
     "test_pde_acceptance.py": 183.0,
     "test_pde_thermodynamics.py": 187.1,

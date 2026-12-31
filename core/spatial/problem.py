@@ -24,7 +24,7 @@ from core.unidades import interpretar
 from core.unidades.servicio import dimension_json
 
 from .errors import SpatialError
-from .expressions import FLUX, FREE, SLOPE, VALUE, Reader, symbol
+from .expressions import FLUX, FREE, SLOPE, VALUE, Reader, as_written, symbol
 
 ABSOLUTE = {'Theta': {'n': 1, 'd': 1}}      # the only dimension whose values have an absolute zero that affine units move
 
@@ -204,12 +204,12 @@ def _flux_law(graph, equation_id, symbols):
     if len(candidates) != 1:
         _fail('several_potentials', law, law + ': the flux law acts on an expression in which no single published field can be recognized.')
     field = candidates[0]
-    return law, field, sp.cancel(sp.together(-factor * sp.diff(potential, symbol(field))))
+    return law, field, as_written(-factor * sp.diff(potential, symbol(field)), symbol(field))
 
 
 def _coefficient(expression, gradient, law):
     mark = sp.Dummy('gradient')
-    marked = sp.expand(expression.xreplace({gradient: mark}))
+    marked = expression.xreplace({gradient: mark})
     factor = sp.diff(marked, mark)
     if factor.has(mark) or sp.expand(marked - factor * mark) != 0:
         _fail('unsupported_flux', law, law + ': the flux is not proportional to a gradient.')
@@ -330,7 +330,7 @@ def _balance(graph, reader, equation, axes, unknowns, law, definitions, names, u
               + law_id + ') times one constant, so the flux of the equation is not known.')
 
     def scaled(key):
-        return sp.cancel(sp.together(form.get(key, sp.S.Zero) / ratios[0]))
+        return as_written(form.get(key, sp.S.Zero) / ratios[0])
     flux = graph.nodes[law_id].equation.lhs
     unit = _known_unit(flux, units)
     if unit is None:
@@ -351,7 +351,7 @@ def _conditions(graph, reader, document, domain, axes, unknowns, laws):
         end = 'lower' if condition['ubicacion']['extremo'] == 'desde' else 'upper'
         part = parts.get((axis, end), {'name': axis + ' ' + end, 'outwardNormal': -1 if end == 'lower' else 1})
         left, right = (reader.read(condition['ecuacion'][k], place) for k in ('izquierda', 'derecha'))
-        form = {key: sp.expand(left.get(key, sp.S.Zero) - right.get(key, sp.S.Zero)) for key in {*left, *right}}
+        form = {key: as_written(left.get(key, sp.S.Zero) - right.get(key, sp.S.Zero)) for key in {*left, *right}}
         form = {key: value for key, value in form.items() if value != 0}
         fields = sorted({key[1] for key in form if key != FREE})
         if not fields:

@@ -30,6 +30,14 @@ class Coefficients:
     gamma: np.ndarray           # (m, b)
     face_diffusion: np.ndarray  # (m, b), as it occurs in the condition
     uneven: tuple = ()          # (field, what, side or None) of the data that change much inside a cell
+    along: np.ndarray = None    # (m, n, axes): the coefficient of the flux along each axis, when it changes inside the cells; None is ``diffusion`` along all
+    apart: tuple = ()           # per field, how far the two limits of what passes through a cell are from each other; empty is nothing
+
+    def normal(self, mesh, field, cells, faces):
+        """The coefficient of the flux of the given cells across the given faces, which lie along the axes when it depends on the direction."""
+        if self.along is None:
+            return self.diffusion[field, cells]
+        return self.along[field, cells, np.argmax(np.abs(mesh.normals[faces]), axis=1)]
 
 
 @dataclass(frozen=True)
@@ -166,9 +174,8 @@ def solve(mesh, data, names):
     conductance, half, exchange, supplied = [], [], [], []
     for i, (fixed, coefficient, supply, value) in enumerate(sides):
         check()
-        k = data.diffusion[i]
-        through = inside / (mesh.owner_distance[:inner] / k[low] + mesh.neighbour_distance / k[high])
-        near = k[last] / mesh.owner_distance[inner:]
+        through = inside / (mesh.owner_distance[:inner] / data.normal(mesh, i, low, slice(inner)) + mesh.neighbour_distance / data.normal(mesh, i, high, slice(inner)))
+        near = data.normal(mesh, i, last, slice(inner, None)) / mesh.owner_distance[inner:]
         total = near + coefficient
         conductance.append(through)
         half.append(near)

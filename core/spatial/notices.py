@@ -33,7 +33,7 @@ def notices(problem, data, grid, mesh, coefficients, solution):
         if np.ptp(values) > 1e-12 * np.max(np.abs(values)):
             _of_field(problem, data, grid, coefficients.diffusion[number].reshape(grid.shape), balance.field, noter(balance.field))
     _layers(problem, mesh, coefficients, solution, noter)
-    _uneven(problem, coefficients, noter)
+    _uneven(problem, coefficients, solution, noter)
     return rows, marked
 
 
@@ -45,7 +45,7 @@ def _layers(problem, mesh, coefficients, solution, noter):
     """
     inner, reaction = mesh.inner, coefficients.reaction
     low, high = mesh.owner[:inner], mesh.neighbour
-    left, right = coefficients.diffusion[:, low] / mesh.owner_distance[:inner], coefficients.diffusion[:, high] / mesh.neighbour_distance
+    left, right = (np.stack([coefficients.normal(mesh, i, cells, slice(inner)) for i in range(len(problem.fields))]) / reach for cells, reach in ((low, mesh.owner_distance[:inner]), (high, mesh.neighbour_distance)))
     between = (left * solution.values[:, low] + right * solution.values[:, high]) / (left + right)
     cells = np.concatenate([mesh.owner[inner:], low, high])
     size = 2 * np.concatenate([mesh.owner_distance[inner:], mesh.owner_distance[:inner], mesh.neighbour_distance])
@@ -55,12 +55,12 @@ def _layers(problem, mesh, coefficients, solution, noter):
     for i, field in enumerate(problem.fields):
         rate = -reaction[i, i, cells]
         with np.errstate(over='ignore', under='ignore'):
-            depth = np.sqrt(coefficients.diffusion[i, cells] / np.where(rate > 0, rate, np.inf))
+            depth = np.sqrt(coefficients.normal(mesh, i, cells, face) / np.where(rate > 0, rate, np.inf))
             away = np.abs(coefficients.source[i, cells] + np.einsum('jn,jn->n', reaction[i][:, cells], faces)) / np.where(rate > 0, rate, np.inf)
             thin = (rate > 0) & (size > LAYER_LIMIT * depth) & (away > 1e-9 * np.max(np.abs(np.concatenate([solution.values[i], solution.boundary_values[i]]))))
             if not np.any(thin):
                 continue
-            missing = np.where(thin, mesh.areas[face] * coefficients.diffusion[i, cells] * away / np.where(depth > 0, depth, 1.0), 0.0)
+            missing = np.where(thin, mesh.areas[face] * coefficients.normal(mesh, i, cells, face) * away / np.where(depth > 0, depth, 1.0), 0.0)
         flows = {mesh.parts.index(c.side): float(np.sum(np.abs(solution.flows[i, inner + mesh.on(c.side)]))) for c in problem.conditions if c.field == field and c.kind in DRIVEN}
         others = float(np.sum(np.abs(solution.production[i])))
         least = min(flows.values(), default=others)
@@ -96,13 +96,42 @@ def _layers(problem, mesh, coefficients, solution, noter):
                      + ' may be far from exact, and their estimated errors too low. Use smaller cells there.')
 
 
-def _uneven(problem, coefficients, noter):
-    """Data that change much inside a cell: their amount is exact, but the field beside them is not followed."""
-    for field in problem.fields:
+def _reached(problem, coefficients, first):
+    """The fields whose balance contains ``first``, by themselves or through others."""
+    found, coupled = {first}, np.any(coefficients.reaction != 0, axis=2)
+    while True:
+        more = {i for i in range(len(problem.fields)) if any(coupled[i, j] for j in found)} | found
+        if more == found:
+            return found
+        found = more
+
+
+def _uneven(problem, coefficients, solution, noter):
+    """Data that change much inside a cell: the amount of a source is exact, but the field beside it is not followed.
+
+    A flux coefficient that changes along and across the flow inside one cell gives only two limits of what passes. Then the
+    flows of its field, and of those that depend on it, have no estimate.
+    """
+    limited = {}
+    for i, wide in enumerate(coefficients.apart):
+        values = np.concatenate([solution.values[i], solution.boundary_values[i]])
+        if wide > RELEVANT and np.ptp(values) > 1e-12 * np.max(np.abs(values)):
+            for j in _reached(problem, coefficients, i):
+                limited[j] = max(limited.get(j, (0.0, i)), (wide, i))
+    for number, field in enumerate(problem.fields):
         rows = [('its ' + what if side is None else 'what is given on ' + side) for name, what, side in coefficients.uneven if name == field]
+        text, sides = [], []
         if rows:
-            noter(field)('uneven_data', [], 'In the balance of ' + field + ', ' + ' and '.join(rows) + (' change' if len(rows) > 1 else ' changes') + ' much inside one cell. The amount in each cell is integrated exactly, '
-                         'but ' + field + ' next to the change is only a mean, and its estimated error may be too low there. Use smaller cells where the data change.')
+            text.append('In the balance of ' + field + ', ' + ' and '.join(rows) + (' change' if len(rows) > 1 else ' changes') + ' much inside one cell. Sources and given amounts are integrated over each cell, '
+                        'but ' + field + ' next to the change is only a mean, and its estimated error may be too low there. Use smaller cells where the data change.')
+        if number in limited:
+            wide, cause = limited[number]
+            sides = [c.side for c in problem.conditions if c.field == field and c.kind in DRIVEN]
+            text.append('The flux coefficient of ' + problem.fields[cause] + (' or its exchange with the surroundings' if any(c.kind == 'exchange' and c.field == problem.fields[cause] for c in problem.conditions) else '')
+                        + ' changes inside one cell in a way for which only two limits of what passes are known, and they differ by ' + format(100 * wide, '.2g') + ' %. The middle is used. '
+                        + ('The totals of ' + ', '.join(sides) + ' have no estimated error, and that of ' if sides else 'The estimated error of ') + field + ' may be too low. Use cells that follow the change.')
+        if text:
+            noter(field)('uneven_data', sides, ' '.join(text))
 
 
 def _edge(grid, places):
