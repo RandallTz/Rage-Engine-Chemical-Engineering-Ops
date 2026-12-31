@@ -79,6 +79,11 @@ export function addSheet(board: Board, above: string | null = null, name?: strin
   const at = above === null ? board.sheets.length : board.sheets.findIndex((s) => s.id === above) + 1, sheets = [...board.sheets];
   sheets.splice(at, 0, { id, name: name ?? `Sheet ${n}`, kind: 'free', paper, visible: true, marks: [] }); return { board: { ...board, sheets }, id };
 }
+/** Over the others. Refused as a whole when they do not fit. */
+export function appendSheets(board: Board, sheets: Sheet[]): Board {
+  if (board.sheets.length + sheets.length > LIMITS.sheets) throw new BoardError('board', `There can be up to ${LIMITS.sheets} sheets, and these would make ${board.sheets.length + sheets.length}. Nothing was added.`);
+  return { ...board, sheets: [...board.sheets, ...sheets] };
+}
 export const removeSheet = (board: Board, id: string): Board => ({ ...board, sheets: board.sheets.filter((s) => s.id !== id || s.kind === 'host') });
 /** Up is towards the person. */
 export function raise(board: Board, id: string, by: 1 | -1): Board {

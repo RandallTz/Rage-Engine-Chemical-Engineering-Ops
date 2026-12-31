@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { BlockDiagram, type DiagramEnd, type DiagramView } from '../../modules/block-diagram';
 import { isTextEditing } from '../../modules/unsaved-changes';
-import { addSheet, BoardTools, dropMarks, FIRST_PENCIL, newId, putMark, saveImage, SheetMarks, shrink, updateSheet, Whiteboard, type Mark } from '../../modules/whiteboard';
+import { addSheet, BoardTools, dropMarks, FIRST_PENCIL, newId, paperClass, putMark, saveImage, SheetMarks, shrink, updateSheet, Whiteboard, type Mark } from '../../modules/whiteboard';
 import { isPending, type Finding } from './document/checks';
 import { levelInside, type Plant } from './document/contract';
 import { addBlock, addMaterial, childrenOf, connect, findBlock, follow, move, pathTo, remove, rootStream, type Point } from './document/edit';
@@ -126,7 +126,7 @@ export default function PlantPhase({ board, front, setFront, plant, edit, undo, 
   }
   const trays: { id: Tray; label: string; count?: number }[] = [{ id: 'add', label: free ? 'Drawing tools' : front === MODEL_SHEET ? 'Units' : `Add ${INSIDE[inside].toLowerCase()}` }, { id: 'sheets', label: 'Sheets' }, { id: 'materials', label: `Materials by ${{ stage: 'stage', operation: 'operation', equipment: 'unit' }[inside]}` }, { id: 'missing', label: 'To complete', count: pending }];
   return (
-    <div ref={design} className={styles.design} data-depth={inside} data-front={onPlant ? 'plant' : free ? 'free' : 'model'} data-plant-hidden={!plantShown} data-paper={paper} onKeyDown={(e) => { if (e.key !== 'Escape') return; if ((e.target as HTMLElement).closest('#plant-tray')) toggle(null); else if (view.data) closeData(); else if (drawer) toggle(null); else if (!onPlant) bring(PLANT_SHEET); }}>
+    <div ref={design} className={`${styles.design} ${paperClass}`} data-depth={inside} data-front={onPlant ? 'plant' : free ? 'free' : 'model'} data-plant-hidden={!plantShown} data-paper={paper} onKeyDown={(e) => { if (e.key !== 'Escape') return; if ((e.target as HTMLElement).closest('#plant-tray')) toggle(null); else if (view.data) closeData(); else if (drawer) toggle(null); else if (!onPlant) bring(PLANT_SHEET); }}>
       {wide && tools && <section className={styles.dock} aria-label={trays[0].label}>{box ?? <PlantPalette key={level} level={inside} parent={parent} onAdd={add} />}</section>}
       <div className={styles.work} data-data={view.data}><div className={styles.canvas} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }} onDrop={(e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); void addPictures([...e.dataTransfer.files], where.current?.toDrawing(e.clientX, e.clientY)); }}>
       <header className={styles.sheetHead}>

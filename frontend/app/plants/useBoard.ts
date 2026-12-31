@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useEditHistory } from '../../modules/edit-history';
-import { BoardError, BoardStorageError, forgetUnusedImages, loadBoard, saveBoard, type Board, type BoardProblem } from '../../modules/whiteboard';
+import { BoardError, BoardStorageError, deleteBoard, forgetUnusedImages, loadBoard, saveBoard, type Board, type BoardProblem } from '../../modules/whiteboard';
 
 /** The two sheets that the simulator draws itself. */
 export const PLANT_SHEET = 'plant', MODEL_SHEET = 'model';
@@ -25,6 +25,11 @@ export function useBoard(plant: string) {
     } catch (e) { say(e); }
   }, [plant, reset, say]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
+  /** Deletes stored sheets that cannot be read, once the person has confirmed it. If they can be read by now, they are opened. */
+  const startOver = useCallback(async () => {
+    try { await loadBoard(plant); } catch (e) { if (!(e instanceof BoardStorageError) || e.code !== 'invalid') { say(e); return; } try { await deleteBoard(plant); } catch (x) { say(x); return; } }
+    await load();
+  }, [plant, load, say]);
   /** One write at a time, always of the latest sheets. */
   const save = useCallback((force = false) => {
     writing.current = writing.current.then(async () => {
@@ -45,6 +50,6 @@ export function useBoard(plant: string) {
     if (!ready) return 'The sheets are not open yet.';
     try { const next = f(latest.current); if (next !== latest.current) { latest.current = next; set(next, group); } return null; } catch (e) { if (e instanceof BoardError) return e.message.replace(/^board: /, ''); throw e; }
   }, [ready, set]);
-  return { board, ready, problem, change, undo, redo, canUndo, canRedo, reload: load, replace: useCallback(() => void save(true), [save]), retry: useCallback(() => void save(), [save]) };
+  return { board, ready, problem, change, undo, redo, canUndo, canRedo, reload: load, startOver, replace: useCallback(() => void save(true), [save]), retry: useCallback(() => void save(), [save]) };
 }
 export type PlantBoard = ReturnType<typeof useBoard>;

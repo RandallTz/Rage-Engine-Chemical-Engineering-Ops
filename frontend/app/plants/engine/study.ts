@@ -1,8 +1,8 @@
 /** A study: the same plant calculated again for several values of one of its data. Each point is a complete calculation of
  *  the Engine; nothing between two points is estimated. */
-import { at, type Plant, type Quantity } from '../document/contract';
+import { at, type Block, type Plant, type Quantity } from '../document/contract';
 import { CONDITIONS, DUTY_OR_TEMPERATURE, QUANTITIES, type ConditionId, type QuantityId } from '../document/kinds';
-import type { PlantResult } from './contract';
+import type { EngineFinding, PlantResult } from './contract';
 import type { Measure } from './displayUnits';
 import { numericRevision } from './revision';
 
@@ -33,8 +33,14 @@ export function rangeProblem(from: string, to: string, count: number, quantity: 
   return Number.isInteger(count) && count >= LEAST && count <= MOST ? null : `Choose ${LEAST} to ${MOST} points.`;
 }
 
+/** The equipment as it was calculated, from the revision of a result: the plant may have changed since. */
+export type Calculated = Pick<Block, 'id' | 'kind' | 'conditions'>[];
+export function calculatedBlocks(revision: string | null): Calculated { try { const rows = (JSON.parse(revision ?? '[]') as unknown[])[4]; return Array.isArray(rows) ? rows : []; } catch { return []; } }
+/** Whether "this heat gives this temperature" can be said of an equipment: nothing is refused, and the run did not show otherwise. */
+export const heatHolds = (e: { failed: boolean; outdated: boolean; findings: Pick<EngineFinding, 'severity'>[]; result: Pick<PlantResult, 'notices'> | null }, block: string) =>
+  !e.failed && !e.findings.some((f) => f.severity === 'wrong') && (e.outdated || !e.result?.notices.some((n) => n.code === 'temperature_not_reached' && n.block === block));
 /** How an equipment was calculated, saying when its heat was not given but found for a wanted temperature. */
-export const calculatedAs = (plant: Plant, e: PlantResult['equipment'][number]) => { const c = plant.blocks.find((b) => b.id === e.block)?.conditions; return c?.temperature && !c.duty && plant.blocks.some((b) => b.id === e.block && DUTY_OR_TEMPERATURE.includes(b.kind)) ? `${e.calculatedAs}, heat found for its outlet temperature` : e.calculatedAs; };
+export const calculatedAs = (calculated: Calculated, e: PlantResult['equipment'][number]) => { const b = calculated.find((x) => x.id === e.block); return b?.conditions.temperature && !b.conditions.duty && DUTY_OR_TEMPERATURE.includes(b.kind) ? `${e.calculatedAs}, heat found for its outlet temperature` : e.calculatedAs; };
 
 /** What can be read of a result: `stream:<id>:<measure>`, `equipment:<id>:<measure>`, or a mass fraction `share:<stream>:<substance>`. */
 export type Output = { id: string; place: string; label: string; measure: Measure };

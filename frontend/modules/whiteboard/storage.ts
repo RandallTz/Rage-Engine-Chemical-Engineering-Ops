@@ -1,5 +1,5 @@
 /** Boards and their pictures in IndexedDB, which holds far more than localStorage. A picture is written once; a board on each change. */
-import { imagesOf, newId, readBoard, type Board } from './board';
+import { appendSheets, imagesOf, newId, readBoard, type Board } from './board';
 
 const NAME = 'rage-whiteboard', BOARDS = 'boards', IMAGES = 'images', DAY = 86_400_000;
 export type SavedBoard = { board: Board; stamp: string };
@@ -69,17 +69,25 @@ export async function exportBoard(board: Board): Promise<string> {
   const images: Record<string, string> = {}; for (const id of imagesOf(board)) { const blob = await loadImage(id); if (blob) images[id] = await toText(blob); }
   return `${JSON.stringify({ format: 'rage.whiteboard-file', version: 1, board, images })}\n`;
 }
+/** What is stored for a board, as it is and with its pictures, also when `readBoard` refuses it. Null when nothing is stored. */
+export async function exportStored(id: string): Promise<string | null> {
+  const t = (await open()).transaction([BOARDS, IMAGES]), index = t.objectStore(IMAGES).index('board');
+  const [saved, keys, rows] = await Promise.all([ask(t.objectStore(BOARDS).get(id)), ask(index.getAllKeys(id)), ask(index.getAll(id))]); if (!saved) return null;
+  const images = Object.fromEntries(await Promise.all(rows.map(async (r, i) => [String(keys[i]), await toText(r.blob)])));
+  return `${JSON.stringify({ format: 'rage.whiteboard-file', version: 1, board: saved.board, images })}\n`;
+}
 /** The free sheets of a file, with new identities, over those of `into`: nothing is replaced. */
 export async function importSheets(source: string, into: Board): Promise<Board> {
   let value: { format?: unknown; version?: unknown; board?: unknown; images?: unknown };
   try { value = JSON.parse(source); } catch (cause) { throw new Error('The file is not a file of sheets.', { cause }); }
   if (value?.format !== 'rage.whiteboard-file' || value.version !== 1) throw new Error('The file is not a file of sheets.');
-  const board = readBoard(value.board), images = (value.images ?? {}) as Record<string, unknown>, renamed = new Map<string, string>();
+  const board = readBoard(value.board), images = (value.images ?? {}) as Record<string, unknown>, renamed = new Map<string, string>(), free = board.sheets.filter((s) => s.kind === 'free');
+  appendSheets(into, free); // Before any picture is kept.
   for (const id of imagesOf(board)) {
     const data = images[id]; if (typeof data !== 'string' || !/^data:image\/(webp|png|jpeg);base64,/.test(data)) continue;
     const bytes = Uint8Array.from(atob(data.slice(data.indexOf(',') + 1)), (c) => c.charCodeAt(0));
     renamed.set(id, await saveImage(into.id, (await shrink(new Blob([bytes], { type: data.slice(5, data.indexOf(';')) }))).blob));
   }
-  const sheets = board.sheets.filter((s) => s.kind === 'free').map((s) => ({ ...s, id: newId(), marks: s.marks.map((m) => ({ ...m, id: newId(), ...(m.type === 'picture' ? { image: renamed.get(m.image) ?? m.image } : {}) })) }));
-  return readBoard({ ...into, sheets: [...into.sheets, ...sheets] });
+  const sheets = free.map((s) => ({ ...s, id: newId(), marks: s.marks.map((m) => ({ ...m, id: newId(), ...(m.type === 'picture' ? { image: renamed.get(m.image) ?? m.image } : {}) })) }));
+  return readBoard(appendSheets(into, sheets));
 }

@@ -1,10 +1,10 @@
-/* Papers: `data-paper` on any element of the page gives --paper-color, --paper-rule and --paper-edge. */
-:global([data-paper]) { --paper-color: #fff; --paper-edge: #000; --paper-rule: none; }
-:global([data-paper='tracing']) { --paper-color: #fff3c4; --paper-edge: #a37b00; }
-:global([data-paper='graph']) { --paper-color: #e6f1fd; --paper-edge: #1f5fa8; --paper-rule: linear-gradient(#b9d5f1 1px, transparent 1px), linear-gradient(90deg, #b9d5f1 1px, transparent 1px); }
-:global([data-paper='rose']) { --paper-color: #fde6e6; --paper-edge: #b03a4b; }
-:global([data-paper='mint']) { --paper-color: #dff3e4; --paper-edge: #1b7a45; }
-:global([data-paper='lilac']) { --paper-color: #ece6fa; --paper-edge: #6246b5; }
+/* Papers: the class `paper` with `data-paper` gives --paper-color, --paper-rule and --paper-edge. Every selector here has a class of its own: webpack refuses the others. */
+.paper { --paper-color: #fff; --paper-edge: #000; --paper-rule: none; }
+.paper[data-paper='tracing'] { --paper-color: #fff3c4; --paper-edge: #a37b00; }
+.paper[data-paper='graph'] { --paper-color: #e6f1fd; --paper-edge: #1f5fa8; --paper-rule: linear-gradient(#b9d5f1 1px, transparent 1px), linear-gradient(90deg, #b9d5f1 1px, transparent 1px); }
+.paper[data-paper='rose'] { --paper-color: #fde6e6; --paper-edge: #b03a4b; }
+.paper[data-paper='mint'] { --paper-color: #dff3e4; --paper-edge: #1b7a45; }
+.paper[data-paper='lilac'] { --paper-color: #ece6fa; --paper-edge: #6246b5; }
 .layer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
 .text { font-family: var(--board-font, inherit); font-weight: 600; white-space: pre; }
 .marker { opacity: .42; mix-blend-mode: multiply; }
@@ -33,7 +33,7 @@ textarea.writing.writing { position: absolute; min-width: 0; min-height: 0; padd
 .plane strong { flex: 1; min-width: 0; padding: 14px 0 0 17px; font-size: 14px; font-stretch: 76%; line-height: 1.1; font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: break-word; }
 .plane:hover i { translate: 5px -5px; } .plane:hover strong { text-decoration: underline; text-underline-offset: .2em; }
 li[data-front='true'] .plane i { translate: 8px -7px; box-shadow: -4px 4px 0 var(--paper-edge); } li[data-front='true'] .plane strong { font-weight: 800; }
-li[data-front='true']::before { content: ''; position: absolute; left: -14px; top: 21px; width: 6px; height: 34px; background: var(--paper-edge); }
+.stack li[data-front='true']::before { content: ''; position: absolute; left: -14px; top: 21px; width: 6px; height: 34px; background: var(--paper-edge); }
 li[data-shown='false'] .plane i { background: none; border-style: dashed; box-shadow: none; } li[data-shown='false'] .plane i svg { opacity: .15; } li[data-shown='false'] .plane strong { color: #565956; }
 .eye { position: absolute; right: 0; top: 25px; display: grid; place-items: center; width: 30px; height: 28px; } .eye svg { width: 20px; height: 20px; fill: none; stroke: #000; stroke-width: 1.8; } .eye:hover { background: #fff; } li[data-shown='false'] .eye svg { stroke: #565956; }
 .add { width: 100%; min-height: 38px; background: #fff; border: 2px solid #000; font-weight: 600; } .add:hover { background: #000; color: #fff; }

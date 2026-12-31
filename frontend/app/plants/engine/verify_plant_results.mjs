@@ -6,7 +6,7 @@ let checks = 0; const eq = (a, b, t) => { assert.deepEqual(a, b, t); checks++; }
 const memory = () => { const m = new Map(); return { get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => m.get(k) ?? null, setItem(k, v) { if (this.full) { const e = new Error('full'); e.name = 'QuotaExceededError'; throw e; } m.set(k, v); }, removeItem: (k) => { m.delete(k); } }; };
 globalThis.window = { localStorage: memory(), addEventListener() {}, removeEventListener() {} };
 const { keepLast, keepVersion, forgetVersion, forgetKept, readKept, readKeptResults, MOST_VERSIONS } = load('app/plants/engine/keptResults'), { displayUnits, readFactors } = load('app/plants/engine/displayUnits');
-const { variables, withValue, spaced, rangeProblem, outputs, readOutput, runStudy, studyRevision, MOST } = load('app/plants/engine/study'), { cell, resultCsv } = load('app/plants/engine/csv'), { mixtureRequest, readMixture } = load('app/plants/engine/mixture');
+const { variables, withValue, spaced, rangeProblem, outputs, readOutput, runStudy, studyRevision, MOST, calculatedAs, calculatedBlocks, heatHolds } = load('app/plants/engine/study'), { cell, resultCsv } = load('app/plants/engine/csv'), { mixtureRequest, readMixture } = load('app/plants/engine/mixture');
 const { readPlant } = load('app/plants/document/contract'), { numericRevision } = load('app/plants/engine/revision'), { createCalculationRun, isOutdated } = load('app/plants/engine/calculationRun'), { differences, resultRows } = load('app/plants/engine/compare');
 
 const q = (text, unit) => ({ text, unit }), block = (id, level, parent, kind, conditions = {}, template = null) => ({ id, level, parent, kind, name: id.toUpperCase(), basis: { type: 'calculated' }, conditions, template });
@@ -30,6 +30,12 @@ const whole = { format: 'rage.plant-results', version: 1, plant: 'p', last: kept
 for (const bad of [{ ...whole, plant: 'other' }, { ...whole, extra: 1 }, { ...whole, version: 2 }, { ...whole, last: { ...kept, finishedAt: null } }, { ...whole, versions: [{ ...kept, id: 'a', name: ' ', plant }] }, { ...whole, versions: [1, 1].map(() => ({ ...kept, id: 'a', name: 'n', plant })) }]) refused(() => readKeptResults(bad));
 const run = createCalculationRun(); run.adopt(result, revision, 5); eq([run.current().status, run.current().finishedAt, isOutdated(run.current(), revision), isOutdated(run.current(), 'x')], ['done', 5, false, true]);
 await run.start('x', async () => { throw new Error('no'); }); eq([run.current().status, run.current().resultAt], ['failed', 5], 'a failed run does not change the date of the result it keeps');
+
+// The words about a heat that was found: from what was calculated, not from the plant as it is now; and only while nothing denies it.
+const wanted = readPlant({ ...plant, blocks: plant.blocks.map((b) => (b.id === 'eq' ? { ...b, conditions: { temperature: q('75', 'degC') } } : b)) }), row = result.equipment[0], said = (p) => calculatedAs(calculatedBlocks(numericRevision(p)), row);
+eq([said(plant), said(wanted)], ['a tank', 'a tank, heat found for its outlet temperature']); eq([null, 'damaged', '{}', '[]'].map((r) => calculatedBlocks(r)), [[], [], [], []]);
+const fine = { failed: false, outdated: false, findings: [{ severity: 'note' }, { severity: 'missing' }], result }, missed = { ...result, notices: [{ code: 'temperature_not_reached', block: 'eq', stream: null, message: 'm' }] };
+eq([fine, { ...fine, result: null }, { ...fine, findings: [{ severity: 'wrong' }] }, { ...fine, failed: true }, { ...fine, result: missed }, { ...fine, result: missed, outdated: true }].map((e) => heatHolds(e, 'eq')), [true, true, false, false, false, true]); eq(heatHolds({ ...fine, result: missed }, 'other'), true);
 
 // Units: the factors come from the service. Without them everything is in SI and the unit says so.
 const factors = readFactors({ resultados: [['degC', 1, 273.15], ['bar', 1e5, 0], ['kg/h', 1 / 3600, 0], ['kmol/h', 1 / 3.6, 0], ['kW', 1000, 0], ['L', 1e-3, 0]].map(([unidad, factor, desplazamiento]) => ({ unidad, valida: true, factor, desplazamiento })) });

@@ -3,7 +3,7 @@ import { number } from './Calculation';
 import type { Plant } from './document/contract';
 import { findBlock } from './document/edit';
 import type { DisplayUnits, Measure } from './engine/displayUnits';
-import { calculatedAs } from './engine/study';
+import { calculatedAs, type Calculated } from './engine/study';
 import type { PlantResult, ResultStream } from './engine/usePlantEngine';
 import { MaterialBar, Swatch } from './matter';
 import System from './System';
@@ -35,10 +35,10 @@ export function StreamTables({ plant, result, units, basis, chosen }: Props & { 
     <Table title="Composition of the streams" note={basis === 'mass' ? 'Mass fractions.' : 'Mole fractions.'} head={[['Stream'], ...plant.substances.map((x): [ReactNode] => [<span key={x.id} className={styles.headName}><Swatch substances={plant.substances} id={x.id} />{x.name}</span>])]}>{streams.map((s) => <tr key={s.id}><th scope="row">{streamName(plant, s)}</th>{plant.substances.map((x) => { const share = s.substances.find((y) => y.substance === x.id); return <td key={x.id}><Value v={(basis === 'mass' ? share?.massFraction : share?.moleFraction) ?? null} /></td>; })}</tr>)}</Table>
   </>;
 }
-export function EquipmentTable({ plant, result, units, onShow, chosen }: Props & { chosen?: string; onShow: (block: string) => void }) {
+export function EquipmentTable({ plant, result, calculated, units, onShow, chosen }: Props & { calculated: Calculated; chosen?: string; onShow: (block: string) => void }) {
   const limits = result.limits.filter((l) => l.texts.length);
   return <>
-    <Table first title="Equipment" note="Heat received is negative when the equipment gives heat away." head={[['Equipment'], ['Calculated as'], ['Heat received', units.unit('heat')], ['Temperature', units.unit('temperature')], ['Liquid volume', units.unit('volume')]]}>{result.equipment.map((e) => { const b = findBlock(plant, e.block); return <tr key={e.block} {...picked(e.block === chosen)}><th scope="row">{b ? <button type="button" className={styles.link} onClick={() => onShow(e.block)}>{b.name}</button> : e.block}</th><td data-text>{calculatedAs(plant, e)}</td><td><Value v={units.show('heat', e.heat)} /></td><td><Value v={shown(units, 'temperature', e.temperature)} /></td><td><Value v={shown(units, 'volume', e.liquidVolume)} /></td></tr>; })}</Table>
+    <Table first title="Equipment" note="Heat received is negative when the equipment gives heat away." head={[['Equipment'], ['Calculated as'], ['Heat received', units.unit('heat')], ['Temperature', units.unit('temperature')], ['Liquid volume', units.unit('volume')]]}>{result.equipment.map((e) => { const b = findBlock(plant, e.block); return <tr key={e.block} {...picked(e.block === chosen)}><th scope="row">{b ? <button type="button" className={styles.link} onClick={() => onShow(e.block)}>{b.name}</button> : e.block}</th><td data-text>{calculatedAs(calculated, e)}</td><td><Value v={units.show('heat', e.heat)} /></td><td><Value v={shown(units, 'temperature', e.temperature)} /></td><td><Value v={shown(units, 'volume', e.liquidVolume)} /></td></tr>; })}</Table>
     {limits.length > 0 && <section className={styles.resultSection} aria-label="What these results assume"><h3>What these results assume</h3>{limits.map((l) => <details key={l.block} className={styles.assumes}><summary>{findBlock(plant, l.block)?.name ?? l.block}</summary><ul>{l.texts.map((t) => <li key={t}>{t}</li>)}</ul></details>)}</section>}
   </>;
 }

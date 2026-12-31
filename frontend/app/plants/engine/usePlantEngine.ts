@@ -55,7 +55,7 @@ export type PlantEngine = {
   calculation: PlantCalculation | null; availability: (block: string) => Availability | null; findings: EngineFinding[]; ready: boolean;
   run: () => void; cancel: () => void; adopt: (result: PlantResult, revision: string, finishedAt: number) => void; status: RunState<PlantResult>['status']; phase: RunPhase | null; startedAt: number | null; finishedAt: number | null; error: EngineError | null;
   failed: boolean; cancelled: boolean;
-  result: PlantResult | null; outdated: boolean; earlier: boolean; notKept: string | null; keepAgain: () => void;
+  result: PlantResult | null; /** What was calculated to get it (`numericRevision`). */ resultOf: string | null; outdated: boolean; earlier: boolean; notKept: string | null; keepAgain: () => void;
   materials: (level: string | null, basis: Basis) => MaterialColumn[]; material: (id: string, basis: Basis) => MaterialValues | null;
 };
 type Checked = { revision: string; calculation: PlantCalculation | null; error: EngineError | null };
@@ -102,7 +102,7 @@ export function usePlantEngine(plant: Plant, delay = 400): PlantEngine {
     cancel: calculation.cancel, adopt,
     status: state.status, phase: state.phase, startedAt: state.startedAt, finishedAt, error: state.status === 'failed' ? describeError(state.error, plant) : null,
     failed: state.status === 'failed' && state.attempt === numeric, cancelled: state.status === 'cancelled' && state.attempt === numeric,
-    result, outdated, earlier: !!result && finishedAt !== null && finishedAt < openedAt, notKept: unkept?.plant === plant.id ? unkept.why : null,
+    result, resultOf: !result ? null : version ? numeric : state.revision, outdated, earlier: !!result && finishedAt !== null && finishedAt < openedAt, notKept: unkept?.plant === plant.id ? unkept.why : null,
     keepAgain: () => { if (state.result && state.revision !== null) keep({ result: state.result, revision: state.revision, finishedAt: state.resultAt ?? Date.now() }); },
     materials: (level, basis) => materialTable(plant, level, basis, { calculation: known, calculationIsCurrent: !!current, calculationFailed: !!current && !current.calculation, result, resultIsCurrent: !!result && !outdated }),
     material: (id, basis) => known?.materials[basis].find((c) => c.id === id) ?? null,

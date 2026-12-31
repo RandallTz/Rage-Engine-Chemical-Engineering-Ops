@@ -8,6 +8,9 @@ import styles from './whiteboard.module.css';
 export * from './board';
 export * from './storage';
 
+/** The class that gives the paper of `data-paper` to an element of the page. */
+export const paperClass: string = styles.paper;
+
 /** Where the drawing of the page is, and how to move it. `x`, `y` and `zoom` place drawing coordinates in pixels. */
 export type BoardView = { x: number; y: number; zoom: number; pan: (dx: number, dy: number) => void; zoomAt: (factor: number, clientX: number, clientY: number) => void };
 export type Tool = 'select' | 'hand' | 'pen' | 'marker' | 'line' | 'arrow' | 'box' | 'text' | 'eraser';
@@ -147,6 +150,12 @@ export function BoardTools({ pencil, onPencil, onPictures }: { pencil: Pencil; o
   );
 }
 
+/** The name can be left empty while it is written: until something else is written, the sheet keeps the one it had. */
+function SheetName({ name, onName }: { name: string; onName: (name: string) => void }) {
+  const [empty, setEmpty] = useState<string | null>(null), before = useRef(name);
+  return <label>Name<input value={empty ?? name} maxLength={LIMITS.name} onFocus={() => { before.current = name; }} onBlur={() => { if (empty !== null) { setEmpty(null); if (name !== before.current) onName(before.current); } }}
+    onChange={(e) => { const next = e.target.value; if (next.trim()) { setEmpty(null); onName(next); } else setEmpty(next); }} /></label>;
+}
 /** The sheets one over another, seen from the side, with a live miniature of each one. */
 export function SheetStack({ board, page, front, extent, hosts, onFront, onBoard, onProblem }: {
   board: Board; page: string; front: string; onFront: (id: string) => void; onBoard: (change: (b: Board) => Board, group?: string) => void; onProblem: (text: string) => void;
@@ -157,15 +166,15 @@ export function SheetStack({ board, page, front, extent, hosts, onFront, onBoard
   return (
     <div className={styles.stack}>
       <ol ref={list} aria-label="Sheets, from the top one to the lowest">{board.sheets.toReversed().map((s) => (
-        <li key={s.id} data-front={s.id === front} data-shown={s.visible} data-paper={s.paper}>
+        <li key={s.id} className={styles.paper} data-front={s.id === front} data-shown={s.visible} data-paper={s.paper}>
           <button type="button" className={styles.plane} aria-current={s.id === front ? 'true' : undefined} onClick={() => { if (!s.visible) onBoard((b) => updateSheet(b, s.id, { visible: true })); onFront(s.id); }}>
             <i><svg viewBox={`${extent.x} ${extent.y} ${extent.width} ${extent.height}`} preserveAspectRatio="xMidYMid meet" aria-hidden="true">{s.kind === 'host' ? hosts[s.id] : s.marks.map((m) => (m.page === page ? <MarkView key={m.id} mark={m} /> : null))}</svg></i><strong>{s.name}</strong></button>
           <button type="button" className={styles.eye} role="switch" aria-checked={s.visible} aria-label={`Show ${s.name}`} title={s.visible ? 'Hide this sheet' : 'Show this sheet'} onClick={() => onBoard((b) => updateSheet(b, s.id, { visible: !s.visible }))}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12 2 22 12Q12 22 2 12Z" /><circle cx="12" cy="12" r="3" />{!s.visible && <path d="M4 21L20 3" />}</svg></button>
         </li>))}</ol>
       <button type="button" className={styles.add} onClick={add}>New sheet</button>
       {current && <section className={styles.current} aria-label={`Sheet ${current.name}`}>
-        {current.kind === 'free' && <><label>Name<input key={current.id} value={current.name} maxLength={LIMITS.name} onChange={(e) => { const name = e.target.value; if (name.trim()) onBoard((b) => updateSheet(b, current.id, { name }), `name:${current.id}`); }} /></label>
-          <div role="group" aria-label="Paper" className={styles.papers}>{(Object.keys(PAPERS) as PaperId[]).map((p) => <button key={p} type="button" data-paper={p} aria-label={PAPERS[p]} title={PAPERS[p]} aria-pressed={current.paper === p} onClick={() => onBoard((b) => updateSheet(b, current.id, { paper: p }))} />)}</div></>}
+        {current.kind === 'free' && <><SheetName key={current.id} name={current.name} onName={(name) => onBoard((b) => updateSheet(b, current.id, { name }), `name:${current.id}`)} />
+          <div role="group" aria-label="Paper" className={styles.papers}>{(Object.keys(PAPERS) as PaperId[]).map((p) => <button key={p} type="button" className={styles.paper} data-paper={p} aria-label={PAPERS[p]} title={PAPERS[p]} aria-pressed={current.paper === p} onClick={() => onBoard((b) => updateSheet(b, current.id, { paper: p }))} />)}</div></>}
         <div className={styles.order}><button type="button" disabled={at === board.sheets.length - 1} onClick={() => onBoard((b) => raise(b, current.id, 1))}>Move up</button><button type="button" disabled={at === 0} onClick={() => onBoard((b) => raise(b, current.id, -1))}>Move down</button>
           {current.kind === 'free' && (asking === current.id ? <><button type="button" data-danger onClick={() => { setAsking(null); onFront(board.sheets.find((s) => s.kind === 'host')?.id ?? board.sheets[0].id); onBoard((b) => removeSheet(b, current.id)); }}>Delete it</button><button type="button" onClick={() => setAsking(null)}>Keep it</button></> : <button type="button" onClick={() => setAsking(current.id)}>Delete</button>)}</div>
       </section>}

@@ -3,10 +3,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DiagramNode, DiagramView } from '../../modules/block-diagram';
 import FormulaLatex from '../components/FormulaLatex';
 import EquationRows from '../models/EquationRows';
-import { equationSections, type EquationFamily, type EquationRow } from '../models/equationWorkbench';
+import { type EquationFamily, type EquationRow } from '../models/equationWorkbench';
+import { paperClass } from '../../modules/whiteboard';
 import type { Block, Plant } from './document/contract';
 import { childrenOf } from './document/edit';
-import { balancesOf, FAMILIES, legendOf, type UnitModel, type UnitModelState, type useUnitModels } from './engine/model';
+import { balancesOf, developmentOf, FAMILIES, legendOf, type UnitModel, type UnitModelState, type useUnitModels } from './engine/model';
 import System from './System';
 import styles from './plants.module.css';
 
@@ -64,19 +65,24 @@ export function ModelIndex({ plant, blocks, models, onAim, onRead }: { plant: Pl
 const kindOf = (r: EquationRow) => ({ balance: 'Conservation law', constraint: 'Condition', constitutive: 'Constitutive relation' }[r.kind] ?? 'Definition or relation') + (r.dependent ? ', a consequence of the others' : '');
 /** The complete development of one unit, with the rows of the Engine. */
 export function ModelReader({ name, model, onClose }: { name: string; model: UnitModel; onClose: () => void }) {
-  const [family, setFamily] = useState<EquationFamily>('matter'), [volume, setVolume] = useState(model.volumes[0].id), panel = useRef<HTMLElement>(null);
-  const sections = useMemo(() => equationSections(model.report, family, volume), [model, family, volume]), titles = useMemo(() => new Map(model.report.equations.map((e) => [e.id, e.title])), [model]);
+  const [family, setFamily] = useState<EquationFamily>('matter'), [volume, setVolume] = useState(model.volumes[0].id), panel = useRef<HTMLElement>(null), [open, setOpen] = useState(false);
+  const sections = useMemo(() => developmentOf(model, family, volume), [model, family, volume]), titles = useMemo(() => new Map(model.report.equations.map((e) => [e.id, e.title])), [model]);
   const rows = (list: EquationRow[]) => list.map((r) => ({ id: r.id, title: r.title, latex: r.latex, description: kindOf(r), derivation: { ...r.derivation, inputTitles: r.derivation.inputIds.map((id) => titles.get(id) ?? id) } })), assumed = model.assumptions.filter((a) => a.family === family && (a.volume === null || a.volume === volume)), label = FAMILIES.find((f) => f.id === family)!.label;
-  useEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
+  useEffect(() => { // The focus comes in, and goes back to the button that opened it.
+    const opener = document.activeElement as HTMLElement | null, own = panel.current; own?.focus({ preventScroll: true });
+    return () => { const now = document.activeElement; if (opener?.isConnected && (!now || now === document.body || own?.contains(now))) opener.focus({ preventScroll: true }); };
+  }, []);
   return (
-    <section ref={panel} tabIndex={-1} className={styles.reader} data-paper="graph" aria-label={`Whole model of ${name}`} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
+    <section ref={panel} tabIndex={-1} className={`${styles.reader} ${paperClass}`} data-paper="graph" aria-label={`Whole model of ${name}`} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
       <header><div><h2>{name}</h2><p>{model.title}. {model.summary}</p></div><button type="button" className={styles.button} onClick={onClose}>Back to the board</button></header>
       <div className={styles.readerTabs}><nav aria-label="Families">{FAMILIES.map((f) => <button key={f.id} type="button" aria-current={family === f.id ? 'true' : undefined} onClick={() => setFamily(f.id)}>{f.label}</button>)}</nav>
         {model.volumes.length > 1 && <label>Region<select value={volume} onChange={(e) => setVolume(e.target.value)}>{model.volumes.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label>}</div>
       <div key={`${family}/${volume}`} className={styles.readerPage}>
         <h3>What it assumes</h3>{assumed.length ? <ul>{assumed.map((a, i) => <li key={i}>{a.text}</li>)}</ul> : <p>No assumption of this family is recorded in this region.</p>}
         <h3>Where it starts</h3>{sections.roots.length ? <EquationRows label={`${label}, fundamental laws`} steps={rows(sections.roots)} /> : <p>No law of this family starts in this region.</p>}
+        {sections.steps.length > 0 && <><h3>How it is reached</h3><details className={styles.steps} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}><summary>{sections.steps.length} intermediate equations, step by step</summary>{open && <EquationRows label={`${label}, steps`} steps={rows(sections.steps)} />}</details></>}
         <h3>The model used</h3>{sections.result.length ? <EquationRows label={`${label}, model used`} steps={rows(sections.result)} /> : <p>No equation of this family remains in this region.</p>}
+        {sections.shared.length > 0 && <><h3>What joins it to the rest of the unit</h3><p>Given data, ports and relations between regions. They belong to the whole unit, so they are the same in every region.</p><EquationRows label={`${label}, whole unit`} steps={rows(sections.shared)} /></>}
         {model.limits.length > 0 && <><h3>What it does not cover</h3><ul>{model.limits.map((l) => <li key={l}>{l}</li>)}</ul></>}
       </div>
     </section>

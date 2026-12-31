@@ -44,6 +44,12 @@ export function useUnitModels(units: UnitReference[], shown: boolean): { of: (u:
 }
 /** The balances that define a unit now: current and not a consequence of the others. */
 export const balancesOf = (m: UnitModel, family: EquationFamily, volume: string): EquationRow[] => equationSections(m.report, family, volume).result.filter((r) => r.kind === 'balance' && !r.dependent);
+/** Everything of the Engine about one family in one region. `result` is current; `steps` are the equations that lead to it; `shared` belongs to no
+ *  region: given data, ports and what joins the regions. Over every family and region, no equation of the report is left out. */
+export function developmentOf(m: UnitModel, family: EquationFamily, volume: string) {
+  const { roots, steps, result, shared } = equationSections(m.report, family, volume);
+  return { roots, steps: [...steps, ...shared].filter((r) => !r.current), result, shared: shared.filter((r) => r.current) };
+}
 /** What the flows and masses of some equations are, from the names that Python gives to its quantities. */
 export function legendOf(m: UnitModel, rows: EquationRow[]): { latex: string; text: string; unit: string }[] {
   const all = rows.map((r) => r.latex).join(' '), component = (id: string) => m.components.find((c) => c.id === id)?.name ?? `component ${id}`, place = (id: string) => m.ports.find((p) => p.id === id)?.name.toLowerCase() ?? id;

@@ -1,8 +1,8 @@
 'use client';
-import { useMemo, useRef, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DiagramEdge, DiagramNode } from '../../modules/block-diagram';
 import { downloadText } from '../../modules/document-store';
-import { boundsOf, exportBoard, importSheets, SheetStack, union } from '../../modules/whiteboard';
+import { appendSheets, boundsOf, exportBoard, exportStored, importSheets, SheetStack, union } from '../../modules/whiteboard';
 import type { Plant } from './document/contract';
 import { modelCards } from './ModelSheet';
 import { plantFileName } from './plantStore';
@@ -20,18 +20,22 @@ export default function Sheets({ plant, board, page, front, onFront, nodes, edge
     const written: ReactNode = <g stroke="#1f5fa8" strokeWidth={line}>{cards.flatMap((c) => { const n = nodes.find((x) => x.id === c.block.id)!; return [0, 1, 2].map((k) => <line key={`${c.block.id}${k}`} x1={n.position[0]} x2={n.position[0] + n.width * [1, 0.7, 0.85][k]} y1={n.position[1] + n.height * (0.2 + k * 0.3)} y2={n.position[1] + n.height * (0.2 + k * 0.3)} />); })}</g>;
     return { extent: { x: all.x - pad, y: all.y - pad, width: all.width + pad * 2, height: all.height + pad * 2 }, hosts: { [PLANT_SHEET]: drawn, [MODEL_SHEET]: written } };
   }, [nodes, edges, cards, board.board, page]);
+  const [asking, setAsking] = useState(false), unread = problem?.code === 'invalid', fileName = plantFileName(plant).replace('.plant.json', '.sheets.json');
   const attempt = (work: Promise<void>) => void work.catch((e: Error) => onSay(e.message)), sheets = board.board.sheets;
   async function bring(input: HTMLInputElement) {
     const chosen = input.files?.[0]; if (!chosen) return; const text = await chosen.text(); input.value = '';
-    const next = await importSheets(text, board.board), added = next.sheets.filter((s) => !sheets.some((x) => x.id === s.id)), wrong = board.change((b) => ({ ...b, sheets: [...b.sheets, ...added] })); if (wrong) onSay(wrong);
+    const next = await importSheets(text, board.board), added = next.sheets.filter((s) => !sheets.some((x) => x.id === s.id)), wrong = board.change((b) => appendSheets(b, added)); if (wrong) onSay(wrong);
   }
   return (
     <div className={styles.sheets}>
       <h3>Sheets</h3>
-      {problem && <div role="alert"><System state="wrong" block>{problem.message}</System>{problem.code === 'conflict' ? <><button type="button" className={styles.link} onClick={board.replace}>Keep these</button> <button type="button" className={styles.link} onClick={() => void board.reload()}>Open the others</button></> : problem.code !== 'invalid' && <button type="button" className={styles.link} onClick={board.ready ? board.retry : () => void board.reload()}>Try again</button>}</div>}
+      {problem && <div role="alert"><System state="wrong" block>{problem.message}</System>{problem.code === 'conflict' ? <><button type="button" className={styles.link} onClick={board.replace}>Keep these</button> <button type="button" className={styles.link} onClick={() => void board.reload()}>Open the others</button></>
+        : unread ? <><button type="button" className={styles.link} onClick={() => attempt(exportStored(plant.id).then((t) => { if (t) downloadText(fileName, t); }))}>Export what is stored</button> {board.ready ? <button type="button" className={styles.link} onClick={board.replace}>Replace it with these</button>
+          : asking ? <><System block>The stored sheets and their pictures will be deleted. This cannot be undone.</System><button type="button" className={styles.link} onClick={() => { setAsking(false); void board.startOver(); }}>Delete them and start over</button> <button type="button" className={styles.link} onClick={() => setAsking(false)}>Keep them</button></> : <button type="button" className={styles.link} onClick={() => setAsking(true)}>Start over</button>}</>
+        : <button type="button" className={styles.link} onClick={board.ready ? board.retry : () => void board.reload()}>Try again</button>}</div>}
       <SheetStack board={board.board} page={page} front={front} extent={extent} hosts={hosts} onFront={onFront} onProblem={onSay}
         onBoard={(f, group) => { const before = new Set(sheets.map((s) => s.id)), wrong = board.change((b) => { const next = f(b); next.sheets.forEach((s) => before.delete(s.id)); return next; }, group); if (wrong) onSay(wrong); else if (before.size) onSay('The sheet was deleted.', board.undo); }} />
-      <div className={styles.sheetFiles}><button type="button" onClick={() => attempt(exportBoard(board.board).then((t) => downloadText(plantFileName(plant).replace('.plant.json', '.sheets.json'), t)))}>Export the sheets</button><button type="button" onClick={() => file.current?.click()}>Import sheets</button>
+      <div className={styles.sheetFiles}><button type="button" disabled={!board.ready} onClick={() => attempt(exportBoard(board.board).then((t) => downloadText(fileName, t)))}>Export the sheets</button><button type="button" disabled={!board.ready} onClick={() => file.current?.click()}>Import sheets</button>
         <input ref={file} type="file" accept=".json,application/json" hidden aria-label="File of sheets" onChange={(e) => attempt(bring(e.currentTarget))} />
         <small>The file of the plant does not include them.</small></div>
     </div>

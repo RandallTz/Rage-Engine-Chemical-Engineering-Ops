@@ -50,6 +50,11 @@ try {
   const map = page.getByRole('region', { name: 'The plant with its results', exact: true }); for (const name of ['Separation', 'Flash']) if (await map.locator('.react-flow__node').filter({ hasText: 'X-101' }).count() === 0) await map.locator('.react-flow__node').filter({ hasText: name }).first().dblclick();
   await map.locator('.react-flow__node').filter({ hasText: 'X-101' }).waitFor(); await page.getByRole('navigation', { name: 'Result sheets' }).getByRole('button', { name: /Equipment/ }).click(); await page.getByText(/heat found for its outlet temperature/).waitFor(); await page.getByRole('navigation', { name: 'Result sheets' }).getByRole('button', { name: /Streams/ }).click(); await shot('3-results');
 
+  // An outdated table still says how it was calculated, not how the plant is now.
+  const how = async (text) => { await phase(/Results/); await page.getByRole('navigation', { name: 'Result sheets' }).getByRole('button', { name: /Equipment/ }).click(); await page.getByRole('row').filter({ hasText: 'H-101' }).filter({ hasText: text }).waitFor(); return page.getByText(/heat found for its outlet temperature/).count(); };
+  const kept = await doc(); await phase(/Plant/); await (async () => { for (const name of ['Separation', 'Flash']) if (await node(name).count()) await node(name).dblclick(); })(); await node('X-101').waitFor(); await pick('H-101'); await choose('Heat'); await fill('Heat duty', '50'); assert.deepEqual(of(await doc(), 'h'), { duty: q('50', 'kW') }); assert.equal(await how(/./), 1, 'it was calculated with a temperature');
+  await button('Undo').click(); assert.deepEqual(of(await doc(), 'h'), of(kept, 'h'));
+
   // A plant kept before with both data, or with outlet 3 in use, still opens and shows them.
   const old = await doc(); of(old, 'h').duty = q('50', 'kW'); old.streams.find((s) => s.from.port === 'outlet2').from.port = 'outlet3';
   await page.goto(`${base}/plants`); await page.evaluate(([k, v]) => localStorage.setItem(k, v), [KEY, JSON.stringify({ savedAt: new Date().toISOString(), document: old })]); await page.goto(`${base}/plants/loop?phase=plant`); await node('Separation').dblclick(); await node('Flash').dblclick(); await node('X-101').waitFor(); await page.locator('#plant-data-toggle').or(button('Data of Flash')).first().click();
