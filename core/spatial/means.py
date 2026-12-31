@@ -7,6 +7,7 @@ integrated, with four Gauss points along each coordinate.
 """
 from functools import lru_cache
 
+
 import numpy as np
 import sympy as sp
 
@@ -30,6 +31,8 @@ MAX_PIECES = 4_000_000      # examined for one mesh
 EVERYWHERE = (-np.inf, np.inf)
 WAVES = (sp.sin, sp.cos)
 SMALLEST, LARGEST = 5e-324, 1.7e308
+ROOM = 1e-9                 # rounding of the bounds, of the largest one
+HIGH = 10                   # powers whose numbers may be too small or too large to be written
 RISING = {sp.sinh: np.sinh, sp.tanh: np.tanh, sp.atan: np.arctan, sp.sign: np.sign}
 # Gauss points and weights on a piece of size one. A corner of the expression can make two rules agree by chance, so three rules are compared.
 FOUR = (np.polynomial.legendre.leggauss(4)[0] / 2, np.polynomial.legendre.leggauss(4)[1] / 2)
@@ -51,6 +54,7 @@ def _written(value, base):
 
 
 def _power(low, high, exponent):
+    low, high = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
     if float(exponent).is_integer():
         n = int(exponent)
         if n < 0:
@@ -64,32 +68,45 @@ def _power(low, high, exponent):
     return _ordered(np.maximum(low, 0.0) ** exponent, np.maximum(high, 0.0) ** exponent)
 
 
+def _far(factor):
+    if factor.is_Pow:
+        return factor.exp.is_Rational and abs(factor.exp) >= HIGH
+    return far(factor)
+
+
+def _through_logarithms(factors, ranges, slopes):
+    """(bounds, factors left). (x/(3600 w))^100 arrives as 3600^(-100) w^(-100) x^100, and none of the three may have a number:
+    the logarithms of the sizes are added, and the sign is kept apart."""
+    left, least, most, sign = [], 0.0, 0.0, 1.0          # a sign of zero is one that is not known
+    for f in factors:
+        if f.is_Rational and f != 0:
+            low = high = logarithm(f)
+            sign = -sign if f < 0 else sign
+        elif f.func is sp.exp:
+            low, high = bounds(f.args[0], ranges, slopes)
+        elif f.is_Pow and f.exp.is_Rational:
+            exponent = int(f.exp) if f.exp.is_Integer else float(f.exp)
+            first, last = bounds(f.base, ranges, slopes)
+            if not f.exp.is_Integer:
+                first, last = np.maximum(first, 0.0), np.maximum(last, 0.0)
+            sizes = np.abs(first), np.abs(last)
+            low, high = (exponent * np.log(v) for v in (np.where((first < 0) & (last > 0), 0.0, np.minimum(*sizes)), np.maximum(*sizes)))
+            low, high = (low, high) if exponent > 0 else (high, low)
+            if f.exp.is_Integer and exponent % 2:
+                sign = sign * np.where(first >= 0, 1.0, np.where(last <= 0, -1.0, 0.0))
+        else:
+            left.append(f)
+            continue
+        least, most = least + low, most + high
+    # Too small or too large to be written is not zero nor infinite: it may multiply the opposite.
+    least, most = np.where(np.isnan(least), -np.inf, least), np.where(np.isnan(most), np.inf, most)
+    low, high = np.minimum(np.exp(least), LARGEST), np.where(most > -np.inf, np.maximum(np.exp(most), SMALLEST), 0.0)
+    return (np.where(sign > 0, low, -high), np.where(sign < 0, -low, high)), left
+
+
 def _exponential(low, high):
     """Too small or too large to be written is not zero nor infinite: it may multiply the opposite."""
     return np.minimum(np.exp(low), LARGEST), np.where(high > -np.inf, np.maximum(np.exp(high), SMALLEST), 0.0)
-
-
-def _product(factors, ranges, slopes):
-    """Bounds of a product from the logarithms of its factors, for those that cannot be written by themselves."""
-    least, most, negative, crosses = 0.0, 0.0, False, False
-    for factor in factors:
-        if far(factor):
-            first = last = logarithm(factor)
-            negative = negative ^ bool(factor < 0)
-        elif factor.func is sp.exp:
-            first, last = bounds(factor.args[0], ranges, slopes)
-        else:
-            base, power = factor.as_base_exp() if factor.is_Pow and factor.exp.is_Integer else (factor, 1)
-            low, high = bounds(base, ranges, slopes)
-            small, large = np.where((low <= 0) & (high >= 0), 0.0, np.minimum(np.abs(low), np.abs(high))), np.maximum(np.abs(low), np.abs(high))
-            if int(power) % 2:
-                negative, crosses = negative ^ (high <= 0), crosses | (low < 0) & (high > 0)
-            first, last = (int(power) * np.log(v) for v in ((small, large) if power > 0 else (large, small)))
-        least, most = least + first, most + last
-    # Nothing times an amount without limit may be anything.
-    least, most = np.where(np.isnan(least), -np.inf, least), np.where(np.isnan(most), np.inf, most)
-    small, large = np.where(least > -np.inf, np.minimum(np.exp(least), LARGEST), 0.0), np.where(most > -np.inf, np.maximum(np.exp(most), SMALLEST), 0.0)
-    return np.where(crosses, -large, np.where(negative, -large, small)), np.where(crosses, large, np.where(negative, -small, large))
 
 
 def _logarithm(total, ranges, slopes):
@@ -108,7 +125,8 @@ def _logarithm(total, ranges, slopes):
             low, high = low + first, high + last
         lows.append(low)
         highs.append(high)
-    return tuple(np.logaddexp.reduce(np.stack(np.broadcast_arrays(*rows)), axis=0) for rows in (lows, highs))
+    low, high = (np.logaddexp.reduce(np.stack(np.broadcast_arrays(*rows)), axis=0) for rows in (lows, highs))
+    return low - 1e-15, high + 1e-15        # the logarithm of a number near one is known up to the rounding of that number
 
 
 def bounds(expression, ranges, slopes=None):
@@ -125,21 +143,16 @@ def bounds(expression, ranges, slopes=None):
             low, high = _exponential(*(np.float64(logarithm(expression)),) * 2)
             return (low, high) if expression > 0 else (-high, -low)
         return (np.float64(expression),) * 2
-    if expression.is_Mul and any(far(a) for a in expression.args):
-        powers = [a.args[0] for a in expression.args if a.func is sp.exp]
-        factors = [a for a in expression.args if a.func is not sp.exp] + ([sp.exp(sp.Add(*powers), evaluate=False)] if powers else [])
-        return _product(factors, ranges, slopes)
     if expression.is_Mul and sum(a.func is sp.exp for a in expression.args) > 1:
         # The exponents are added first: the factors alone may be too small or too large to be written.
-        powers = [bounds(a.args[0], ranges, slopes) for a in expression.args if a.func is sp.exp]
-        parts = [bounds(a, ranges, slopes) for a in expression.args if a.func is not sp.exp] + [_exponential(sum(p[0] for p in powers), sum(p[1] for p in powers))]
+        exponent = sp.Add(*(a.args[0] for a in expression.args if a.func is sp.exp), evaluate=False)
+        expression = sp.Mul(*(a for a in expression.args if a.func is not sp.exp), sp.exp(exponent, evaluate=False), evaluate=False)
     elif expression.func is sp.log and expression.args[0].is_Add:
         found = _logarithm(expression.args[0], ranges, slopes)
         if found is not None:
             return found
-        parts = [bounds(expression.args[0], ranges, slopes)]
-    else:
-        parts = [bounds(a, ranges, slopes) for a in expression.args]
+    together, factors = _through_logarithms(expression.args, ranges, slopes) if expression.is_Mul and any(map(_far, expression.args)) else (None, expression.args)
+    parts = ([together] if together else []) + [bounds(a, ranges, slopes) for a in factors]
     if expression.is_Add:
         low, high = (sum(p[k] for p in parts) for k in (0, 1))
         low, high = np.where(np.isnan(low), -np.inf, low), np.where(np.isnan(high), np.inf, high)
@@ -163,9 +176,6 @@ def bounds(expression, ranges, slopes=None):
                 lost = (c == 0) & (a != 0) & (b != 0)       # too small to be written, and not zero
                 if np.any(lost):
                     low, high = np.where(lost & ((a < 0) != (b < 0)), np.minimum(low, -SMALLEST), low), np.where(lost & ((a < 0) == (b < 0)), np.maximum(high, SMALLEST), high)
-        if not (np.all(np.isfinite(low)) and np.all(np.isfinite(high))):
-            least, most = _product(expression.args, ranges, slopes)
-            low, high = np.maximum(low, least), np.minimum(high, most)
         return low, high
     low, high = parts[0]
     if expression.is_Pow:
@@ -281,6 +291,9 @@ def means(expressions, environment, low, high, place, body=True):
             allowed = precision * known
             if body:
                 allowed = np.maximum(allowed, (NOTHING if precision == PRECISION else precision) * known.mean(axis=1)[:, None])
+            # Bounds that do not hold a value found inside them say nothing of the piece, unless the amount outside is nothing in the cell.
+            room = np.maximum(ROOM * largest, allowed[:, cell])
+            width = np.where((finer < lowest - room) | (finer > highest + room), np.inf, width)
             pending = np.stack([np.bincount(cell, row * part, count) for row in width])
             plain = (width <= np.maximum(SAME_SIZE * largest, AS_SEEN * seen)) & (apart <= precision * largest) | (largest < NO_NUMBER)
             done = (part < TINIEST) | np.all((plain | (width <= allowed[:, cell]) | (pending <= allowed)[:, cell] | (width == 0)) & np.isfinite(width) & np.isfinite(finer), axis=0)
@@ -348,7 +361,7 @@ def nested(expression, environment, ends, inside):
         values = {**{n: v[cell][:, None, None] if v.ndim else v for n, v in data.items()}, **{a: v[cell][:, :, None] for a, v in points.items()}, **places}
         values = np.broadcast_to(evaluate(k, values), (len(cell), len(inner), len(weight)))
         mean, resistance = (np.einsum('j,ijk->ik', inner, v) for v in (values, 1 / values))
-        return np.stack([mean, resistance, 1 / resistance, 1 / mean]) @ weight, np.max(values, axis=2) - np.min(values, axis=2)
+        return np.stack([mean, resistance, 1 / resistance, 1 / mean]) @ weight, np.min(values, axis=2), np.max(values, axis=2)
 
     def width(ranges):
         low, high = bounds(k, {**{n: v[cell][:, None] if v.ndim else v for n, v in data.items()}, **{a: v[cell] for a, v in points.items()}, **ranges}, slopes)
@@ -362,7 +375,9 @@ def nested(expression, environment, ends, inside):
                 break
             whole = {a: (first[a][:, None], last[a][:, None]) for a in outside}
             low, high = width(whole)
-            finer, seen = looked(FOUR)
+            finer, lowest, highest = looked(FOUR)
+            seen, room = highest - lowest, ROOM * np.abs(high)
+            high = np.where((lowest < low - room) | (highest > high + room), np.inf, high)
             near = np.all(np.maximum(*(np.abs(finer - looked(rule)[0]) for rule in (THREE, ENDS))) <= ROUGH * np.abs(finer), axis=0)
             small = np.all((high - low) <= np.maximum(SAME_SIZE * np.abs(low), AS_SEEN * seen), axis=1)
             done = near & small & np.all(np.isfinite(finer), axis=0) | (np.max(np.where(low > 0, high / low, np.inf), axis=1) * part < ROUGH)

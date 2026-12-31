@@ -591,7 +591,7 @@
   "deductionSignature": "4f59841db067d3c67d7d5dcbb48487dffbdbfeb25f211b9db7fe5efc6aded0cf",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "20dc35f4805c9f2bce6369b90bd2bd72399fa999a992cffce59119375cf645e2",
+   "codeVersion": "c98fe86af8cb077c1e476294787d4e12a77188efcb46cbc55dd8a7495af708ef",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -612,9 +612,9 @@
   "fingerprint": "1d4ae4c6192d7afdbc20b8df60831e89170c9796b0718a5317fadae219907281",
   "review": {
    "deduction": "Independent agent review, 30 December 2026: operations, premises and final state equations read for both ethanol-water units; the outlet momentum and valve equations evaluated against a separate formula for all four units. Stirrer power is covered by the premise 'Negligible viscous work'. The valve law is a declared control law, not a balance. Dynamic form not solved separately by the reviewer.",
-   "publication": "steady plants with these units, about 40 with recycle, compared with a separate simulator by the independent review of 638c978 (30 December 2026), which found no wrong value; certified again with the core of 493b695e, same content"
+   "publication": "steady plants with these units, about 40 with recycle, compared with a separate simulator by the independent review of 638c978 (30 December 2026), which found no wrong value; certified again with the core of 493b695e, same content; certified again with the core of ad65a9fa, same content"
   },
-  "signature": "265856ec534bf3d13e8816a31f354f11d1c37418af139ab5ffa36cfb1ae37fd4",
+  "signature": "1f95345af0c8e1a3ea3e2f9515f3ae72d3269817519e601a2acaf314fea50db0",
   "tests": [
    {
     "compared": [

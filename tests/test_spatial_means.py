@@ -137,6 +137,59 @@ def test_shapes_that_do_not_follow_the_cells(source, exact):
     assert float(of(heated(source, values, (30, 30), ('10', '10')), 'production:T')) == pytest.approx(1e6 * exact, rel=1e-5)
 
 
+@pytest.mark.parametrize('scale, w', [(3600, 1.0), (3600, 1e-3), (1000, 1e-4), (12, 1e-6)])
+@pytest.mark.parametrize('power', [20, 60, 90, 100, 151])
+def test_a_high_power_of_a_quotient_with_a_number(scale, w, power):
+    """x/(3600 w) to a high power is kept as 3600^(-100) w^(-100) x^100, factors that cannot be written: the amount was lost without a notice."""
+    x, y, edges = symbol('x'), symbol('w'), np.linspace(0, scale * w, 11)
+    for sign in (1, -1):
+        found, _ = means([sign * 1000000 * (x / (scale * y)) ** power], {'w': w}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+        assert found.sum() / 10 == pytest.approx(sign * 1e6 / (power + 1), rel=1e-6)
+
+
+def test_high_powers_of_two_coordinates_and_exponentials_beside_a_number():
+    """Factors with different exponents, none of which can be written: together they keep a value and bounds."""
+    x, y, w = map(symbol, ('x', 'y', 'w'))
+    edges = np.linspace(0, 1e-4, 6)
+    low, high = (np.meshgrid(e, e) for e in (edges[:-1], edges[1:]))
+    box = ({'x': low[0].ravel(), 'y': low[1].ravel()}, {'x': high[0].ravel(), 'y': high[1].ravel()})
+    found, _ = means([(x / w) ** 100 * (y / w) ** 60, ((x ** 2 + y ** 2) / (2 * w ** 2)) ** 50], {'w': 1e-4}, *box, 'test')
+    exact = quad(lambda a: math.cos(a) ** -102.0 / 102, 0, math.pi / 4, epsabs=0, epsrel=1e-11)[0] * 2 / 2 ** 50
+    assert found.mean(axis=1) == pytest.approx([1 / (101 * 61), exact], rel=1e-6)
+    edges = np.linspace(0, 0.082, 11)
+    found, _ = means([(sp.exp(x / w) / 3600) ** 100], {'w': 0.01}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+    assert found.mean() == pytest.approx(math.exp(820 - 100 * math.log(3600)) / 820, rel=1e-6)
+
+
+@pytest.mark.parametrize('w', [1e-4, 4.2e-4, 1.0, 11.0, 342.8])
+def test_no_step_of_a_product_loses_its_digits(w):
+    """A half-integer power beside an integer one, and partial products that are almost zero, gave zero or a wrong amount without a notice."""
+    x, y, s = map(symbol, ('x', 'y', 'w'))
+    edges = np.linspace(0, w, 11)
+    half, _ = means([((x ** 2 + s ** 2) ** sp.Rational(99, 2)) * s ** -99], {'w': w}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+    assert half.mean() == pytest.approx(quad(lambda u: (1 + u * u) ** 49.5, 0, 1, epsabs=0, epsrel=1e-11)[0], rel=1e-6)
+    for scale, first, second in ((1000, 40, 40), (60, 50, 25)):
+        places = np.linspace(0, scale * w, 200)[1:]
+        found = evaluate((x / (scale * s)) ** first * (y / (scale * s)) ** second, {'x': places, 'y': places[::-1], 'w': w})
+        exact = np.exp(first * np.log(places / (scale * w)) + second * np.log(places[::-1] / (scale * w)))
+        assert found == pytest.approx(exact, rel=1e-10, abs=0)
+
+
+def test_bounds_hold_the_values_of_random_high_powers():
+    x, w = symbol('x'), symbol('w')
+    random = np.random.default_rng(4)
+    bases = (x / w, (x - w) / (3600 * w), (x + 2 * w) / w, x ** 2 / w ** 2 + 1, 1 / (x / w + 3), sp.exp(x / w) / 3, 1 - x / w)
+    for _ in range(150):
+        size, begin = 10 ** random.uniform(-5, 4), random.uniform(-1.5, 1.2)
+        e = sp.Integer(random.choice([1, -5, 1000000])) * sp.Mul(*(bases[random.integers(len(bases))] ** int(random.choice([99, 100, -100, 45, 3, 15])) for _ in range(random.integers(1, 4))))
+        ends = begin * size, (begin + 10 ** random.uniform(-3, 0.3)) * size
+        with np.errstate(all='ignore'):
+            low, high = bounds(e, {'w': size, 'x': ends})
+            values = np.asarray(evaluate(e, {'w': size, 'x': np.linspace(*ends, 41)}), dtype=float)
+        values, room = values[np.isfinite(values)], 1e-9 * max(abs(low), abs(high))
+        assert np.all((low - room <= values) & (values <= high + room)), e
+
+
 def test_a_source_without_a_finite_amount_is_refused():
     refused('not_integrated', lambda: heated('S_0*(w/x)^2', {'S_0': 1.0, 'w': 0.01}, 20))
 
@@ -314,6 +367,12 @@ def test_numbers_too_large_are_refused_with_their_reason(change):
     model.temperature_on('left', 'T_w')
     model.gradient_on('right')
     refused('not_finite', lambda: run(model, 10, {'S_0': (1e3, 'W/m3'), 'T_w': (300.0, 'K'), 'k': (1.0, 'W/(m*K)'), **change}))
+
+
+def test_a_half_integer_power_through_the_program():
+    result = heated('S_0*((R^2+x^2)/R^2)^49.5', {'S_0': 1.0, 'R': 1e-4}, (20,), sizes=('0.01',))
+    exact = 1e-4 * quad(lambda u: (1 + u * u) ** 49.5, 0, 1, epsabs=0, epsrel=1e-11)[0]
+    assert float(of(result, 'production:T')) == pytest.approx(exact, rel=1e-6)
 
 
 def test_the_reader_refuses_a_repeated_notice_and_a_flow_against_the_values():

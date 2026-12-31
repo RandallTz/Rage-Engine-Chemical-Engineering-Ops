@@ -8,6 +8,7 @@ import ts from 'typescript';
 const here=path.dirname(fileURLToPath(import.meta.url)),root=path.dirname(here),require=createRequire(import.meta.url),cache=new Map();
 let displayedModel;
 function load(file){
+  if(fs.existsSync(file)&&fs.statSync(file).isDirectory())file=path.join(file,'index');
   if(!path.extname(file))file+=fs.existsSync(file+'.ts')?'.ts':'.tsx';
   if(file.endsWith('useHojasMotor.ts'))return {useHojasMotor:()=>displayedModel?[displayedModel]:[]};
   if(file.endsWith('.json'))return {default:JSON.parse(fs.readFileSync(file,'utf8'))};
