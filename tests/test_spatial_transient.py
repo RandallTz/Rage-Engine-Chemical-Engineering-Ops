@@ -19,6 +19,7 @@ from core.resultados import ErrorResultados, leer_resultados
 from core.spatial import changes, resolve, transient
 from core.spatial.errors import SpatialError
 from core.spatial.finite_volume import Coefficients
+from core.spatial.recipe import Data
 from core.spatial.structured import to_mesh
 from spatial_models import FLUX, SOURCE, Deduction, Species, recipe
 from test_spatial_generality import D, DIFF, KG, RATE, RHO, preview, refused, series
@@ -896,6 +897,31 @@ def test_a_pulse_in_a_clean_body_is_followed(source, exact, steps):
     found = of(result, 'field:' + RHO)[-1]
     np.testing.assert_allclose(found, 1e-2 * exact, rtol=1e-4)
     assert np.max(np.abs(found - 1e-2 * exact)) <= estimate(result, RHO)['maximum'][-1] and report(result)['time']['steps'] < steps
+
+
+@pytest.mark.parametrize('shape, amount', [('exp(-x/w)', 1e-6), ('exp(-x/w)', 1e-7), ('exp(-((x-x_0)/w)^2)', 1e-6 * ROOT_PI)])
+def test_a_source_thinner_than_a_cell_in_a_clean_body(shape, amount):
+    """At the centres of the cells it is zero to the computer; its means are not, and they say when it is largest."""
+    units = {'S_0': 'kg/(m3*s)', 't_m': 's', 'w_0': 's', 'w': 'm', 'x_0': 'm'}
+    values = {'S_0': 1.0, 't_m': 1800.0, 'w_0': 60.0, 'w': 1e-7 if amount == 1e-7 else 1e-6, **({'x_0': 0.0512} if 'x_0' in shape else {})}
+    model = Species(sizes=('10',), produced='S_0*' + shape + '*exp(-((t-t_m)/w_0)^2)', transient=True, parameters=tuple((n, units[n]) for n in values))
+    for side in ('left', 'right'):
+        model.gradient_on(side)
+    model.start_at('0')
+    result = run(model, 40, {D: (1e-6, DIFF), **{n: (v, units[n]) for n, v in values.items()}}, (3600, 's', 1, 1e-5))
+    assert of(result, 'made:' + RHO)[-1] == pytest.approx(amount * 60 * ROOT_PI, rel=1e-6)
+    assert report(result)['time']['steps'] < 400
+
+
+def test_numbers_that_bring_back_a_power_of_place_stay_beside_it(monkeypatch):
+    """(a/(a+x))^29 is a^29, 1e-145, by (a+x)^-29. Apart they keep no digits; the whole was averaged at every instant."""
+    monkeypatch.setattr(Data, '_at_all', lambda *_: pytest.fail('place and time were averaged together'))
+    model = Deduction(sizes=('10', '10'), source='S_0*(a_0/(a_0+x))^29*exp(-y/b)*exp(-t/w_0)', transient=True, parameters=[('T_0', 'K'), ('S_0', 'W/m3'), ('a_0', 'm'), ('b', 'm'), ('w_0', 's')])
+    for side in ('left', 'right', 'bottom', 'top'):
+        model.gradient_on(side)
+    model.start_at('T_0')
+    result = run(model, (10, 10), {**SOLID, 'T_0': (300.0, 'K'), 'S_0': (1e9, 'W/m3'), 'a_0': (1e-5, 'm'), 'b': (0.02, 'm'), 'w_0': (20.0, 's')}, (100, 's', 1, 1e-5))
+    assert of(result, 'made:T')[-1] == pytest.approx(1e9 * 1e-5 / 28 * 0.02 * 20 * (1 - math.exp(-5)) ** 2, rel=1e-6)
 
 
 def test_a_pulse_of_the_surroundings_enters_a_clean_body():
