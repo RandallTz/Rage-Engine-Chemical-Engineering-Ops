@@ -16,7 +16,9 @@ from .expressions import evaluate, gathered, steps, symbol
 PRECISION = 1e-6            # of the mean of the cell
 PATIENCE = 300_000          # pieces examined before the precision is made a hundred times looser, at most twice: a jump along a slanted line needs it
 NOTHING = 1e-12             # of the mean of the whole body: smaller differences are left in a cell where the rest is as small
-SAME_SIZE = 0.75            # a piece is integrated when its bounds differ by less than this part of the largest one,
+SAME_SIZE = 0.1            # a piece is integrated when its bounds differ by less than this part of the largest one,
+ROUGH = 1e-4                # precision of the means of a coefficient that changes along and across a cell
+MAX_NESTED = 100_000        # pieces of those means in one call
 AS_SEEN = 2.5               # or than this many times what its Gauss points differ: nothing else fits between them
 DOUBT = 1e-3                # of the whole amount: the most that the pieces left with a jump inside may add up to
 AT_ONCE = 60_000            # pieces in one evaluation
@@ -231,3 +233,66 @@ def means(expressions, environment, low, high, place, body=True):
         result[changing] = total
         spreads[changing] = np.sqrt(np.maximum(squares - total ** 2, 0.0))
     return result, spreads
+
+
+def nested(expression, environment, ends, inside):
+    """(4, places): the means of K and 1/K, and those of 1/mean(1/K) and 1/mean(K) with the inner mean over the axes ``inside``.
+
+    The inner means use fixed points, so the caller must compare the first two with means that miss nothing; the rest of the
+    axes are cut until the bounds at each of those points leave no room for anything unseen. Not a number where that takes too long.
+    """
+    outside, count = [a for a in ends if a not in inside], len(next(iter(ends.values()))[0])
+    k = gathered(steps(expression))
+    slopes = slopes_of(k, outside)
+    offsets, weights = (v / 2 for v in np.polynomial.legendre.leggauss(8 if len(inside) == 1 else 5))
+    grid = np.meshgrid(*[np.arange(len(offsets))] * len(inside), indexing='ij')
+    points = {a: ((ends[a][0] + ends[a][1]) / 2)[:, None] + (ends[a][1] - ends[a][0])[:, None] * offsets[g.ravel()] for a, g in zip(inside, grid)}
+    inner = np.prod([weights[g.ravel()] for g in grid], axis=0)
+    data = {name: np.asarray(v, dtype=float) for name, v in environment.items() if name not in ends}
+    total, lost = np.zeros((4, count)), np.zeros(count, dtype=bool)
+    cell, part, looks = np.arange(count), np.ones(count), 0
+    first, last = ({a: ends[a][side] for a in outside} for side in (0, 1))
+
+    def looked(rule):
+        """(4, pieces) and the range of K that each point of the inner means sees."""
+        offsets, weights = rule
+        picks = [g.ravel() for g in np.meshgrid(*[np.arange(len(offsets))] * len(outside), indexing='ij')]
+        weight = np.prod([weights[p] for p in picks], axis=0)
+        places = {a: (((first[a] + last[a]) / 2)[:, None] + (last[a] - first[a])[:, None] * offsets[p])[:, None, :] for a, p in zip(outside, picks)}
+        values = {**{n: v[cell][:, None, None] if v.ndim else v for n, v in data.items()}, **{a: v[cell][:, :, None] for a, v in points.items()}, **places}
+        values = np.broadcast_to(evaluate(k, values), (len(cell), len(inner), len(weight)))
+        mean, resistance = (np.einsum('j,ijk->ik', inner, v) for v in (values, 1 / values))
+        return np.stack([mean, resistance, 1 / resistance, 1 / mean]) @ weight, np.max(values, axis=2) - np.min(values, axis=2)
+
+    def width(ranges):
+        low, high = bounds(k, {**{n: v[cell][:, None] if v.ndim else v for n, v in data.items()}, **{a: v[cell] for a, v in points.items()}, **ranges}, slopes)
+        return np.broadcast_to(low, (len(cell), len(inner))), np.broadcast_to(high, (len(cell), len(inner)))
+    with np.errstate(all='ignore'):
+        while len(cell):
+            check()
+            looks += len(cell)
+            if looks > MAX_NESTED:
+                lost[cell] = True
+                break
+            whole = {a: (first[a][:, None], last[a][:, None]) for a in outside}
+            low, high = width(whole)
+            finer, seen = looked(FOUR)
+            near = np.all(np.maximum(*(np.abs(finer - looked(rule)[0]) for rule in (THREE, ENDS))) <= ROUGH * np.abs(finer), axis=0)
+            small = np.all((high - low) <= np.maximum(SAME_SIZE * np.abs(low), AS_SEEN * seen), axis=1)
+            done = near & small & np.all(np.isfinite(finer), axis=0) | (np.max(np.where(low > 0, high / low, np.inf), axis=1) * part < ROUGH)
+            for row, more in zip(total, finer * part):
+                row += np.bincount(cell[done], more[done], count)
+            left = ~done
+            choice = np.zeros(len(cell), dtype=int)
+            if len(outside) > 1:
+                rest = []
+                for a in outside:
+                    low, high = width({**{o: (sum(whole[o]) / 2,) * 2 for o in outside}, a: whole[a]})
+                    rest.append(np.nan_to_num(np.max(high - low, axis=1), nan=np.inf) + 1e-300 * (last[a] - first[a]))
+                choice = np.argmax(rest, axis=0)
+            cell, part = np.tile(cell[left], 2), np.tile(part[left] / 2, 2)
+            for n, a in enumerate(outside):
+                start, end = first[a][left], last[a][left]
+                middle, cut = (start + end) / 2, choice[left] == n
+                first[a], last[a] = np.concatenate([start, np.where(cut, middle, start)]), np.concatenate([np.where(cut, middle, end), end])
+    return np.where(lost, np.nan, total)

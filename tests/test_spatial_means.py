@@ -165,6 +165,81 @@ def test_what_one_balance_loses_another_receives_with_position():
     assert np.max(np.abs(found.sum(axis=0)) / np.abs(found[0])) < 1e-13
 
 
+# --- a flux coefficient that changes inside a cell ---------------------------------------------------------------------
+
+
+PLATE = {'k_0': (1.0, 'W/(m*K)'), 'k_1': (1e2, 'W/(m*K)'), 'y_0': (0.0512, 'm'), 'w': (1e-4, 'm'), 'x_m': (0.05, 'm'), 's_x': (0.03, 'm'), 'slope': (0.3, '1'), 'h_e': (50.0, 'W/(m2*K)'), 'T_h': (400.0, 'K'), 'T_e': (300.0, 'K')}
+
+
+def plate(conductivity, cells=(20, 20), exchange=False, **changed):
+    """10 x 10 cm between 400 K at the left and 300 K at the right, closed above and below."""
+    names = [n for n in PLATE if n in conductivity or n in ('T_h', 'T_e') or exchange and n == 'h_e']
+    model = Deduction(sizes=('10', '10'), conductivity=conductivity, parameters=[(n, PLATE[n][1]) for n in names])
+    if exchange:
+        model.convection_on('left', 'h_e', 'T_h')
+        model.convection_on('right', 'h_e', 'T_e')
+    else:
+        model.temperature_on('left', 'T_h')
+        model.temperature_on('right', 'T_e')
+    model.gradient_on('bottom')
+    model.gradient_on('top')
+    return run(model, cells, {n: (changed.get(n, PLATE[n][0]), PLATE[n][1]) for n in names})
+
+
+def limited(result):
+    """The sides whose total has no estimate."""
+    return {s['id'] for s in report(result)['sides'] for c in s['conditions'] if c['meshDependent']}
+
+
+@pytest.mark.parametrize('k_1, w', [(1e2, 1e-4), (1e4, 1e-5), (1e6, 1e-7), (9.0, 1e-3)])
+def test_a_film_that_conducts_along_the_flow_adds_its_conductance(k_1, w):
+    """Much thinner than a cell: the paths of the film and of the rest are beside each other, not one after the other."""
+    result = plate('k_0+k_1*exp(-abs(y-y_0)/w)', k_1=k_1, w=w)
+    exact = 1e3 * (0.1 + k_1 * w * (2 - math.exp(-0.0512 / w) - math.exp(-0.0488 / w)))
+    assert float(of(result, 'total:T:right')) == pytest.approx(exact, rel=1e-5) and not limited(result)
+
+
+def test_a_film_across_the_flow_and_a_product_of_both():
+    across = plate('k_0/(1+k_1/k_0*exp(-abs(x-y_0)/w))', k_1=1e4, w=1e-5)
+    assert float(of(across, 'total:T:right')) == pytest.approx(10 / (0.1 + 1e4 * 2e-5), rel=1e-5) and not limited(across)
+    both = plate('k_0*(1+k_1/k_0*exp(-abs(y-y_0)/w))/(1+k_1/k_0*exp(-abs(x-y_0)/w))')
+    assert float(of(both, 'total:T:right')) == pytest.approx(100 * (0.1 + 1e2 * 2e-4) / (0.1 + 1e2 * 2e-4), rel=1e-5) and not limited(both)
+
+
+@pytest.mark.parametrize('conductivity, k_1, w', [
+    ('k_0+k_1*exp(-abs(y-y_0)/w-((x-x_m)/s_x)^4)', 1e5, 1e-5),         # a film that stops inside
+    ('k_0+k_1*exp(-abs(y-y_0-slope*(x-x_m))/w)', 1e2, 1e-4),           # a slanted film
+    ('k_0+k_1*exp(-((x-x_m)^2+(y-y_0)^2)/w^2)', 1e4, 1e-3),            # a grain
+])
+def test_what_passes_a_cell_in_two_directions_is_said_to_be_between_limits(conductivity, k_1, w):
+    result = plate(conductivity, k_1=k_1, w=w)
+    assert limited(result) == {'left', 'right'} == set(noted(result)['uneven_data'])
+    least, most = 100.0, 100 + 1e3 * k_1 * 2 * w * 1.1
+    assert least < float(of(result, 'total:T:right')) < most
+    leer_resultados(result)
+
+
+def test_a_smooth_coefficient_of_both_coordinates_keeps_its_estimate():
+    """The mesh follows it: no notice, and the difference with a finer mesh is inside the estimate."""
+    shape = 'k_0+k_1*exp(-((x-x_m)^2+(y-y_0)^2)/w^2)'
+    coarse, fine = (plate(shape, cells, k_1=4.0, w=0.03) for cells in ((20, 20), (90, 90)))
+    assert not limited(coarse) and 'uneven_data' not in noted(coarse)
+    assert abs(float(of(coarse, 'total:T:right') - of(fine, 'total:T:right'))) <= report(coarse)['errorEstimate']['fields']['T']['sides']['right']
+
+
+def test_a_film_that_ends_at_an_exchange_is_held_back_by_it():
+    result = plate('k_0+k_1*exp(-abs(y-y_0)/w)', exchange=True, k_1=1e4, w=1e-5)
+    assert limited(result) == {'left', 'right'}
+    free = plate('k_0+k_1*exp(-abs(y-y_0)/w)', exchange=True, k_1=1e4, w=1e-5, h_e=1e-3)      # the exchange alone decides
+    assert not limited(free) and float(of(free, 'total:T:right')) == pytest.approx(100 * 0.1 * 1e-3 / 2, rel=1e-3)
+
+
+def test_a_narrow_peak_over_a_base_is_seen():
+    x = symbol('x')
+    found, _ = means([1 + 2.9 * sp.exp(-((x - 0.137) / 0.02) ** 2)], {}, {'x': np.array([0.0])}, {'x': np.array([1.0])}, 'test')
+    assert found[0, 0] == pytest.approx(1 + 2.9 * 0.02 * math.sqrt(math.pi), rel=2e-6)
+
+
 # --- layers -----------------------------------------------------------------------------------------------------------
 
 

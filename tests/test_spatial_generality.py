@@ -227,7 +227,8 @@ def test_a_fast_reversible_change_in_equilibrium_has_no_layer():
         grid = uniform((1,), (20,))
         mesh, found = solve_box(grid, [1, 1], [0, 0], rows, [[-1e6, 2e6], [1e6, -2e6]])
         told, ones = [], np.ones((2, mesh.cells))
-        data = SimpleNamespace(diffusion=ones, source=0 * ones, reaction=np.array([[-1e6, 2e6], [1e6, -2e6]])[:, :, None] * np.ones(mesh.cells))
+        nothing = np.ones((2, len(mesh.part)))
+        data = Coefficients(ones, 0 * ones, np.array([[-1e6, 2e6], [1e6, -2e6]])[:, :, None] * np.ones(mesh.cells), nothing, 0 * nothing, nothing, nothing)
         sides = [SimpleNamespace(field=f, side=p, kind='value') for f in 'ab' for p in mesh.parts]
         _layers(SimpleNamespace(fields=['a', 'b'], conditions=sides), mesh, data, found, lambda field: lambda code, where, message: told.append((field, code)))
         assert len(told) == count

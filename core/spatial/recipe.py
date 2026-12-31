@@ -3,12 +3,13 @@ import math
 import re
 
 import numpy as np
+from sympy import Mul
 
 from core import unidades as un
 
 from .errors import SpatialError
-from .expressions import evaluate
-from .means import means
+from .expressions import evaluate, symbol
+from .means import means, nested
 from .finite_volume import Coefficients
 from .structured import MAX_CELLS, MAX_RATIO, build
 
@@ -167,6 +168,8 @@ def read_data(value, problem):
     return constants, fields
 
 
+SMOOTH = 1e-4       # relative change of the coefficient of the flux inside a cell, squared, that needs no second look
+SEEN = 3e-3         # how well the inner means must repeat the mean of the whole cell
 UNEVEN = 0.5        # standard deviation of a term inside its cells, over its size, from which the result says that the mesh does not follow it
 
 
@@ -210,20 +213,23 @@ class Data:
         outer = mesh.owner[mesh.inner:]
         walls = self.environment(mesh.face_centres[mesh.inner:], mesh.regions[outer])
         count, order = len(problem.balances), {b.field: i for i, b in enumerate(problem.balances)}
-        diffusion, uneven = np.empty((count, n)), []
+        diffusion, lines, apart, uneven = np.empty((count, n)), [None] * count, [0.0] * count, []
         for i, balance in enumerate(problem.balances):
             place = 'balances.' + balance.field + '.diffusion'
             k = self.value(balance.diffusion, cells, place, n)
+            lines[i] = k
             if np.any(k <= 0):
                 self._nonpositive(mesh, balance.field, place, k)
-            # The mean of 1/K is the resistance of the cell, whatever K does inside.
-            (resistance,), spread = self.means([1 / balance.diffusion], cells, mesh.centres, mesh.cell_sizes, place, body=False)
-            if np.any(resistance <= 0):
-                self._nonpositive(mesh, balance.field, place, resistance)
-            varies = np.any(spread)
-            diffusion[i] = 1 / resistance if varies else k
-            if np.max(spread[0] / resistance) > UNEVEN:
-                uneven.append((balance.field, 'flux coefficient', None))
+            (resistance, mean), changes = self._whole(balance.diffusion, cells, mesh, place)
+            for found in (resistance, mean):
+                if np.any(found <= 0):
+                    self._nonpositive(mesh, balance.field, place, found)
+            diffusion[i] = k
+            if changes:
+                lines[i], apart[i] = self._through(mesh, balance.diffusion, cells, 1 / resistance, np.maximum(mean, 1 / resistance), place)
+                diffusion[i] = np.exp(np.mean(np.log(lines[i]), axis=1))
+                if np.max(mean * resistance) > 1 + UNEVEN ** 2:
+                    uneven.append((balance.field, 'flux coefficient', None))
         # The terms of all the balances share the pieces of each cell, so what one balance gives another receives.
         terms = [(i, None, b.source) for i, b in enumerate(problem.balances)] + [(i, order[other], f) for i, b in enumerate(problem.balances) for other, f in b.reaction.items()]
         found, spread = self.means([e for *_, e in terms], cells, mesh.centres, mesh.cell_sizes, 'balances.source')
@@ -242,9 +248,79 @@ class Data:
             found, spread = self.means([condition.alpha, condition.beta, condition.gamma, problem.balances[i].diffusion], environment, mesh.face_centres[mesh.inner:][rows], sizes, 'conditions.' + condition.side)
             robin[:, i, rows], face[i, rows] = found[:3], found[3]
             areas = mesh.areas[mesh.inner:][rows]
+            apart[i] = max(apart[i], self._beside(mesh, condition, problem.balances[i].diffusion, environment, rows, sizes))
             if any(np.any(wide) and np.sum(wide * areas) > UNEVEN * np.sum(np.hypot(row, wide) * areas) for row, wide in zip(found, spread)):
                 uneven.append((condition.field, 'condition', condition.side))
-        return Coefficients(diffusion, source, reaction, *robin, face, tuple(dict.fromkeys(uneven)))
+        along = None
+        if any(np.ndim(row) == 2 for row in lines):
+            along = np.stack([row if np.ndim(row) == 2 else np.repeat(row[:, None], len(problem.axes), axis=1) for row in lines])
+        return Coefficients(diffusion, source, reaction, *robin, face, tuple(dict.fromkeys(uneven)), along, tuple(apart))
+
+    def _through(self, mesh, k, cells, lowest, highest, place):
+        """((cells, axes), how far apart): the coefficient that gives what passes through each cell along each axis.
+
+        Lines along the flow that exchange nothing between them pass the least, and planes across it that are uniform pass the
+        most. Both agree when K changes only along the flow (its resistances add) or only across it (its conductances add).
+        Otherwise the middle of the two is used, and how far apart they are is told. Both lie between 1/mean(1/K) and mean(K).
+        """
+        axes, found, apart = self.problem.axes, [], 0.0
+        for a, axis in enumerate(axes):
+            across = [x for x in axes if x != axis]
+            still, moving = k.as_independent(symbol(axis), as_Add=False)
+            if not {s.name for s in moving.free_symbols} & set(across):
+                (first,), _ = self.means([still], cells, mesh.centres, mesh.cell_sizes, place, body=False)
+                (second,), _ = self.means([1 / moving], cells, mesh.centres, mesh.cell_sizes, place, body=False)
+                found.append(first / second)
+                continue
+            low, high = lowest.copy(), highest.copy()
+            rows = np.flatnonzero(highest > lowest * (1 + SMOOTH))
+            if len(rows):
+                part = {name: v[rows] if np.ndim(v) else v for name, v in cells.items()}
+                least = self._nested(k, [axis], part, mesh, rows, lowest, highest)
+                most = self._nested(k, across, part, mesh, rows, lowest, highest)
+                # A mean over a few points that did not see everything is not used.
+                low[rows], high[rows] = np.fmax(least[0], low[rows]), np.fmin(most[1], high[rows])
+            low, high = np.minimum(low, high), np.maximum(low, high)
+            apart = max(apart, float(np.max(high / low - 1)))
+            found.append(np.sqrt(low) * np.sqrt(high))
+        return np.stack(found, axis=1), apart
+
+    def _whole(self, k, cells, mesh, place):
+        """((mean of 1/K, mean of K), whether K changes inside a cell). Factors that depend on different axes have means of their own."""
+        groups = []
+        for factor in Mul.make_args(k):
+            axes = {s.name for s in factor.free_symbols} & set(self.problem.axes)
+            alike = [g for g in groups if g[0] & axes]
+            groups = [g for g in groups if not g[0] & axes] + [(axes.union(*(g[0] for g in alike)), factor * Mul(*(g[1] for g in alike)))]
+        still, moving = Mul(*(f for axes, f in groups if not axes)), [f for axes, f in groups if axes]
+        if not moving:
+            found = self.value(still, cells, place, mesh.cells)
+            return (1 / found, found), False
+        total, changes = np.ones((2, mesh.cells)), False
+        for factor in (still * moving[0], *moving[1:]):
+            found, spread = self.means([1 / factor, factor], cells, mesh.centres, mesh.cell_sizes, place, body=False)
+            total, changes = total * found, changes or bool(np.any(spread))
+        return total, changes
+
+    def _nested(self, k, inside, environment, mesh, rows, lowest, highest):
+        """(mean of 1/mean(1/K), 1/mean of 1/mean(K)) with the inner means over the axes ``inside``, taken at a few points; not a number where they miss something."""
+        ends = {a: (mesh.centres[rows, n] - mesh.cell_sizes[rows, n] / 2, mesh.centres[rows, n] + mesh.cell_sizes[rows, n] / 2) for n, a in enumerate(self.problem.axes)}
+        mean, resistance, lines, planes = nested(k, environment, ends, inside)
+        seen = (np.abs(mean / highest[rows] - 1) < SEEN) & (np.abs(resistance * lowest[rows] - 1) < SEEN)
+        return np.where(seen, lines, np.nan), np.where(seen, 1 / planes, np.nan)
+
+    def _beside(self, mesh, condition, k, environment, rows, sizes):
+        """How far apart what an exchange passes is, with the paths of a face apart or together: one that conducts more is held back by the exchange alone."""
+        axes = {symbol(a) for a in self.problem.axes}
+        if condition.alpha == 0 or condition.beta == 0 or not (k * condition.alpha / condition.beta).free_symbols & axes and not k.free_symbols & axes:
+            return 0.0
+        reach, place = symbol('reach of the cell'), 'conditions.' + condition.side
+        environment = {**environment, reach.name: mesh.owner_distance[mesh.inner:][rows]}
+        passing = k * condition.alpha / (reach * condition.alpha + condition.beta)
+        (alone, conducting, alpha, beta), _ = self.means([passing, k, condition.alpha, condition.beta], environment, mesh.face_centres[mesh.inner:][rows], sizes, place)
+        depth = environment[reach.name]
+        together = conducting * alpha / (depth * alpha + beta)
+        return float(np.max(np.where(together != 0, np.abs(alone / np.where(together != 0, together, 1.0) - 1), 0.0)))
 
     def _nonpositive(self, mesh, field, place, values):
         worst = int(np.argmin(values))

@@ -149,6 +149,29 @@ def settled(expression, operation=lambda e: sp.cancel(sp.together(e))):
     return operation(expression.xreplace(names)).xreplace({name: part for part, name in names.items()})
 
 
+def _vanishes(expression):
+    """Whether a sum is zero whatever its symbols are. One point where it is not is enough to know that it is not."""
+    if not expression.is_Add:
+        return expression == 0
+    point = {s.name: 0.31 + 0.137 * n for n, s in enumerate(sorted(expression.free_symbols, key=str))}
+    with np.errstate(all='ignore'):
+        terms = [float(evaluate(a, point)) for a in expression.args]
+    if np.all(np.isfinite(terms)) and abs(sum(terms)) > 1e-6 * sum(map(abs, terms)):
+        return False
+    return settled(expression) == 0
+
+
+def as_written(expression, *without):
+    """The expression with what divides or multiplies it given to each term, where it may cancel, and nothing multiplied out:
+    ((t - a)/b)^4 as a polynomial is a small difference of large numbers. A symbol of ``without`` that remains is simplified away."""
+    outside, inside = expression.as_independent(sp.Add) if expression.is_Mul else (sp.S.One, expression)
+    if inside.is_Add:
+        expression = sp.Add(*(outside * term for term in inside.args))
+    if _vanishes(expression):
+        return sp.S.Zero
+    return settled(expression) if any(s in expression.free_symbols for s in without) else expression
+
+
 def _apart(part):
     above, below = sp.fraction(sp.together(part.args[0]))
     return part if below.is_number else sp.Abs(above) / sp.Abs(below)
