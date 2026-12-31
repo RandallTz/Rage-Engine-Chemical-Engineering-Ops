@@ -367,26 +367,55 @@ def _without_vectors(expression):
     return {f for f in expression.xreplace({v: sp.Dummy() for v in expression.atoms(ChartVector)}).atoms(AppliedUndef)}
 
 
-def _moved(equation):
-    """What a balance stores and what its given velocity carries, as one scalar for each velocity."""
-    parts = [d.expr for d in equation.atoms(sp.Derivative) if any(not is_coordinate(v) for v in d.variables)]
-    parts += [a.args[1] for a in equation.atoms(Advection)]
-    return parts + [scalar for d in equation.atoms(Divergence) for scalar in _carried(d.args[0])[0].values()]
+def _functions(expression):
+    return {f.func for f in _without_vectors(expression)}
 
 
-def _solves_for_data(equation, data):
-    """Data of the velocity that this balance would determine, because nothing else in it is stored or carried.
+def _carried_functions(graph, key):
+    """The fields that each given velocity carries in a balance, one set for each velocity.
 
-    A given field may accompany the unknown: rho_s(x) in d(rho_s w)/dt, or p(x, t) in the pressure work. The density of
-    the mixture is no unknown of a balance that also carries something else. A balance of data only is a condition on
-    the data, and it is admitted when they satisfy it: rho_s(x) with the velocity G/rho_s(x) in the total mass.
+    In coordinates the velocity is no longer apart, so a row written in them carries what the row before the expansion
+    did. A field that a later step replaced by a relation counts as the other fields of that relation.
     """
-    fields = {f for part in _moved(equation) for f in _without_vectors(part)}
-    given = {f for f in fields if f.func in data}
-    if not given or any(not f.func.__name__.startswith('rho_mixture__') for f in fields - given):
+    node = graph.nodes[key]
+    scalars = {}
+    for operator in node.equation.atoms(Divergence, Advection):
+        rows = {operator.args[0]: operator.args[1]} if isinstance(operator, Advection) else _carried(operator.args[0])[0]
+        for vector, scalar in rows.items():
+            scalars.setdefault(vector, set()).update(_functions(scalar))
+    if scalars:
+        return list(scalars.values())
+    sources = node.inputs if node.rule == 'linear_combination' else node.inputs[:1]
+    found = [f for s in sources if graph.nodes[s].kind == 'balance' and isinstance(graph.nodes[s].equation, sp.Equality) for f in _carried_functions(graph, s)]
+    present = {f.func for f in node.equation.atoms(AppliedUndef)}
+    for relation in node.inputs[1:] if found and node.rule != 'linear_combination' else ():
+        equation = graph.nodes[relation].equation
+        related = _functions(equation) if isinstance(equation, sp.Equality) else set()
+        found = [(fields - replaced) | (related - replaced if replaced else set()) for fields in found for replaced in [(fields & related) - present]]
+    return found
+
+
+# Fields that a balance contains and another law determines: the total density, the pressure and, except in the
+# balances of matter, the densities of the components.
+COMPANIONS = ('rho_mixture', 'p')
+
+
+def _solves_for_data(graph, key, data):
+    """Data of the velocity that this balance would determine, because the velocity carries no other unknown.
+
+    A given field may accompany the unknown: rho_s(x) beside rho_i, or p(x, t) in the pressure work. A balance of data
+    only is a condition on the data, and it is admitted when they satisfy it: rho_s(x) with the velocity G/rho_s(x) in
+    the total mass. Without a velocity, the balance determines what it stores.
+    """
+    node = graph.nodes[key]
+    equation, companions = node.equation, COMPANIONS if node.family == 'matter' else (*COMPANIONS, 'rho')
+    moved = _carried_functions(graph, key) or [set().union(*(_functions(d.expr) for d in equation.atoms(sp.Derivative) if any(not is_coordinate(v) for v in d.variables)))]
+    alone = set().union(*(f & data for f in moved if all(g in data or g.__name__.partition('__')[0] in companions for g in f)))
+    given = {f for f in _without_vectors(equation) if f.func in alone}
+    if not given:
         return set()
     residual = sp.expand(equation.lhs - equation.rhs, deep=False)
-    if _without_vectors(residual) <= given:
+    if _functions(residual) <= data:
         for divergence in residual.atoms(Divergence):
             carried, rest = _carried(divergence.args[0])
             values = [_check_velocity(vector, scalar, sp.S.Zero)[0] for vector, scalar in carried.items()]
@@ -398,9 +427,20 @@ def _solves_for_data(equation, data):
     return given
 
 
+def _velocity_data(graph):
+    """Fields that give the velocities. A relation for a field that is itself a component adds the fields of the relation."""
+    components = [c for n in graph.nodes.values() if n.rule == 'prescribed_velocity' and isinstance(n.equation.rhs, ChartVector) for c in n.equation.rhs.components]
+    data = {f.func for c in components for f in c.atoms(AppliedUndef)}
+    names = {c.func for c in components if isinstance(c, AppliedUndef)}
+    for node in graph.nodes.values() if names else ():
+        if node.rule == 'declared_relation' and isinstance(node.equation, sp.Equality) and getattr(node.equation.lhs, 'func', None) in names:
+            data |= {f.func for f in node.equation.rhs.atoms(AppliedUndef)}
+    return data
+
+
 def _data_as_unknown(graph, created):
     """A field given as data of a velocity cannot become the unknown that the same velocity carries or that diffuses."""
-    data = {f.func for n in graph.nodes.values() if n.rule == 'prescribed_velocity' for f in n.equation.rhs.atoms(AppliedUndef)}
+    data = _velocity_data(graph)
     if not data:
         return
     for key in created:
@@ -413,7 +453,7 @@ def _data_as_unknown(graph, created):
             if fields and all(f.func in data for f in fields):
                 used |= fields
         if node.kind == 'balance':
-            used |= _solves_for_data(node.equation, data)
+            used |= _solves_for_data(graph, key, data)
         if used:
             raise MathematicsError('The given velocity depends on ' + ', '.join(sorted(map(str, used))) + ', and this step makes it an unknown of a balance. The velocity would no longer be given data.')
 

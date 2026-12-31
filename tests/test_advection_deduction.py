@@ -740,6 +740,86 @@ class ReviewTest(Checks):
         for density in (row, m.depend(row, RHO)):       # the density of the mixture is not what this balance determines
             self.refused(m, 'an unknown of a balance', 'substitute', sources=[density], relation=relation, symbol=m.q(H))
 
+    def carried(self, component, *functions, pressure=False):
+        """Enthalpy balance of a fluid at rest in q, with one given component of the velocity; the quantities are functions of ``functions``."""
+        m = Flow(('U', 'm/s'), ('T_0', 'K'), ('c_p', 'J/(kg*K)'), ('p_0', 'Pa'))
+        for name, unit, arguments in functions:
+            m.op('declare_function', name=name, unit=unit, dependencies=[m.q(a) for a in arguments])
+        m.on('energy')
+        first = [e['id'] for e in m.report['equations'] if e['family'] == 'energy' and e['current']][-1]
+        row = m.substitute(first, 'energy.dominio.enthalpy-definition', U_S)
+        names = [name + '(' + ', '.join(arguments) + ')' for name, _, arguments in functions]
+        given = m.op('declare_velocity', sources=[row], symbol=m.q(V_E), chart='cartesian', components=[component(m, *names), '0', '0'], reason='Given')
+        row = m.depend(m.zero(m.substitute(row, given, V_E), Q), RHO)
+        m.names = names
+        return m, row if pressure else m.depend(row, PRESSURE)
+
+    def warm(self, m, state, temperature):
+        return m.op('declare_relation', relationKind='constitutive', left=m.q(state), right=m.text('c_p*') + m.q(temperature), reason='Liquid')
+
+    def test_an_undetermined_pressure_does_not_hide_the_unknown(self):
+        """p(x, t) is stored in the enthalpy balance, but the flow U T/T_0 carries rho c_p T only."""
+        m, row = self.carried(lambda m, T: m.text('U*') + m.q(T) + m.text('/T_0'), ('T', 'K', 'xyzt'), pressure=True)
+        self.refused(m, 'an unknown of a balance', 'substitute', sources=[row], relation=self.warm(m, H, m.names[0]), symbol=m.q(H))
+
+    def test_a_balance_in_coordinates_remembers_what_the_flow_carries(self):
+        """The expansion comes first: no divergence is left when h = c_p T is recorded."""
+        for time in ('', 't'):
+            with self.subTest(time=time):
+                m, row = self.carried(lambda m, T: m.text('U*') + m.q(T) + m.text('/T_0'), ('T', 'K', 'x' + time), pressure=bool(time))
+                state = 'h_specific__dominio(x' + (', t)' if time else ')')
+                row = row if time else m.depend(row, H, 'x')
+                m.body(row, ('x',))
+                row = m.expand(row)
+                self.refused(m, 'an unknown of a balance', 'substitute', sources=[row], relation=self.warm(m, state, m.names[0]), symbol=m.q(state))
+
+    def test_a_component_related_to_the_unknown_later(self):
+        """v_x(x) is given and T is the unknown; then v_x = U T/T_0 is recorded."""
+        m, row = self.carried(lambda m, v, T: m.q(v), ('v_x', 'm/s', 'x'), ('T', 'K', 'x'))
+        row = m.substitute(row, self.warm(m, H, 'T(x)'), H)
+        relation = m.op('declare_relation', relationKind='constitutive', left=m.q('v_x(x)'), right=m.text('U*') + m.q('T(x)') + m.text('/T_0'), reason='Buoyancy')
+        self.refused(m, 'an unknown of a balance', 'substitute', sources=[row], relation=relation, symbol=m.q('v_x(x)'))
+
+    def test_a_given_field_beside_the_unknown(self):
+        """The velocity U p_s(x, t)/p_0 with p = p_s: the pressure work uses the data, and T is the unknown, also in coordinates."""
+        for first in ('state', 'expansion'):
+            with self.subTest(first=first):
+                m, row = self.carried(lambda m, p, T: m.text('U*') + m.q(p) + m.text('/p_0'), ('p_s', 'Pa', 'xt'), ('T', 'K', 'xt'), pressure=True)
+                row = m.substitute(row, m.op('declare_relation', relationKind='constitutive', left=m.q(PRESSURE), right=m.q('p_s(x, t)'), reason='Measured'), PRESSURE)
+                if first == 'state':
+                    row = m.substitute(row, self.warm(m, H, 'T(x, t)'), H)
+                m.body(row, ('x',))
+                row = m.expand(row)
+                if first == 'expansion':
+                    row = m.substitute(row, self.warm(m, 'h_specific__dominio(x, t)', 'T(x, t)'), 'h_specific__dominio(x, t)')
+                U, c, rho, x, t = map(mp.mpf, ('0.9', '2', '3', '0.8', '0.3'))
+                p, T_ = lambda x, t: 5 + x * t, lambda x, t: 300 + mp.sin(x) * mp.exp(-t)
+                by_hand = rho * c * mp.diff(lambda s: T_(x, s), t) - mp.diff(lambda s: p(x, s), t) + mp.diff(lambda s: rho * c * T_(s, t) * U * p(s, t) / 4, x)
+                value = residual(m.equation(row), {'x': x, 't': t, 'U': U, 'c_p': c, 'p_0': mp.mpf(4), 'rho_mixture__dominio': rho}, {'p_s': (p, ['x', 't']), 'T': (T_, ['x', 't'])})
+                self.small(value - by_hand, tolerance='1e-9')
+
+    def test_a_given_density_with_a_radial_flow(self):
+        """v_r = G/(r^n rho_s(r)): the species in a cylinder and a sphere, against the balance written by hand."""
+        for chart, n, unit in (('cylindrical', 1, 'kg/(m*s)'), ('spherical', 2, 'kg/s')):
+            with self.subTest(chart=chart):
+                m = Flow(('G', unit), ('r', 'm'))
+                m.op('declare_function', name='rho_s', unit='kg/m3', dependencies=[m.q('r')])
+                given = m.op('declare_velocity', sources=[LAW], symbol=m.q(V), chart=chart, components=[m.text('G/r^' + str(n)) + '/' + m.q('rho_s(r)'), '0', '0'], reason='Given')
+                mass = m.substitute(m.total(), given, V)
+                row = m.op('reduce_advection', sources=[m.substitute(FICK, given, V)], relation=mass)
+                relation = m.op('declare_relation', relationKind='constitutive', left=m.q(RHO), right=m.q('rho_s(r)'), reason='Measured')
+                m.substitute(mass, relation, RHO)
+                row = m.depend(m.substitute(row, relation, RHO), D_I)
+                m.body(row, ('r',), chart, ['3'], ['1.5'])
+                key = m.expand(row)
+                density, w = lambda r: 2 + r, lambda r, t: mp.exp(-t) * (1 + r**2)
+                r, t, G, D = map(mp.mpf, ('2', '0.3', '3', '0.4'))
+                by_hand = (density(r) * mp.diff(lambda s: w(r, s), t) + G / r**n * mp.diff(lambda s: w(s, t), r)
+                           - D / r**n * mp.diff(lambda s: s**n * density(s) * mp.diff(lambda q: w(q, t), s), r))
+                zero = (lambda r, t: mp.mpf(0), ['r', 't'])
+                fields = {'rho__dominio__None': (lambda r, t: density(r) * w(r, t), ['r', 't']), 'rho_s': (density, ['r']), 'g__dominio__None': zero, 'c__dominio__None': zero}
+                self.small(residual(m.equation(key), {'r': r, 't': t, 'G': G, 'D__dominio__None': D}, fields) - by_hand, tolerance='1e-9')
+
     def test_a_given_density_with_its_velocity(self):
         """v = G/rho_s(x) with rho = rho_s(x): the data satisfy the total mass, and the species is the only unknown."""
         for arguments, steady in (('x', True), ('xt', False)):
