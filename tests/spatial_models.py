@@ -238,5 +238,18 @@ def transient_sample(keep):
     return {'draft': model.draft, 'before': before, 'recorded': model.draft['definition']['operations'][before['definition']['cursor']:], 'preview': empty, 'meshPreview': prepare(request), 'recipe': chosen, 'result': resolve(request)}
 
 
+def body_draft():
+    """A box with a hot side, a cooled side and closed ones, for verify_spatial_screen.mjs."""
+    model = Deduction(sizes=('20', '10', '10'), parameters=(('T_w', 'K'), ('T_inf', 'K'), ('h', 'W/(m2*K)')))
+    model.temperature_on('left', 'T_w')
+    model.convection_on('right')
+    for side in ('bottom', 'top', 'back', 'front'):
+        model.gradient_on(side)
+    return model.draft
+
+
 if __name__ == '__main__':
-    SAMPLE.write_text(json.dumps(interface_sample(), ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf8', newline='\n')
+    if sys.argv[1:] == ['--body']:
+        print(json.dumps(body_draft(), ensure_ascii=False))
+    else:
+        SAMPLE.write_text(json.dumps(interface_sample(), ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf8', newline='\n')

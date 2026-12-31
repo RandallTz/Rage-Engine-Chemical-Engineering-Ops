@@ -149,6 +149,6 @@ function SolveForm({model,preview}:{model:HojaMotor;preview:SpatialPreview}){
     {missing.length>0&&<p>Missing: {missing.join(', ')}.</p>}
     {error&&<><p role="alert" className={styles.error}>{problemText(error)}</p><AssessmentText error={error}/></>}
     <p className={ui.actions}><button className={styles.primary} disabled={busy||missing.length>0} onClick={()=>void run()}>Solve</button></p>{busy&&<Progress label="Solving the mesh and the finer mesh of the error estimate…" onCancel={()=>{controller.current?.abort();setBusy(false);}}/>}
-    <p>{time?'Finite volumes in space and an implicit method of fourth order in time, with steps that follow the changes. The balance of every cell closes in every step. A second run with smaller cells and steps gives':'Finite volumes with a direct sparse solver. There is no tolerance to choose: the result reports its residual, its balance and the estimated error of the mesh.'}{time&&' the estimated error of the result.'}</p>
+    <p>{time?'Finite volumes in space and an implicit method of fourth order in time, with steps that follow the changes. The balance of every cell closes in every step. A second run with smaller cells and steps gives':'Finite volumes. The equations of all the cells are solved together, directly or by iterations, whichever is expected to be faster. There is no tolerance to choose: the result reports its residual, its balance and the estimated error of the mesh.'}{time&&' the estimated error of the result.'}</p>
   </section></>;
 }

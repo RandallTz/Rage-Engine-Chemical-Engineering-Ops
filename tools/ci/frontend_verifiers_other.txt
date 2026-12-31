@@ -23,3 +23,4 @@ app/plants/verify_plants_tables.mjs    # browser: the table of each stream on th
 app/plants/verify_plants_template.mjs  # browser: the finished plant of the list, opened as a copy, calculated, and opened without the Engine; same needs as verify_plants_calculation.mjs; 40 s
 app/plants/verify_plants_drawing.mjs   # browser: the units of a plant in 3D and their kept dimensions; needs a served frontend and Playwright Chromium (PLAYWRIGHT_MODULE), not the Engine; 15 s
 app/equipment-3d/verify_equipment_screen.mjs  # browser: 3D equipment, dimensions, styles, pictures, touch, no WebGL; needs a served frontend and Playwright Chromium (PLAYWRIGHT_MODULE), no API; 60 s
+verify_spatial_screen.mjs              # browser: mesh, data, solution and results of a body in 3D and of a plate in time, at the largest meshes; needs a served frontend, its API, Python and Playwright Chromium (PLAYWRIGHT_MODULE); 2 min
