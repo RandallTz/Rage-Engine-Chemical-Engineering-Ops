@@ -50,7 +50,7 @@ uniform highp sampler2D depths; uniform vec2 paper; uniform vec3 ink, selected; 
 flat varying vec4 vEnds; flat varying vec3 vDepthHalf; flat varying vec3 vShow;
 float nearest(vec2 p) { return texture2D(depths, p / paper).x; }
 void main() {
-  vec2 d = vEnds.zw - vEnds.xy; float l = max(dot(d, d), 1e-8), t = clamp(dot(gl_FragCoord.xy - vEnds.xy, d) / l, 0.0, 1.0); vec2 c = vEnds.xy + d * t, n = vec2(-d.y, d.x) / sqrt(l) * (vShow.z < limit * 0.99 ? 0.75 : 1.5) * max(1.0, pixels * 0.75);
+  vec2 d = vEnds.zw - vEnds.xy; float l = max(dot(d, d), 1e-8), t = clamp(dot(gl_FragCoord.xy - vEnds.xy, d) / l, 0.0, 1.0); vec2 c = vEnds.xy + d * t, n = vec2(-d.y, d.x) / sqrt(l) * (vShow.z < limit * 0.99 ? 0.375 : 0.75) * max(1.0, pixels * 0.75);
   float z = mix(vDepthHalf.x, vDepthHalf.y, t) * 0.5 + 0.5 - vShow.z;
   if (z > nearest(c) && z > nearest(c + n) && z > nearest(c - n)) discard;
   float cover = clamp(vDepthHalf.z + 0.5 - length(gl_FragCoord.xy - c), 0.0, 1.0) * min(1.0, vDepthHalf.z * 2.0) * vShow.x; if (cover <= 0.0) discard;

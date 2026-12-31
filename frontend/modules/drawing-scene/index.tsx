@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useId, useImperativeHandle, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from 'react';
+import { useEffect, useId, useImperativeHandle, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref } from 'react';
 import type { SceneObject, Selection } from './scene';
 import { Stage, type StageProps } from './stage';
 import { DRAWING, type DrawingStyle } from './style';
@@ -7,12 +7,9 @@ import type { V2 } from './vector';
 import type { StandardView, View } from './view';
 import styles from './drawingScene.module.css';
 
-export * from './mesh';
-export * from './vector';
+export * from './geometry';
 export { BLUEPRINT, DRAWING, SHADED, STYLES, type DrawingStyle, type StyleName } from './style';
 export { STANDARD_VIEWS, type StandardView, type View } from './view';
-export type { CenterLine, Dimension, Placement } from './dimensions';
-export type { Part, SceneObject, Selection } from './scene';
 
 export type SceneHandle = { fit(): void; look(view: StandardView): void; /** Three times the pixels of the screen unless another number is given. */ png(ratio?: number): Promise<Blob>; /** Lines and dimensions only, without the fill of the faces. */ svg(title: string): string };
 export type DrawingSceneProps = {
@@ -20,31 +17,32 @@ export type DrawingSceneProps = {
   dimensions?: boolean; centers?: boolean; /** Text of a dimension, from metres. */ format?: (metres: number) => string; onDimension?: (object: string, dimension: string) => void; onView?: (view: View) => void;
 };
 const plain = (metres: number) => String(Number(metres.toPrecision(6)));
+const LOST = 'The graphics card closed the drawing. It returns by itself in most cases; if it does not, reload the page. No picture can be saved until then.';
 const KEYS = 'Arrow keys turn the view; with Shift they move it. Plus and minus change the size, 0 shows everything, 1 to 4 give the isometric, front, top and side views. N and P go through the parts and Escape leaves them.';
 
 /** Solids drawn in a parallel view, with their dimensions, that a person can turn, move, enlarge and select. */
 export default function DrawingScene({ ref, label, objects, style = DRAWING, selected = null, onSelect, dimensions = true, centers = true, format = plain, onDimension, onView }: DrawingSceneProps) {
   const box = useRef<HTMLDivElement>(null), overlay = useRef<HTMLCanvasElement>(null), stage = useRef<Stage | null>(null), fingers = useRef(new Map<number, V2>()), travel = useRef(0), help = useId();
-  const [problem, setProblem] = useState<string | null>(null), [ready, setReady] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null), [ready, setReady] = useState(false), [lost, setLost] = useState(false), gone = useRef(false);
   const props: StageProps = { objects, style, selected, dimensions, centers, format, onSelect, onDimension, onView }, latest = useRef(props);
   useEffect(() => { latest.current = props; stage.current?.update(props); });
   useEffect(() => {
-    const host = box.current!; let gone = false, watch: ResizeObserver | null = null, canvas: HTMLCanvasElement | null = null;
+    const host = box.current!; let left = false, watch: ResizeObserver | null = null, canvas: HTMLCanvasElement | null = null;
     const wheel = (e: WheelEvent) => { e.preventDefault(); const r = host.getBoundingClientRect(); stage.current?.zoom(Math.exp(-Math.max(-120, Math.min(120, e.deltaMode ? e.deltaY * 30 : e.deltaY)) * (e.ctrlKey ? 0.008 : 0.0016)), [e.clientX - r.left, e.clientY - r.top]); };
-    const lost = (e: Event) => { e.preventDefault(); setReady(false); }, back = () => { stage.current?.draw(); setReady(true); };
+    const lost = (e: Event) => { e.preventDefault(); gone.current = true; setLost(true); setReady(false); }, back = () => { gone.current = false; setLost(false); stage.current?.draw(); setReady(true); };
     // three.js arrives only now, when a scene is on the page.
     import('./render').then(({ createRenderer }) => {
-      if (gone) return;
+      if (left) return;
       // A canvas that gave its memory back cannot be used again, so that each start has its own.
       canvas = document.createElement('canvas'); canvas.setAttribute('aria-hidden', 'true'); canvas.addEventListener('webglcontextlost', lost); canvas.addEventListener('webglcontextrestored', back);
       const made = new Stage(createRenderer(canvas), overlay.current!, latest.current); host.prepend(canvas); stage.current = made;
       watch = new ResizeObserver(([e]) => made.resize(Math.round(e.contentRect.width), Math.round(e.contentRect.height))); watch.observe(host); host.addEventListener('wheel', wheel, { passive: false }); setReady(true);
-      document.fonts?.ready.then(() => { if (!gone) made.draw(); });
-    }).catch(() => { if (!gone) setProblem('The drawing needs WebGL, and this browser does not offer it. Turn on hardware acceleration in the settings of the browser, or open this page in another browser. The dimensions can still be read and changed.'); });
-    return () => { gone = true; watch?.disconnect(); host.removeEventListener('wheel', wheel); canvas?.removeEventListener('webglcontextlost', lost); stage.current?.close(); stage.current = null; canvas?.remove(); };
+      document.fonts?.ready.then(() => { if (!left) made.draw(); });
+    }).catch(() => { if (!left) setProblem('The drawing needs WebGL, and this browser does not offer it. Turn on hardware acceleration in the settings of the browser, or open this page in another browser. The dimensions can still be read and changed.'); });
+    return () => { left = true; watch?.disconnect(); host.removeEventListener('wheel', wheel); canvas?.removeEventListener('webglcontextlost', lost); stage.current?.close(); stage.current = null; canvas?.remove(); };
   }, []);
   useImperativeHandle(ref, () => {
-    const open = () => { if (!stage.current) throw new Error('The drawing is not ready.'); return stage.current; };
+    const open = () => { if (!stage.current) throw new Error('The drawing is not ready.'); if (gone.current) throw new Error('The drawing was lost.'); return stage.current; };
     return { fit: () => stage.current?.fit(), look: (v) => stage.current?.look(v), png: async (k) => open().png(k), svg: (t) => open().svg(t) };
   }, []);
 
@@ -71,11 +69,12 @@ export default function DrawingScene({ ref, label, objects, style = DRAWING, sel
   };
   const object = selected && objects.find((o) => o.id === selected.object), part = object && selected.part && object.parts.find((p) => p.id === selected.part);
   return (
-    <div className={styles.scene} style={{ background: style.background }}>
-      <div ref={box} className={styles.paper} role="application" aria-label={label} aria-describedby={help} aria-busy={!ready && !problem} tabIndex={0} onKeyDown={key} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onContextMenu={(e) => e.preventDefault()}>
+    <div className={styles.scene} style={{ background: style.background, '--focus': style.lines.color } as CSSProperties}>
+      <div ref={box} className={styles.paper} data-lost={lost || undefined} role="application" aria-label={label} aria-describedby={help} aria-busy={!ready && !problem} tabIndex={0} onKeyDown={key} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onContextMenu={(e) => e.preventDefault()}>
         <canvas ref={overlay} aria-hidden="true" />
       </div>
       {problem && <p className={styles.problem} role="alert">{problem}</p>}
+      {lost && <p className={styles.problem} style={{ color: style.lines.color }} role="alert">{LOST}</p>}
       <p id={help} className={styles.hidden}>{KEYS}</p>
       <p role="status" className={styles.hidden}>{object ? `${object.name}${part ? `, ${part.name}` : ''} selected.` : ''}</p>
     </div>

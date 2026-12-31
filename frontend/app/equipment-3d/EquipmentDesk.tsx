@@ -26,6 +26,9 @@ export default function EquipmentDesk({ copies = 1, unit }: { copies?: number; u
   const objects = useMemo<SceneObject[]>(() => { const one = kindOf(id); return one ? [{ id: one.id, name: unitName ?? one.name, ...build(one, good[one.id], { cutaway }) }] : yard(good, cutaway, copies); }, [id, good, cutaway, copies, unitName]);
   const object = objects.find((o) => o.id === selected?.object) ?? (kind ? objects[0] : undefined);
 
+  // A part that is no longer drawn, such as the tubes without the cutaway, is no longer selected.
+  if (selected && !objects.some((o) => o.id === selected.object && (!selected.part || o.parts.some((p) => p.id === selected.part)))) setSelected(null);
+
   function change(key: string, text: string) {
     if (!kind) return; const next = { ...texts[kind.id], [key]: text }, values = read(kind, next);
     setTexts({ ...texts, [kind.id]: next }); const mine = own.includes(key) ? own : [...own, key]; setOwn(mine);
@@ -43,7 +46,7 @@ export default function EquipmentDesk({ copies = 1, unit }: { copies?: number; u
     try {
       if (type === 'png') save(await scene.current!.png(), `${name}.png`); else save(new Blob([scene.current!.svg(title)], { type: 'image/svg+xml' }), `${name}.svg`);
       setMessage(`${name}.${type} saved.`);
-    } catch { setMessage('The picture could not be made in this browser.'); }
+    } catch (e) { setMessage(`Nothing was saved. ${e instanceof Error ? e.message : 'The picture could not be made in this browser.'}`); }
   }
   return (
     <div className={styles.desk}>

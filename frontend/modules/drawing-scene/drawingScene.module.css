@@ -2,8 +2,11 @@
 .paper { position: absolute; inset: 0; touch-action: none; cursor: grab; }
 .paper:active { cursor: grabbing; }
 .paper[data-over='true'] { cursor: pointer; }
-.paper:focus-visible { outline: 3px solid currentColor; outline-offset: -3px; }
+/* The two canvases cover an outline, and the page can have a rule of its own: the frame lies above them, in the colour of the lines. */
+.scene .paper:focus-visible { outline: 0; }
+.paper:focus-visible::after { content: ''; position: absolute; inset: 0; border: 3px solid var(--focus); pointer-events: none; }
 .paper canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.paper[data-lost] canvas { visibility: hidden; }
 .paper canvas + canvas { pointer-events: none; }
 .problem { position: absolute; inset: 0; margin: auto; width: min(440px, calc(100% - 48px)); height: fit-content; font-size: 16px; line-height: 1.5; }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
