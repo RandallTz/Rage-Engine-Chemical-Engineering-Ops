@@ -55,7 +55,8 @@ def check_pair(entry, forward, reverse):
         if row.get('factors'):
             raise ReverseRateError('rate_factors_present',
                 'Reaction '+row['id']+' declares rate factors. Detailed balance then fixes the ratio of the two laws including those factors, '
-                'so kf/kr is not the equilibrium quotient and this deduction does not hold. Declare the reverse law on its own.')
+                'so kf/kr is not the equilibrium quotient and this deduction does not hold. A reverse law written as a second reaction is not admitted either, '
+                'because the zero of that pair is not the chemical equilibrium of the declared mechanism: extend the recorded mechanism instead.')
     difference = {c: r['orders'].get(c, 0)-f['orders'].get(c, 0) for c in nu}
     if any(difference[c] != nu[c] for c in nu):
         raise ReverseRateError('orders_not_mass_action',

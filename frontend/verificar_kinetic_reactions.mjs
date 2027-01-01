@@ -49,6 +49,8 @@ factored.datos.halfSaturation={magnitud:'halfSaturation',funcion:'parametro',dec
 factored.datos.substrateInhibition={...factored.datos.halfSaturation,magnitud:'substrateInhibition',declaracion:{texto:'1130000',unidad:'mol/m3'},origen:{propietarioId:'cell',ruta:'substrateInhibition'}};
 factored.datos.inhibitionMaximum={...factored.datos.halfSaturation,magnitud:'inhibitionMaximum',declaracion:{texto:'4000',unidad:'mol/m3'},origen:{propietarioId:'cell',ruta:'inhibitionMaximum'}};
 factored.motores.kineticReactions.version=3;
+// The saturating component carries no mass-action order: the deduced factor already holds its concentration.
+delete factored.motores.kineticReactions.volumes.cell.reactions[0].orders['1'];
 factored.motores.kineticReactions.volumes.cell.reactions[0].factors=[
   {kind:'saturation',componentId:'1',halfSaturationDataId:'halfSaturation',substrateInhibitionDataId:'substrateInhibition'},
   {kind:'product_inhibition',componentId:'2',maximumDataId:'inhibitionMaximum'}];
@@ -66,6 +68,9 @@ for(const mutate of [
   r=>r.volumes.cell.reactions[0].factors[1].maximumDataId='missing',
   r=>r.volumes.cell.reactions[0].factors=[],
   r=>r.volumes.cell.reactions[0].factors={kind:'saturation'},
+  r=>r.volumes.cell.reactions[0].factors=null,                 // null is not "no factors" (review, M1)
+  r=>r.volumes.cell.reactions[0].orders['1']=1,                // an order where the saturation already acts (H1)
+  r=>r.volumes.cell.reactions[0].factors.push({kind:'saturation',componentId:'2',halfSaturationDataId:'halfSaturation'}),
 ]){
   const bad=structuredClone(factored.motores.kineticReactions);mutate(bad);
   assert.throws(()=>readKineticReactions(bad,factored));

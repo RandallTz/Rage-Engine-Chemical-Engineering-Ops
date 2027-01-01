@@ -8,7 +8,7 @@ import sympy as sp
 from core.compilador.derived_graph import lambdify_checked, lambdify_numeric
 
 from core import unidades as units
-from core.mathematics.constants import si_magnitude
+from core.mathematics.constants import si_magnitude, unit_basis
 from core.mathematics.dimensions import catalog, parse_expression
 from core.mathematics import magnitudes
 from core.mathematics.graph import math_latex, solve_unique
@@ -203,7 +203,13 @@ class SteadySystem(DerivedGraph):
             if not isinstance(q, (sp.Symbol, sp.core.function.AppliedUndef)) or isinstance(q, sp.core.function.AppliedUndef) and q.args != (self.time,):
                 self.fail('steady_unsupported_structure', 'A parameter must be a scalar or a prescribed time-only quantity.')
             value = self._datum(data, self._dim(q))
-            self.replacements[q] = value
+            # The datum stands for a physical quantity, so it keeps that quantity's unit: every expression the
+            # binding reaches keeps a readable dimension, and a guard or a premise written on it can still be
+            # checked. Without this a half-saturation constant folded into a coefficient leaves the terms of
+            # `K_S + c + c^2/K_I` looking like a pure number, a concentration and its square, and the lowering
+            # refused every model with a saturation factor (review of 2056f3a4, B1). `si_magnitude` removes the
+            # basis wherever a number is wanted; `parameter_records` keeps the plain value.
+            self.replacements[q] = value*unit_basis(self._dim(q))
             self.parameter_records.append({'id': qid, 'dataId': data, 'value': float(value), 'unit': self._unit(q)})
         self.closures = None
         self.exponentials = {}
@@ -216,9 +222,9 @@ class SteadySystem(DerivedGraph):
             if any(c.owner in kinetic and c.anchor is None for c in self.closures.closures):
                 self.fail('formation_reference_required', 'Reacting package volumes require the recorded formation reference used by dynamic execution.')
             for q, value in self.closures.constants().items():
-                if q in self.replacements and not math.isclose(float(self.replacements[q]), value, rel_tol=1e-9):
+                if q in self.replacements and not math.isclose(float(si_magnitude(self.replacements[q])), value, rel_tol=1e-9):
                     self.fail('inconsistent_molar_mass', 'A datum contradicts a value supplied by the selected package: '+str(q))
-                self.replacements[q] = sp.Float(value, 17)
+                self.replacements[q] = sp.Float(value, 17)*unit_basis(self._dim(q))
         if any(v['balances']['momento'] for v in self.model['volumenes']):
             # The same reduced-journal admission as dynamic execution (path flow row, hydrostatic storage).
             from .derived import DerivedSystem
@@ -323,7 +329,7 @@ class SteadySystem(DerivedGraph):
         if self.closures:
             # Closure outputs are package-eliminated algebraic unknowns: no symbolic basis exists over them.
             self.symbol_map.update(self.closures.symbol_map)
-            self.closures.bind(self.unknowns, self.symbols, lambda q: self._expand(q).doit())
+            self.closures.bind(self.unknowns, self.symbols, lambda q: si_magnitude(self._expand(q)).doit())
         expressions = self._row_expressions()
         if self.closures:
             self.basis = None
@@ -429,6 +435,34 @@ class SteadySystem(DerivedGraph):
             return lambdify_numeric([self.symbols], expression, modules='numpy')
         function = lambdify_numeric([self.symbols, self.closures.symbols], expression, modules='numpy')
         return lambda values: function(np.asarray(values, dtype=float), self.closures.vector(values))
+
+    @staticmethod
+    def _negative_powers(expression):
+        return [power.base for power in sorted(expression.atoms(sp.Pow), key=sp.srepr) if power.exp.is_negative]
+
+    def _denominators(self, equation):
+        """The bases a denominator guard must name, written in the quantities of the recorded equation.
+
+        A guard is a premise the person reads and the margins measure, so it must be stated in the quantities the
+        equation is written with, not in the numbers the selected data put in their place. `K_S + c + c^2/K_I` of a
+        saturation law carries its dimensions and its recorded premises (`K_S > 0`, `c >= 0`, `K_I > 0`); its
+        expansion is a sum of plain coefficients whose dimension cannot be read at all, because the molar mass and
+        the half-saturation constant are folded into them. The expansion is still searched, because binding the
+        data can leave a denominator that no side had, but a base that is only the expansion of a recorded one is
+        dropped in favour of that recorded form: the same condition, stated where it can be checked.
+        """
+        if not isinstance(equation, sp.Equality):
+            return self._negative_powers(equation)
+        recorded = self._negative_powers(equation.lhs) + self._negative_powers(equation.rhs)
+        expanded = [self._expand(base).doit() for base in recorded]
+        bases = list(recorded)
+        for side in (equation.lhs, equation.rhs):
+            for base in self._negative_powers(self._expand(side).doit()):
+                if any(base == value or sp.expand(base - value) == 0 for value in expanded):
+                    continue
+                bases.append(base)
+                expanded.append(base)
+        return list(dict.fromkeys(bases))
 
     def specialize(self, expression):
         expanded = self._expand(expression).doit()
@@ -665,9 +699,7 @@ class SteadySystem(DerivedGraph):
                 self.require_consequence(self.specialize(node.equation.lhs-node.equation.rhs), key, node.equation.args)
             predicates.extend((p, key) for p in self.graph.predicates_for(key))
             # Preserve uncancelled denominator guards from both sides and expansions.
-            expressions = (node.equation.lhs, node.equation.rhs, self._expand(node.equation.lhs), self._expand(node.equation.rhs)) if isinstance(node.equation, sp.Equality) else (node.equation,)
-            for expression in expressions:
-                predicates.extend((sp.Ne(power.base, 0, evaluate=False), key) for power in sorted(expression.atoms(sp.Pow), key=sp.srepr) if power.exp.is_negative)
+            predicates.extend((sp.Ne(base, 0, evaluate=False), key) for base in self._denominators(node.equation))
         predicates.extend((premise.expression, key) for key, premise in self.graph.domains.items())
         physical = {p for key, node in self.graph.nodes.items() if not key.startswith('operation.') for p in node.predicates}
         bound = {p.args[1] for p in physical if isinstance(p, HoldsOnInterval) and p.args[1] != self.time}
@@ -699,7 +731,7 @@ class SteadySystem(DerivedGraph):
             owner = volume['id']; parameters = closure['parametros']
             for name, field in [('caloric_capacity', 'cId'), ('T_reference', 'TRefId'), ('u_reference', 'uRefId')]:
                 quantity = next((q for q in self.quantities.values() if str(q) == name+'__'+owner), None)
-                if quantity is None or self._expand(quantity) != self._datum(parameters[field], self._dim(quantity)):
+                if quantity is None or si_magnitude(self._expand(quantity)) != self._datum(parameters[field], self._dim(quantity)):
                     self.fail('steady_constraint_conflict', 'The selected caloric data must match the declared physical closure.')
             temperature = next((q for q in self.quantities.values() if str(q) == 'T__'+owner+'(t)'), None)
             if temperature is None:

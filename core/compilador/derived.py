@@ -14,7 +14,6 @@ import sympy as sp
 from core import unidades as units
 from core.mathematics.constants import UnitBasis, si_magnitude
 from core.mathematics.dimensions import catalog, dimension, parse_expression
-from core.mathematics.errors import MathematicsError
 from core.mathematics.graph import math_latex, solve_unique
 from core.mathematics.linear_system import ConstantAffineBlock, AffineBlockError
 from core.mathematics.validity import HoldsForState, HoldsOnInterval
@@ -189,6 +188,12 @@ class DerivedSystem(DerivedGraph):
                 raise LoweringError('unsupported_parameter', 'A numerical datum binds a scalar or prescribed time-only boundary quantity: ' + qid)
             parameter = sp.Symbol('datum_' + hashlib.sha256(data_id.encode()).hexdigest()[:12], real=True)
             self.parameter_symbols[q] = parameter
+            # The datum stands for a physical quantity, so it is registered with that quantity's unit: every
+            # expression the binding reaches keeps a readable dimension, and a guard or a premise written on it
+            # can still be checked. Without this a half-saturation constant folded into a coefficient leaves the
+            # terms of `K + c + c^2/K_I` looking like a pure number, a concentration and its square, and the
+            # lowering refused the whole document (review of 2056f3a4, B1).
+            self.replayed.units[parameter] = self._unit(q)
             self.parameter_values[parameter] = self._datum(data_id, self._dim(q))
             self.ids[parameter] = str(parameter)
             self.parameter_records.append({'id': qid, 'dataId': data_id,
@@ -602,7 +607,14 @@ class DerivedSystem(DerivedGraph):
                 qid = next(key for key, q in self.quantities.items() if q == quantity)
                 if self.selection['parameters'].get(qid) != data:
                     raise LoweringError('kinetic_binding_mismatch', 'Bind the declared kinetic quantity to its configured datum: '+data)
+            mechanism = 'reaction.'+owner+'.saturation.'
             for key, node in graph.nodes.items():
+                # The recorded mechanism of a saturation factor is a chain of steps, not a set of closures: its
+                # intermediate rows repeat the same left-hand sides (the complex, the rate) on purpose, and its
+                # result is the kinetic row below, which this check still reads. Only `record` writes under this
+                # reserved prefix, and the deduction tests check the chain itself (review of 2056f3a4, B3).
+                if key.startswith(mechanism):
+                    continue
                 target = node.equation.lhs
                 if target in self.parameter_symbols or target in self.states or target in self.algebraic_quantities:
                     # Component amounts are states; source/rate definitions
@@ -815,16 +827,11 @@ class DerivedSystem(DerivedGraph):
             measured = quantity if quantity.is_Symbol or quantity.is_Function else original
             # A difference of two amounts can vanish without running out of either.
             total = all(term.as_coeff_Mul()[0].is_positive for term in sp.Add.make_args(quantity))
-            # The dimension only says whether reaching this bound is depletion of material. A sum whose data are
-            # already substituted as plain numbers has no dimension to read: a molar mass or a half-saturation
-            # constant folded into a coefficient leaves the terms of `K + c + c^2/K_I` looking like mol/m3, kg/m3
-            # and (kg/m3)^2 (31 December 2026, first kinetic law of a published unit with a sum of concentrations).
-            # Such a bound is a limit of the recorded premise, never depletion, so an unreadable dimension is no
-            # reason to refuse the lowering.
-            try:
-                dimension = self._dim(measured) if bound == 0 and upper is not True and total else {}
-            except MathematicsError:
-                dimension = {}
+            # The dimension only says whether reaching this bound is depletion of material. It is read from the
+            # recorded quantities, so a premise whose dimensions do not agree is a real error and still refuses
+            # the lowering: `SteadySystem._denominators` keeps every guard written in those quantities instead of
+            # in the numbers the selected data put in their place.
+            dimension = self._dim(measured) if bound == 0 and upper is not True and total else {}
             material = ({k: v for k, v in dimension.items() if (k, v) != ('L', -3)} in ({'M': 1}, {'N': 1})
                         or bool(dimension) and quantity in matter_states)
             return (quantity, measured, bound, upper, material, factor)

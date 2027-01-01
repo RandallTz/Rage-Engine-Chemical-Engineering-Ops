@@ -59,6 +59,12 @@ export function readKineticReactions(value:unknown,model:ModeloComun):KineticRea
           if(typeof f.componentId!=='string'||!components.includes(f.componentId))throw new Error('A rate factor names a component of its own volume.');
           if(taken.has(kind+'|'+f.componentId))throw new Error('Declare at most one factor of each kind per component.');
           taken.add(kind+'|'+f.componentId);
+          // The saturation factor is deduced from a catalytic site balance of one substrate on one site, and a
+          // mass-action order in that same component would multiply its concentration in twice.
+          if(kind==='saturation'){
+            if(r.factors.filter(other=>(other as Record<string,unknown>)?.kind==='saturation').length>1)throw new Error('Declare at most one saturation factor per reaction; the mechanism of two substrates on one site is not recorded yet.');
+            if((r.orders as Record<string,number>)[f.componentId as string])throw new Error('A component with a saturation factor carries no mass-action order; the factor already holds its concentration.');
+          }
           for(const field of FACTOR_DATA)if(f[field]!==undefined)datum(f[field]);
         }
       }

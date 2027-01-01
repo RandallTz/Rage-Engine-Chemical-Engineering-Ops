@@ -49,6 +49,13 @@ def reference():
     return unit.steady_reference()
 
 
+@pytest.fixture(scope='module')
+def dynamic(flowsheet):
+    result = resolve(flowsheet, selection_for(flowsheet, 'dynamic'))
+    assert result['estado'] == 'resuelto', result.get('procedencia')
+    return result
+
+
 def scalars(result):
     """The steady values of the flowsheet by quantity name; the network renames each instance's volume.
 
@@ -62,6 +69,14 @@ def one(values, pattern):
     found = [value for name, value in values.items() if re.fullmatch(pattern, name)]
     assert len(found) == 1, '%s matched %d rows' % (pattern, len(found))
     return float(found[0])
+
+
+def one_series(rows, pattern):
+    """The one time series whose quantity name matches, with the time argument the names carry."""
+    import re
+    found = [values for name, values in rows.items() if re.fullmatch(pattern+r'\(t\)', name)]
+    assert len(found) == 1, '%s matched %d rows' % (pattern, len(found))
+    return found[0]
 
 
 def test_the_stoichiometry_conserves_every_element_and_the_total_mass_exactly():
@@ -97,8 +112,18 @@ def test_the_rate_is_the_declared_law_and_not_a_terminal_formula(document):
     rate = symbol('rate_constant_fermentation')
     expected = (rate * glucose / (half + glucose + glucose ** 2 / inhibition) * (1 - ethanol / maximum))
     assert sp.simplify(row.equation.rhs - expected) == 0
-    # The concentration rows are inputs of this row: the rate is built on them, not written beside them.
-    assert set(row.inputs) >= {'reaction.%s.concentration.%d' % (unit.OWNER, i) for i in (1, 3)}
+    # The row is the last substitution of the recorded mechanism, and the concentration rows are reached
+    # through that chain: the rate is built on them, not written beside them.
+    assert row.rule == 'substitution'
+    reached, stack = set(), [key]
+    while stack:
+        current = stack.pop()
+        if current in reached:
+            continue
+        reached.add(current); stack.extend(graph.nodes[current].inputs)
+    assert reached >= {'reaction.%s.concentration.%d' % (unit.OWNER, i) for i in (1, 3)}
+    mechanism = [node for node in reached if node.startswith('reaction.%s.saturation.' % unit.OWNER)]
+    assert len(mechanism) >= 6, mechanism
 
 
 def test_the_recorded_domain_of_the_rate_is_the_one_the_sources_require(document):
@@ -225,3 +250,27 @@ def test_a_mash_already_at_the_ethanol_maximum_is_refused_by_the_recorded_domain
     with pytest.raises(LoweringError) as raised:
         prepare(case, 'dynamic')[0].initial()
     assert raised.value.diagnostics[0]['code'] in ('invalid_initial_domain', 'derived_validity')
+
+
+def test_the_transient_run_follows_an_independent_integration_of_the_same_balances(dynamic):
+    """The saturated law solved in time, not only at the steady state (review of 2056f3a4, B1).
+
+    The engine integrates the lowered document; the reference integrates the balances written in
+    `fermenter_unit.reference_residual` with LSODA from SciPy. Both start from the same declared masses.
+    """
+    times = [axis['valores'] for axis in dynamic['ejes'] if axis.get('rol') == 'tiempo']
+    assert len(times) == 1
+    samples = times[0]
+    rows = {row['nombre']: row['valores'] for row in dynamic['series'] if row.get('valores') is not None}
+    masses = unit.molar_masses()
+    solution, _ = unit.transient_reference(samples[-1], samples=samples)
+    assert len(solution.t) == len(samples)
+    for index, species in enumerate(unit.SPECIES):
+        engine = one_series(rows, r'amount_%d__volume_.*' % (index + 1))
+        assert len(engine) == len(samples)
+        computed = np.array(engine)*float(masses[index])
+        assert np.allclose(computed, solution.y[index], rtol=2e-4, atol=1e-6*max(solution.y[index]))
+    # The run actually moves: the sugar is consumed and the ethanol grows over the horizon.
+    sugar = one_series(rows, r'amount_3__volume_.*')
+    ethanol = one_series(rows, r'amount_1__volume_.*')
+    assert sugar[-1] < sugar[0] and ethanol[-1] > ethanol[0]

@@ -72,24 +72,23 @@ def declarations(model, owner):
         predicates = [sp.Ge(k, 0), sp.Eq(mass_residual, 0, evaluate=False)]
         assumptions = ['Forward volumetric molar rate; reverse laws are separate reactions']
         factor_ids = []
+        saturation = None
         for factor in reaction.get('factors', ()):
             # Version 3: dimensionless declared factors of one concentration each.
-            # The deduction of the saturation form from a catalytic site balance is
-            # recorded in core.balances.saturation_rate_equations.
+            # The saturation form is never written here: core.balances.saturation_rate_equations
+            # records its catalytic site balance in this same graph and the kinetic row below is the
+            # result of that chain. Only the declared empirical factors are written as they stand.
             c = factor['componentId']; concentration = concentrations[c]
             suffix = '_'+rid+'_'+c
             if factor['kind'] == 'saturation':
                 K = quantity('half_saturation'+suffix, 'mol/m3', factor['halfSaturationDataId'])
-                denominator = K+concentration
-                predicates.extend((sp.Gt(K, 0), sp.Ge(concentration, 0)))
+                saturation = {'component': c, 'half_saturation': K, 'concentration': concentration}
                 if 'substrateInhibitionDataId' in factor:
-                    Ki = quantity('substrate_inhibition'+suffix, 'mol/m3', factor['substrateInhibitionDataId'])
-                    denominator = denominator+concentration**2/Ki
-                    predicates.append(sp.Gt(Ki, 0))
+                    saturation['substrate_inhibition'] = quantity('substrate_inhibition'+suffix, 'mol/m3',
+                                                                  factor['substrateInhibitionDataId'])
                     assumptions.append('Saturation in '+c+' with an inhibited second-substrate complex; the rate falls again above sqrt(K Ki)')
                 else:
                     assumptions.append('Saturation in '+c+': quasi-steady catalytic complex on a constant total site concentration')
-                expression *= concentration/denominator
             else:
                 Cm = quantity('inhibition_maximum'+suffix, 'mol/m3', factor['maximumDataId'])
                 expression *= 1-concentration/Cm
@@ -104,9 +103,22 @@ def declarations(model, owner):
             expression *= sp.exp(-E/R*(1/T-1/Tref))
             predicates.extend((sp.Gt(T, 0), sp.Gt(Tref, 0)))
         inputs = tuple(element_ids)+tuple(dict.fromkeys([prefix+'concentration.'+c for c in reaction['orders']]+factor_ids))
-        graph.add(prefix+'kinetics.'+rid, r, expression, 'Declare concentration-based kinetic law', 'constitutive_relation',
-                  inputs=inputs, assumptions=tuple(assumptions),
-                  family='matter', kind='constitutive', predicates=tuple(predicates))
+        if saturation is None:
+            graph.add(prefix+'kinetics.'+rid, r, expression, 'Declare concentration-based kinetic law', 'constitutive_relation',
+                      inputs=inputs, assumptions=tuple(assumptions),
+                      family='matter', kind='constitutive', predicates=tuple(predicates))
+        else:
+            # The rate with a saturation factor is the last row of its recorded mechanism, not a formula written
+            # here: `expression` carries everything else (the rate constant, the remaining orders, the declared
+            # empirical factors and the Arrhenius ratio) into the productive step, and the chain returns the law.
+            from core.balances.saturation_rate_equations import record
+            record(graph, units, owner, rid, saturation['component'],
+                   {'rate': r, 'constant': k, 'concentration': saturation['concentration'],
+                    'half_saturation': saturation['half_saturation'],
+                    'substrate_inhibition': saturation.get('substrate_inhibition'),
+                    'order': order, 'rest': expression/k, 'assumptions': tuple(assumptions),
+                    'predicates': tuple(predicates)},
+                   prefix+'kinetics.'+rid, inputs)
     for c in amounts:
         for name, sign, stem in [('generation', 1, 'g'), ('consumption', -1, 'c')]:
             source = sp.Function(stem+'__'+owner+'__'+c)(t); units[source] = 'kg/(m3*s)'

@@ -12,6 +12,9 @@ from core.modelo.derived_execution import read_definition
 from core import unidades
 from core.mathematics.constants import si_magnitude
 
+# Above this many operations a rate is not put over a common denominator to test it for an exact zero.
+CANCEL_OPERATIONS = 400
+
 
 # Editable placeholder meaning "no bound" (the v5 data must be finite), in SI units of
 # any dimension. Recorded domains and positive inventories still set the lower bounds.
@@ -187,10 +190,14 @@ def steady_transform(model, dynamic=None):
         qid = row['quantityId']; q = dynamic._quantity(qid)
         seed = float(dynamic.initial_values[q]); unit = dynamic._unit(q)
         seed_id = selection['initialValues'].get(qid) or datum(qid+'.seed', seed, unit)
-        rate = dynamic.rates[sp.Derivative(q, dynamic.time)].subs(dynamic.parameter_values)
+        rate = si_magnitude(dynamic.rates[sp.Derivative(q, dynamic.time)]).subs(dynamic.parameter_values)
         # Only exact individually conserved states can be bound by v5. Coupled
         # conserved totals still receive the canonical structural rejection.
-        if sp.cancel(rate) == 0:
+        # `cancel` puts the whole rate over one denominator: with a saturation factor beside a reversible law
+        # that product of rational laws exhausted the memory of the machine (review of 2056f3a4, H3). A rate this
+        # large is not an exact zero anyway, so it is not expanded: the state is treated as not conserved, which
+        # is the conservative answer (a missed invariant only loses a binding, it never admits a wrong value).
+        if (sp.count_ops(rate) <= CANCEL_OPERATIONS or rate.is_zero) and sp.cancel(rate) == 0:
             selected['invariants'][qid] = seed_id
             continue
         equation = dynamic._equation(row['equationId']).equation
@@ -211,7 +218,7 @@ def steady_transform(model, dynamic=None):
         if qid not in config['variables']:
             initial = getattr(dynamic, 'initial_algebraic', {}).get(q)
             if initial is None:
-                initial = dynamic._expand(q).subs({**dynamic.parameter_values, **dynamic.initial_values, dynamic.time: 0})
+                initial = si_magnitude(dynamic._expand(q)).subs({**dynamic.parameter_values, **dynamic.initial_values, dynamic.time: 0})
             seed = float(initial); scale = max(abs(seed), 1.); unit = dynamic._unit(q)
             lower, upper = numerical_bounds(q, seed, scale, dynamic._equation(row['equationId']).equation)
             scale_basis.append({'quantityId': qid, 'basis': 'seed'})

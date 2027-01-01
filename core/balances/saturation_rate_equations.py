@@ -7,10 +7,16 @@ operations (substitute, isolate) from four recorded roots,
     total site concentration      E_tot = E + ES + ESS
     substrate complex             K_S ES = E S            (rapid equilibrium)
     inhibited complex             K_I ESS = ES S          (rapid equilibrium, dead end)
-    productive step               r = k_cat ES
+    productive step               r = k_cat ES (remaining orders, other factors, Arrhenius)
 
 and the rate constant of the declaration, k = k_cat E_tot. What `S/(K_S + S + S^2/K_I)` is, is whatever
 the last substitution returns. Without the inhibited complex the same rows give `S/(K_S + S)`.
+
+`record` writes those rows into the kinetic graph itself and returns the key of the row that *is* the
+kinetic law of the declaration, so `core.balances.reaction_equations.declarations` never writes a
+saturation factor by hand: remove or tamper with a step here and the kinetic row cannot be built at all
+(`tests/test_saturation_kinetics.py`). The remaining orders, the product-inhibition factors and the
+Arrhenius ratio travel through the chain inside the productive step, with their own units.
 
 The premises are declared, not deduced: the total site concentration is constant (the catalyst is not a
 component of the balance), the two complexes are in rapid equilibrium with the free enzyme, and the
@@ -19,11 +25,12 @@ and substrate-inhibition concentrations of the factor; they are dissociation con
 so a measured pair fitted to another mechanism does not transfer.
 
 The linear product-inhibition factor `1 - c/Cm` has no such mechanism here: it is a declared empirical
-closure with its source and its domain `c < Cm`, recorded as a premise of the kinetic row and not derived.
+closure with its source and its domain `c < Cm`, recorded as a premise of the productive step and not
+derived. A second saturation factor in the same reaction is refused by the contract reader, because the
+mechanism of two substrates binding the same site is not recorded here.
 """
 import sympy as sp
 
-from core.balances.reaction_equations import declarations
 from core.modelo.equation_manipulation import EquationGraph
 
 
@@ -47,22 +54,19 @@ def factor_of(entry, rid, component):
     raise SaturationRateError('factor_missing', 'Reaction '+str(rid)+' declares no saturation factor in component '+str(component)+'.')
 
 
-def deduce(model, owner, rid, component):
-    """The recorded deduction as (graph, units, key). Roots shared with the kinetic graph keep their ids."""
-    entry = model['motores']['kineticReactions']['volumes'][owner]
-    factor = factor_of(entry, rid, component)
-    kinetic, kinetic_units, _, _ = declarations(model, owner)
-    graph = EquationGraph(dict(kinetic.names)); units = dict(kinetic_units)
-    prefix = 'reaction.'+owner+'.saturation.'+rid+'.'+component+'.'
-    t = sp.Symbol('t', real=True)
+def record(graph, units, owner, rid, component, quantities, target, sources):
+    """Write the mechanism of one saturation factor into `graph` and return the key of the kinetic row.
 
-    def keep(key):
-        if key in graph.nodes: return key
-        node = kinetic.nodes[key]
-        for parent in node.inputs: keep(parent)
-        graph.add(key, node.equation.lhs, node.equation.rhs, node.title, node.rule, node.inputs, node.assumptions,
-                  node.family, node.kind, node.dependent, predicates=node.predicates)
-        return key
+    `quantities` carries the symbols the declaration already owns: the rate `rate`, its constant `constant`,
+    the concentration `concentration` of the saturating component, the half-saturation `half_saturation`, the
+    optional `substrate_inhibition`, the sum `order` of the declared mass-action orders and `rest`, everything
+    the law carries besides the saturation (the remaining orders, the other factors and the Arrhenius ratio).
+    `target` is the key the kinetic row must have, and `sources` the inputs it must keep besides this chain.
+    """
+    prefix = 'reaction.'+owner+'.saturation.'+rid+'.'+component+'.'
+    rate = quantities['rate']; k = quantities['constant']; S = quantities['concentration']
+    Ks = quantities['half_saturation']; Ki = quantities.get('substrate_inhibition')
+    rest = quantities.get('rest', sp.S.One); order = quantities.get('order', 0)
 
     def named(name, unit, label, **assume):
         quantity = sp.Symbol(name+'__'+owner, **assume)
@@ -74,7 +78,7 @@ def deduce(model, owner, rid, component):
                   family='matter', kind=kind, predicates=tuple(predicates))
         return prefix+name
 
-    def substitute(name, source, relations, title):
+    def substitute(name, source, relations, title, key=None, inputs=()):
         mapping, guards = {}, []
         for relation, quantity in relations:
             equation = graph.nodes[relation].equation
@@ -84,24 +88,17 @@ def deduce(model, owner, rid, component):
                 from core.mathematics.graph import solve_unique
                 value, conditions = solve_unique(equation, quantity, graph.names)
             mapping[quantity] = value; guards.extend(conditions)
-        graph.substitute(prefix+name, source, mapping, title, tuple(guards), inputs=tuple(r for r, _ in relations))
-        graph.nodes[prefix+name].dependent = True
-        return prefix+name
+        name = key or prefix+name
+        graph.substitute(name, source, mapping, title, tuple(guards),
+                         inputs=tuple(r for r, _ in relations)+tuple(inputs))
+        return name
 
-    S = sp.Function('concentration_'+component+'__'+owner)(t)
-    rate = sp.Function('rate_'+rid+'__'+owner)(t)
-    k = next(q for q in kinetic_units if str(q) == 'rate_constant_'+rid+'__'+owner)
-    Ks = next(q for q in kinetic_units if str(q) == 'half_saturation_'+rid+'_'+component+'__'+owner)
-    Ki = (next(q for q in kinetic_units if str(q) == 'substrate_inhibition_'+rid+'_'+component+'__'+owner)
-          if 'substrateInhibitionDataId' in factor else None)
-    order = sum(entry['reactions'][[r['id'] for r in entry['reactions']].index(rid)]['orders'].values())
     total = named('site_concentration_'+rid, 'mol/m3', r'E_{\mathrm{tot}}', positive=True)
     free = named('free_site_'+rid, 'mol/m3', r'E', positive=True)
     bound = named('substrate_complex_'+rid, 'mol/m3', r'ES', positive=True)
     dead = named('inhibited_complex_'+rid, 'mol/m3', r'ESS', positive=True) if Ki is not None else None
     turnover = named('turnover_'+rid, f'(mol/m3)^{-order}/s', r'k_{\mathrm{cat}}', positive=True)
 
-    keep('reaction.'+owner+'.concentration.'+component)
     balance = root('site-balance', total, free+bound+(dead if dead is not None else 0),
                    'Declared total catalytic site concentration', 'declared_condition', 'constraint',
                    ('The catalyst is declared at a constant concentration and is not a component of the balance; '
@@ -113,10 +110,11 @@ def deduce(model, owner, rid, component):
                                ('Declared kinetic premise: the binding steps are fast against the productive step, '
                                 'so the complexes stay at their equilibrium with the free site',),
                                (sp.Gt(Ks, 0), sp.Ge(S, 0)))
-    productive = root('productive-step', rate, turnover*bound,
+    productive = root('productive-step', rate, turnover*bound*rest,
                       'The rate is first order in the productive complex', 'declared_law', 'constitutive',
+                      quantities.get('assumptions', ()) +
                       ('Declared mechanism: only the substrate complex turns over, and the step is irreversible',),
-                      (sp.Gt(turnover, 0),))
+                      (sp.Gt(turnover, 0),)+tuple(quantities.get('predicates', ())), inputs=sources)
     relations = [(complex_equilibrium, free)]
     if Ki is not None:
         relations.append((root('inhibited-complex', Ki*dead, bound*S,
@@ -130,13 +128,25 @@ def deduce(model, owner, rid, component):
     graph.nodes[prefix+'complex'].dependent = True
     in_substrate = substitute('rate-in-substrate', productive, [(prefix+'complex', bound)],
                               'Substitute the productive complex into the rate')
-    constant = root('rate-constant', k, turnover*total,
-                    'The declared rate constant holds the turnover and the declared catalyst concentration',
-                    'definition', 'definition', ('The catalyst concentration is declared, not solved; '
-                                                 'it is inside the rate constant of the declaration',))
-    final = substitute('rate-factor', in_substrate, [(constant, turnover)],
-                       'Express the rate with the declared rate constant')
-    return graph, units, final
+    constant = root('rate-constant', turnover, k/total,
+                    'The turnover follows from the declared rate constant and the declared catalyst concentration',
+                    'definition', 'definition',
+                    ('The catalyst concentration is declared, not solved; the declared rate constant holds it '
+                     'together with the turnover, k = k_cat E_tot',))
+    return substitute('rate-factor', in_substrate, [(constant, turnover)],
+                      'Express the rate with the declared rate constant', key=target)
+
+
+def deduce(model, owner, rid, component):
+    """The recorded deduction as (graph, units, key), read from the kinetic graph the Model actually builds."""
+    from core.balances.reaction_equations import declarations
+    entry = model['motores']['kineticReactions']['volumes'][owner]
+    factor_of(entry, rid, component)
+    graph, units, _, _ = declarations(model, owner)
+    key = 'reaction.'+owner+'.kinetics.'+rid
+    if not any(node.startswith('reaction.'+owner+'.saturation.'+rid+'.'+component+'.') for node in graph.nodes):
+        raise SaturationRateError('deduction_missing', 'The mechanism of the saturation factor is not in the graph.')
+    return graph, units, key
 
 
 def factor_expression(graph, key, rate):

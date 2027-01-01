@@ -125,7 +125,9 @@ def read_definition(value, model):
             # Declared rate factors (version 3). Dimensionless by construction:
             # the rate-constant unit above stays the mass-action unit of the orders.
             factors = reaction.get('factors')
-            if factors is not None:
+            # A present `factors` is a list of one to four factors; `null` is not "no factors", and the
+            # TypeScript reader already refuses it, so both readers refuse the same documents (review, M1).
+            if 'factors' in reaction:
                 if not isinstance(factors, list) or not 1 <= len(factors) <= 4:
                     raise ValueError('Declare between one and four rate factors: '+rid)
                 taken = set()
@@ -140,7 +142,34 @@ def read_definition(value, model):
                     if (factor['kind'], component) in taken:
                         raise ValueError('Declare at most one factor of each kind per component: '+rid)
                     taken.add((factor['kind'], component))
+                    if factor['kind'] == 'saturation':
+                        # The saturation factor is deduced from a catalytic site balance, and the mechanism
+                        # recorded there is one substrate on one site. Two substrates binding the same site
+                        # (ordered, random or ping-pong) is a different mechanism that is not recorded yet, and
+                        # a product of two one-substrate factors is not that mechanism (review of 2056f3a4, B3).
+                        if sum(1 for other in factors if other.get('kind') == 'saturation') > 1:
+                            raise ValueError('Declare at most one saturation factor per reaction; the mechanism of two '
+                                             'substrates on one site is not recorded yet: '+rid)
+                        # A nonzero mass-action order in the saturating component would multiply the deduced
+                        # factor by that concentration again, silently giving another law (review, H1).
+                        if reaction['orders'].get(component, 0) != 0:
+                            raise ValueError('A component with a saturation factor carries no mass-action order; the '
+                                             'factor already holds its concentration: '+rid)
                     for field in FACTOR_DATA:
                         if field in factor and datum(model, factor[field], 'mol/m3') <= 0:
                             raise ValueError('Rate-factor concentrations must be positive: '+rid)
+        # A second reaction with the exactly reversed stoichiometry is the reverse law of the first. Beside a
+        # factored forward law the pair has a zero, but that zero is not the chemical equilibrium of the declared
+        # mechanism: detailed balance fixes the ratio of the two laws including the factors (review, M2).
+        factored = [r for r in entry['reactions'] if r.get('factors')]
+        for forward in factored:
+            for other in entry['reactions']:
+                if other is forward:
+                    continue
+                keys_both = set(forward['stoichiometry']) | set(other['stoichiometry'])
+                if all(coefficient(other['stoichiometry'].get(c, '0')) == -coefficient(forward['stoichiometry'].get(c, '0'))
+                       for c in keys_both):
+                    raise ValueError('Reaction '+other['id']+' is the reverse stoichiometry of '+forward['id']+', which '
+                                     'declares rate factors: the zero of the pair is not the chemical equilibrium of the '
+                                     'declared mechanism, so the reverse law of a factored reaction is not admitted.')
     return value

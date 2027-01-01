@@ -37,10 +37,18 @@ def dynamic_entry(model):
     return config, owner, entry
 
 
-def with_factors(model, inhibited=True, product=True):
-    """Version 3 of the same declaration, with the declared factors and their data."""
+def with_factors(model, inhibited=True, product=True, reverse=False):
+    """Version 3 of the same declaration, with the declared factors and their data.
+
+    The frozen reactor declares the esterification and its hydrolysis, which is the reverse stoichiometry of
+    the first. Factors and that pair together are refused by the reader, because the zero of the pair is not
+    the chemical equilibrium of the declared mechanism (review of 2056f3a4, M2), so the reverse reaction is
+    dropped here unless a test asks for it.
+    """
     config, owner, entry = dynamic_entry(model)
     config['version'] = 3
+    if not reverse:
+        entry['reactions'] = entry['reactions'][:1]
     for key, value in (('halfSaturation', HALF), ('substrateInhibition', INHIBITION), ('inhibitionMaximum', MAXIMUM)):
         model['datos'][key] = {'magnitud': key, 'funcion': 'parametro',
                                'declaracion': {'texto': repr(value), 'unidad': 'mol/m3'},
@@ -51,6 +59,13 @@ def with_factors(model, inhibited=True, product=True):
     if product:
         factors.append({'kind': 'product_inhibition', 'componentId': PRODUCT, 'maximumDataId': 'inhibitionMaximum'})
     entry['reactions'][0]['factors'] = factors
+    # The saturating component carries no mass-action order: the deduced factor already holds its concentration,
+    # and an order there would multiply it in twice (review of 2056f3a4, H1).
+    reaction = entry['reactions'][0]
+    reaction['orders'].pop(SUBSTRATE, None)
+    # Dropping that order changes the mass-action unit of the rate constant, which the reader checks exactly.
+    order = sum(reaction['orders'].values())
+    model['datos'][reaction['rateConstantDataId']]['declaracion']['unidad'] = f'(mol/m3)^{1-order}/s'
     return config, owner, entry
 
 
@@ -66,9 +81,11 @@ def install(model, config):
 
 
 def test_version_three_reads_and_versions_one_and_two_refuse_factors(base):
-    config, owner, _ = with_factors(copy.deepcopy(base))
-    model = install(base, config)
-    model['datos'].update(copy.deepcopy(base)['datos'])
+    source = copy.deepcopy(base)
+    config, owner, _ = with_factors(source)
+    # `with_factors` writes the factor data and the mass-action unit of the rate constant into `source`, so the
+    # model read here is that one: restoring the original data would contradict the declaration.
+    model = install(source, config)
     for key, value in (('halfSaturation', HALF), ('substrateInhibition', INHIBITION), ('inhibitionMaximum', MAXIMUM)):
         model['datos'][key] = {'magnitud': key, 'funcion': 'parametro',
                                'declaracion': {'texto': repr(value), 'unidad': 'mol/m3'},
@@ -124,17 +141,25 @@ def test_conditions_of_the_declared_factors_are_recorded(base):
     graph, units, _, _ = declarations(model, owner)
     rid = entry['reactions'][0]['id']
     quantity = {str(q): q for q in units}
-    node = graph.nodes['reaction.'+owner+'.kinetics.'+rid]
+    key = 'reaction.'+owner+'.kinetics.'+rid
+    # The law is the last row of the recorded mechanism, so its conditions are those of the whole chain.
+    recorded = graph.predicates_for(key)
     S = sp.Function('concentration_'+SUBSTRATE+'__'+owner)(T)
     P = sp.Function('concentration_'+PRODUCT+'__'+owner)(T)
     Cm = quantity['inhibition_maximum_'+rid+'_'+PRODUCT+'__'+owner]
-    assert sp.Lt(P, Cm) in node.predicates          # the declared domain of the empirical factor
-    assert sp.Ge(S, 0) in node.predicates and sp.Ge(P, 0) in node.predicates
-    assert sp.Gt(quantity['half_saturation_'+rid+'_'+SUBSTRATE+'__'+owner], 0) in node.predicates
-    assert sp.Gt(quantity['substrate_inhibition_'+rid+'_'+SUBSTRATE+'__'+owner], 0) in node.predicates
-    assert sp.Gt(Cm, 0) in node.predicates
-    # The concentration rows of the factor components are recorded inputs of the law.
-    assert 'reaction.'+owner+'.concentration.'+PRODUCT in node.inputs
+    assert sp.Lt(P, Cm) in recorded                 # the declared domain of the empirical factor
+    assert sp.Ge(S, 0) in recorded and sp.Ge(P, 0) in recorded
+    assert sp.Gt(quantity['half_saturation_'+rid+'_'+SUBSTRATE+'__'+owner], 0) in recorded
+    assert sp.Gt(quantity['substrate_inhibition_'+rid+'_'+SUBSTRATE+'__'+owner], 0) in recorded
+    assert sp.Gt(Cm, 0) in recorded
+    # The concentration rows of the factor components are recorded inputs of the chain that ends in the law.
+    reached, stack = set(), [key]
+    while stack:
+        current = stack.pop()
+        if current in reached:
+            continue
+        reached.add(current); stack.extend(graph.nodes[current].inputs)
+    assert 'reaction.'+owner+'.concentration.'+PRODUCT in reached
 
 
 def test_versions_one_and_two_build_exactly_what_they_built_before(base):
@@ -169,7 +194,12 @@ def test_saturation_factor_is_deduced_from_the_site_balance_not_inserted(base):
     Ks = quantity['half_saturation_'+rid+'_'+SUBSTRATE+'__'+owner]
     Ki = quantity['substrate_inhibition_'+rid+'_'+SUBSTRATE+'__'+owner]
     deduced = saturation.factor_expression(graph, key, rate)
-    assert sp.simplify(sp.cancel(sp.together(deduced - k*S/(Ks+S+S**2/Ki)))) == 0
+    # The row IS the kinetic law of the declaration, so it carries the remaining mass-action orders too.
+    mass_action = sp.prod([sp.Function('concentration_'+c+'__'+owner)(T)**n
+                           for c, n in entry['reactions'][0]['orders'].items()])
+    for exponential in deduced.atoms(sp.exp):
+        deduced = deduced/exponential
+    assert sp.simplify(sp.cancel(sp.together(deduced - k*mass_action*S/(Ks+S+S**2/Ki)))) == 0
     # Not a terminal formula: the last row is a substitution whose ancestry holds the four roots.
     prefix = 'reaction.'+owner+'.saturation.'+rid+'.'+SUBSTRATE+'.'
     assert graph.nodes[key].rule == 'substitution'
@@ -193,7 +223,11 @@ def test_saturation_without_the_dead_end_complex_gives_the_two_term_denominator(
     k = quantity['rate_constant_'+rid+'__'+owner]
     Ks = quantity['half_saturation_'+rid+'_'+SUBSTRATE+'__'+owner]
     deduced = saturation.factor_expression(graph, key, sp.Function('rate_'+rid+'__'+owner)(T))
-    assert sp.simplify(sp.cancel(sp.together(deduced - k*S/(Ks+S)))) == 0
+    mass_action = sp.prod([sp.Function('concentration_'+c+'__'+owner)(T)**n
+                           for c, n in entry['reactions'][0]['orders'].items()])
+    for exponential in deduced.atoms(sp.exp):
+        deduced = deduced/exponential
+    assert sp.simplify(sp.cancel(sp.together(deduced - k*mass_action*S/(Ks+S)))) == 0
     prefix = 'reaction.'+owner+'.saturation.'+rid+'.'+SUBSTRATE+'.'
     assert prefix+'inhibited-complex' not in graph.nodes
 
@@ -231,13 +265,42 @@ def test_rate_vanishes_with_the_substrate_and_its_slope_there_is_finite(base):
 
 
 def test_reverse_rate_deduction_refuses_a_law_with_declared_factors(base):
-    model, owner, entry = factor_model(base)
+    model = copy.deepcopy(base)
+    config, owner, entry = with_factors(model, reverse=True)
     rows = entry['reactions']
     if len(rows) < 2:
         pytest.skip('The frozen reactor declares a single reaction in this fixture.')
     with pytest.raises(ReverseRateError) as caught:
         check_pair(entry, rows[0]['id'], rows[1]['id'])
     assert caught.value.code == 'rate_factors_present'
+    assert 'not admitted either' in str(caught.value)
+
+
+def test_the_reverse_stoichiometry_beside_a_factored_law_is_refused_by_the_reader(base):
+    """Review M2: the pair has a zero, but that zero is not the equilibrium of the declared mechanism."""
+    model = copy.deepcopy(base)
+    config, owner, entry = with_factors(model, reverse=True)
+    with pytest.raises(ValueError) as caught:
+        read_definition(config, model)
+    assert 'reverse stoichiometry' in str(caught.value)
+
+
+@pytest.mark.parametrize('change', ['order_in_the_saturating_component', 'two_saturation_factors', 'null_factors'])
+def test_the_reader_refuses_what_would_silently_be_another_law(base, change):
+    """Review H1 and M1: an order where the saturation already acts, two site mechanisms, and `factors: null`."""
+    model = copy.deepcopy(base)
+    config, owner, entry = with_factors(model)
+    read_definition(config, model)
+    reaction = copy.deepcopy(config)['volumes'][owner]['reactions'][0]
+    broken = copy.deepcopy(config); broken['volumes'][owner]['reactions'][0] = reaction
+    if change == 'order_in_the_saturating_component':
+        reaction['orders'][SUBSTRATE] = 1
+    elif change == 'two_saturation_factors':
+        reaction['factors'].append({'kind': 'saturation', 'componentId': PRODUCT, 'halfSaturationDataId': 'halfSaturation'})
+    else:
+        reaction['factors'] = None
+    with pytest.raises(ValueError):
+        read_definition(broken, model)
 
 
 @pytest.mark.parametrize('change', ['unknown_kind', 'unknown_component', 'repeated_kind', 'zero_constant',
@@ -296,6 +359,9 @@ def authored_with_maximum(maximum):
                                                'origen': {'propietarioId': cstr.OWNER, 'ruta': 'inhibitionMaximum'}}
         config = model['motores']['kineticReactions']
         config['version'] = 3
+        # The reverse reaction of the pair goes with it: the reader does not admit a hand-written reverse law
+        # beside a factored forward one, because the zero of that pair is not the declared equilibrium (M2).
+        config['volumes'][cstr.OWNER]['reactions'] = config['volumes'][cstr.OWNER]['reactions'][:1]
         config['volumes'][cstr.OWNER]['reactions'][0]['factors'] = [
             {'kind': 'product_inhibition', 'componentId': CONTINUOUS_SUBSTRATE, 'maximumDataId': 'inhibitionMaximum'}]
         return model
@@ -344,8 +410,117 @@ def test_a_factor_cannot_be_added_behind_a_published_document():
                                            'origen': {'propietarioId': 'cell', 'ruta': 'inhibitionMaximum'}}
     config = model['motores']['kineticReactions']
     config['version'] = 3
+    config['volumes']['cell']['reactions'] = config['volumes']['cell']['reactions'][:1]   # no reverse law beside it (M2)
     config['volumes']['cell']['reactions'][0]['factors'] = [
         {'kind': 'product_inhibition', 'componentId': CONTINUOUS_SUBSTRATE, 'maximumDataId': 'inhibitionMaximum'}]
     read_definition(config, model)          # the declaration itself is valid
     with pytest.raises(LoweringError):      # the recorded operations are not
+        DerivedSystem(model)
+
+
+HALF_CONTINUOUS = 2.6e3        # mol/m3, the half-saturation of the declared factor in the CSTR fixture
+
+
+def authored_with_saturation(half=HALF_CONTINUOUS, inhibition=None):
+    """The Demo 0.2 reactor authored afresh with one declared saturation factor in the acid.
+
+    The saturating component loses its mass-action order, because the deduced factor already holds its
+    concentration, so the rate constant of the declaration changes unit with it. The reverse reaction goes
+    too: the reader does not admit a hand-written reverse law beside a factored forward one.
+    """
+    import demo02_cstr as cstr
+    data = cstr.demo_data()
+    original = cstr.continuous_source
+
+    def source(values):
+        model = original(values)
+        for key, value in (('halfSaturation', half), ('substrateInhibition', inhibition)):
+            if value is not None:
+                model['datos'][key] = {'magnitud': key, 'funcion': 'parametro',
+                                       'declaracion': {'texto': repr(value), 'unidad': 'mol/m3'},
+                                       'origen': {'propietarioId': cstr.OWNER, 'ruta': key}}
+        config = model['motores']['kineticReactions']
+        config['version'] = 3
+        entry = config['volumes'][cstr.OWNER]
+        entry['reactions'] = entry['reactions'][:1]
+        reaction = entry['reactions'][0]
+        reaction['orders'].pop(CONTINUOUS_SUBSTRATE, None)
+        factor = {'kind': 'saturation', 'componentId': CONTINUOUS_SUBSTRATE, 'halfSaturationDataId': 'halfSaturation'}
+        if inhibition is not None:
+            factor['substrateInhibitionDataId'] = 'substrateInhibition'
+        reaction['factors'] = [factor]
+        order = sum(reaction['orders'].values())
+        rate = model['datos'][reaction['rateConstantDataId']]['declaracion']
+        rate['texto'] = repr(float(rate['texto'])*half)           # the same rate at saturation
+        rate['unidad'] = f'(mol/m3)^{1-order}/s'
+        return model
+
+    cstr.continuous_source = source
+    try:
+        model, _ = cstr.author_demo_cstr(data)
+    finally:
+        cstr.continuous_source = original
+    return model
+
+
+def tampered_record(drop=None, productive=None):
+    """`saturation_rate_equations.record` with one step removed or changed, through a proxy graph."""
+    original = saturation.record
+
+    class Proxy:
+        def __init__(self, graph):
+            self._graph = graph
+
+        def __getattr__(self, name):
+            return getattr(self._graph, name)
+
+        def add(self, key, lhs, rhs, *args, **kwargs):
+            if drop is not None and key.endswith(drop):
+                return None                                   # the step is not recorded at all
+            if productive is not None and key.endswith('productive-step'):
+                rhs = productive(rhs)                         # the step says something else
+            return self._graph.add(key, lhs, rhs, *args, **kwargs)
+
+    def patched(graph, *args, **kwargs):
+        return original(Proxy(graph), *args, **kwargs)
+
+    return patched
+
+
+def test_a_removed_mechanism_step_leaves_no_kinetic_row_at_all(base, monkeypatch):
+    """Review B3: the chain carries the law, so a missing step cannot leave the same result behind."""
+    model = copy.deepcopy(base)
+    config, owner, entry = with_factors(model, inhibited=False, product=False)
+    model['motores']['kineticReactions'] = config
+    read_definition(config, model)
+    monkeypatch.setattr(saturation, 'record', tampered_record(drop='substrate-complex'))
+    with pytest.raises(Exception) as caught:
+        declarations(model, owner)
+    assert not isinstance(caught.value, AssertionError)
+
+
+def test_a_tampered_mechanism_step_changes_the_law_it_produces(base, monkeypatch):
+    """The productive step first order in the free site gives another law, not the saturation law."""
+    model, owner, entry = factor_model(base, inhibited=False, product=False)
+    rid = entry['reactions'][0]['id']
+    honest = declarations(model, owner)[0].nodes['reaction.'+owner+'.kinetics.'+rid].equation.rhs
+    free = sp.Symbol('free_site_'+rid+'__'+owner, positive=True)
+    bound = sp.Symbol('substrate_complex_'+rid+'__'+owner, positive=True)
+    monkeypatch.setattr(saturation, 'record',
+                        tampered_record(productive=lambda rhs: rhs.subs(bound, free)))
+    tampered = declarations(model, owner)[0].nodes['reaction.'+owner+'.kinetics.'+rid].equation.rhs
+    assert sp.simplify(sp.cancel(sp.together(tampered - honest))) != 0
+
+
+def test_a_tampered_mechanism_step_makes_the_replay_of_a_published_document_fail(monkeypatch):
+    """The saved operations pin the mathematical content of the rate law, mechanism included."""
+    from core.compilador.derived import DerivedSystem, LoweringError
+    model = authored_with_saturation()
+    DerivedSystem(model)                                      # the honest document lowers
+    rid = model['motores']['kineticReactions']['volumes']['cell']['reactions'][0]['id']
+    free = sp.Symbol('free_site_'+rid+'__cell', positive=True)
+    bound = sp.Symbol('substrate_complex_'+rid+'__cell', positive=True)
+    monkeypatch.setattr(saturation, 'record',
+                        tampered_record(productive=lambda rhs: rhs.subs(bound, free)))
+    with pytest.raises(LoweringError):
         DerivedSystem(model)
