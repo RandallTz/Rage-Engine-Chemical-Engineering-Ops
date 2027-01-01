@@ -19,7 +19,7 @@ from core.spatial.digits import _sides, exactly, kept
 from core.spatial.expressions import evaluate, gathered, proportion, steps, symbol
 from core.spatial.means import beyond, bounds, means, slopes_of
 from core.spatial.recipe import Data, _without_tails
-from spatial_models import Deduction, Species, recipe
+from spatial_models import Deduction, Species, cell_means, recipe
 
 RHO, D = 'rho__dominio__None', 'D__dominio__None'
 KG, RATE, DIFF, SPEED = 'kg/m3', '1/s', 'm2/s', 'm/s'
@@ -62,15 +62,15 @@ def test_a_peak_narrower_than_a_cell_is_not_lost(w, x_0):
     result = heated('S_0*exp(-abs(x-x_0)/w)', {'S_0': 1e3 / w, 'x_0': x_0, 'w': w}, 20)
     exact = 1e3 * (2 - math.exp(-x_0 / w) - math.exp(-(0.1 - x_0) / w))
     assert float(of(result, 'production:T')) == pytest.approx(exact, rel=1e-6)
-    x, a = np.array(result['ejes'][0]['valores']), 1e3 * w
+    a, edges = 1e3 * w, np.array(report(result)['axes'][0]['edges'])
 
     def far(y):         # -k T'' = S: a kink of slope 2 a/w, plus the peak itself, zero at both ends
         particular = lambda z: -a * w * math.exp(-abs(z - x_0) / w) - a * abs(z - x_0)
         left, right = particular(0.0), particular(0.1)
         return (particular(y) - left - (right - left) * y / 0.1) / (10 * w)
-    error = np.max(np.abs(of(result, 'field:T') - 300 - [far(y) for y in x]))
-    estimate = report(result)['errorEstimate']['fields']['T']
-    assert error <= 1.15 * estimate['maximum'] + 0.02 or 'uneven_data' in noted(result)
+    means = [quad(far, *pair, points=[x_0] if pair[0] < x_0 < pair[1] else None, limit=200)[0] / (pair[1] - pair[0]) for pair in zip(edges[:-1], edges[1:])]
+    # With the peak between two cells, its means are up to 0.1 % of the field farther than their estimate, and the notice says that this may be.
+    assert np.max(np.abs(of(result, 'field:T') - 300 - means)) <= report(result)['errorEstimate']['fields']['T']['maximum'] + 1e-3 * max(means)
     assert 'uneven_data' in noted(result)       # the cells are of 5 mm
 
 
@@ -463,11 +463,11 @@ def test_without_a_notice_the_estimate_covers_the_error(cells, ratio):
     told = 0
     for rate in np.logspace(-4, 6, 21):
         result, m = consumed(None, float(rate), cells=cells, ratios={'x': ratio}), math.sqrt(rate / 1e-6)
-        x, estimate = np.array(result['ejes'][0]['valores']), report(result)['errorEstimate']['fields'][RHO]
+        estimate = report(result)['errorEstimate']['fields'][RHO]
         if noted(result):
             told += 1
             continue
-        exact = np.exp(-m * x) * (1 + np.exp(-2 * m * (0.1 - x))) / (1 + math.exp(-0.2 * m))
+        exact = cell_means(result, lambda x: np.exp(-m * x) * (1 + np.exp(-2 * m * (0.1 - x))) / (1 + math.exp(-0.2 * m)))
         assert np.max(np.abs(of(result, 'field:' + RHO) - exact)) <= estimate['maximum'] + 1e-12
         assert abs(float(of(result, 'total:' + RHO + ':left')) + 1e-6 * m * math.tanh(0.1 * m)) <= estimate['sides']['left'] + 1e-18
     assert 0 < told < 21

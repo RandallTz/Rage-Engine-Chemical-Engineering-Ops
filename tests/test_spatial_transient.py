@@ -21,7 +21,7 @@ from core.spatial.errors import SpatialError
 from core.spatial.finite_volume import Coefficients
 from core.spatial.recipe import Data
 from core.spatial.structured import to_mesh
-from spatial_models import FLUX, SOURCE, Deduction, Species, recipe
+from spatial_models import FLUX, SOURCE, Deduction, Species, cell_means, recipe
 from test_spatial_generality import D, DIFF, KG, RATE, RHO, preview, refused, series
 from test_spatial_references import report, uniform
 
@@ -145,8 +145,8 @@ def test_half_space_with_a_given_value():
     values, errors = {**SOLID, 'T_w': ('100', 'degC'), 'T_0': ('20', 'degC')}, []
     for cells in (40, 80, 160):
         result = run(model, cells, values, (2, 'min', 4, 1e-7))
-        x, t = places(result)[0], instants(result)
-        exact = [373.15 - 80 * erf(x / math.sqrt(4 * ALPHA * s)) for s in t[1:]]
+        t = instants(result)
+        exact = [cell_means(result, lambda x: 373.15 - 80 * erf(x / math.sqrt(4 * ALPHA * s))) for s in t[1:]]
         found = [np.max(np.abs(a - b)) for a, b in zip(of(result, 'field:T')[1:], exact)]
         errors.append(found[-1])
         assert all(e <= m for e, m in zip(found, estimate(result)['maximum'][1:]))
@@ -169,8 +169,8 @@ def test_half_space_with_a_given_flux():
     for cells in (40, 80, 160):
         result = run(model, cells, {**SOLID, 'q_w': (5000.0, 'W/m2'), 'T_0': (300.0, 'K')}, (2, 'min', 2, 1e-7))
         t = instants(result)
-        z = places(result)[0] / math.sqrt(4 * ALPHA * t[-1])
-        exact = 300 + 2 * 5000 / 15 * math.sqrt(ALPHA * t[-1]) * (np.exp(-z ** 2) / math.sqrt(math.pi) - z * erfc(z))
+        shape = lambda z: np.exp(-z ** 2) / math.sqrt(math.pi) - z * erfc(z)
+        exact = cell_means(result, lambda x: 300 + 2 * 5000 / 15 * math.sqrt(ALPHA * t[-1]) * shape(x / math.sqrt(4 * ALPHA * t[-1])))
         errors.append(np.max(np.abs(of(result, 'field:T')[-1] - exact)))
         assert errors[-1] <= estimate(result)['maximum'][-1]
         np.testing.assert_allclose(of(result, 'left:T:left'), -5000 * t, rtol=1e-11)
@@ -225,8 +225,7 @@ def test_rectangle_is_the_product_of_two_slabs():
     for cells in ((10, 6), (20, 12)):
         result = run(model, cells, {**SOLID, 'T_w': (300.0, 'K'), 'T_0': (400.0, 'K')}, (2, 'min', 2, 1e-6))
         assert report(result)['fields'][0]['amountUnit'] == 'J/m'
-        x, y = places(result)
-        errors.append(np.max(np.abs(of(result, 'field:T')[-1] - 300 - 100 * slab(x, 0.1, 120) * slab(y, 0.06, 120))))
+        errors.append(np.max(np.abs(of(result, 'field:T')[-1] - cell_means(result, lambda x, y: 300 + 100 * slab(x, 0.1, 120) * slab(y, 0.06, 120)))))
         assert errors[-1] <= estimate(result)['maximum'][-1]
     assert math.log2(errors[0] / errors[1]) == pytest.approx(2, abs=0.2), errors
     assert not {n['code'] for n in report(result)['notices']} - {'time_layer'}
@@ -241,12 +240,12 @@ def test_two_bodies_in_contact_meet_at_the_temperature_of_their_effusivities():
     model.start_at('T_0(x)')
     result = run(model, 200, {n: SOLID[n] for n in ('c', DENSITY)}, (30, 's', 3, 1e-6), regions=[('hot', {'x': ['0', '10']})],
                  fields={'k': ('1.5', {'hot': '15'}, 'W/(m*K)'), 'T_0': ('300', {'hot': '400'}, 'K')})
-    x, contact = places(result)[0] - 0.1, 300 + 100 * math.sqrt(10) / (math.sqrt(10) + 1)
+    contact = 300 + 100 * math.sqrt(10) / (math.sqrt(10) + 1)
     for n in (1, 3):
         t = instants(result)[n]
-        exact = np.where(x < 0, contact + (400 - contact) * erf(-x / math.sqrt(4 * ALPHA * t)), 300 + (contact - 300) * erfc(x / math.sqrt(0.4 * ALPHA * t)))
-        error = np.max(np.abs(of(result, 'field:T')[n] - exact))
-        assert error < 0.45 and error <= estimate(result)['maximum'][n]
+        exact = lambda x: np.where(x < 0, contact + (400 - contact) * erf(-x / math.sqrt(4 * ALPHA * t)), 300 + (contact - 300) * erfc(x / math.sqrt(0.4 * ALPHA * t)))
+        assert np.max(np.abs(of(result, 'field:T')[n] - exact(places(result)[0] - 0.1))) < 0.45
+        assert np.max(np.abs(of(result, 'field:T')[n] - cell_means(result, lambda x: exact(x - 0.1)))) <= estimate(result)['maximum'][n]
     np.testing.assert_allclose(of(result, 'stored:T'), 0, atol=1e-6)
 
 
@@ -263,8 +262,7 @@ def test_values_given_as_functions_of_time_and_place():
         result = run(model, cells, values, (5, 'min', 5, 1e-7))
         t = instants(result)
         assert t[0] == 50 and t[-1] == 350
-        exact = 300 * np.exp(t[:, None] / 300 + places(result)[0] / length)
-        errors.append(np.max(np.abs(of(result, 'field:T')[-1] - exact[-1])))
+        errors.append(np.max(np.abs(of(result, 'field:T')[-1] - cell_means(result, lambda x: 300 * np.exp(t[-1] / 300 + x / length)))))
         assert errors[-1] <= estimate(result)['maximum'][-1]
     assert math.log2(errors[0] / errors[1]) == pytest.approx(2, abs=0.1), errors
 
@@ -589,9 +587,9 @@ def test_species_that_is_consumed_while_it_enters_a_half_space():
     d, k, errors = 1e-9 * 100, 1e-2, []
     for cells in (40, 80):
         result = run(model, cells, {D: (d, DIFF), 'k_r': (k, RATE), 'c_w': (2.0, KG)}, (3, 'min', 3, 1e-6))
-        x, t, m = places(result)[0], instants(result)[-1], math.sqrt(k / d)
-        exact = np.exp(-m * x) * erfc(x / math.sqrt(4 * d * t) - math.sqrt(k * t)) + np.exp(m * x) * erfc(x / math.sqrt(4 * d * t) + math.sqrt(k * t))
-        errors.append(np.max(np.abs(of(result, 'field:' + RHO)[-1] - exact)))
+        t, m = instants(result)[-1], math.sqrt(k / d)
+        exact = lambda x: np.exp(-m * x) * erfc(x / math.sqrt(4 * d * t) - math.sqrt(k * t)) + np.exp(m * x) * erfc(x / math.sqrt(4 * d * t) + math.sqrt(k * t))
+        errors.append(np.max(np.abs(of(result, 'field:' + RHO)[-1] - cell_means(result, exact))))
         assert errors[-1] <= estimate(result, RHO)['maximum'][-1]
     assert math.log2(errors[0] / errors[1]) == pytest.approx(2, abs=0.2), errors
     assert of(result, 'stored:' + RHO)[-1] == pytest.approx(of(result, 'made:' + RHO)[-1] - of(result, 'left:' + RHO + ':left')[-1], rel=1e-11)
@@ -663,9 +661,9 @@ def test_heat_of_reaction_in_time_against_an_independent_integration():
     values = {D: (d, DIFF), 'k_r': (rate, RATE), 'c_w': (c_w, KG), 'H_r': (heat, 'J/kg'), 'T_w': (300.0, 'K'), 'k': (k, 'W/(m*K)'), 'c': (4000.0, 'J/(kg*K)'), DENSITY: (1000.0, 'kg/m3')}
     for cells in (40, 80):
         result = run(model, cells, values, (2, 'h', 3, 1e-7))
-        x, line, worst = np.array(result['ejes'][1]['valores']), np.linspace(0, length, n), {}
+        line, worst = np.linspace(0, length, n), {}
         for name, first in ((RHO, 0), ('T', n)):
-            exact = np.array([CubicSpline(line, reference[first:first + n, i])(x) for i in range(1, 4)])
+            exact = np.array([cell_means(result, CubicSpline(line, reference[first:first + n, i])) for i in range(1, 4)])
             found = np.max(np.abs(of(result, 'field:' + name)[1:] - exact), axis=1)
             assert np.all(found <= np.array(estimate(result, name)['maximum'][1:])), (name, found)
             worst[name] = found[-1]
@@ -1111,13 +1109,16 @@ def test_a_thin_spot_beside_a_large_even_source(width, told):
 
 @pytest.mark.parametrize('share, diffusion, told', [(1.0, 1e-11, True), (0.1, 1e-11, True), (1e-2, 1e-5, True), (1e-4, 1e-5, False)])
 def test_a_thin_spot_that_is_always_there(share, diffusion, told):
-    """Nothing changes by itself in time. The cell stores 277 where the centre of the spot reaches 5100, and the estimate says 531."""
+    """Nothing changes by itself in time. The cell stores 277, which is its exact mean, where the centre of the spot reaches 5100.
+    The estimate is of the mean, so only the notice speaks of that peak."""
     values = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (share, '1'), 'b': (0.005, 'm'), 'd': (1e-4, 'm'), 'x_0': (0.0525, 'm')}
     result = alone('S_0*(1+g*b/d*exp(-((x-x_0)/d)^2))', values, 20, (100, 's', 1, 1e-4), diffusion)
     assert ('uneven_data' in codes(result)) == told
     if diffusion < 1e-10:       # nothing spreads in that time
         error = abs(100 * (1 + share * 50) - of(result, 'field:' + RHO)[-1][10])
-        assert error > 2 * next(iter(report(result)['errorEstimate']['fields'].values()))['maximum'][-1]
+        limit, mean = estimate(result, RHO)['maximum'][-1], 100 * (1 + share * ROOT_PI)
+        assert 'The estimated error of those means may be too low.' in next(n['message'] for n in report(result)['notices'] if n['code'] == 'uneven_data')
+        assert error > 1e3 * limit and abs(mean - of(result, 'field:' + RHO)[-1][10]) <= limit + 1e-6
 
 
 @pytest.mark.parametrize('source, told', [('S_0*(1+x/b+g*exp(-((x-x_0)/d)^2))', True), ('S_0*(1+x/b)', False), ('S_0*(1+(x-x_0)/abs(x-x_0))/2', False)])

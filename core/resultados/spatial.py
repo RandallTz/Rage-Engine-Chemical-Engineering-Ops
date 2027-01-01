@@ -13,6 +13,7 @@ NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reacti
 # Largest value of each check of a solved result, all relative.
 RESIDUAL, BALANCE, BEYOND = 1e-10, 1e-9, 1e-9
 RICHARDSON = 1.5
+ESTIMATES = ('cell_means_cut_in_three', 'cells_cut_in_three')     # of the mean of each cell; in results saved before, of its centre
 TIME = {'axis', 'duration', 'tolerance', 'checkTolerance', 'steps', 'rejected', 'smallest', 'largest', 'checkSteps'}
 
 
@@ -137,7 +138,7 @@ def _read(result):
                 or any(set(c) != {'field', 'kind', 'meshDependent', *(['unresolved'] if in_time else [])} or c['kind'] not in KINDS or type(c['meshDependent']) is not bool for c in side['conditions']):
             raise ValueError('Every side has one condition for each field.')
     estimate = value['errorEstimate']
-    if set(estimate) != {'method', 'factor', 'fields'} or estimate['method'] != 'cells_cut_in_three' or set(estimate['fields']) != set(fields):
+    if set(estimate) != {'method', 'factor', 'fields'} or estimate['method'] not in ESTIMATES or set(estimate['fields']) != set(fields):
         raise ValueError('Invalid error estimate.')
     if estimate['factor'] != RICHARDSON or len({c['id'] for c in result['verificaciones']}) != len(result['verificaciones']):
         raise ValueError('Every check occurs once, and the estimate states its factor.')

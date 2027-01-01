@@ -15,8 +15,8 @@ from core.spatial import SpatialError, finite_volume, prepare, resolve
 from core.spatial.finite_volume import Coefficients
 from core.spatial.mesh import Mesh, check
 from core.spatial.structured import to_mesh
-from spatial_models import FLUX, SOURCE, Deduction, Species, recipe
-from test_spatial_references import centres, field, report, solve_box, uniform
+from spatial_models import FLUX, SOURCE, Deduction, Species, cell_means, recipe
+from test_spatial_references import field, report, solve_box, uniform
 
 RHO, D = 'rho__dominio__None', 'D__dominio__None'
 KG, RATE, DIFF, SPEED = 'kg/m3', '1/s', 'm2/s', 'm/s'
@@ -66,8 +66,7 @@ def test_diffusion_with_consumption_is_second_order():
     d, k, c, m, errors = 1e-6, 1e-3, 2.0, math.sqrt(1e3), []
     for cells in (20, 40, 80):
         result = run(model, cells, {D: (d, DIFF), 'k_r': (k, RATE), 'c_w': (c, KG)})
-        x = np.array(result['ejes'][0]['valores'])
-        errors.append(np.max(np.abs(field(result, 'field:' + RHO) - c * np.cosh(m * (0.1 - x)) / math.cosh(m * 0.1))))
+        errors.append(np.max(np.abs(field(result, 'field:' + RHO) - cell_means(result, lambda x: c * np.cosh(m * (0.1 - x)) / math.cosh(m * 0.1)))))
         assert report(result)['errorEstimate']['fields'][RHO]['maximum'] >= errors[-1]
     assert math.log2(errors[1] / errors[2]) == pytest.approx(2, abs=0.05), errors
     assert series(result, 'total:' + RHO + ':left') == pytest.approx(-d * c * m * math.tanh(m * 0.1), rel=2e-3)
@@ -125,9 +124,8 @@ def test_heat_of_reaction_couples_two_deduced_balances():
     d, c, m, k, h, errors = 1e-6, 2.0, math.sqrt(1e3), 0.6, 1e6, []
     for cells in (40, 80):
         result = run(model, cells, {D: (d, DIFF), 'k_r': (1e-3, RATE), 'c_w': (c, KG), 'H_r': (h, 'J/kg'), 'T_w': (300.0, 'K'), 'k': (k, 'W/(m*K)')})
-        x, beta = np.array(result['ejes'][0]['valores']), h * d / k
-        amount = c * np.cosh(m * (0.1 - x)) / math.cosh(m * 0.1)
-        errors.append(np.max(np.abs(field(result) - (300 + beta * (c - amount) + beta * (c / math.cosh(m * 0.1) - c) * x / 0.1))))
+        beta, amount = h * d / k, lambda x: c * np.cosh(m * (0.1 - x)) / math.cosh(m * 0.1)
+        errors.append(np.max(np.abs(field(result) - cell_means(result, lambda x: 300 + beta * (c - amount(x)) + beta * (c / math.cosh(m * 0.1) - c) * x / 0.1))))
         assert report(result)['errorEstimate']['fields']['T']['maximum'] >= errors[-1]
     assert math.log2(errors[0] / errors[1]) == pytest.approx(2, abs=0.05), errors
 
@@ -258,8 +256,7 @@ def test_a_deduced_box_in_three_coordinates(kind):
     name = model.temperature.split('(')[0]
     for cells in (5, 10):
         result = run(model, cells, values)
-        x, y, z = centres(result)
-        error = np.abs(field(result, 'field:' + name) - 300 - 10 * np.exp(p * (x + y) + m * z))
+        error = np.abs(field(result, 'field:' + name) - cell_means(result, lambda x, y, z: 300 + 10 * np.exp(p * (x + y) + m * z)))
         errors.append(np.mean(error ** 2) ** 0.5)
         assert report(result)['errorEstimate']['fields'][name]['maximum'] >= error.max()
     assert math.log2(errors[0] / errors[1]) == pytest.approx(2, abs=0.2), errors

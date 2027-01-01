@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -182,6 +184,17 @@ def recipe(preview, cells, values=None, fields=None, regions=(), ratios=None, ed
             'regions': [{'id': i, 'name': i, 'unit': 'cm', 'box': box} for i, box in regions],
             'values': {n: {'text': repr(v) if not isinstance(v, str) else v, 'unit': u} for n, (v, u) in (values or {}).items()},
             'fields': {n: {'unit': u, 'background': b, 'regions': r} for n, (b, r, u) in (fields or {}).items()}}
+
+
+def cell_means(result, exact):
+    """The mean of ``exact(*coordinates)`` in each cell of the mesh of a result, by eight Gauss points in each direction."""
+    nodes, weights = np.polynomial.legendre.leggauss(8)
+    edges = [np.array(a['edges']) for a in result['procedencia']['spatial']['axes']]
+    places = [((e[:-1] + e[1:]) / 2)[:, None] + np.diff(e)[:, None] * nodes / 2 for e in edges]
+    values = np.asarray(exact(*np.meshgrid(*(p.ravel() for p in places), indexing='ij')), dtype=float)
+    for axis, p in enumerate(places):
+        values = np.moveaxis(np.moveaxis(values, axis, -1).reshape(*np.delete(values.shape, axis), *p.shape) @ weights / 2, -1, axis)
+    return values
 
 
 SAMPLE = ROOT / 'frontend' / 'testing' / 'spatialExecution.json'

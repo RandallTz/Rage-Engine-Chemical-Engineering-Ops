@@ -223,5 +223,7 @@ def told(problem, found):
         strong = [name(what, side) for what, side, _ in mine if what in MULTIPLY or side is not None and side not in free]
         if strong:
             text.append('The effect of ' + ' and '.join(strong) + ' depends on ' + field + ' next to that change, so the means and the flows there may be wrong too, by more than their estimated errors.')
+        else:
+            text.append('The estimated error of those means may be too low.')
         rows.append({'code': 'uneven_data', 'field': field, 'sides': [], 'message': ' '.join(text)})
     return rows

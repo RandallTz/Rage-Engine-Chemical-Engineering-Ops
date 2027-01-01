@@ -158,16 +158,16 @@ def _checks_in_time(problem, record, views, tolerance):
 @dataclass(frozen=True)
 class View:
     """What the two meshes have in common at one instant."""
-    values: np.ndarray      # (fields, cells of the chosen mesh)
+    values: np.ndarray      # (fields, cells of the chosen mesh): the mean of each cell
     totals: np.ndarray      # (fields, sides)
     left: np.ndarray = None     # (fields, sides): since the start
 
 
 def _view(mesh, solution, grid, refined, left=None):
     values = solution.values
-    if refined:
-        centre = (slice(None), *(slice(REFINEMENT // 2, None, REFINEMENT) for _ in grid.shape))
-        values = values.reshape(-1, *(REFINEMENT * n for n in grid.shape))[centre].reshape(len(values), -1).copy()
+    if refined:         # the parts of a cell have the same size, so the mean over its volume is their mean
+        parts = [size for n in grid.shape for size in (n, REFINEMENT)]
+        values = values.reshape(-1, *parts).mean(axis=tuple(range(2, 2 * len(grid.shape) + 1, 2))).reshape(len(values), -1)
     return View(values, np.stack([np.bincount(mesh.part, flow[mesh.inner:], len(mesh.parts)) for flow in solution.flows]), left)
 
 
@@ -183,7 +183,7 @@ def _estimate(problem, mesh, coarse, fine, in_time):
         if in_time:
             left = RICHARDSON * np.abs(np.stack([a.left[n] - b.left[n] for a, b in zip(coarse, fine)]))
             fields[field]['left'] = {side: left[:, s].tolist() for s, side in enumerate(mesh.parts)}
-    return {'method': 'cells_cut_in_three', 'factor': RICHARDSON, 'fields': fields}
+    return {'method': 'cell_means_cut_in_three', 'factor': RICHARDSON, 'fields': fields}
 
 
 def _writable(solution):

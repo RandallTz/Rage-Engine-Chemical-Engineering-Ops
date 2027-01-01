@@ -429,6 +429,10 @@ def test_materials_that_touch_at_one_point(ratio, expected):
 def test_the_reader_rejects_altered_evidence():
     sample = json.loads(SAMPLE.read_text(encoding='utf8'))['result']
     leer_resultados(copy.deepcopy(sample))
+    assert sample['procedencia']['spatial']['errorEstimate']['method'] == 'cell_means_cut_in_three'
+    older = copy.deepcopy(sample)       # saved when the estimate was of the centre of each cell
+    older['procedencia']['spatial']['errorEstimate']['method'] = 'cells_cut_in_three'
+    leer_resultados(older)
 
     def series(result, name):
         return next(s for s in result['series'] if s['id'] == name)
