@@ -1485,6 +1485,8 @@ Two limits of this search. When the purity still rises at the smallest distillat
 | M1. The advised purity could be above the largest one of the column | Each advised value is asked before it is said; otherwise only the distillate is |
 | L1. In a recycle, a purity beyond the published ranges lost its reason | The message gives the purity and the value out of range at the largest distillate tried |
 
+*Independent verdict on 7f4b1a4d (1 January 2027): accepted.* Recorded for later, none of them blocking: the balance check counts a missing enthalpy as zero; a refusal takes about one minute with 30 to 40 stages; the message of a failed balance always names the property package as the cause; an error of equilibrium that still closes the balances is not detected by that check; the amount of liquid that a stage holds was not reviewed. The balance check serves every unit of a drawn plant, not only the column.
+
 Finding for `core`, not repaired here: a closed state with two vapour phases should be joined or refused. `derived_closure` refuses two liquids only. Example: a stage of the 82 % column at 373.160 K with 12.9 and 148.8 mol of vapour.
 
 Limits: ethanol and water only, one liquid feed, one pressure, equilibrium stages without tray efficiency, no diameter or flooding, no coolant or steam, steady state only. Tests: `tests/test_stage_column.py`, `tests/test_plant_column.py`, `frontend/app/plants/verify_plants_column.mjs`; `python tools/templates/publish_assembly.py --check` reads the certificate.
@@ -3441,6 +3443,8 @@ For comparison, the LU needs 18.7 s and 1,270 MB at 48³. *Compiled code.* At 10
 *Limits said now.* Turbulence, free surfaces, compressible flow with shocks and non-Newtonian fluids are not in the program. Turbulence models are empirical closures and need a decision of their own after N7.
 
 *Compiled code (Rust).* The deduction stays in Python. In the steady path 98% of the time in 3D is the factorization, which is already compiled, so N2 comes first. After N2 and N7 the time is measured again by parts. A part moves to a compiled language only if it takes most of the time of a real case and the arrays of its interface are already fixed (`linear.py`, the assembly of the flux and the Jacobian). Installing a tool or a library is always asked to the user.
+
+*Wave 1 accepted (1 January 2027).* N1, N2 and D1 are accepted by independent review (N1 at 7a36a941) and joined with the distillation column. The complete set of 272 jobs was run on the joined tree: 233 passed, and the 39 that failed had two causes, both repaired in 302a84cb and the 39 repeated until they passed, together with every spatial suite. One was real: a condition at the end of a line whose value depends on the position along the same line was not admitted by `core/spatial/thin.py`. The other was a browser check missing in its list. Limits that the review left: on very coarse meshes, late in time, the true error can be 1.4 to 1.8 times the estimate; fields in 3D that vary along several axes were little checked; curved or slanted limits between materials get no exact edge; disc-shaped zones, some nested sums of steps and a loss 1e8 times weaker than conduction are refused.
 
 #### D1. Advection and variable flux laws
 
