@@ -368,10 +368,12 @@ class GenericSteadyTests(unittest.TestCase):
     def test_a_duplicate_row_is_refused_in_every_form_it_is_written(self):
         """Review R2: a duplicate row must be seen whatever the sample points say about the two forms.
 
-        The rows are found by sampling and then compared exactly. Two traps: a float coefficient makes the two
-        forms differ in the last digit of every sample, and a denominator that vanishes at a sample leaves the
-        row without a value at all. Both made a duplicate invisible, and one needs more than sixteen unknowns,
-        which is when the sample values used to repeat themselves.
+        The rows are found by sampling and then compared exactly. Two traps: a denominator that vanishes at a
+        sample leaves the row without a value at all, and a float coefficient makes the two forms differ in the
+        last digit of every sample. Both made a duplicate invisible, and one needs more than sixteen unknowns,
+        which is when the sample values used to repeat themselves. The authored rows below are exact, because
+        `parse_expression` reads every written number as a Rational; a float enters a row only where a datum or
+        a package constant is substituted into it, so the float trap is tested on the two functions themselves.
         """
         for rows in (('(u^2-v^2)/(u+v)', 'u-v'), ('0.1*u*v+0.2*v', 'v*(0.1*u+0.2)'),
                      ('(u-v)^2*(u+1)/(u-v)', '(u-v)*(u+1)')):
@@ -388,10 +390,19 @@ class GenericSteadyTests(unittest.TestCase):
         u, v = sp.symbols('u v', positive=True)
         left, right = u - v, u - v + sp.Float('1e-11')*u
         points = sample_rounds({u, v})
-        self.assertTrue(_near([sampled_number(left, point) for point in points],
-                              [sampled_number(right, point) for point in points]))
+        prints = lambda row: [sampled_number(row, point) for point in points]
+        self.assertTrue(_near(prints(left), prints(right)))
         self.assertFalse(vanishes(left - right))
         SteadySystem(polynomial_case(('u-v', '2*u-2*v')))
+        # The float trap itself, on the two functions that decide it: one row written two ways with a float
+        # coefficient samples differently in the last digit, so the keys never match, and only the tolerance
+        # brings the pair to the exact test, which recognizes the one row.
+        tenth = sp.Float('0.1', 15)
+        one, other = tenth*u*v + 2*tenth*v, v*(tenth*u + 2*tenth)
+        self.assertTrue(one.atoms(sp.Float) and sp.srepr(one) != sp.srepr(other))
+        self.assertNotEqual(prints(one), prints(other))      # the sampled keys differ: grouping alone is blind
+        self.assertTrue(_near(prints(one), prints(other)))
+        self.assertTrue(vanishes(one - other))
 
     def test_derivative_class_and_unaccounted_constraint(self):
         for order in (1, 2):

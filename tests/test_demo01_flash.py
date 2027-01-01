@@ -88,7 +88,7 @@ class DemoFlashDrum(unittest.TestCase):
 
 
     def test_a_vapour_the_package_returns_in_two_pieces_is_one_vapour(self):
-        """Review V1: splitting a phase in two equal pieces must change nothing the volume publishes.
+        """Reviews V1 and V1a: a phase the package returns in pieces must change nothing the volume publishes.
 
         Two vapour phases were admitted without a word and the publication kept only the last of them, so an
         amount of the volume was lost. Two vapours that really differ are refused, as two liquids are.
@@ -111,16 +111,56 @@ class DemoFlashDrum(unittest.TestCase):
                 return dataclasses.replace(state, phases=tuple(p for p in state.phases if p.kind != 'vapor') + pieces)
             return stub
 
-        halves = tuple(dataclasses.replace(vapour, id='vapor-%d' % (i+1), amount=vapour.amount/2, beta=vapour.beta/2)
-                       for i in range(2))
-        closure.cache.clear(); closure.seed = None
-        with unittest.mock.patch.object(bridge, 'close_state', split(halves)):
-            pieces, _ = closure._equilibrium(amounts, energy, DEMO['P'], 'initialization')
-        self.assertEqual(list(pieces), list(whole))          # the amount is added back, and nothing else moves
+        def pieces_of(*shares):
+            return tuple(dataclasses.replace(vapour, id='vapor-%d' % (i+1), amount=share*vapour.amount, beta=share*vapour.beta)
+                         for i, share in enumerate(shares))
 
-        other = dataclasses.replace(halves[1], x=tuple(reversed(halves[1].x)), h=halves[1].h*1.5)
+        def through(pieces):
+            closure.cache.clear(); closure.seed = None
+            with unittest.mock.patch.object(bridge, 'close_state', split(pieces)):
+                return closure._equilibrium(amounts, energy, DEMO['P'], 'initialization')
+
+        halves = pieces_of(0.5, 0.5)
+        row, _ = through(halves)
+        self.assertEqual(list(row), list(whole))     # two equal halves add back to the bit of the whole amount
+        uneven = pieces_of(0.08, 0.92)
+        pieces, split_values = through(uneven)
+        # Uneven pieces add back to the same amount up to the rounding of the addition itself (0.08a + 0.92a
+        # is not the bit pattern of a), and to nothing else.
+        self.assertTrue(np.allclose(pieces, whole, rtol=1e-15, atol=0))
+
+        # Review V1a: adding the amounts where the closure reads them is not enough. The phase set is the ids
+        # of the state's own phases, and the policy, the event signature and the event functions of the
+        # package all read it, so the pieces must be joined in the state itself.
+        self.assertEqual(split_values['phase_set'], values['phase_set'])
+        self.assertEqual(sorted(p.kind for p in split_values['state'].phases), sorted(p.kind for p in state.phases))
+        joined = next(p for p in split_values['state'].phases if p.kind == 'vapor')
+        self.assertAlmostEqual(joined.amount/vapour.amount, 1., places=14)
+        self.assertAlmostEqual(joined.beta/vapour.beta, 1., places=14)
+        self.assertIsNone(closure.admits(split_values['phase_set']))
+        policy, signature = closure.policy, closure.initial_signature
+        try:    # a volume that forbids an internal phase change keeps its initial set through the pieces
+            closure.policy = {**policy, 'cantidad': 'sin_restriccion', 'cambioInterno': 'prohibido'}
+            closure.initial_signature = values['phase_set']
+            self.assertIsNone(closure.admits(split_values['phase_set']))
+            closure.policy = {**policy, 'cantidad': 'monofasico'}
+            self.assertIn('single phase', closure.admits(('vapor-1', 'vapor-2')))    # the guard itself still speaks
+        finally:
+            closure.policy, closure.initial_signature = policy, signature
+        events = lambda state: {row['phase']: row['value'] for row in bridge.phase_indicators(state, None)['event_functions']}
+        ours, theirs = events(split_values['state']), events(values['state'])
+        self.assertEqual(sorted(ours), sorted(theirs))
+        for phase, value in theirs.items():
+            if value is None:
+                self.assertIsNone(ours[phase])
+            else:
+                self.assertAlmostEqual(ours[phase], value, places=12)
+        self.assertAlmostEqual(ours['vapor-1'],          # the whole fraction, not a piece's
+                               values['phases']['V']['amount']/sum(amounts), places=9)
+
+        other = dataclasses.replace(uneven[1], x=tuple(reversed(uneven[1].x)), h=uneven[1].h*1.5)
         closure.cache.clear(); closure.seed = None
-        with unittest.mock.patch.object(bridge, 'close_state', split((halves[0], other))):
+        with unittest.mock.patch.object(bridge, 'close_state', split((uneven[0], other))):
             with self.assertRaises(LoweringError) as caught:
                 closure._equilibrium(amounts, energy, DEMO['P'], 'initialization')
         self.assertEqual(caught.exception.diagnostics[0]['code'], 'unsupported_phase_set')

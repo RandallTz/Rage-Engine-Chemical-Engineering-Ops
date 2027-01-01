@@ -1511,6 +1511,31 @@ repairs of them incomplete, plus one defect of the Engine that the column's sess
      `tests/test_demo01_flash.py` splits a real vapour in two halves and requires the published vector to be
      unchanged, then perturbs one half and requires the refusal.
 
+   - **V1a, the joined vapour still counted as two phases** (the fourth look, on `8f0ef83c`). The amounts were
+     added where the closure reads them, but `ClosureState.phase_set` is the ids of `state.phases`, and the
+     policy (`admits`), the event signature and the event functions of `derived_bridge.phase_indicators` all
+     read those: a volume that forbids an internal phase change was refused for a state that holds one vapour,
+     a drum's run published a second *vapor-2 appears* event, and the event function of the vapour carried the
+     fraction of one piece (0.0095 instead of 0.0989). The pieces are now joined **in the state itself**
+     (`derived_closure._one_piece`), in the place of the first of them, with the molar properties of the
+     largest piece and the native state untouched, so phases, phase set, policy and events all see the one
+     phase that is there. The reviewer's forced-split run now publishes the single *vapor-1 appears* at
+     127.209 s in all three modes (honest, always split, split above the median temperature), with the series
+     agreeing to 1.1e-8 on the vapour amount, and the guard still refuses two vapours that really are two (a
+     single-phase policy still names `vapor-1, vapor-2`). The glucose merge removes the cause in
+     `core/mezclas.py` as well: the reviewer's 376-state sweep, which found three states with two vapours,
+     finds none on the merged tree. Both guards stay. The test forces the pieces through the real closure and
+     checks the phase set, the policy, the event functions and the amount, not only the output vector; two
+     equal halves reproduce the whole vector bit for bit, while 0.08 and 0.92 reproduce it to 1e-15, because
+     `0.08*a + 0.92*a` is not the bit pattern of `a`.
+   - **A note on the float half of R2.** The authored rows cannot carry a float at all: `parse_expression`
+     reads every written number as a `Rational` (`core/mathematics/dimensions.py`, `convert`), so the
+     two written forms of that duplicate row are exactly equal and exercise the plain path. A float reaches a
+     residual row only where a datum or a package constant is substituted into it, which is where the first
+     round's N1 found them. The float trap is therefore tested on the two functions that decide it: two forms
+     of one row with a `Float` coefficient sample differently in the last digit, so their keys never match, the
+     tolerance brings the pair to the exact test, and that test alone recognizes the single row.
+
 `tests/test_published_templates.py` stays red until the fermenter is published, and `verificar_demo02_app_flow.mjs`
 needs a backend that is not running in this worktree. `verificar_inverse_steady.mjs` (108 checks) and
 `verificar_model_assessment.mjs` both pass here, so their failures in the reviewer's archive copy were missing

@@ -10,6 +10,7 @@ come only from `core.termodinamica.derived_bridge`; nothing here evaluates a
 property. Closure outputs are appended to the evaluated vector exactly like
 the retained algebraic block; they are never integrated as states.
 """
+import dataclasses
 import math
 from collections import ChainMap
 from contextlib import contextmanager
@@ -380,6 +381,11 @@ class PackageClosure:
             if stage == 'runtime':
                 raise Detencion('unsupported_phase_set', message)
             raise LoweringError('unsupported_phase_set', message)
+        if len(vapours) > 1:
+            # One vapour in two pieces, joined in the state before anything reads it: the phase set, the
+            # policy, the event signature and the event functions then see the one phase that is there (V1a).
+            state = _one_piece(state, vapours)
+            vapours = [p for p in state.phases if p.kind == 'vapor']
         self.seed = state
         self.fingerprint = state.fingerprint
         N = float(sum(n))
@@ -848,6 +854,33 @@ def seed_dependence(models):
                                                'Solve again from other seeds to look for the others, and read this state as '
                                                'one of them.'}
     return None
+
+
+def _one_piece(state, pieces):
+    """`state` with the pieces of one phase put back together as the single phase they are.
+
+    Adding the amounts where the closure reads them was not enough: `ClosureState.phase_set` is the ids of
+    `state.phases`, so the policy (`admits`), the event signature and the event functions of
+    `derived_bridge.phase_indicators` still saw two phases. A volume whose policy forbids an internal phase
+    change was refused, a run published a second appearance event for the piece, and the phase's event
+    function carried one piece's fraction instead of the whole (review of 02cdd892, V1a). The pieces are
+    therefore joined in the state itself, in the place of the first of them; the molar properties, which they
+    share, come from the largest piece, and the native state stays as it is, because it is the package's own
+    object and the next seed.
+    """
+    largest = max(pieces, key=lambda phase: float(phase.amount))
+    whole = dataclasses.replace(largest, id=min(phase.id for phase in pieces),
+                                amount=sum(float(phase.amount) for phase in pieces),
+                                beta=sum(float(phase.beta) for phase in pieces))
+    phases, placed = [], False
+    for phase in state.phases:
+        if phase in pieces:
+            if not placed:
+                phases.append(whole)
+                placed = True
+            continue
+        phases.append(phase)
+    return dataclasses.replace(state, phases=tuple(phases))
 
 
 def _one_phase_twice(group, tolerance=1e-9):
