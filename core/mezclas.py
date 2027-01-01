@@ -354,7 +354,7 @@ class Sistema:
         if self.paquete.liquido == "henry":
             self.gases = self._dissolved_gases(self.cas, self.solo_liquido, sustituciones)
         faltan = [c for i, c in enumerate(cas) if i not in self.gases and c not in datos.especies_disponibles()
-                  and c not in catalogo.REGISTRO_SOLO_LIQUIDO]
+                  and c not in catalogo.REGISTRO_SOLO_LIQUIDO and c not in catalogo.REGISTRO_LITERATURA]
         if faltan:
             raise FaltaParametro(f"Sin datos de componente puro para {', '.join(faltan)}.", tuple(faltan),
                                  codigo="COMPONENTE_NO_SOPORTADO",
@@ -374,6 +374,14 @@ class Sistema:
             from core import catalogo as _cat
             self.esp = [_cat.aplicar_sustituciones(e, self.sustituciones[c]) if c in self.sustituciones else e
                         for c, e in zip(cas, self.esp)]
+        # F8b (31 December 2026) - NON-VOLATILE species (core/catalogo.REGISTRO_LITERATURA, e.g. D-glucose):
+        # positions of the species that have no vapour pressure in this engine. The system KEEPS its vapour phase
+        # for the others; what is excluded is the species, not the phase. Every vapour evaluation runs on
+        # `_idx_vapor(idx)`, the volatile part of the index, so the vapour's mole fraction of a non-volatile
+        # species is exactly zero, never an extrapolated sublimation pressure put through a logarithm. The reason
+        # each species declares is in its record; the evidence for the decision is in the roadmap, F8b.
+        self.no_volatiles = frozenset(i for i, e in enumerate(self.esp)
+                                      if getattr(e, "no_volatil", None) is not None)   # a DissolvedGas has none
         self.M = np.array([e.M for e in self.esp])
         self.vL = np.array([e.vL for e in self.esp])
         if self.paquete.liquido == "nrtl_lle":
@@ -444,6 +452,25 @@ class Sistema:
                                  detalle={"tipo": "fase_vapor", "especies": list(gases.values())})
         return {i: pg.dissolved_gas(c, solventes[0]) for i, c in gases.items()}
 
+    def _idx_vapor(self, idx):
+        """The part of `idx` a vapour phase can hold: a non-volatile species is structurally absent from it."""
+        if not self.no_volatiles:
+            return list(idx)
+        return [i for i in idx if i not in self.no_volatiles]
+
+    def _exigir_volatil(self, operacion, idx):
+        """Fail closed when a vapour evaluation is asked for over an index that holds a non-volatile species. The
+        caller must reduce the index with `_idx_vapor`; this never invents a vapour pressure."""
+        if not self.no_volatiles:               # the ordinary path pays nothing for this check
+            return
+        nv = [i for i in idx if i in self.no_volatiles]
+        if nv:
+            raise FaltaParametro(
+                f"{operacion} cannot include {', '.join(self.cas[i] for i in nv)}: "
+                + self.esp[nv[0]].no_volatil, tuple(self.cas[i] for i in nv), codigo="ESPECIE_NO_VOLATIL",
+                detalle={"tipo": "especie_no_volatil", "operacion": operacion,
+                         "especies": [self.cas[i] for i in nv]})
+
     def _exigir_vapor(self, operacion):
         """A liquid-only system has no vapour phase: fail closed instead of using the ideal vapour."""
         if self.solo_liquido:
@@ -470,7 +497,12 @@ class Sistema:
         if clave not in cache:
             if len(cache) > 20000:
                 cache.clear()
-            cache[clave] = (np.array([e.g_ig0(T) for e in self.esp]), np.array([e.g_L(T, P) for e in self.esp]))
+            # g_ig0 of a non-volatile species does not exist (no ideal-gas state): nan marks it, and every
+            # vapour evaluation runs on the volatile index, so the nan is never read.
+            gig = (np.array([e.g_ig0(T) for e in self.esp]) if not self.no_volatiles else
+                   np.array([math.nan if getattr(e, "no_volatil", None) is not None else e.g_ig0(T)
+                             for e in self.esp]))
+            cache[clave] = (gig, np.array([e.g_L(T, P) for e in self.esp]))
         return cache[clave]
 
     def mu(self, tipo, T, P, x, idx):
@@ -479,6 +511,7 @@ class Sistema:
         with np.errstate(divide="raise"):
             if tipo == "vapor":
                 self._exigir_vapor("The vapour chemical potential")
+                self._exigir_volatil("The vapour chemical potential", idx)
                 return gig[idx] + R * T * np.log(x * P / P0)
             lg = self._lngamma(T, x, idx)
             return gL[idx] + R * T * (np.log(x) + lg)
@@ -488,6 +521,7 @@ class Sistema:
         (g_L,i - g_ig0,i) / RT + ln gamma_i(x) - ln(P / P0). Finite at x_i = 0 (infinite dilution), so a
         continuation can reach the pure-component ends; mu(liquid, x) = mu(vapor, K x) wherever x_i > 0."""
         self._exigir_vapor("An L-V equilibrium ratio")
+        self._exigir_volatil("An L-V equilibrium ratio", idx)
         x = np.asarray(x, dtype=float)
         gig, gL = self._g_puros(T, P)
         return (gL[idx] - gig[idx]) / (R * T) + self._lngamma(T, x, idx) - math.log(P / P0)
@@ -586,9 +620,27 @@ class Sistema:
         self.__dict__["_minimos_sin_refinar"] = sin_refinar
         if incluir_vapor:
             self._exigir_vapor("A vapour stability trial")
-            c = (np.array([self.esp[i].g_ig0(T) for i in idx]) + RT * math.log(P / P0) - mu_ref) / RT
-            e = np.exp(-(c - c.min()))
-            w = e / e.sum()
+            # The trial minimises tm over the compositions the vapour can hold. With a non-volatile species that
+            # is the face y_nv = 0 of the simplex, which is where the vapour really lives: no invented Psat, and
+            # the composition is published over the whole index with an exact zero there.
+            iv = idx if not self.no_volatiles else self._idx_vapor(idx)
+            if not iv:
+                raise FaltaParametro("A vapour stability trial needs at least one volatile species; every species "
+                                     "present is non-volatile.", tuple(self.cas[i] for i in idx),
+                                     codigo="ESPECIE_NO_VOLATIL",
+                                     detalle={"tipo": "especie_no_volatil", "operacion": "A vapour stability trial",
+                                              "especies": [self.cas[i] for i in idx]})
+            if iv is idx:
+                c = (np.array([self.esp[i].g_ig0(T) for i in idx]) + RT * math.log(P / P0) - mu_ref) / RT
+                e = np.exp(-(c - c.min()))
+                w = e / e.sum()
+            else:
+                pos = {i: k for k, i in enumerate(idx)}
+                mu_v = np.array([mu_ref[pos[i]] for i in iv])
+                c = (np.array([self.esp[i].g_ig0(T) for i in iv]) + RT * math.log(P / P0) - mu_v) / RT
+                e = np.exp(-(c - c.min()))
+                w = np.zeros(len(idx))
+                w[[pos[i] for i in iv]] = e / e.sum()
             sal.append(("vapor", w, float(-(np.log(e.sum()) - c.min()))))
         n = len(idx)
         if liquidas is not None:
@@ -674,9 +726,11 @@ class Sistema:
         RT = R * T
         if len(idx) == 1:
             return self._puro_TP(T, P, n, idx, especificacion)
-        # fase unica de menor G
+        # fase unica de menor G. A system holding a non-volatile species has no single-vapour candidate: that
+        # phase cannot hold the species at all, so it is not a state of this inventory (F8b).
+        tipos_unicos = ("liquido",) if any(i in self.no_volatiles for i in idx) else ("liquido", "vapor")
         cand = []
-        for tipo in ("liquido", "vapor"):
+        for tipo in tipos_unicos:
             cand.append((float(np.sum(z * self.mu(tipo, T, P, z, idx))), tipo))
         cand.sort()
 
@@ -745,6 +799,20 @@ class Sistema:
         """Minimiza G sobre el reparto entre las fases actuales mas la nueva."""
         RT = R * T
         tipos = [t for t, _ in fases] + [nueva[0]]
+        if "vapor" in tipos and any(i in self.no_volatiles for i in idx):
+            # The generic partition solvers (Gibbs minimization, the equal-potential Newton and its Jacobian)
+            # carry one amount per species in EVERY phase, which a vapour that cannot hold the non-volatile
+            # species does not. One liquid and one vapour are solved by `_lv_no_volatil` instead, over the
+            # volatile species alone; more phases than that are refused with their reason rather than split
+            # with an invented trace of the species in the vapour (F8b).
+            if tipos == ["liquido", "vapor"]:
+                return self._lv_no_volatil(T, P, nueva[1], nz, idx)
+            raise FueraDeAlcance(
+                "no_soportado",
+                f"A T = {T:.6g} K, P = {P:.6g} Pa {len(tipos)} phases separate beside the non-volatile species "
+                f"{', '.join(self.cas[i] for i in idx if i in self.no_volatiles)}, one of them a vapour. Only one "
+                "liquid with one vapour is solved for such a system; this split is not published (roadmap F8b).",
+                vapor_con_no_volatil=True)
         k = len(tipos)
         m = len(idx)
         # semilla: la nueva fase con 10 % de cada especie segun su composicion de prueba
@@ -955,6 +1023,97 @@ class Sistema:
         ps = [np.exp(z[a * m:(a + 1) * m]) for a in range(k - 1)]
         return ps + [nz - np.sum(ps, axis=0)]
 
+    def _lv_no_volatil(self, T, P, w_vapor, nz, idx):
+        """One liquid and one vapour when a non-volatile species is present (F8b).
+
+        The species has no vapour pressure, so its amount in the vapour is not a small number to be solved for:
+        it is exactly zero, and the equilibrium conditions mu_i^V = mu_i^L exist only for the volatile species.
+        The unknowns are therefore ln v_k of the volatile species alone, and the liquid takes the rest, the whole
+        of the non-volatile species included. Newton on those conditions with a central-difference Jacobian; the
+        system is small (one unknown per volatile species) and its residual is the same one the caller certifies.
+        Returns [(tipo, amounts over idx)] with an exact zero in the vapour, or None, which leaves the caller's
+        tangent-plane certification to reject or accept the single liquid as before."""
+        iv = self._idx_vapor(idx)
+        if not iv:
+            return None
+        pos = {i: k for k, i in enumerate(idx)}
+        kv = [pos[i] for i in iv]                 # positions, within idx, of the species the vapour can hold
+        RT = R * T
+        m = len(idx)
+
+        def fases_de(v):
+            """(liquid, vapour) amounts over idx from the vapour's volatile amounts v."""
+            nv = np.zeros(m)
+            nv[kv] = v
+            return nz - nv, nv
+
+        def residuo(v):
+            nl, nv = fases_de(v)
+            if nl.min() <= 0 or v.min() <= 0:
+                return None
+            try:
+                with np.errstate(over="raise", invalid="raise", divide="raise"):
+                    mu_l = self.mu("liquido", T, P, nl / nl.sum(), idx)
+                    mu_v = self.mu("vapor", T, P, v / v.sum(), iv)
+                    r = (mu_v - mu_l[kv]) / RT
+            except (FloatingPointError, ValueError, OverflowError):
+                return None
+            return r if np.all(np.isfinite(r)) else None
+
+        semillas = []
+        for beta in (0.1, 1e-3, 1e-5, 0.5, 1e-7):
+            w = np.asarray(w_vapor, dtype=float)[kv]
+            if not np.all(w >= 0) or not w.sum() > 0:
+                continue
+            v0 = beta * float(np.sum(nz[kv])) * w / w.sum()
+            v0 = np.minimum(np.maximum(v0, 1e-12 * nz[kv]), 0.999 * nz[kv])
+            semillas.append(v0)
+        for v0 in semillas:
+            v, f = v0.copy(), residuo(v0)
+            if f is None:
+                continue
+            for _ in range(80):
+                if np.max(np.abs(f)) < 1e-14:
+                    break
+                z = np.log(v)
+                J = np.empty((len(v), len(v)))
+                ok = True
+                for j in range(len(v)):
+                    d = 1e-6
+                    zp, zm = z.copy(), z.copy()
+                    zp[j] += d
+                    zm[j] -= d
+                    rp, rm = residuo(np.exp(zp)), residuo(np.exp(zm))
+                    if rp is None or rm is None:
+                        ok = False
+                        break
+                    J[:, j] = (rp - rm) / (2 * d)
+                if not ok:
+                    break
+                try:
+                    paso = np.linalg.solve(J, -f)
+                except np.linalg.LinAlgError:
+                    break
+                a, mejorado = 1.0, False
+                for _ in range(40):
+                    vn = v * np.exp(a * paso)
+                    fn = residuo(vn)
+                    if fn is not None and np.max(np.abs(fn)) < np.max(np.abs(f)):
+                        v, f, mejorado = vn, fn, True
+                        break
+                    a *= 0.5
+                if not mejorado:
+                    break
+            if np.max(np.abs(f)) > TOL_MU:
+                continue
+            nl, nv = fases_de(v)
+            if nl.min() <= 0 or nv[kv].min() <= 0:
+                continue
+            if nv.sum() <= 1e-12 * nz.sum() or nl.sum() <= 1e-12 * nz.sum():
+                continue
+            return [("liquido", nl), ("vapor", nv)]
+        return None
+
     def _res_partes(self, T, P, tipos, partes, idx):
         """max |mu_i^a - mu_i^b|/(R T) entre las fases dadas como cantidades (inf si alguna no es positiva)."""
         if any(p.min() <= 0 for p in partes):
@@ -966,8 +1125,14 @@ class Sistema:
         if len(estado.fases) < 2:
             return 0.0
         RT = R * estado.T
-        ref = estado.fases[0].mu[idx]
-        return float(max(np.max(np.abs(f.mu[idx] - ref)) for f in estado.fases[1:]) / RT)
+        # The equality of potentials is a condition only for species present in BOTH phases. A non-volatile
+        # species is absent from the vapour, so it has no such condition and its mu there is nan: the comparison
+        # runs over the common support (F8b). Without a vapour phase, or without such a species, idx is unchanged.
+        comun = idx
+        if self.no_volatiles and any(f.tipo == "vapor" for f in estado.fases):
+            comun = self._idx_vapor(idx)
+        ref = estado.fases[0].mu[comun]
+        return float(max(np.max(np.abs(f.mu[comun] - ref)) for f in estado.fases[1:]) / RT)
 
     def _empaquetar(self, espec, T, P, n, idx, fases):
         objs = []
@@ -989,7 +1154,15 @@ class Sistema:
         orden_l = sorted(range(len(liqs)), key=lambda k: -dens[k])
         for t, nf in fases:
             if t == "vapor":
-                objs.append(self.fase("vapor-1", "vapor", T, P, nf, idx))
+                # A vapour that holds a non-volatile species is impossible: its amount vector carries an exact
+                # zero there and the phase is built over the volatile part of the index, so x is published as a
+                # true zero instead of a logarithm of an invented trace (F8b).
+                iv = self._idx_vapor(idx)
+                if len(iv) != len(idx):
+                    pos = {i: k for k, i in enumerate(idx)}
+                    objs.append(self.fase("vapor-1", "vapor", T, P, np.asarray(nf)[[pos[i] for i in iv]], iv))
+                else:
+                    objs.append(self.fase("vapor-1", "vapor", T, P, nf, idx))
         for pos, k in enumerate(orden_l):
             objs.append(self.fase(f"liquido-{pos + 1}", "liquido", T, P, liqs[k], idx))
         e = EstadoMezcla(especificacion=espec, T=T, P=P, especies=self.cas, n=np.asarray(n, dtype=float),
@@ -1002,6 +1175,7 @@ class Sistema:
     def P_saturacion(self, T, i):
         """P de coexistencia del componente puro i a T en este modelo (con Poynting)."""
         self._exigir_vapor("A pure-component saturation pressure")
+        self._exigir_volatil("A pure-component saturation pressure", [i])
         if i in self.gases:
             self._modelo_sub([i])      # a permanent gas alone has no saturation: rejected with its reason
         e = self.esp[i]
@@ -1013,6 +1187,15 @@ class Sistema:
         """lado: fase ya conocida por quien llama (busqueda isobara a un lado de Tsat(P)). Sin el, dentro de la
         banda |P/Pe - 1| <= 1e-6 el TP es ambiguo y se rechaza; con el, se evalua esa fase (bien definida)."""
         i = idx[0]
+        if i in self.no_volatiles:
+            # A non-volatile species alone: the liquid is the only phase it has in this engine, so there is no
+            # saturation pressure to place T against and no vapour to compare its tangent plane with. The same
+            # single admission rule let it in (F9-R3), and its pure limit is that liquid, declared as such.
+            e = self._empaquetar(espec, T, P, n, idx, [("liquido", n[idx])])
+            e.verificaciones["equilibrio"] = (0.0, TOL_MU, "una fase")
+            e.estabilidad = {"tm_min": math.inf, "pruebas": 0, "candidatas": ["liquido"], "tm_nueva": math.inf,
+                             "sin_vapor": self.esp[i].no_volatil}
+            return e
         Pe = self.P_saturacion(T, i)
         if lado is None and abs(P / Pe - 1.0) <= 1e-6:
             raise FueraDeAlcance("saturacion", f"Componente puro en saturación a {T:.6g} K (Psat = {Pe:.9g} Pa): T y "
