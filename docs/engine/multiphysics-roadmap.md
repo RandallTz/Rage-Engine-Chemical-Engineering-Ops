@@ -1441,12 +1441,93 @@ with S the glucose and P the ethanol concentration. `Ks` = 0.48 kg/m³ and `Ki` 
 
 **The four gaps.** Each one is in `core`, each one invalidates the nine published certificates (`tools/templates/publish.py` must run again, over an hour), and none of them can be avoided by a simpler fermenter, because the unit needs sugar in the liquid, CO2 in the vapour and ethanol–water equilibrium at the same time.
 
-1. **The substance registry only admits species that the `chemicals` tables carry.** `core/catalogo.py` records identity, and `core/mezclas_datos.py` then reads Wagner coefficients and a Poling ideal-gas cp polynomial by CAS; `datos_puros_faltantes` rejects anything absent from those tables. D-glucose is in neither. Adding it needs a route for a species whose pure data come from literature records, with its own source and domain per datum — the same route every sugar, acid and biomolecule of item 6 of the ordered base work will need. Size: medium, in files owned here.
-2. **A non-volatile dissolved solute has no representation that keeps the vapour phase.** Liquid-only systems (`solo_liquido`) reject every vapour evaluation, so they cannot hold the CO2 that leaves. The alternative inside the present code is to give glucose a vapour pressure from a measured sublimation line (Oja and Suuberg published one over 395–406 K; its coefficients were not read from the paper here and must be taken from it, not from a secondary source), which keeps every flash algorithm unchanged but puts a mole fraction near 1e−17 through the logarithms. Either way it is a decision about the phase model, not a parameter. Size: medium.
+1. **The substance registry only admits species that the `chemicals` tables carry.** `core/catalogo.py` records identity, and `core/mezclas_datos.py` then reads Wagner coefficients and a Poling ideal-gas cp polynomial by CAS; `datos_puros_faltantes` rejects anything absent from those tables. D-glucose is in neither. Adding it needs a route for a species whose pure data come from literature records, with its own source and domain per datum — the same route every sugar, acid and biomolecule of item 6 of the ordered base work will need. **Closed on 31 December 2026** (branch `claude/glucose-species-315122`), see «Gaps 1 and 2, closed» below.
+2. **A non-volatile dissolved solute has no representation that keeps the vapour phase.** Liquid-only systems (`solo_liquido`) reject every vapour evaluation, so they cannot hold the CO2 that leaves. The alternative inside the present code is to give glucose a vapour pressure from a measured sublimation line (Oja and Suuberg published one over 395–406 K; its coefficients were not read from the paper here and must be taken from it, not from a secondary source), which keeps every flash algorithm unchanged but puts a mole fraction near 1e−17 through the logarithms. Either way it is a decision about the phase model, not a parameter. **Closed on 31 December 2026** (branch `claude/glucose-species-315122`) by the structural exclusion, with the evidence below.
 3. **No package mixes an activity model with a dissolved gas.** `ideal-gas-henry` requires exactly one solvent and gives every species an activity coefficient of one (`core/mezclas.py`, `LiquidoHenry`, `_dissolved_gases`), and its only pairs are N2 and O2 in water. The fermenter needs ethanol and water by UNIFAC Dortmund, CO2 by Henry's law and glucose ideal, in one liquid. The consistent form is G^E = n_solvent · g^E(x'), with x' the solute-free solvent composition: the solvents then keep exactly their UNIFAC behaviour, the solutes get ln γ = 0, Gibbs–Duhem holds, and the package reduces exactly to `unifac-dortmund-public` for ethanol and water alone. It also needs the CO2 Henry record above and a formation reference for glucose(aq) and CO2 (`core/reactions/chemical_equilibrium.py` anchors each species with its formation enthalpy and standard entropy). Size: large, in files owned here.
 4. **The kinetics contract admits only mass action with integer orders.** `core/modelo/reaction_definition.py` accepts `orders` of 0 to 6 per component and one rate constant, and `core/balances/reaction_equations.py` builds `rate = k · Π c^order`. A saturating rate with product inhibition cannot be declared. The smallest extension that covers it, and the Michaelis–Menten and Langmuir–Hinshelwood rates that later units will need, is a version 3 of `rage.kinetic-reactions` with two optional factors per reaction, each a declared datum with its unit: a saturation factor `c/(K + c + c²/Ki)` per component, and a linear product-inhibition factor `(1 − c/Cm)` per component, with `Cm > 0`, `K > 0` and the condition `c < Cm` recorded as a domain of the unit. The rate stays one constitutive relation with its conditions, deduced like the present one; `reaction_definition.py` is in a path the board assigns to Codex, so the claim needs the decision that retired Codex. Size: medium, plus the TypeScript mirror reader and the contract.
 
-**What remains, in the order it should be done:** gap 1 and gap 2 together (glucose as a registered, non-volatile species, with its own tests against the water-activity numbers above); gap 3 (the solvent-plus-solute package, with CO2 against the IAPWS check value and the ethanol–water limit against the present package); gap 4 (version 3 of the kinetic contract, with its reader, its mirror and a rate checked against an independent evaluation); then the unit itself, authored through the recorded operations from the component, energy and momentum balances, with an independently written SciPy reference of the same steady state, exact element balances, the 0.511 g/g limit and the heat above; then publication, re-certification of the nine units, and the plant connection (`backend/plant_units.py`, `backend/plant_calculation.py` — whose `_reaching` adds product species only for `stirred_reactor` —, `frontend/app/plants/document/kinds.ts`, which already carries a `fermenter` kind, and the limits table of `docs/contracts/plant-document.md`).
+**What remains, in the order it should be done:** ~~gap 1 and gap 2 together~~ (closed 31 December 2026, below); gap 3 (the solvent-plus-solute package, with CO2 against the IAPWS check value and the ethanol–water limit against the present package); gap 4 (version 3 of the kinetic contract, with its reader, its mirror and a rate checked against an independent evaluation); then the unit itself, authored through the recorded operations from the component, energy and momentum balances, with an independently written SciPy reference of the same steady state, exact element balances, the 0.511 g/g limit and the heat above; then publication, re-certification of the nine units, and the plant connection (`backend/plant_units.py`, `backend/plant_calculation.py` — whose `_reaching` adds product species only for `stirred_reactor` —, `frontend/app/plants/document/kinds.ts`, which already carries a `fermenter` kind, and the limits table of `docs/contracts/plant-document.md`).
+
+##### Gaps 1 and 2, closed (31 December 2026, branch `claude/glucose-species-315122`, F8b)
+
+D-glucose is a species the Engine holds in a liquid mixture that still has a vapour phase. The two gaps were one
+piece of work because the first one cannot be finished without deciding the second: the route that writes the
+pure data also has to say what those data are, and for a sugar there is no vapour pressure to write.
+
+**The route (gap 1).** `core/catalogo.py` gains a third registry beside `REGISTRO` and `REGISTRO_SOLO_LIQUIDO`:
+`REGISTRO_LITERATURA`, whose species carry their pure data as literature records of this repository. Each datum
+is a `DatoLiteratura` with its coefficients in SI, **its own source string and its own temperature domain**, and
+each species declares, in words, the reason it has no vapour pressure (`no_volatil`) and the reference of its
+pure liquid (`anclaje`). `core/mezclas_datos.py` builds the `Especie` from that record and checks it with the
+same per-property rule; admission stays the one rule of `catalogo.faltantes`, which now reports the data of
+`DATOS_PUROS_LITERATURA` (molar mass, liquid volume, liquid cp, the declared anchor, the declared
+non-volatility) in place of the Wagner coefficients and the Poling polynomial, and keeps every per-package
+requirement unchanged. The registry is designed for more than one species: every sugar, acid and biomolecule of
+item 6 adds a record and nothing else. A literature species is in neither published catalog, so no capability,
+no published catalog and no existing fingerprint moves because it exists.
+
+D-glucose's record, each datum with the source the study established: v_L 112.0 cm3/mol (Goldberg and Tewari
+1989, table 5), cp_L 336.3 J/(mol K) (table 15), both over the band 293.15 to 313.15 K around the single
+temperature they were measured at, which is therefore the species' whole temperature range and bounds any
+system holding it. Its formation enthalpy and standard entropy are carried in the record with their sources but
+are **not** used by the phase model: the reaction anchor needs the package of gap 3.
+
+**The decision (gap 2): structural exclusion from the vapour phase, not a declared sublimation line.** The
+species stays in the liquid and the system keeps its vapour for the others; its mole fraction in a vapour is an
+exact zero, not a number near 1e-17 put through a logarithm. The evidence, not a preference:
+
+1. **A sublimation line alone cannot build the potential at all.** The pure liquid of this engine is
+   `g_L = g_ig0 + R T ln(Psat/P0) + v_L (P - Psat)`: it needs an **ideal-gas** Gibbs energy. Checked here against
+   the fixed tables, D-glucose (50-99-7) is absent from all four: `Cp_data_Poling`, `Cp_data_Perry_Table_153_100`,
+   `Psat_data_WagnerPoling` and `Psat_data_WagnerMcGarry`. With no ideal-gas cp there is no `g_ig0`, so Oja and
+   Suuberg's Psat would have had nothing to multiply. Taking that route meant inventing an ideal-gas heat
+   capacity for a sugar as well.
+2. **The Psat form needs a critical point the species does not have.** The Wagner forms of this engine take
+   (Tc, Pc) and the admission rule demands Tmax <= Tc. D-glucose decomposes near 420 K instead of boiling;
+   `chemicals` offers a Tc of 755 K, which is a group-contribution estimate of a state that does not exist.
+3. **The extrapolation is 90 K below the data.** Oja and Suuberg measured 395 to 406 K; fermentation runs at 300
+   to 310 K.
+4. **The paper could not be read here.** The rule for this work was to take the coefficients from Oja and
+   Suuberg's own paper and never from a secondary source; `pubs.acs.org` answered 403 for that article, so the
+   only way to a sublimation line was a secondary source or an invented fit. The structural exclusion needs no
+   coefficient at all.
+
+**What the exclusion cost.** A non-volatile species is not a liquid-only system: `solo_liquido` refuses every
+vapour evaluation, which the fermenter cannot accept. So `core/mezclas.py` keeps one set of species per system
+and gives the **vapour phase its own index**, `_idx_vapor`. The places that changed: the vapour chemical
+potential, the L-V ratio and the pure saturation pressure fail closed with code `ESPECIE_NO_VOLATIL` when asked
+over an index that holds such a species; the vapour stability trial minimises the tangent-plane distance over
+the face the vapour can really occupy and publishes its composition with an exact zero; a single-vapour state is
+not a candidate of such an inventory; the pure limit of the species is its liquid, with no vapour branch to
+compare it against; and the equality of potentials is required only over the species present in both phases.
+One liquid with one vapour is solved by `_lv_no_volatil`, a Newton on `ln v` of the volatile species alone,
+whose residual is the one the caller certifies. **Declared limit:** more than one liquid together with a vapour
+beside a non-volatile species is refused (`vapor_con_no_volatil`), because the generic partition solvers carry
+one amount per species in every phase. Nothing of the ordinary vapour-liquid path changed: every new check is
+behind an empty-set test and the vapour trial keeps its original expression, so the existing fingerprints,
+numbers and costs are untouched.
+
+**The numbers** (`tests/test_literature_species.py`, 16 checks; every reference written inside the test with its
+source, never read from the code):
+
+| Check | Result |
+|---|---|
+| Water activity of the ideal solution against the measurement, at 298.15 K | 0.98901 against 0.98876 at 10 % w/w (+0.03 %), 0.975610 against 0.974001 at 20 % (**+0.165 %**), 0.958905 against 0.953608 at 30 % (+0.556 %, where the study's own line said 0.53 %: recomputed here from the same parameters it is 0.556 %). The measured side is re-derived in the test from the excess-Gibbs parameters of Goldberg and Tewari table 6, as `R T ln gamma_w = -M_w sum_i i g_i m^(i+1)`, and reproduces their three published activities to five decimals. The error at 20 % w/w is the declared size of the ideal-solution assumption, not a defect |
+| UNIFAC for this sugar (finding) | The DDBST assignment of `chemicals` **does** carry D-glucose, so the existing rule admits it in both UNIFAC packages. Their water activity at 20 % w/w is **worse** than the ideal solution: Dortmund +1.63 %, original +0.41 %, against ideal +0.165 %. This is the measured reason the fermenter scope keeps the solute ideal (gap 3) |
+| One Gibbs function for the pure liquid | g = h - T s, dh/dP = v_L, ds/dP = 0 exactly, dh/dT = cp_L and T ds/dT = cp_L by central differences at 305 K, 1.3 bar |
+| Three-species liquid (ethanol + water + glucose) at 305 K, 1 bar | Certified single liquid, no NaN and no log(0) under `errstate(divide='raise', invalid='raise')`; stability residual 3.5e-16 against a tolerance of 1e-9 |
+| The same system with the glucose taken out | Bit-identical to today's two-species result: n, h, s, v, g, M and x equal, not merely close |
+| Mash flash at 305 K and 1 bar, 15, 20 and 25 % w/w sugar in water | Certified single liquid; stability residual 1.7e-16, material reconstruction 0; the certification did try a vapour phase, over water alone |
+| A vapour that really separates (313.15 K at 4 and 5 kPa; 305 K at 3 kPa) | One liquid and one pure-water vapour, x_glucose exactly 0 and its vapour potential nan, every mole of sugar in the liquid. Against a two-phase relation written independently in the test, x_w = P / (Psat_w exp(v_L (P - Psat_w)/R T)): agrees to 4e-9 with the package's own Psat and to 1.0e-3 with the independent IAPWS-95 saturation pressure, which is that package's known gap for water |
+| Every vapour quantity of the species | `Psat`, `cp_ig`, `h_ig`, `s_ig0`, `g_ig0`, `Tc` and `fuente_psat` raise `SinFaseVapor`; the vapour potential, the L-V ratio and the saturation pressure of the system raise `ESPECIE_NO_VOLATIL`; the volatile species of the same system keeps its own vapour branch |
+
+**What this does not do.** The species is reachable in `core` only: `especies_disponibles()`, the published
+catalog of `backend/motor_catalogo.py` and the `/modelo` routes do not offer it, and exposing it there is a
+contract change that the fermenter unit will have to make. The heat capacity used is the aqueous solute's, not
+a pure glucose liquid's, over a 20 K band; the anchor gives no absolute enthalpy; and no reaction of the species
+is possible until gap 3. Mixing the activity model with the dissolved gas (gap 3) must also carry the vapour's
+own index through its liquid: CO2 leaving the fermenter is a vapour forming beside the sugar, which is the path
+opened here.
 
 #### Ordered base work
 
