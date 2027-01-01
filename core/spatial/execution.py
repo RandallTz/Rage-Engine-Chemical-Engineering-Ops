@@ -3,7 +3,7 @@
 The recipe holds the mesh, the regions and the data; the equations and the
 conditions are read again from the deduction on every request.
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -14,11 +14,12 @@ from core.resultados import conjunto, eje, leer_resultados, serie
 from . import linear
 from .errors import SpatialError
 from .finite_volume import solve
-from .notices import RELEVANT, notices, time_layers
+from .notices import notices, time_layers
 from .problem import ABSOLUTE, read_problem
-from .recipe import MAX_REGIONS, Data, read_data, read_mesh, read_times, times as multiplied
+from .recipe import MAX_REGIONS, Data, read_data, read_mesh, read_times
 from .structured import REFINEMENT, largest, to_mesh
-from .transient import Forcing, Frame, Within, march
+from .thin import told, unseen
+from .transient import Forcing, Frame, march
 
 PREVIEW = 'rage.spatial-discretization'
 ENGINE = 'rage.spatial'
@@ -27,7 +28,6 @@ RICHARDSON = 1.5    # 1/(1 - 3^-p) for p = 1; the factor of a second-order error
 RESIDUAL_TOLERANCE = 1e-10
 BALANCE_TOLERANCE = 1e-9
 BEYOND = 10.0       # errors of one step by which a value may pass the limits of its surroundings
-COVERED, NOTICED = 2.0, 1e-3    # times the estimated error, and of the range of a field: a difference inside a cell that is told
 SUPPLIED = 0.05         # of what the sources or the given fluxes supply: the most that two counts of it may differ
 LOOKS = 40              # instants between results at which the sides are compared with each other
 CHECK_TOLERANCE = 0.1   # tolerance of the steps on the check mesh, over the chosen one
@@ -226,8 +226,7 @@ def _march(problem, data, grid, mesh, coefficients, times, chosen=None):
     def half(instant):
         begins, sizes = chosen.path
         return sizes[max(0, np.searchsorted(begins, instant + 1e-12 * times.duration, side='right') - 1)] / 2
-    forcing = Forcing(lambda t, inside: data.at(t, inside).supplies(mesh), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh),
-                      (lambda t, inside: data.at(t, inside).spreads(mesh)) if chosen is None else None) if problem.driven_in_time else None
+    forcing = Forcing(lambda t, inside: data.at(t, inside).supplies(mesh), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh)) if problem.driven_in_time else None
     record = march(mesh, coefficients, data.starts(mesh), times.instants, times.tolerance * (1 if chosen is None else CHECK_TOLERANCE), keep, forcing, half if chosen else None, watch if chosen is None else None)
     return frames, views, record, seen
 
@@ -290,71 +289,23 @@ def resolve(request):
     return _publish(model_id, problem, recipe, grid, data, times, systems, *found)
 
 
-def _further(mesh, left, chosen, finer, span):
-    """Whether a field is somewhere further from the value of its cell than the estimated error there and in the cells around it, where
-    the difference of two meshes may change its sign."""
-    error = np.abs(chosen - finer)
-    low, high = mesh.owner[:mesh.inner], mesh.neighbour[:mesh.inner]
-    for _ in range(mesh.centres.shape[1]):      # also those that share only a corner
-        around = error.copy()
-        np.maximum.at(around, low, error[high])
-        np.maximum.at(around, high, error[low])
-        error = around
-    return bool(np.any(left > COVERED * np.maximum(RICHARDSON * error, NOTICED * span)))
+def _joined(rows):
+    """Each notice once: two texts of the same one are said together."""
+    found = {}
+    for row in rows:
+        before = found.setdefault((row['code'], row['field'], tuple(row['sides'])), row)
+        if before is not row:
+            before['message'] += ' ' + row['message']
+    return list(found.values())
 
 
-def _uneven_in_time(problem, mesh, record, frames, views, finer):
-    """The sources and given amounts that changed much inside the cells at some step, as ``Coefficients.uneven``.
-
-    What they gave while they did, inside a cell, must be a part that counts of what they gave to one: the tail of a pulse is not.
-    A smaller source counts too where it leaves the field further from the value of its cell than the estimated error says there.
-    """
-    (made, inside, *_), found = record.uneven, []
-    for i, field in enumerate(problem.fields):
-        parts = [('source', None, slice(mesh.cells))] + [('condition', c.side, mesh.cells + mesh.on(c.side)) for c in problem.conditions if c.field == field]
-        found += [(field, what, side) for what, side, at in parts if np.max(inside[i, at]) > RELEVANT * np.max(made[i, at])]
-        if (field, 'source', None) not in found and frames[0].within is not None and any(_further(mesh, f.within[i], a.values[i], b.values[i], record.spans[i]) for f, a, b in zip(frames, views, finer)):
-            found.append((field, 'source', None))
-    return tuple(found)
-
-
-def _uneven_inside(problem, mesh, coefficients, frames, views, finer, times, spans):
-    """The data that do not change by themselves in time and leave a field further from the value of some cell than the estimated error says there."""
-    count, found = len(problem.fields), []
-    for i, what, other, mean, spread, ends in coefficients.inside if mesh.cell_sizes is not None else ():
-        left = Within(mesh, coefficients, count)
-
-        def rows(size):
-            """The term of one balance, by the size of the field that it multiplies."""
-            whole = np.zeros((5, count, mesh.cells))
-            whole[:, i] = mean * size, spread * np.abs(size), *multiplied(ends, size)
-            return whole[0], whole[1], whole[2:]
-        if what == 'value at the start':
-            left.begin(*rows(1.0))
-        before = None
-        for n, (frame, a, b) in enumerate(zip(frames, views, finer)):
-            now = 1.0 if other is None else frame.solution.values[other]
-            if times is None:
-                left.pass_by(np.inf, *rows(now))
-            elif n:
-                step = times.instants[n] - times.instants[n - 1]
-                left.pass_by(step, *(rows((before + now) / 2) if what != 'value at the start' else (None, np.zeros(1))))
-            before = now
-            if _further(mesh, left.left[:, i].sum(axis=0), a.values[i], b.values[i], spans[i]):
-                found.append((problem.fields[i], what, None))
-                break
-    return tuple(found)
-
-
-def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record, views, finer):
+def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record):
     """Notices of every instant after the start, once each, and those of the start itself."""
-    spans = record.spans if record is not None else np.ptp(np.concatenate([frames[0].solution.values, frames[0].solution.boundary_values], axis=1), axis=1)
-    always = _uneven_inside(problem, mesh, coefficients, frames, views, finer, times, spans)
-    coefficients = replace(coefficients, uneven=tuple(dict.fromkeys((*coefficients.uneven, *always))))
+    thin = told(problem, unseen(data, grid, mesh, coefficients, *(() if times is None else (data.starts(mesh), record.path))))
     if times is None:
-        return notices(problem, data, grid, mesh, coefficients, frames[0].solution)
+        rows, marked = notices(problem, data, grid, mesh, coefficients, frames[0].solution)
+        return _joined(thin + rows), marked
     found, marked = {}, set()
-    uneven = (*always, *(_uneven_in_time(problem, mesh, record, frames, views, finer) if problem.driven_in_time else ()))      # of every step
     looks = [(t, n) for n, t in enumerate(times.instants) if n]
     if problem.driven_in_time:      # the sides may differ only between two results
         steps = seen['instants']
@@ -364,19 +315,18 @@ def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, r
         now, then = data.at(instant), coefficients
         if problem.driven_in_time:
             then = now.coefficients(mesh)
-            then = replace(then, uneven=tuple(dict.fromkeys((*then.uneven, *uneven))))
         rows, sides = notices(problem, now, grid, mesh, then, frames[n].solution)
         marked |= sides
         for row in rows:
             found.setdefault((row['code'], row['field'], tuple(row['sides'])), row)
-    return list(found.values()), marked
+    return _joined(thin + list(found.values())), marked
 
 
 def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, finer):
     mesh, coefficients, frames, views, record, seen, checks = chosen
     axes, rows, in_time = problem.axes, _field_rows(problem), times is not None
     lead, over = ([problem.time], lambda values: values) if in_time else ([], lambda values: values[0])
-    found, marked = _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record, views, finer[3])
+    found, marked = _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record)
     early = {}
     if in_time:
         early, more = time_layers(problem, data, mesh, coefficients, frames, times.instants)
@@ -404,7 +354,13 @@ def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, fine
             publish('side_value:' + side, field + ' on ' + side, row['unit'], names, [s.boundary_values[n, faces].reshape(shape) for s in solutions])
             if in_time:
                 publish('left:' + side, 'Amount of the balance of ' + field + ' that left through ' + side + ' since the start', row['amountUnit'], [], [f.left[n, number] for f in frames])
-        publish('production', 'Production inside, in the balance of ' + field, row['totalUnit'], [], [np.sum(s.production[n]) for s in solutions])
+        made = [np.sum(s.production[n]) for s in solutions]
+        if not in_time:
+            # What is made and what is lost may cancel, as in a closed body: then the sum has only the rounding of both, and what leaves through the sides says it better.
+            leaves, gross = np.sum(views[0].totals[n]), np.sum((np.abs(coefficients.source[n]) + np.sum(np.abs(coefficients.reaction[n] * solutions[0].values), axis=0)) * mesh.volumes)
+            if abs(leaves - made[0]) <= BALANCE_TOLERANCE * gross:
+                made = [leaves]
+        publish('production', 'Production inside, in the balance of ' + field, row['totalUnit'], [], made)
         if in_time:
             publish('storing', 'Rate at which the body stores, in the balance of ' + field, row['totalUnit'], [], [np.sum(f.solution.production[n]) - np.sum(v.totals[n]) for f, v in zip(frames, views)])
             publish('stored', 'Amount stored in the body since the start, in the balance of ' + field, row['amountUnit'], [], [f.made[n] - np.sum(f.left[n]) for f in frames])     # the check accumulated_balance compares it with the change of the field

@@ -150,13 +150,15 @@ def _sigmoids(expression):
 def _sides(expression, signs):
     """Each step written as what there is on each side of it, with its own digits. ``signs``: names that are 1 or -1.
 
-    A sign is 1 or -1, so nothing else is said by it; a square is not multiplied out again.
+    A sign is 1 or -1, so nothing else is said by it; a square is not multiplied out again. Where it is zero, each side counts for a half.
     """
-    def apart(e):
-        found = sorted([*e.atoms(sp.sign), *(s for s in e.free_symbols if s.name in signs)], key=str)
-        if not 0 < len(found) <= WAYS:
+    def apart(e, allowed=WAYS):
+        # The innermost ones first: with a value for s, the argument of sign(1 + s) is a number, which may be zero.
+        every = [*e.atoms(sp.sign), *(s for s in e.free_symbols if s.name in signs)]
+        found = sorted([p for p in every if p.is_Symbol or not any(p.args[0].has(q) for q in every)], key=str)
+        if not found or len(every) > allowed:
             return e
-        return sp.Add(*(sp.Mul(*(((1 + way * part) / 2) ** 2 for way, part in zip(ways, found)), settled(e.xreplace({p: sp.Integer(w) for p, w in zip(found, ways)})))
+        return sp.Add(*(sp.Mul(*(((1 + way * part) / 2) ** 2 * 2 / (1 + part ** 2) for way, part in zip(ways, found)), apart(settled(e.xreplace({p: sp.Integer(w) for p, w in zip(found, ways)})), allowed - len(found)))
                         for ways in itertools.product((1, -1), repeat=len(found))))
     bent = expression
     while bent.atoms(sp.Abs):       # a + abs(a) is zero on one side, and not what the rounding of the two leaves

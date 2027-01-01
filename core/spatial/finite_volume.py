@@ -31,10 +31,8 @@ class Coefficients:
     gamma: np.ndarray           # (m, b)
     face_diffusion: np.ndarray  # (m, b), as it occurs in the condition
     capacity: np.ndarray = None     # (m, n), positive: what a cell stores per unit of volume and of the field, only in time
-    uneven: tuple = ()          # (field, what, side or None) of the data that change much inside a cell
     along: np.ndarray = None    # (m, n, axes): the coefficient of the flux along each axis, when it changes inside the cells; None is ``diffusion`` along all
     apart: tuple = ()           # per field, how far the two limits of what passes through a cell are from each other; empty is nothing
-    inside: tuple = ()          # (field, what, other field or None, mean in each cell, its spread there, ends of its values there or not a number) of the data that change inside the cells and not by themselves in time
 
     def normal(self, mesh, field, cells, faces):
         """The coefficient of the flux of the given cells across the given faces, which lie along the axes when it depends on the direction."""

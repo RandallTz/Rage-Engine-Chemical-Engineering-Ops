@@ -1103,13 +1103,13 @@ def test_a_switch_after_the_end_gives_nothing(source):
 
 @pytest.mark.parametrize('width, told', [(1e-4, True), (3e-4, True), (0.05, False)])
 def test_a_thin_spot_beside_a_large_even_source(width, told):
-    """It gives less than 1 % of the supply of a cell, and with almost no diffusion the value at its centre is wrong by more than the estimate."""
+    """It gives less than 1 % of the supply of a cell."""
     source = 'S_0*(1+g*b/d*exp(-((x-x_0)/d)^2)*exp(-((t-t_m)/w_0)^2))'
     values = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (0.005 if width < 0.01 else 0.05, '1'), 'b': (0.005, 'm'), 'd': (width, 'm'), 'x_0': (0.0525, 'm'), 't_m': (50.0, 's'), 'w_0': (5.0, 's')}
     assert ('uneven_data' in codes(alone(source, values, 20, (100, 's', 1, 1e-4), 1e-11))) == told
 
 
-@pytest.mark.parametrize('share, diffusion, told', [(1.0, 1e-11, True), (0.1, 1e-11, True), (1e-3, 1e-5, False)])
+@pytest.mark.parametrize('share, diffusion, told', [(1.0, 1e-11, True), (0.1, 1e-11, True), (1e-2, 1e-5, True), (1e-4, 1e-5, False)])
 def test_a_thin_spot_that_is_always_there(share, diffusion, told):
     """Nothing changes by itself in time. The cell stores 277 where the centre of the spot reaches 5100, and the estimate says 531."""
     values = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (share, '1'), 'b': (0.005, 'm'), 'd': (1e-4, 'm'), 'x_0': (0.0525, 'm')}
@@ -1128,7 +1128,7 @@ def test_what_the_cells_beside_show_is_not_uneven(source, told):
 
 
 def test_a_thin_spot_of_the_start_on_a_slope():
-    values = {'r_0': (1.0, 'kg/m3'), 'b': (0.001, 'm'), 'g': (5.0, '1'), 'x_0': (0.0525, 'm'), 'd': (1e-4, 'm')}
+    values = {'r_0': (1.0, 'kg/m3'), 'b': (0.001, 'm'), 'g': (20.0, '1'), 'x_0': (0.0525, 'm'), 'd': (1e-4, 'm')}
     source = {'S_0': (0.0, 'kg/(m3*s)')}
     assert 'uneven_data' in codes(alone('S_0', {**source, **values}, 20, (100, 's', 1, 1e-4), 1e-11, start='r_0*(1+x/b+g*exp(-((x-x_0)/d)^2))'))
     assert 'uneven_data' not in codes(alone('S_0', {**source, **{n: values[n] for n in ('r_0', 'b')}}, 20, (100, 's', 1, 1e-4), 1e-11, start='r_0*(1+x/b)'))

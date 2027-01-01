@@ -38,7 +38,7 @@ def notices(problem, data, grid, mesh, coefficients, solution):
         if np.ptp(values) > 1e-12 * np.max(np.abs(values)):
             _of_field(problem, data, grid, coefficients.diffusion[number].reshape(grid.shape), balance.field, noter(balance.field))
     _layers(problem, mesh, coefficients, solution, noter)
-    _uneven(problem, coefficients, solution, noter)
+    _limited(problem, coefficients, solution, noter)
     return rows, marked
 
 
@@ -246,10 +246,8 @@ def _reached(problem, coefficients, first):
         found = more
 
 
-def _uneven(problem, coefficients, solution, noter):
-    """Data that change much inside a cell: the amount of a source is exact, but the field beside it is not followed.
-
-    A flux coefficient that changes along and across the flow inside one cell gives only two limits of what passes. Then the
+def _limited(problem, coefficients, solution, noter):
+    """A flux coefficient that changes along and across the flow inside one cell gives only two limits of what passes. Then the
     flows of its field, and of those that depend on it, have no estimate.
     """
     limited = {}
@@ -259,19 +257,12 @@ def _uneven(problem, coefficients, solution, noter):
             for j in _reached(problem, coefficients, i):
                 limited[j] = max(limited.get(j, (0.0, i)), (wide, i))
     for number, field in enumerate(problem.fields):
-        rows = [('its ' + what if side is None else 'what is given on ' + side) for name, what, side in coefficients.uneven if name == field]
-        text, sides = [], []
-        if rows:
-            text.append('In the balance of ' + field + ', ' + ' and '.join(rows) + (' change' if len(rows) > 1 else ' changes') + ' much inside one cell. Sources and given amounts are integrated over each cell, '
-                        'but ' + field + ' next to the change is only a mean, and its estimated error may be too low there. Use smaller cells where the data change.')
         if number in limited:
             wide, cause = limited[number]
             sides = [c.side for c in problem.conditions if c.field == field and c.kind in DRIVEN]
-            text.append('The flux coefficient of ' + problem.fields[cause] + (' or its exchange with the surroundings' if any(c.kind == 'exchange' and c.field == problem.fields[cause] for c in problem.conditions) else '')
+            noter(field)('uneven_data', sides, 'The flux coefficient of ' + problem.fields[cause] + (' or its exchange with the surroundings' if any(c.kind == 'exchange' and c.field == problem.fields[cause] for c in problem.conditions) else '')
                         + ' changes inside one cell in a way for which only two limits of what passes are known, and they differ by ' + format(100 * wide, '.2g') + ' %. The middle is used. '
                         + ('The totals of ' + ', '.join(sides) + ' have no estimated error, and that of ' if sides else 'The estimated error of ') + field + ' may be too low. Use cells that follow the change.')
-        if text:
-            noter(field)('uneven_data', sides, ' '.join(text))
 
 
 def _edge(grid, places):
