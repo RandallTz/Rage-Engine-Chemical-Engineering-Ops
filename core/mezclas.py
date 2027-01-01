@@ -55,6 +55,37 @@ TOL_TM = 1e-9           # -min tm (adimensional, por mol de fase de prueba): tol
 # burbuja (confundidos con una meseta por la busqueda PH).
 TM_INTENTO = 1e-14
 _BETA_RESOLUBLE = 8*np.finfo(float).eps   # 1.8e-15: below this, nz - nv is nz again (F8f)
+_TOL_FRACCION = 1e-13                     # agreement of each vapour fraction with itself (F8f repair R2)
+
+
+def _punto_fijo(fracciones, nz, idx, kv, N, beta, y0):
+    """(y, sum yhat) of the vapour at the amount `beta`, or None off the domain or unconverged (F8f).
+
+    The vapour of these packages is ideal, so at a given liquid composition the unnormalised fractions do not
+    depend on the vapour's own composition: the iteration is a fixed point in which species LEAVE the liquid,
+    and two or three passes reach it. It stops on the change of EACH fraction relative to itself, not on an
+    absolute change: a trace gas sits at y ~ 1e-9, where an absolute 1e-15 is a million parts away and the
+    equality of potentials then misses `TOL_MU` by 2.5e-8 (repair R2, measured on 600 states of which 16 were
+    refused for exactly that reason)."""
+    y, total = y0, None
+    for _ in range(40):
+        nv = np.zeros(len(idx))
+        nv[kv] = beta * N * y
+        nl = nz - nv
+        if nl.min() <= 0:
+            return None
+        try:
+            hat = fracciones(nl / nl.sum())
+        except (FloatingPointError, ValueError, OverflowError):
+            return None
+        total = float(hat.sum())
+        if not math.isfinite(total) or total <= 0:
+            return None
+        nueva = hat / total
+        if np.max(np.abs(nueva - y) / np.where(nueva > 0, nueva, 1.0)) <= _TOL_FRACCION:
+            return nueva, total
+        y = nueva
+    return None
 N_AUSENTE = 1e-12
 TOL_MU = 1e-10          # |mu_i^a - mu_i^b| / (R T)
 P_MAX = 5e5             # vapor ideal: alcance declarado
@@ -1178,20 +1209,26 @@ class Sistema:
                               "candidatas": sorted({p[0] for p in cert}),
                               "tm_nueva": estado.estabilidad.get("tm_nueva", math.inf)}
         if (max(0.0, -tm_min) > TOL_TM and res_mu <= TOL_MU and self.no_volatiles and len(fases) == 1
-                and fases[0][0] == "liquido" and min(cert, key=lambda q: q[2])[0] == "vapor"):
+                and fases[0][0] == "liquido" and min(cert, key=lambda q: q[2])[0] == "vapor"
+                and all(q[2] >= -TOL_TM for q in cert if q[0] == "liquido")):
             # F8f: the trial vapour lowers the tangent plane, so the liquid is supersaturated -- but by how
             # much of a vapour? Where the answer is smaller than the amount this package calls present
             # (N_AUSENTE), the state IS the liquid alone by its own rule, and refusing it would leave a band
             # of states between 'unstable' and 'too small to hold' with no answer at all. The two numbers are
             # recorded, so nothing is hidden; above that amount `_lv_no_volatil` returns the phase itself.
+            # Only the VAPOUR may be the trial outside the band (repair R1): a liquid trial below -TOL_TM is a
+            # second liquid of its own size, which this rule says nothing about, and one liquid would then be
+            # certified where two belong.
             beta = self._beta_incipiente(T, P, nz, idx)
             if beta is not None and beta <= N_AUSENTE:
                 estado.estabilidad["beta_incipiente"] = beta
                 estado.verificaciones["estabilidad"] = (
                     0.0, TOL_TM,
-                    "-min tm over vapour and liquid trial phases; the vapour trial lowers the tangent plane by "
-                    "%.3g and the vapour that implies weighs %.3g of the mixture, at or below the %.3g this "
-                    "package calls present, so the phase set is the liquid alone" % (max(0.0, -tm_min), beta, N_AUSENTE))
+                    "-min tm over vapour and liquid trial phases, of which every LIQUID trial is inside the "
+                    "band (F8f repair R1) and the vapour trial lowers the tangent plane by %.3g; the vapour "
+                    "that implies weighs %.3g of the mixture, at or below the %.3g this package calls present, "
+                    "so the phase set is the liquid alone"
+                    % (max(0.0, -tm_min), beta, N_AUSENTE))
                 return estado
         if max(0.0, -tm_min) > TOL_TM and len(fases) >= MAX_FASES and res_mu <= TOL_MU:
             competidora = min(cert, key=lambda q: q[2])
@@ -1595,25 +1632,8 @@ class Sistema:
         def exceso(beta):
             """S(beta), or None off the domain. Deterministic: the composition starts from the liquid's own
             trial every time, so the bracket and the root solver see exactly the same function."""
-            y, total = y0, None
-            for _ in range(8):
-                nv = np.zeros(len(idx))
-                nv[kv] = beta * N * y
-                nl = nz - nv
-                if nl.min() <= 0:
-                    return None
-                try:
-                    hat = fracciones(nl / nl.sum())
-                except (FloatingPointError, ValueError, OverflowError):
-                    return None
-                total = float(hat.sum())
-                if not math.isfinite(total) or total <= 0:
-                    return None
-                nueva = hat / total
-                if np.max(np.abs(nueva - y)) <= 1e-15:
-                    break
-                y = nueva
-            return total - 1.0
+            punto = _punto_fijo(fracciones, nz, idx, kv, N, beta, y0)
+            return None if punto is None else punto[1] - 1.0
 
         lo, hi = _BETA_RESOLUBLE, None
         beta = lo
@@ -1645,18 +1665,25 @@ class Sistema:
         N = float(nz.sum())
         gig, _ = self._g_puros(T, P)
         lnP = math.log(P / P0)
-        nv = np.zeros(len(idx))
-        y = None
-        for _ in range(8):
-            x = (nz - nv) / float((nz - nv).sum())
+
+        def fracciones(x):
             mu_l = self.mu("liquido", T, P, x, idx)
-            hat = np.exp((mu_l[kv] - gig[iv]) / (R * T) - lnP)
-            nueva = hat / float(hat.sum())
-            if y is not None and np.max(np.abs(nueva - y)) <= 1e-15:
-                break
-            y = nueva
-            nv = np.zeros(len(idx))
-            nv[kv] = beta * N * y
+            with np.errstate(over="raise", invalid="raise", divide="raise"):
+                return np.exp((mu_l[kv] - gig[iv]) / (R * T) - lnP)
+
+        try:
+            hat = fracciones(nz / N)
+        except (FloatingPointError, ValueError, OverflowError):
+            return None
+        total = float(hat.sum())
+        if not math.isfinite(total) or total <= 0:
+            return None
+        punto = _punto_fijo(fracciones, nz, idx, kv, N, beta, hat / total)
+        if punto is None:
+            return None
+        y = punto[0]
+        nv = np.zeros(len(idx))
+        nv[kv] = beta * N * y
         nl = nz - nv
         if nl.min() <= 0 or nv[kv].min() <= 0 or np.array_equal(nl, nz):
             return None                      # the vapour does not change the liquid by one ulp: one phase

@@ -1457,6 +1457,64 @@ class IncipientVapour(unittest.TestCase):
         self.assertAlmostEqual(s/mz.TOL_TM, 1., delta=0.05)
         self.assertGreater(self.dilute_amount(edge, self.mash), 200*floor)
 
+    def test_a_liquid_trial_below_the_band_is_not_kept_as_one_liquid(self):
+        """Repair R1: the rule for an absent vapour says nothing about a SECOND LIQUID.
+
+        The state is the reviewer's: water, 1-butanol, glucose and nitrogen at 300 K and 4272.319421273536 Pa,
+        where the worst trial is a vapour whose amount is below the absence threshold, and a butanol-rich
+        LIQUID trial is also outside the band (tm -1.16e-9 by the package's own refinement, -1.16e-8 by the
+        reviewer's independent minimization). Keeping one liquid there would publish one phase where two
+        belong, so the state is refused as it was before the rule existed.
+        """
+        system = mz.Sistema(PACKAGE, [WATER, '71-36-3', GLUCOSE, NITROGEN])
+        n = np.array([0.9661159612936813, 0.028884028706318714, 0.005, 1e-8])
+        with self.assertRaises(mz.FueraDeAlcance) as caught:
+            system.equilibrio_TP(300., 4272.319421273536, n)
+        self.assertIn('no se certifica', str(caught.exception))
+        cert = system.prueba_estabilidad(300., 4272.319421273536,
+                                         system.mu('liquido', 300., 4272.319421273536, n/n.sum(), [0, 1, 2, 3]),
+                                         [0, 1, 2, 3], incluir_vapor=True)
+        worst_liquid = min(q[2] for q in cert if q[0] == 'liquido')
+        self.assertLess(worst_liquid, -mz.TOL_TM)          # and that is why: a liquid trial, not only a vapour
+
+    def test_the_vapour_composition_of_a_trace_gas_is_converged(self):
+        """Repair R2: the fixed point stops on the change of each fraction relative to itself.
+
+        A gas present at 1e-13 of the mixture sits at a vapour fraction of about 1e-9, where an absolute
+        change of 1e-15 is a million parts: the split was handed back with |mu^V - mu^L| / R T = 2.5e-8, which
+        is 250 times `TOL_MU`, and the state was refused. The reviewer measured 16 such states out of 600.
+        """
+        system = mz.Sistema(PACKAGE, [WATER, GLUCOSE, CO2])
+        P, nz, idx = 3000., np.array([0.98, 0.02, 1e-13]), [0, 1, 2]
+        iv = system._idx_vapor(idx)
+        kv = [idx.index(i) for i in iv]
+
+        def supersaturation(T):
+            gig, _ = system._g_puros(T, P)
+            hat = np.exp((system.mu('liquido', T, P, nz/nz.sum(), idx)[kv] - gig[iv])
+                         / (mz.R*T) - math.log(P/mz.P0))
+            return float(hat.sum()) - 1.
+
+        lo, hi = 293.2, 313.1
+        for _ in range(200):
+            mid = 0.5*(lo + hi)
+            lo, hi = (mid, hi) if supersaturation(mid) < 0 else (lo, mid)
+        bubble = 0.5*(lo + hi)
+        self.assertAlmostEqual(bubble, 297.579092280015, places=9)
+        for d in (1e-9, 1e-7):
+            T = bubble + d
+            beta = system._beta_incipiente(T, P, nz, idx)
+            self.assertIsNotNone(beta, 'no amount at the bubble point + %g K' % d)
+            split = system._reparto_incipiente(T, P, nz, idx, beta)
+            self.assertIsNotNone(split)
+            nl, nv = split[0][1], split[1][1]
+            residual = float(np.max(np.abs(
+                (system.mu('vapor', T, P, nv[kv]/nv.sum(), iv)
+                 - system.mu('liquido', T, P, nl/nl.sum(), idx)[kv])/(mz.R*T))))
+            self.assertLessEqual(residual, mz.TOL_MU,
+                                 'the split at + %g K misses the equality of potentials by %g' % (d, residual))
+            self.assertLess(nv[kv][-1]/nv.sum(), 1e-6)     # and it really is a trace: the gas leads at 1e-9
+
     def test_a_mixture_without_a_non_volatile_species_is_untouched(self):
         """Two states of the ethanol-water pair, bit for bit as the package returned them before this repair.
 
