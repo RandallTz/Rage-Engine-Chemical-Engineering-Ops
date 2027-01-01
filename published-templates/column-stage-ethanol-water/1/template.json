@@ -439,12 +439,12 @@
     "sha256": "4b7d01ed2eb1bdef0e28144f47bda5e7b0d9d53534b8eb9d191d548bf6f98602"
    }
   },
-  "fingerprint": "d6896243540e94d3b009bce15aeec217c9e07e2a2a9cdf0b091b8362d1d22c60",
+  "fingerprint": "179cfd3e38177be7f5e50431fd3a5f06f9ed1b84d70234356086aa51ed3b4bea",
   "review": {
    "deduction": "Pending. The stage repeats the operations of the accepted column of Demo 0.2; the condenser repeats those of the accepted splitter.",
    "publication": "pending"
   },
-  "signature": "3200cb3cb44aa8c9ab57dbfbc83494cd9c6ee8cd26080447dfd0bad783977952",
+  "signature": "0671ad6e7357da48d0dc050e1f9e4c95373a52f235c1ffc1c349f69341d320bf",
   "tests": [
    {
     "compared": [
@@ -474,8 +474,8 @@
      {
       "code": "derived_validity",
       "end": "solve.Pout maximum",
-      "reason": "Instance U1: Recorded domain limit reached at t = 0.556711773224 s: \\frac{M_{1} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{1}(t)}{M^{L}(t)} + \\frac{M_{2} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{2}(t)}{M^{L}(t)} \\neq 0 (equation operation.116). \\frac{M_{1} \\operatorname{liqui",
-      "time": 0.5567117732235833
+      "reason": "Instance U1: Recorded domain limit reached at t = 0.556711773237 s: \\frac{M_{1} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{1}(t)}{M^{L}(t)} + \\frac{M_{2} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{2}(t)}{M^{L}(t)} \\neq 0 (equation operation.116). \\frac{M_{1} \\operatorname{liqui",
+      "time": 0.5567117732371814
      }
     ]
    },
@@ -816,7 +816,7 @@
   "datos": {
    "feed.P": {
     "declaracion": {
-     "texto": "101325.0",
+     "texto": "200000.0",
      "unidad": "Pa"
     },
     "funcion": "frontera",
@@ -3273,7 +3273,7 @@
   "nombre": "Equilibrium stage of a column: ethanol and water",
   "procedencia": {
    "publishedTemplate": {
-    "fingerprint": "d6896243540e94d3b009bce15aeec217c9e07e2a2a9cdf0b091b8362d1d22c60",
+    "fingerprint": "179cfd3e38177be7f5e50431fd3a5f06f9ed1b84d70234356086aa51ed3b4bea",
     "id": "column-stage-ethanol-water",
     "version": "1"
    },
@@ -3669,21 +3669,21 @@
   },
   {
    "default": 340.0,
-   "description": "",
+   "description": "Up to the boiling point of water at the highest pressure of the units that can feed a column.",
    "group": "operation",
    "id": "feed.T",
-   "maximum": 350.0,
+   "maximum": 375.0,
    "minimum": 300.0,
    "name": "Feed temperature",
    "unit": "K"
   },
   {
-   "default": 101325.0,
+   "default": 200000.0,
    "description": "Fixes the state of the entering liquid.",
    "group": "operation",
    "id": "feed.P",
    "maximum": 500000.0,
-   "minimum": 100000.0,
+   "minimum": 90000.0,
    "name": "Feed pressure",
    "unit": "Pa"
   },

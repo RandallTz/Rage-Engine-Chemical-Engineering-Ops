@@ -24,7 +24,7 @@ DOWNCOMER = {
     'validRange': 'Hydraulically smooth circular section, 4e3 <= Re <= 1e5. Liquid flows of 0.05 to 3 kg/s and a viscosity of about 0.3 to 0.6 mPa s (estimate, '
                   '350-373 K) give Re of about 3e3 to 2e5 and f_D of 0.015 to 0.043. The wall is then at most 6 % of the loss of the path, so the constant 0.024 changes the '
                   'liquid level by a few percent and no stream of a steady state.'}
-STAGE = dict(cascade.DEMO, substances=SUBSTANCES, m0=(30., 120.), T0=356., feed=0.5, zF=(0.1, 0.9), TF=340., Q=0., vent=1., area=0.5,
+STAGE = dict(cascade.DEMO, substances=SUBSTANCES, m0=(30., 120.), T0=356., feed=0.5, zF=(0.1, 0.9), TF=340., PF=2e5, Q=0., vent=1., area=0.5,
              pipeArea=2.5e-3, length=1., loss=11., F0=2., tf=4000., friction={'darcyFriction': 0.024, 'source': DOWNCOMER},
              liquidIn=dict(rate=1.5, T=340., P=101325., z=(0.2, 0.8)), vapourIn=dict(rate=0.5, T=380., P=101325., z=(0.4, 0.6)))
 CONDENSER = {**DRUM4, 'names': ('ethanol', 'water'), 'species': ('64-17-5', '7732-18-5'), 'policy': STABLE, 'formationReference': False, 'm0': (100., 20.),

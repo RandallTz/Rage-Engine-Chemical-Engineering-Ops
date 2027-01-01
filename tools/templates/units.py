@@ -262,8 +262,8 @@ def column_stage():
         'portNames': {'feed': 'Feed', 'liquidIn': 'Liquid from above', 'vapourIn': 'Vapour from below', 'vapour': 'Vapour', 'liquid': 'Liquid', 'heat': 'Heat duty'},
         'parameters': [
             row('solve.F', 'Feed flow rate', 0., 1., 'operation'),
-            row('feed.T', 'Feed temperature', 300., 350., 'operation'),
-            row('feed.P', 'Feed pressure', 1e5, 5e5, 'operation', 'Fixes the state of the entering liquid.'),
+            row('feed.T', 'Feed temperature', 300., 375., 'operation', 'Up to the boiling point of water at the highest pressure of the units that can feed a column.'),
+            row('feed.P', 'Feed pressure', 9e4, 5e5, 'operation', 'Fixes the state of the entering liquid.'),
             row('solve.liquidInletRate', 'Liquid from above', 0.02, 3., 'operation'),
             row('solve.vapourInletRate', 'Vapour from below', 0., 2., 'operation'),
             row('solve.Q', 'Heat duty', 0., 2e6, 'operation', 'Zero for a tray; positive for the reboiler.'),

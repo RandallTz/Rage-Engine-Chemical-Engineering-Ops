@@ -97,6 +97,7 @@ def prepare_flowsheet_execution(body: Any = Body(...)):
 
 def _flowsheet_request(body, *, solve):
     from backend.flowsheet_start import resolve
+    from backend.plant_column import drawn_recycles
     from core.compilador.flowsheet_network import prepare, validate_selection
     try:
         if set(body) - {'flowsheetStart'} != {'modelo', 'flowsheetExecution'}:
@@ -109,8 +110,11 @@ def _flowsheet_request(body, *, solve):
     except (ErrorModelo, ValueError, KeyError, TypeError, NoSoportado) as error:
         failure = _flowsheet_failure(error)
         if solve and body['modelo']['flowsheet'].get('recycles') and _not_converged(error):
-            failure.detail['message'] = ('The recycle did not converge: no steady state of the connected units was found. Send back a smaller fraction, '
-                                         'or change the conditions of the units inside the recycle. The solver says: ' + failure.detail['message'])
+            # The vapour that rises in a column is also a recycle of the flowsheet, but nobody drew it.
+            failure.detail['message'] = (('The recycle did not converge: no steady state of the connected units was found. Send back a smaller fraction, '
+                                          'or change the conditions of the units inside the recycle.' if drawn_recycles(body['modelo']['flowsheet']) else
+                                          'The column did not converge: no steady state of its stages and the units connected to it was found. Change a little what is asked '
+                                          'of the column, its reflux ratio or the heat duty of the unit before it.') + ' The solver says: ' + failure.detail['message'])
         raise failure from error
 
 

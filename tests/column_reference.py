@@ -94,8 +94,8 @@ def azeotrope(P):
     return brentq(lambda x: np.subtract(*np.log(k_values(bubble(x, P), x, P))), .5, .99, xtol=1e-12)
 
 
-def column(n, nf, F, z, TF, reflux, P=101325., *, distillate=None, duty=None, subcooling=.1):
-    """F mol/s of a liquid with mole fraction z at TF; `distillate` in kg/s or `duty` of the reboiler in W."""
+def column(n, nf, F, z, TF, reflux, P=101325., *, distillate=None, duty=None, subcooling=.1, near=None):
+    """F mol/s of a liquid with mole fraction z at TF; `distillate` in kg/s or `duty` of the reboiler in W. `near`: the `state` of a similar column, to begin there."""
     hF = F * liquid(TF, z, P)
     amount = lambda y: distillate / (y * MOLAR[0] + (1 - y) * MOLAR[1])
 
@@ -141,7 +141,7 @@ def column(n, nf, F, z, TF, reflux, P=101325., *, distillate=None, duty=None, su
         if distillate:
             D = min(amount(min(K[0] * x[0], 1.)), .98 * F)
     guess = np.append(np.column_stack([T, x, L, V]).ravel(), (duty or 4.1e4 * V[0] + 5e3 * F) / 1e5)
-    found = root(residual, guess, method='hybr', options={'xtol': 1e-13, 'maxfev': 4000})
+    found = root(residual, guess if near is None else near, method='hybr', options={'xtol': 1e-13, 'maxfev': 4000})
     norm = float(np.max(np.abs(residual(found.x))))
     if norm > 1e-9:
         raise ValueError(f'The reference was not solved: {norm:g}')
@@ -150,4 +150,4 @@ def column(n, nf, F, z, TF, reflux, P=101325., *, distillate=None, duty=None, su
     weight = lambda v: v * MOLAR[0] + (1 - v) * MOLAR[1]
     top = bubble(y[0], P) - subcooling
     return dict(T=T, x=x, y=y, L=L * weight(x), V=V * weight(y), D=D * weight(y[0]), B=L[-1] * weight(x[-1]), xD=y[0], xB=x[-1], Treflux=top,
-                reboiler=found.x[-1] * 1e5, condenser=V[0] * (liquid(top, y[0], P) - vapour(T[0], y[0])), residual=norm)
+                reboiler=found.x[-1] * 1e5, condenser=V[0] * (liquid(top, y[0], P) - vapour(T[0], y[0])), residual=norm, state=found.x)

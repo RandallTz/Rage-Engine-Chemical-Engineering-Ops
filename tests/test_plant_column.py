@@ -4,6 +4,7 @@ The two units are published here without their range tests, because a certificat
 """
 import copy
 from pathlib import Path
+import re
 import sys
 
 import pytest
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests'), str(ROOT / 'tools' / 'templates')]
 
 import column_plant  # noqa: E402
+import column_reference as reference  # noqa: E402
 import publish_assembly  # noqa: E402
 from backend import flowsheet_start, plant_assembly as assemblies, plant_column  # noqa: E402
 from core.modelo import published_templates as library  # noqa: E402
@@ -24,7 +26,7 @@ MASS = {'distillate_flow': (.08, 'kg/s')}
 
 @pytest.fixture(scope='module', autouse=True)
 def published(tmp_path_factory):
-    publish(tmp_path_factory.mktemp('units'), UNITS)
+    publish(tmp_path_factory.mktemp('units'), (*UNITS, 'two-phase-drum-ethanol-water'))
     folder = tmp_path_factory.mktemp('assemblies')
     publish_assembly.draft(folder)
     yield folder
@@ -132,3 +134,82 @@ def test_the_properties_are_exact_at_the_boiling_point():
     for part in (1e-6, .1, .9):
         x = np.array([part, 1 - part])
         assert abs(np.exp(properties.ln_k(properties.bubble(x), x)) @ x - 1) < 1e-10
+
+
+def test_the_best_purity_is_the_maximum_over_the_distillate():
+    """At a given reflux ratio the purity rises and then falls with the distillate. The maxima are those of an independent solution (review of db7a5aed)."""
+    for change, best in ((dict(z=.08, stages=10, feed_stage=6, reflux=3.), .7882), (dict(z=.01, stages=3, feed_stage=1, reflux=20., T=349.), .3381)):
+        asked = lambda part: column(**change, given={'distillate_purity': (part, '1')})
+        assert not column_plant.refusals(asked(best - 2e-4))
+        text = refused(asked(best + 3e-4), 'purity_not_reached', 'conditions.distillate_purity')
+        said = float(re.search(r'at most ([0-9.]+) %', text)[1]) / 100
+        assert 0 <= best + 1e-4 - said < 2e-3 and not column_plant.refusals(asked(said))
+
+
+def test_two_columns_with_one_purity_are_said():
+    note = lambda purity: next((row['message'] for row in plants.calculation(column(z=.4, reflux=1.5, T=300., given={'distillate_purity': (purity, 'percent')}))['findings']
+                                if row['code'] == 'two_solutions'), None)
+    text = note(69.9)
+    large, hot, small, cool = map(float, re.findall(r'([0-9.]+) k[gW]', text))
+    assert abs(hot - 1032) < 3 and abs(cool - 234) < 3 and 6 < large / small < 7, text        # both checked with the independent column below
+    for distillate in (large, small):
+        F = .5 / (.4 * reference.MOLAR[0] + .6 * reference.MOLAR[1])
+        assert abs(reference.column(4, 2, F, .4, 300., 1.5, distillate=distillate)['xD'] - .699) < 1e-4
+    assert note(60) is None         # the other one has less distillate than the unit takes
+
+
+def drum(duty, given, stages=6, feed_stage=3, reflux=2.):
+    plant = column_plant.fed(.1).equipment('D', 'flash_drum', 'D-101', duty=(duty, 'kW'), pressure=(1.01325, 'bar')) \
+        .equipment('T', 'distillation_column', 'T-101', stages=(stages, '1'), feed_stage=(feed_stage, '1'), reflux_ratio=(reflux, '1'), **given) \
+        .stream('feed', 'raw', ('D', 'feed')).stream('steam', ('D', 'vapour'), 'vap').stream('liq', ('D', 'liquid'), ('T', 'feed')) \
+        .stream('top', ('T', 'distillate'), 'spirit').stream('bottom', ('T', 'bottoms'), 'residue').units()
+    next(m for m in plant['materials'] if m['id'] == 'raw')['pressure'] = {'text': '2', 'unit': 'bar'}
+    return plant
+
+
+@pytest.mark.parametrize('duty,given,distillate', [(150, {'distillate_purity': (60, 'percent')}, None), (250, {'distillate_flow': (.05, 'kg/s')}, .05)])
+def test_a_drum_before_the_column(duty, given, distillate):
+    made, seen, _ = column_plant.solve(drum(duty, given))
+    assert set(made['start']['instances']) == {row['id'] for row in made['model']['flowsheet']['instances']}        # the drum too
+    top = next(row for row in seen['streams'] if row['id'] == 'top')
+    found = column_plant.compare(seen, stages=6, feed_stage=3, reflux=2., distillate=distillate or top['massFlow'], **column_plant.fed_by(seen, 'liq'))
+    assert column_plant.agrees(found), found
+    assert not seen['notices'], seen['notices']         # a liquid at its boiling point is inside the tested range
+
+
+def test_two_columns_in_series():
+    """The bottoms of the first feed the second. A stream is called as an inner one of the first number, which is then not used."""
+    plant = column_plant.fed(.1).equipment('T', 'distillation_column', 'T-101', stages=(4, '1'), feed_stage=(2, '1'), reflux_ratio=(2, '1'), distillate_flow=(.06, 'kg/s')) \
+        .equipment('U', 'distillation_column', 'T-102', stages=(3, '1'), feed_stage=(1, '1'), reflux_ratio=(1, '1'), distillate_flow=(.04, 'kg/s')) \
+        .stream('feed', 'raw', ('T', 'feed')).stream('column-1-reflux', ('T', 'bottoms'), ('U', 'feed')).stream('top', ('T', 'distillate'), 'spirit') \
+        .stream('top2', ('U', 'distillate'), 'weak').stream('bottom2', ('U', 'bottoms'), 'residue').units()
+    made, seen, _ = column_plant.solve(plant)
+    assert {row['id'].split('-')[1] for row in made['model']['flowsheet']['instances']} == {'2', '3'}
+    found = column_plant.compare(seen, **{**CASE, 'z': .1, 'reflux': 2.}, distillate=.06, bottom='column-1-reflux')
+    assert column_plant.agrees(found), found
+    found = column_plant.compare(seen, stages=3, feed_stage=1, reflux=1., distillate=.04, block='U', top='top2', bottom='bottom2', **column_plant.fed_by(seen, 'column-1-reflux'))
+    assert column_plant.agrees(found) and not seen['notices'], (found, seen['notices'])
+
+
+def test_one_cause_has_one_message():
+    rows = column_plant.refusals(column(flow=1., reflux=20., given={'distillate_flow': (.15, 'kg/s')}))
+    assert [row['code'] for row in rows] == ['out_of_range'] and 'The heat duty of the reboiler' in rows[0]['message'], rows
+    # Almost all the feed distilled: the distillate has little ethanol, and that is what is said.
+    rows = column_plant.refusals(column(flow=.1, stages=10, feed_stage=6, given={'distillate_flow': (.09, 'kg/s')}))
+    assert [row['code'] for row in rows] == ['out_of_range'] and 'temperature of the reflux' in rows[0]['message'], rows
+
+
+def test_a_failure_is_told_as_the_plant_is_drawn(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend import main
+    from core.solvers.nonlinear import NonlinearError
+
+    def fail(*_):
+        raise ValueError('Newton iteration limit') from NonlinearError('nonlinear_iteration_limit', 'Newton iteration limit')
+    monkeypatch.setattr(flowsheet_start, 'resolve', fail)
+    made = plants.calculation(column())
+    body = {'modelo': made['model'], 'flowsheetExecution': made['selection'], 'flowsheetStart': made['start']}
+    said = lambda: TestClient(main.app).post('/modelo/resolver', json=body).json()['detail']['message']
+    text = said()
+    assert text.startswith('The column did not converge') and 'recycle' not in text and 'Newton iteration limit' in text
+    assert plant_column.drawn_recycles({**made['model']['flowsheet'], 'recycles': [*made['model']['flowsheet']['recycles'], 'back']}) == ['back']

@@ -12,6 +12,7 @@ No result of a plant comes from here: the Engine solves the published units.
 """
 from functools import lru_cache
 import math
+import re
 
 import numpy as np
 
@@ -70,14 +71,20 @@ def azeotrope(package, species, pressure):
     return stage_column.azeotrope(Properties(package, species, pressure), LIGHT)
 
 
+def _molar(package, species, purity):
+    """kg/mol of a distillate with that mole fraction of the light substance. Only two substances are published."""
+    weights = bridge.molar_masses(package, species, True)
+    return purity * weights[LIGHT] + (1. - purity) * weights[1 - LIGHT]
+
+
 @lru_cache(maxsize=64)
-def _solved(package, species, pressure, stages, feed_stage, reflux, moles, enthalpy, kind, value):
+def _solved(package, species, pressure, stages, feed_stage, reflux, moles, enthalpy, kind, value, least):
     properties = Properties(package, species, pressure)
     column = stage_column.Column(stages, feed_stage, np.array(moles), enthalpy, reflux, SUBCOOLING)
     if kind == DUTY:
         return stage_column.with_reboiler_heat(column, properties, value)
     if kind == PURITY:
-        return stage_column.with_purity(column, properties, value, LIGHT)
+        return stage_column.with_purity(column, properties, value, LIGHT, least=least / _molar(package, species, value))
     return stage_column.with_distillate(column, properties, value, bridge.molar_masses(package, species, True))
 
 
@@ -104,29 +111,41 @@ def design(unit, data, moles, enthalpy, names):
     if kind == DISTILLATE and value >= float(weights @ n):
         raise NoColumn(kind, f'It is fed with {show(float(weights @ n), "kg/s")}, so its distillate must be smaller than that.')
     try:
-        return _solved(package, species, pressure, int(data[STAGES]), int(data[FEED_STAGE]), data[REFLUX], n, enthalpy, kind, value)
+        return _solved(package, species, pressure, int(data[STAGES]), int(data[FEED_STAGE]), data[REFLUX], n, enthalpy, kind, value, parameter(unit, DISTILLATE)['minimum'])
     except stage_column.ColumnError as error:
         near = f' About {show(error.detail["limit"], "W")} is the limit.' if 'limit' in error.detail else ''
         text = {'dry_top': 'This heat duty does not bring vapour to the top: the feed takes it to reach its boiling point. Give more heat.' + near,
                 'dry_bottom': 'This heat duty evaporates all the liquid, so nothing would leave at the bottom. Give less heat or a larger reflux ratio.' + near,
-                'purity': f'With these stages and this reflux ratio its distillate reaches at most {percent(error.detail.get("best", 0.))} of {light}. Add stages, raise the reflux ratio or ask for less.',
+                'purity': f'With these stages and this reflux ratio its distillate reaches at most {percent(math.floor(1e3 * error.detail.get("best", 0.)) / 1e3)} of {light}, whatever the heat and the distillate. Add stages, raise the reflux ratio or ask for less.',
                 }.get(error.code, 'No steady state was found for these conditions. Change the reflux ratio, the stages or what is asked of the distillate.')
         raise NoColumn(kind, text, 'purity_not_reached' if error.code == 'purity' else 'column_not_possible') from error
 
 
-def outside(unit, data, profile, feed_flow, names):
-    """[(field, message)] of the inner flows that leave the ranges of the two published units."""
+def twice(unit, data, profile, names):
+    """What to say when another column gives the same purity with less distillate; None when there is none that can be calculated."""
+    other = profile.evidence.get('other') if PURITY in data else None
+    if other is None or outside(unit, data, other, names):
+        return None
+    weights = np.array(bridge.molar_masses(unit['packages'][0]['id'], tuple(c['cas'] for c in unit['components']), True))
+    amount = lambda p: f'{show(float(p.distillate @ weights), "kg/s")} of distillate and {show(p.reboiler_heat, "W")} in the reboiler'
+    return (f'Two columns give this purity: one with {amount(profile)}, and one with {amount(other)}. The one with more distillate is calculated. '
+            'For the other one, give its distillate flow rate instead of the purity.')
+
+
+def outside(unit, data, profile, names):
+    """[(field, message)] of the inner flows that leave the ranges of the two published units: the first one to correct."""
     stage, condenser = unit['units']['stage'], unit['units']['condenser']
     weights = np.array(bridge.molar_masses(unit['packages'][0]['id'], tuple(c['cas'] for c in unit['components']), True))
     liquid, vapour = profile.liquid @ weights, profile.vapour @ weights
     reflux = float(profile.reflux @ weights)
-    out = []
+    flows, others = [], []
 
-    def check(piece, key, values, what, field, advice):
+    def check(piece, key, values, what, field, advice, out=flows):
         row = parameter(piece, key)
         for value in (min(values), max(values)):
             if not row['minimum'] * (1 - 1e-9) <= value <= row['maximum'] * (1 + 1e-9):
-                out.append((field, f'{what} would be {show(value, row["unit"])}. The published unit covers {show(row["minimum"], row["unit"])} to {show(row["maximum"], row["unit"])}. {advice}'))
+                times = value / row['maximum'] if value > row['maximum'] else row['minimum'] / value if value > 0 and row['minimum'] > 0 else math.inf
+                out.append((times, field, f'{what} would be {show(value, row["unit"])}. The published unit covers {show(row["minimum"], row["unit"])} to {show(row["maximum"], row["unit"])}. {advice}'))
                 return
     size = 'Change the reflux ratio or the size of the feed.'
     check(stage, 'solve.liquidInletRate', (reflux, *map(float, liquid[:-1])), 'The liquid inside the column', REFLUX, size)
@@ -136,8 +155,9 @@ def outside(unit, data, profile, feed_flow, names):
     check(condenser, 'solve.F', (float(vapour[0]),), 'The vapour that reaches the condenser', REFLUX, size)
     check(stage, 'solve.Q', (profile.reboiler_heat,), 'The heat duty of the reboiler', next(k for k in GIVEN if k in data), 'Change what is asked of the distillate, or feed less.')
     check(condenser, 'solve.TR', (profile.reflux_temperature,), 'The temperature of the reflux', next(k for k in GIVEN if k in data),
-          f'The distillate has too little {names[LIGHT]}: take less of it.')
-    return out
+          f'The distillate has too little {names[LIGHT]}: take less of it.', others)
+    # One reason, said once: a distillate with too little of the light substance first, and then the worst flow, since all of them and the duty grow together.
+    return [row[1:] for row in others or sorted(flows, key=lambda row: -row[0])[:1]]
 
 
 # --- the flowsheet -----------------------------------------------------------------------------------------
@@ -145,6 +165,24 @@ def outside(unit, data, profile, feed_flow, names):
 def name(number, piece):
     """Identities that do not depend on the plant, so that the Engine finds the stages of an earlier column already prepared."""
     return f'column-{number}-' + (piece if isinstance(piece, str) else f'stage-{piece:02d}')
+
+
+INNER = re.compile(r'column-(\d+)-(reflux|(liquid|vapour)-\d\d)')
+
+
+def free_number(after, taken):
+    """The next number whose names do not meet an identity of the drawing."""
+    number = after + 1
+    while any(identity.startswith(f'column-{number}-') for identity in taken):
+        number += 1
+    return number
+
+
+def drawn_recycles(flowsheet):
+    """The recycles of a flowsheet that are not the vapour between the stages of a column."""
+    instances = {row['id'] for row in flowsheet['instances']}
+    inner = lambda key: (found := INNER.fullmatch(key)) and name(int(found[1]), 'condenser') in instances
+    return [key for key in flowsheet.get('recycles', []) if not inner(key)]
 
 
 def endpoint(number, data, port):

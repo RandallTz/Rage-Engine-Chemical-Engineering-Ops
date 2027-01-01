@@ -62,6 +62,36 @@ def test_a_purity_is_reached():
     assert abs(columns.with_purity(column, properties, .8).y[0, 0] - .8) < 1e-9
 
 
+@pytest.mark.parametrize('n,nf,z,reflux,T,best,at', [(10, 6, .08, 3., 330., .78822, .090), (20, 14, .10, 5., 330., .85917, .116), (3, 1, .01, 20., 349., .33817, .013)])
+def test_the_best_purity_is_found_over_the_distillate(n, nf, z, reflux, T, best, at):
+    F, column, properties = case(n, nf, z, reflux, T=T)
+    with pytest.raises(columns.ColumnError) as refused:
+        columns.with_purity(column, properties, best + 1e-3)
+    assert refused.value.code == 'purity' and abs(refused.value.detail['best'] - best) < 1e-5
+    # The independent column has that purity at that distillate, and less on both sides.
+    weigh = lambda y: y * reference.MOLAR[0] + (1 - y) * reference.MOLAR[1]
+    there = refused.value.detail['distillate'] * weigh(refused.value.detail['best'])
+    assert abs(there - at) < 1e-3
+    near, purities = None, []
+    for part in (.78, .85, .91, .96, .98, .99, 1., 1.01):        # the last ones are close to all the ethanol of the feed, where it needs a near start
+        seen = reference.column(n, nf, F, z, T, reflux, distillate=there * part, near=near)
+        near = seen['state']
+        purities.append(seen['xD'])
+    low, top, high = purities[-3:]
+    assert abs(top - refused.value.detail['best']) < 1e-7 and low < top > high
+    # Just below it there are two columns, and the one with more distillate is returned.
+    found = columns.with_purity(column, properties, best - 1e-3)
+    other = found.evidence['other']
+    assert found.distillate.sum() > refused.value.detail['distillate'] > other.distillate.sum()
+    assert abs(found.y[0, 0] - best + 1e-3) < 1e-9 and abs(other.y[0, 0] - best + 1e-3) < 1e-9
+
+
+def test_a_distillate_close_to_the_feed():
+    F, column, properties = case(10, 6, .08, 3., mass=.1)
+    found = columns.with_distillate(column, properties, .09, reference.MOLAR)
+    assert abs(found.y[0, 0] * found.distillate.sum() - .08 * F) < 1e-5 * F and found.reflux_temperature > 359.
+
+
 class Constant:
     """Constant relative volatility and equal molar heats of vaporization: the assumptions of McCabe and Thiele."""
     def __init__(self, alpha): self.alpha = alpha

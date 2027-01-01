@@ -587,7 +587,7 @@ def _flowsheet(plant, chosen, raws, findings):
         else:
             findings.of_block(b, 'wrong', 'out_of_range', 'conditions.pressure', f'It receives liquid from {a["name"]} at {_show(value, "Pa")}. {a["name"]} can discharge '
                               f'at {_show(limit["minimum"], "Pa")} to {_show(limit["maximum"], "Pa")}.')
-    profiles = plant_steady.check(plant, chosen, values, wanted, raws, plant.recycles, findings)
+    profiles, held = plant_steady.check(plant, chosen, values, wanted, raws, plant.recycles, findings)
     size = sum(int(values[b].get(plant_column.STAGES, 0)) + 1 if unit['unit'] == plant_column.UNIT else 1 for b, unit in chosen.items())
     if size > MAX_UNITS:
         findings.add('unavailable', 'too_many_units', f'It has {size} units, counting each stage of a column and its condenser. The Engine calculates at most {MAX_UNITS} together.', field='blocks')
@@ -602,11 +602,13 @@ def _flowsheet(plant, chosen, raws, findings):
                     f'{p["name"].lower()} {_show(p["default"], p["unit"])}' for p in assumed) + '.')
     if findings.stop:
         return None, None, {}
-    columns, pieces = {}, []
+    columns, pieces, number = {}, [], 0
+    taken = {*plant.streams, *plant.blocks}
     for block in plant.equipment:
         unit = chosen[block['id']]
         if unit['unit'] == plant_column.UNIT:
-            columns[block['id']] = number, data = len(columns) + 1, values[block['id']]
+            number = plant_column.free_number(number, taken)
+            columns[block['id']] = number, data = number, values[block['id']]
             joined = {EQUIPMENT[block['kind']]['ports'][port] for own, port in plant.used if own == block['id']}
             pieces.append((unit, plant_column.parts(number, unit, data, profiles[block['id']], compositions.get(block['id']), joined)))
     # The name of the model takes part in the identity of its units. It is the same for every plant, so that a unit is prepared once.
@@ -642,7 +644,8 @@ def _flowsheet(plant, chosen, raws, findings):
     except FlowsheetError as error:
         _locate(plant, error, findings)
         return None, None, {}
-    start = {}
+    # With a column every unit has a start: one that begins far away can take the stages out of reach of Newton.
+    start = {key: row for key, row in held.items() if key not in columns} if columns else {}
     for identity, (number, data) in columns.items():
         start.update(plant_column.start(number, chosen[identity], data, profiles[identity])[0])
     return model, start, columns

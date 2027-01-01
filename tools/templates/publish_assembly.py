@@ -27,7 +27,9 @@ CASES = (
     dict(z=.05, stages=6, feed_stage=3, reflux=2., flow=.5, T=330., duty=2.8e5),
     dict(z=.10, stages=20, feed_stage=14, reflux=5., flow=.5, T=330., distillate=.09),
     dict(z=.60, stages=15, feed_stage=10, reflux=6., flow=.3, T=340., distillate=.1),
-    dict(z=.30, stages=3, feed_stage=2, reflux=.5, flow=.4, T=345., distillate=.1))
+    dict(z=.30, stages=3, feed_stage=2, reflux=.5, flow=.4, T=345., distillate=.1),
+    # A liquid at its boiling point, as a flash drum or another column gives it.
+    dict(z=.08, stages=6, feed_stage=3, reflux=2., flow=.5, T=360.7, distillate=.06))
 
 
 def _given(name, identity, unit, minimum, maximum, default, group='specification', description=''):
@@ -70,7 +72,8 @@ def solve_case(number):
     found = column_plant.compare(seen, **case)
     if not column_plant.agrees(found):
         raise SystemExit(f'Case {number} does not agree with the independent column: {found}')
-    return {'case': case, 'differences': {k: float(f'{v:.3g}') for k, v in found.items()}, 'balance': {k: float(f'{seen["balance"][k]["relative"]:.3g}') for k in ('mass', 'energy')}, 'seconds': round(seconds, 1)}
+    purity = found.pop('reference')
+    return {'case': case, 'reference': {k: float(f'{v:.6g}') for k, v in purity.items()}, 'differences': {k: float(f'{v:.3g}') for k, v in found.items()}, 'balance': {k: float(f'{seen["balance"][k]["relative"]:.3g}') for k in ('mass', 'energy')}, 'seconds': round(seconds, 1)}
 
 
 def draft(folder=None):

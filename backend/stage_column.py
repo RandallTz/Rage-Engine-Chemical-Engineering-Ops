@@ -13,7 +13,7 @@ equilibrium stage and is not counted. All stages work at one pressure.
     bubble(x)        bubble temperature [K]
 Flows are in mol/s, heat in W.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import math
 
@@ -271,6 +271,11 @@ def with_distillate(column, properties, amount, weights=None, near=None):
                     break
                 moles = math.sqrt(moles * last)
             found = _solve(equations, _start(column, properties, moles))
+    if not found and near is None and amount > 0.3 * whole:
+        # A distillate close to the feed leaves almost none of the light component below: reach it from smaller ones.
+        for share in np.linspace(0.3, amount / whole, 12):
+            near = with_distillate(column, properties, share * whole, weights, near)
+        return near
     if not found:
         raise ColumnError('not_found', 'No steady state of the column was found with these data.')
     return _profile(equations, found)
@@ -329,31 +334,64 @@ def azeotrope(properties, light=0):
     return float(brentq(difference, low, high, xtol=1e-12)) if difference(low) > 0 > difference(high) else None
 
 
-def with_purity(column, properties, purity, light=0, near=None):
+def with_purity(column, properties, purity, light=0, near=None, least=0.):
     """The column whose distillate has the mole fraction `purity` of component `light`, with the most distillate that allows it.
 
-    With given stages and reflux ratio the purity falls when more distillate is taken, from the best that the column can do to that of the feed."""
-    from scipy.optimize import brentq
+    With given stages and reflux ratio the purity rises with the distillate, because the reflux rises too, and falls after a maximum. So the
+    maximum is found first, and a purity below it can belong to two columns. The one with more distillate is returned; the other one is in
+    `evidence['other']` when its distillate is at least `least` [mol/s]. A purity above the maximum is refused with that maximum in `best`."""
+    from scipy.optimize import brentq, minimize_scalar
     F = float(np.sum(column.feed))
     z = float(column.feed[light] / F)
     if purity <= z:
         raise ColumnError('below_feed', 'The distillate is richer than the feed.', feed=z)
-    known, last = {}, [near]
+    known = {}
 
-    def gap(share):
+    def rich(share):
         if share not in known:
-            last[0] = with_distillate(column, properties, share * F, near=last[0])
-            known[share] = last[0], float(last[0].y[0, light]) - purity
-        return known[share][1]
-    high = z / purity                       # all of the light component in the distillate
-    if gap(high) >= 0:                      # to the rounding of the balances
-        return known[high][0]
-    low = high
-    while gap(low) < 0:
-        low = 0.7 * low if low > 0.3 * z / purity else 0.2 * low
-        if low < 1e-3 * z / purity:
-            raise ColumnError('purity', 'The column cannot reach this purity with its stages and its reflux ratio.', best=float(known[min(known)][0].y[0, light]))
-    high = min(share for share in known if known[share][1] < 0)
-    share = brentq(gap, low, high, xtol=1e-13, rtol=1e-13)
-    gap(share)
-    return known[share][0]
+            solved = [s for s in known if known[s]]
+            start = known[min(solved, key=lambda s: abs(math.log(s / share)))] if solved else near
+            try:
+                known[share] = with_distillate(column, properties, share * F, near=start)
+            except ColumnError:
+                known[share] = None
+        return float(known[share].y[0, light]) if known[share] else -1.
+
+    def crossing(a, b, tolerance):
+        """The share between `a` and `b` that has the purity."""
+        def gap(share):
+            value = rich(share)
+            if known[share] is None:
+                raise ColumnError('not_found', 'No steady state of the column was found with these data.')
+            return value - purity if abs(value - purity) > 1e-11 else 0.        # closer than that is the rounding of the balances
+        share = brentq(gap, a, b, xtol=1e-13, rtol=tolerance)
+        gap(share)
+        return share
+    whole = min(z / purity, 1. - EDGE)          # all of the light component in the distillate: no column has more distillate with this purity
+    if rich(whole) >= purity:                   # to the rounding of the balances
+        return known[whole]
+    share, falls = whole, 0
+    while rich(share) < purity and share > 1e-3 * whole and falls < 2:
+        last, share = rich(share), 0.7 * share
+        falls = falls + 1 if rich(share) < last else 0
+    if rich(share) < purity:
+        # Not met on the way: look around the richest one. With a purity out of reach the maximum can have more distillate than `whole`.
+        share = whole
+        while share < 1. - EDGE and rich(share) == max(map(rich, list(known))):
+            share = min(share / 0.7, 1. - EDGE)
+        row = sorted(s for s in known if known[s])
+        if not row:
+            raise ColumnError('not_found', 'No steady state of the column was found with these data.')
+        at = row.index(max(row, key=rich))
+        low, high = (math.log(row[min(max(k, 0), len(row) - 1)]) for k in (at - 1, at + 1))
+        if high > low:
+            minimize_scalar(lambda s: -rich(math.exp(s)), bounds=(low, high), method='bounded', options={'xatol': 1e-3})
+        share = max((s for s in known if known[s]), key=rich)
+        if rich(share) < purity:
+            raise ColumnError('purity', 'The column cannot reach this purity with its stages and its reflux ratio.', best=rich(share),
+                              distillate=float(known[share].distillate.sum()))
+    above = min(s for s in known if s > share and known[s] and rich(s) < purity)
+    found, other, least = known[crossing(share, above, 1e-13)], None, max(least / F, 1e-3 * whole)
+    if least < share and rich(least) < purity and known[least]:
+        other = known[crossing(least, share, 1e-9)]
+    return replace(found, evidence={**found.evidence, 'other': other})

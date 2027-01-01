@@ -94,7 +94,7 @@ class _Walk:
         self.recycles = [row['id'] for row in recycles]
         # Only then the composition after a reactor matters; otherwise a bound is enough and costs nothing.
         self.exact = bool(recycles or wanted) or any(plant.blocks[b]['kind'] in FOLLOWED for b in chosen)
-        self.streams, self.duty, self.inside, self.memory, self.trouble, self.reactors, self.last, self.columns = {}, {}, {}, {}, {}, {}, {}, {}
+        self.streams, self.duty, self.inside, self.memory, self.trouble, self.reactors, self.last, self.columns, self.held = {}, {}, {}, {}, {}, {}, {}, {}, {}
         self.order = self._order()
 
     def _order(self):
@@ -166,7 +166,7 @@ class _Walk:
         amount = lambda n: math.fsum(v * x for v, x in zip(volumes, n))
         volume = liquid.volume if moles is None else amount(moles)
         named = lambda n: dict(zip(species, n))
-        out, temperature, inventory = Liquid(liquid.flow, liquid.moles, volume, liquid.enthalpy), None, None
+        out, temperature, inventory, vapour = Liquid(liquid.flow, liquid.moles, volume, liquid.enthalpy), None, None, None
         if kind == 'two-phase-drum':
             if moles is None or liquid.enthalpy is None:
                 return {}
@@ -184,6 +184,8 @@ class _Walk:
             leaves = drawn_off[0]
             out = Liquid(leaves.amount * leaves.M, named([leaves.amount * x for x in leaves.x]), state.liquid_volume, leaves.amount * leaves.h)
             temperature = state.T
+            gas = [p for p in state.phases if p.kind == 'vapor']
+            vapour = math.fsum(p.amount * p.h for p in gas) / data['solve.kV'], np.array([math.fsum(p.amount * p.x[i] for p in gas) for i in range(len(species))]) / data['solve.kV']
         elif kind == 'jacketed-cstr':
             if self.exact and moles is not None and liquid.enthalpy is not None and not {'jacket.T', 'jacket.UA'} - self.values[identity].keys():
                 if identity not in self.reactors:
@@ -204,7 +206,7 @@ class _Walk:
         if kind == 'liquid-splitter':
             return self._split(block, unit, vessel, data, liquid, volume, findings, temperature)
         if vessel['minimum'] <= pressure <= vessel['maximum']:
-            self._remember(block, unit, out, self._level(block, unit, vessel, data, out, findings), package, species, pressure, temperature, inventory)
+            self._remember(block, unit, out, self._level(block, unit, vessel, data, out, findings), package, species, pressure, temperature, inventory, vapour=vapour)
         return {ports[0]: out}
 
     def _column(self, block, unit, liquid, findings):
@@ -223,7 +225,7 @@ class _Walk:
             raise _NoState(str(error)) from error
         if profile is None:
             return {}
-        beyond = plant_column.outside(unit, data, profile, liquid.flow, names)
+        beyond = plant_column.outside(unit, data, profile, names)
         for key, text in beyond:
             findings.of_block(block, 'wrong', 'out_of_range', place(key), text)
         if beyond:
@@ -245,6 +247,9 @@ class _Walk:
         self.duty[identity] = profile.reboiler_heat
         if plant_column.DUTY not in data:
             findings.of_block(block, 'note', 'duty_found', place(next(k for k in plant_column.GIVEN if k in data)), f'A reboiler duty of {show(profile.reboiler_heat, "W")} gives it.')
+        other = plant_column.twice(unit, data, profile, names)
+        if other:
+            findings.of_block(block, 'note', 'two_solutions', place(plant_column.PURITY), other)
         return out
 
     def _tank(self, block, unit, package, species, moles, pressure, liquid, volume, data, findings):
@@ -353,14 +358,17 @@ class _Walk:
                           f'{math.floor((most - THIN) / 100.) / 1e3:.3f} bar or less{", raise the pressure of " + below if below else ""} or feed more.')
         return None
 
-    def _remember(self, block, unit, out, level, package, species, pressure, temperature, inventory, second=None):
-        """The steady state of a vessel, as initial values of its unit."""
+    def _remember(self, block, unit, out, level, package, species, pressure, temperature, inventory, second=None, vapour=None):
+        """The steady state of a vessel: as initial values of its unit, and exactly, as a start. `vapour`: the enthalpy and the moles of it inside."""
         if not self.exact or level is None or out.moles is None or out.enthalpy is None:
             return
         n = list(out.moles.values())
         if temperature is None:
             temperature = bridge.phase_temperature(package, species, n, pressure, out.enthalpy, quantity='H', liquid_only=True, check_stability=False)['T']
         masses = np.array(n) * bridge.molar_masses(package, species, True) * level / out.volume
+        share, gas = level / out.volume, vapour or (0., 0.)
+        self.held[block['id']] = {'masses': dict(zip(out.moles, map(float, (np.array(n) * share + gas[1]) * bridge.molar_masses(package, species, True)))),
+                                  'enthalpy': float(out.enthalpy * share + gas[0]), 'flows': [out.flow] if second is None else [out.flow, second]}
         self.inside[block['id']] = (masses if inventory is None else inventory), temperature, out.flow, second
 
     def follow(self, findings, back=None):
@@ -487,7 +495,7 @@ class _Walk:
 
 
 def check(plant, chosen, values, wanted, raws, recycles, findings):
-    """Adds the findings of the steady state, the heat duties found for the wanted temperatures and the initial values to `values`; returns the profiles of the columns."""
+    """Adds the findings of the steady state, the heat duties found for the wanted temperatures and the initial values to `values`; returns the profiles of the columns and the start of the other units."""
     walk = _Walk(plant, chosen, values, wanted, raws, recycles)
     back = None
     if recycles and len(walk.order) == len(chosen) == len(plant.equipment) and not findings.stop:
@@ -518,7 +526,7 @@ def check(plant, chosen, values, wanted, raws, recycles, findings):
         if unit['unit'] == plant_column.UNIT and identity not in walk.columns and not findings.stop:
             findings.of_block(plant.blocks[identity], 'unavailable', 'column_not_found', 'connections',
                               walk.trouble.get(identity, 'The liquid that reaches it is not known before the calculation, so its stages have no start.'))
-    return walk.columns
+    return walk.columns, walk.held
 
 
 def _flow(plant, walk, block, unit, findings):
