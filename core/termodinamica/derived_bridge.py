@@ -57,7 +57,10 @@ from .eos_closure import EOSPhase, EOSSystem
 
 R = mz.R
 UNIFAC_PACKAGES = ("unifac-original-public", "unifac-dortmund-public")
-DISSOLVED_GAS_PACKAGES = ("ideal-gas-henry",)      # ideal vapour, one solvent, permanent gases by Henry's law
+DISSOLVED_GAS_PACKAGES = ("ideal-gas-henry", "unifac-dortmund-solutes")   # ideal vapour; dissolved gases by
+# Henry's law. "ideal-gas-henry" has one solvent and gives every species an activity coefficient of one;
+# "unifac-dortmund-solutes" (F8b, 31 December 2026) keeps UNIFAC Dortmund on the solute-free solvent
+# composition and adds non-volatile ideal solutes, which are excluded from every vapour evaluation.
 PACKAGES = UNIFAC_PACKAGES + DISSOLVED_GAS_PACKAGES + EOS_PAQUETES
 PACKAGE_ALIASES = {"unifac-original": "unifac-original-public", "unifac-dortmund": "unifac-dortmund-public"}
 ANCHORS = (None, "gas", "liquid")

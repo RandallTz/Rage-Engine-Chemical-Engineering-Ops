@@ -14,6 +14,7 @@ import sympy as sp
 from core import unidades as units
 from core.mathematics.constants import UnitBasis, si_magnitude
 from core.mathematics.dimensions import catalog, dimension, parse_expression
+from core.mathematics.errors import MathematicsError
 from core.mathematics.graph import math_latex, solve_unique
 from core.mathematics.linear_system import ConstantAffineBlock, AffineBlockError
 from core.mathematics.validity import HoldsForState, HoldsOnInterval
@@ -814,7 +815,16 @@ class DerivedSystem(DerivedGraph):
             measured = quantity if quantity.is_Symbol or quantity.is_Function else original
             # A difference of two amounts can vanish without running out of either.
             total = all(term.as_coeff_Mul()[0].is_positive for term in sp.Add.make_args(quantity))
-            dimension = self._dim(measured) if bound == 0 and upper is not True and total else {}
+            # The dimension only says whether reaching this bound is depletion of material. A sum whose data are
+            # already substituted as plain numbers has no dimension to read: a molar mass or a half-saturation
+            # constant folded into a coefficient leaves the terms of `K + c + c^2/K_I` looking like mol/m3, kg/m3
+            # and (kg/m3)^2 (31 December 2026, first kinetic law of a published unit with a sum of concentrations).
+            # Such a bound is a limit of the recorded premise, never depletion, so an unreadable dimension is no
+            # reason to refuse the lowering.
+            try:
+                dimension = self._dim(measured) if bound == 0 and upper is not True and total else {}
+            except MathematicsError:
+                dimension = {}
             material = ({k: v for k, v in dimension.items() if (k, v) != ('L', -3)} in ({'M': 1}, {'N': 1})
                         or bool(dimension) and quantity in matter_states)
             return (quantity, measured, bound, upper, material, factor)
@@ -1859,7 +1869,10 @@ def _closure_publication(system, times, values):
         for closure in system.closures:
             if closure.owner in kinetic:
                 row, detail = reaction_limit(system, closure, times, values)
-                verifications.append(row); system.reaction_limits.append(detail)
+                # A volume the check does not cover has no row; its detail says so (see `reaction_limit`).
+                if row is not None:
+                    verifications.append(row)
+                system.reaction_limits.append(detail)
     return series, verifications
 
 

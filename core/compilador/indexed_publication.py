@@ -118,8 +118,9 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
             if closure.owner in (stage.model['motores'].get('kineticReactions') or {}).get('volumes',{}):
                 from .derived_closure import reaction_limit
                 diagnostic,_ = reaction_limit(stage,closure,times,local)
-                diagnostic['id'] = 'reactions.equilibrium_limit.'+volume
-                checks.append(diagnostic)
+                if diagnostic is not None:   # a volume the check does not cover has no row (see `reaction_limit`)
+                    diagnostic['id'] = 'reactions.equilibrium_limit.'+volume
+                    checks.append(diagnostic)
         if dynamic:
             for k,(selection,inventory,_,scale) in enumerate(stage.checks):
                 values = evaluate(j,inventory)

@@ -188,6 +188,41 @@ ESTERIFICATION = ('ethanol', 'acetic acid', 'ethyl acetate', 'water')
 CAS4 = ('64-17-5', '64-19-7', '141-78-6', '7732-18-5')
 KINETICS = 'Forward and reverse constants were calibrated together against the equilibrium of the package; changing one alone breaks it.'
 
+from fermenter_unit import RATE_RANGE  # the published band of the maximum rate, with its sources
+
+FERMENTATION_MECHANISM = ('A dissociation concentration of the recorded site mechanism, from the printed kinetics of Ghose and Tyagi 1979 (see the unit summary). '
+                          'It is not an operating choice: constants fitted to another mechanism do not transfer unchanged, and the declared domain P < C_m follows from it.')
+
+
+def fermenter():
+    from fermenter_unit import frozen_model
+    return frozen_model()
+
+
+FERMENTER_LIMITS = [
+    'All the sugar that reacts becomes ethanol and carbon dioxide, so the yield is the theoretical 0.511 g ethanol per g glucose. Real plants run 5 to 10 % '
+    'below it, because part of the sugar goes to cells, glycerol and acids.',
+    'The yeast is a catalyst at a declared constant concentration folded into the maximum rate: there is no growth balance, no cell component and no solid '
+    'phase, so there is no washout and neither the heat nor the sugar that cell growth takes is represented.',
+    'The heat of fermentation that the energy balance reports is about 14 % below the published value (-86.9 against -101.28 kJ/mol, Gonzalez-Hernandez et al. '
+    '2024). The whole gap is the partial excess enthalpy of ethanol at infinite dilution in water, which UNIFAC Dortmund gives as -3.7 kJ/mol instead of the '
+    'measured -11.3 kJ/mol. This is a property limit of the package; do not correct the duty by hand.',
+    'The Henry constant of carbon dioxide is measured in pure water (IAPWS G7-04). Its change with up to about 10 % w/w ethanol is not quantified here: the '
+    'measurements that would settle it (Dalmolin et al. 2006; Tokunaga 1975) were not available, so the solubility of carbon dioxide in the mash carries that '
+    'unmeasured assumption.',
+    'Dissolved glucose is an ideal solute in mole fraction: that misses the published water activity by 0.03 % at 10 % w/w, 0.16 % at 20 % and 0.53 % at 30 %.',
+    'The published kinetic constants hold at 303 to 308 K and the literature record of D-glucose at 293.15 to 313.15 K; the rate carries no temperature factor, '
+    'so outside that band the unit is not valid even where it solves.',
+    'The concentrations of the rate are the amounts of the region over the volume of the region, which holds the withdrawn vapour as well as the liquid; a '
+    'reacting volume resolved by phase is a pending extension of the kinetic contract. At the default the vapour is 0.22 % of that volume, which moves the '
+    'ethanol, the water and the outlet flow by less than 0.3 % and the temperature by less than 0.05 K, but the leftover sugar by 1.7 %, because it is the '
+    'small difference between what is fed and what reacts.',
+    'The liquid outlet carries the leftover sugar and the dissolved carbon dioxide, so it can only feed units published for these same four species, this same '
+    'package and this same formation reference; never the two-species ethanol-water units.',
+    'A batch fermenter with a time programme is not this unit.',
+    RANGE_LIMIT,
+]
+
 UNITS = {
     'heated-tank-ethanol-water': tank('Heated tank: ethanol and water', ('ethanol', 'water'), ('64-17-5', '7732-18-5'), (0.2, 0.2), (0.3, 0.7),
                                       {'1': 0.05, '2': 0.05}, {'1': 0.95, '2': 0.95}),
@@ -237,6 +272,46 @@ UNITS = {
                    dynamic_stop('the lowest drum pressure or the highest discharge pressure')],
         'dynamicStops': ('drum.pressure minimum', 'solve.Pout maximum'),
         'review': 'The deduction was accepted as the flash drum of Demo 0.2.'},
+    'fermenter-glucose-ethanol': {
+        'unit': 'fermenter', 'title': 'Continuous fermenter: dissolved sugar to ethanol and carbon dioxide', 'build': fermenter,
+        'summary': 'A well-mixed continuous fermenter: glucose dissolved in water becomes ethanol and carbon dioxide in the liquid, the carbon dioxide leaves '
+                   'with the vapour withdrawal, and the liquid outlet is driven by the level through a path. The rate saturates in the sugar, is inhibited by '
+                   'an excess of it and stops at a declared ethanol concentration; the yeast is a catalyst at a declared constant concentration.',
+        'portNames': {'feed': 'Mash feed', 'vapour': 'Carbon dioxide vent', 'liquid': 'Beer outlet', 'cooling': 'Cooling duty'},
+        'parameters': [
+            parameter('solve.F', 'Mash flow rate', 0.3, 0.7, 'operation'),
+            parameter('feed.T', 'Mash temperature', 300., 306., 'operation'),
+            parameter('feed.P', 'Mash pressure', 1.5e5, 5e5, 'operation', 'Fixes the state of the entering stream.'),
+            parameter('fermenter.pressure', 'Vessel pressure', 9.8e4, 1.05e5, 'operation'),
+            parameter('solve.Pout', 'Pressure at the liquid discharge', 1e5, 1.05e5, 'operation'),
+            parameter('solve.Q', 'Cooling duty', -2.9e4, -2.05e4, 'operation', 'Negative removes the heat of fermentation; the temperature follows from the balance. '
+                      'The range is the one that keeps the vessel inside the 303 to 308 K where the published kinetic constants hold: at the default mash and flow it '
+                      'gives 303.3 to 307.8 K.'),
+            parameter('solve.kV', 'Vapour withdrawal coefficient', 0.1, 2., 'operation', 'Molar vapour outflow for each mole of vapour in the vessel.'),
+            parameter('solve.rateMaximum', 'Maximum volumetric rate', RATE_RANGE[0], RATE_RANGE[1], 'operation',
+                      'The declared cell concentration times the measured maximum specific productivity, as glucose consumed per unit reacting volume. '
+                      'The published band spans 5 to 15 kg cells per m3 and 1.8 to 2.7 g ethanol per g cell and hour.'),
+            parameter('solve.A', 'Vessel cross-section', 10., 40., 'geometry'),
+            parameter('solve.pipeArea', 'Outlet cross-section', 5e-4, 2e-3, 'geometry'),
+            parameter('solve.length', 'Outlet length', 2., 10., 'geometry'),
+            parameter('solve.K', 'Outlet loss coefficient', 30., 150., 'geometry'),
+            parameter('solve.fD', 'Darcy friction factor of the outlet', 0.02, 0.035, 'geometry'),
+            parameter('fermenter.mass', 'Initial mass of ethanol', 500., 2000., 'initial'),
+            parameter('fermenter.mass2', 'Initial mass of water', 10000., 20000., 'initial'),
+            parameter('fermenter.mass3', 'Initial mass of glucose', 100., 2500., 'initial'),
+            parameter('fermenter.mass4', 'Initial mass of carbon dioxide', 5., 40., 'initial'),
+            parameter('fermenter.temperature', 'Initial temperature', 303., 308., 'initial'),
+            parameter('solve.F0', 'Initial liquid outlet flow rate', 0.2, 0.8, 'initial')],
+        'feeds': {'feed': ({'1': 0., '2': 0.9, '3': 0.005, '4': 0.}, {'1': 0.005, '2': 0.995, '3': 0.03, '4': 0.001})},
+        'fixed': {**COMMON, **unused('fermenter'),
+                  **{'molarMass%d' % i: ('constant', 'Molar mass of the species as the package reads it, rounded so that the stoichiometry conserves mass exactly.') for i in (1, 2, 3, 4)},
+                  'solve.halfSaturation': ('kinetics', FERMENTATION_MECHANISM),
+                  'solve.substrateInhibition': ('kinetics', FERMENTATION_MECHANISM),
+                  'solve.ethanolMaximum': ('kinetics', 'The ethanol concentration at which production stops completely (114 g/L, Ghose and Tyagi 1979). It is the '
+                                                       'declared domain of the rate, not an operating choice.')},
+        'limits': FERMENTER_LIMITS,
+        'dynamicStops': ('fermenter.pressure minimum', 'solve.Pout maximum'),
+        'review': 'Independent review pending.'},
     'mixer-ethanol-water-process': liquid_unit('mixer', 'process', ('ethanol', 'water'), None),
     'mixer-esterification': liquid_unit('mixer', 'small', ESTERIFICATION, None),
     'splitter-ethanol-water-process': liquid_unit('splitter', 'process', ('ethanol', 'water'), (0.05, 0.05)),

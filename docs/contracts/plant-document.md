@@ -44,8 +44,11 @@ A quantity is `{text, unit}`: the number as typed and its unit. Null means not g
 | `heater`, `cooker` | `heated-tank`: a stirred heated tank that holds liquid only | heat duty **or** temperature, pressure, vessel cross-section | heat duty or temperature |
 | `stirred_reactor` | `jacketed-cstr` | jacket temperature, jacket heat transfer (UA), pressure, vessel cross-section | the first two |
 | `flash_drum` | `two-phase-drum`: heated, vapour and liquid in equilibrium | heat duty **or** temperature, pressure, vessel cross-section | one of the first two, and the pressure |
+| `fermenter` | `fermenter`: continuous, dissolved sugar to ethanol and carbon dioxide in the liquid, the gas leaving with the vapour withdrawal | heat duty **or** temperature, pressure, vessel cross-section | the pressure |
 | `mixer` | `liquid-mixer`: joins two or three liquid streams without heat exchange | pressure, vessel cross-section | none; at least two inlets |
 | `splitter` | `liquid-splitter`: divides a liquid stream in two at a given fraction, without heat exchange | `split_fraction`, pressure, vessel cross-section | `split_fraction` |
+
+A `stirred_reactor` and a `fermenter` add the substances of their own unit to what can reach the equipment below them: what enters a reacting block is not what leaves it. The volume and the residence time of a fermenter are results, not conditions, and its liquid outlet carries the leftover sugar and the dissolved carbon dioxide, so it only feeds units published for the same four species, package and formation reference.
 
 Any other equipment is `unavailable`, with its reason. A condition that a unit calculates instead of taking, such as the temperature of a mixer, is refused, not ignored. A unit fits when it was published with the property package of the plant, covers every substance that reaches the equipment and takes the flow of the raw material.
 

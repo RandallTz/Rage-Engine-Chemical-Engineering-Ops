@@ -52,7 +52,14 @@ def declarations(model, owner):
             # elemental/charge premises rather than only the kinetic formula.
             # Unevaluated zero products can produce inconsistent SymPy
             # assumptions; absent elements contribute no term to this sum.
-            terms = [sp.Mul(sp.Integer(row[c]), coefficient(reaction['stoichiometry'][c]), evaluate=False) for c in masses if row[c] != 0]
+            # Neither does a component that does not take part in the reaction
+            # (31 December 2026): the water of a fermentation is a component of
+            # the volume with a zero stoichiometric coefficient, and its
+            # unevaluated `count * 0` carried both `even` and `zero: False`.
+            # A reaction of the nine published units has no zero coefficient,
+            # so no published element row changes.
+            terms = [sp.Mul(sp.Integer(row[c]), coefficient(reaction['stoichiometry'][c]), evaluate=False)
+                     for c in masses if row[c] != 0 and coefficient(reaction['stoichiometry'][c]) != 0]
             graph.add(key, sp.Add(*terms, evaluate=False), 0, 'Declared '+element+' conservation', 'declared_condition',
                       family='matter', kind='constraint')
             element_ids.append(key)

@@ -75,6 +75,7 @@
     ],
     "group-6": [
       "test_demo02_drum.py",
+      "test_fermenter_unit.py",
       "test_f5_second_law_execution.py",
       "test_f5_stream_relations.py",
       "test_package_stream_relations.py"
@@ -182,6 +183,7 @@
       "test_indexed_execution_contract.py",
       "test_isobaric_bubble_edge.py",
       "test_kinetic_reactions.py",
+      "test_saturation_kinetics.py",
       "test_legacy_reference_data.py",
       "test_m1_coupled_acceptance.py",
       "test_mathematical_domains.py",
@@ -411,6 +413,8 @@
     "test_permanent_gases.py": 5,
     "test_literature_species.py": 3,
     "test_solvent_solute_package.py": 3,
+    "test_saturation_kinetics.py": 42,
+    "test_fermenter_unit.py": 290,
     "test_gas_outlet.py": 170,
     "test_vented_pot.py": 105,
     "test_preparation_cache.py": 30.67,

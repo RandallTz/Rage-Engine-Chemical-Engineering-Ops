@@ -35,6 +35,13 @@ EQUIPMENT = {
         'ports': {'feed': 'feed', 'vapour': 'vapour', 'liquid': 'liquid'}, 'heat': 'heat',
         'conditions': {'duty': 'solve.Q', 'pressure': 'drum.pressure', 'cross_section': 'solve.A'}, 'required': ('pressure',),
         'wanted': {'temperature': 'duty'}, 'computed': {}},
+    'fermenter': {
+        'unit': 'fermenter', 'calculatedAs': 'a continuous fermenter whose dissolved sugar becomes ethanol and carbon dioxide in the liquid, '
+                                             'with the carbon dioxide leaving in the vapour and the heat of fermentation removed',
+        'ports': {'inlet': 'feed', 'outlet': 'liquid', 'gas': 'vapour'}, 'heat': 'cooling',
+        'conditions': {'duty': 'solve.Q', 'pressure': 'fermenter.pressure', 'cross_section': 'solve.A'},
+        'required': ('pressure',), 'wanted': {'temperature': 'duty'},
+        'computed': {'volume': SIZE, 'time': 'The residence time is a result here: it follows from the flow and the liquid holdup.'}},
     'mixer': {
         'unit': 'liquid-mixer', 'calculatedAs': 'a stirred vessel that joins liquid streams without heat exchange',
         'ports': {'inlet1': 'feed', 'inlet2': 'feed2', 'inlet3': 'feed3', 'outlet': 'liquid'}, 'heat': None,

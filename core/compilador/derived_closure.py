@@ -840,7 +840,18 @@ def reaction_limit(system, closure, times, values):
         return _eos_reaction_limit(closure, config, NU, n0, np.asarray(n), temperature, pressure, float(times[-1]), open_material)
     kind = 'liquido' if (closure.single and closure.kind == 'liquid') or closure.liquid_only else None
     if kind is None:
-        raise LoweringError('unsupported_reaction_phase', 'The equilibrium-limit check covers single-phase package volumes.')
+        # A reacting volume that also holds a vapour (the fermenter of the liquor plant, 31 December 2026). The
+        # certified limit of `core.reactions.chemical_equilibrium` is the equilibrium of ONE phase at a given T, P
+        # and inventory; with a second phase present the chemical equilibrium and the phase split have to be
+        # solved together, which no solver here does. The state is still integrated and every other check still
+        # runs: what is missing is this diagnostic, so it is reported as not covered instead of refusing the
+        # result. A reacting two-phase equilibrium limit is a pending item of the roadmap.
+        return None, {'volumeId': closure.owner, 'time': float(times[-1]), 'T': temperature, 'P': pressure,
+                      'reactions': [r['id'] for r in config['reactions']], 'finalAmounts': [float(v) for v in n],
+                      'anchor': closure.anchor, 'covered': False,
+                      'reason': ('The equilibrium-limit check covers single-phase package volumes. This volume holds more than one '
+                                 'phase, so the distance to chemical equilibrium is not measured here; the kinetic state, the '
+                                 'package closure and the conservation checks are unaffected.')}
     provider = ce.PackagePhase(mezclas.Sistema(bridge.PACKAGE_ALIASES.get(closure.package, closure.package), closure.species,
                                                solo_liquido=closure.liquid_only), kind, anchor=closure.anchor)
     A = _element_rows(closure, config)

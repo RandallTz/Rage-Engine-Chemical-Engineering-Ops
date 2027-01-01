@@ -246,7 +246,9 @@ def _reaching(plant, block, chosen, raws):
             elif row['from']['block'] not in above:
                 above.add(row['from']['block'])
                 pending.append(row['from']['block'])
-    species = set().union(*(raws[m]['moles'] or () for m in feeds), *(_cas(chosen[b]) for b in above if b in chosen and plant.blocks[b]['kind'] == 'stirred_reactor'))
+    # A reacting block adds the species of its own unit: what enters it is not what leaves it.
+    species = set().union(*(raws[m]['moles'] or () for m in feeds),
+                          *(_cas(chosen[b]) for b in above if b in chosen and plant.blocks[b]['kind'] in ('stirred_reactor', 'fermenter')))
     flows = [raws[m]['flow'] for m in feeds]
     leaving = [row['from']['block'] for row in (*plant.connections, *plant.products)]
     return species, None if None in flows else math.fsum(flows), any(leaving.count(b) > 1 for b in above), bool(plant.circulating & {block, *above})
