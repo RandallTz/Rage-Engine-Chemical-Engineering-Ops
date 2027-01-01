@@ -14,7 +14,15 @@ Independent references, written here with their sources, never read from the cod
   1. The check value of IAPWS G7-04 (2004) itself, table 4: ln(k_H/GPa) = -1.7508 for CO2 in H2O at 300 K. The
      test evaluates eq. 3 and eq. 4 from coefficients written out here and compares both with the package.
 
-  2. The recommended mole-fraction solubility of CO2 in PURE ETHANOL at a partial pressure of 101.3 kPa,
+  2. The measured solubility of CO2 in ETHANOL-WATER SOLVENTS: I. Dalmolin, E. Skovroinski, A. Biasi,
+     M.L. Corazza, C. Dariva and J.V. Oliveira, "Solubility of carbon dioxide in binary and ternary mixtures
+     with ethanol and water", Fluid Phase Equilibria 245 (2006) 193-200, doi 10.1016/j.fluid.2006.04.017, as
+     published in NIST ThermoML. The points used here are written out in DALMOLIN below with the solvent
+     composition, the temperature, the total pressure and the measured x_CO2, exactly as tabulated. They are
+     what MEASURES the package's declared assumption (repairs H1, M4 and L3 of the review of 31 December
+     2026); no constant is fitted to them.
+
+  2b. The recommended mole-fraction solubility of CO2 in PURE ETHANOL at a partial pressure of 101.3 kPa,
      IUPAC-NIST Solubility Data Series vol. 50 (P.G.T. Fogg, 1992, "Carbon Dioxide in Non-aqueous Solvents at
      Pressures Less Than 200 kPa"), critical evaluation of carbon dioxide in alcohols:
          ln x_CO2 = -22.278 + 2027.1/(T/K) + 1.8521 ln(T/K),   277.9-333.4 K,   sd(x) = 1.56e-5
@@ -36,10 +44,27 @@ Independent references, written here with their sources, never read from the cod
      MISSES by about 15 % because UNIFAC Dortmund gives only a third of the measured heat of dissolving ethanol
      in water. That is a recorded property limit of the package, not a defect to tune away.
 
-What this test does NOT certify: that the linear Henry law holds above the 101.3 kPa where it is checked here
-(everything above it is a declared extrapolation), that the pure-water Henry constant is right for a solvent
-that holds ethanol (its error is measured here and declared, not corrected), that the ideal solute is right
-outside the 15 to 25 % w/w band of a mash, or any kinetics (gap 4).
+WHICH EXPECTED VALUES ARE THE PACKAGE'S OWN OUTPUT. Most assertions here compare the package with one of the
+four references above or with an identity (a derivative, a homogeneity, an exact reduction), and those are the
+tests that can fail for a reason. A few record a number this package itself produced, because nothing
+independent exists to compare it with; each of those is marked `own output` on its own line, and a change in
+it means the package changed, not that it is wrong. They are: the reduced mash compositions of
+`FermenterFlash` beyond the independent flash's own residual, the liquid's h, s and v in
+`test_the_whole_liquid_is_reconstructed_and_certified`, the partial excess enthalpy of ethanol
+(-3716 J/mol, the number that explains the gap in the heat of fermentation), and the three data fingerprints
+of `test_the_existing_packages_keep_their_fingerprints`, which are literal sha256 digests recorded on
+31 December 2026 so that the test compares the code with that day and not with itself.
+
+What this test does NOT certify: that the linear Henry law holds above the 466 kPa and x_CO2 = 2.8e-3 where
+Dalmolin checks it, that the pure-water Henry constant is right for a solvent that holds ethanol (its error is
+measured here and the liquid is refused above mole fraction 0.1 of non-aqueous solvent, not corrected), that
+the ideal solute is right above the 1.54 mol/kg its record was measured over, or any kinetics (gap 4).
+
+IGNORED AND NOT MEASURED: the effect of the DISSOLVED SUGAR on the solubility of CO2. A salting-out of CO2 by
+glucose is a real effect and this package has none of it: the Henry constant depends on temperature alone, so
+a 20 % w/w mash and pure water dissolve the same CO2 at the same partial pressure. Dalmolin's ternary system
+is ethanol-water-CO2 with no sugar, so nothing here measures the size of that omission, and no test below
+should be read as bounding it.
 
 Run from the repository root:
     python tests/test_solvent_solute_package.py
@@ -160,6 +185,37 @@ def independent_flash(T, P, z, v_liquid, seed=0.05):
     return beta, x, y
 
 
+# Dalmolin et al. 2006 (reference 2): (x'_ethanol on the CO2-free solvent basis, T/K, total P/kPa, measured
+# x_CO2). Transcribed from the NIST ThermoML record of the paper; the solvent's own bubble pressure is removed
+# from the total pressure by this test before the Henry law is applied, so each row is a partial pressure.
+DALMOLIN = (
+    (0.00, 298.0, 100.920, 0.00059), (0.00, 298.0, 303.570, 0.00185), (0.00, 298.0, 465.994, 0.00284),
+    (0.00, 308.0, 108.519, 0.00052), (0.00, 308.0, 473.390, 0.00226),
+    (0.10, 298.0, 127.467, 0.00079), (0.10, 298.0, 217.038, 0.00134), (0.10, 298.0, 412.393, 0.00268),
+    (0.10, 308.0, 123.819, 0.00064), (0.10, 308.0, 407.934, 0.00218),
+    (0.25, 298.0, 121.894, 0.00110), (0.25, 298.0, 389.493, 0.00400),
+    (0.50, 298.0, 110.039, 0.00228), (0.50, 298.0, 353.523, 0.00787),
+    (0.75, 298.0, 96.157, 0.00301), (0.90, 298.0, 118.753, 0.00542), (1.00, 298.0, 93.118, 0.00575),
+)
+
+
+def dalmolin_ratio(row):
+    """measured x_CO2 / the x_CO2 this package gives at the same partial pressure of CO2.
+
+    The partial pressure is the measured total minus the solvent's own bubble pressure, which is computed from
+    the package's activity coefficients of the ethanol-water pair and the Wagner form written out above: the
+    pressure is a measured datum, the split between solvent vapour and CO2 is not."""
+    x_ethanol, T, P_kPa, measured = row
+    solvent = np.array([x_ethanol, 1.0 - x_ethanol])
+    if x_ethanol in (0.0, 1.0):
+        gamma = np.array([1.0, 1.0])
+    else:
+        gamma = np.exp(mz.Sistema(PACKAGE, [ETHANOL, WATER])._lngamma(T, solvent, [0, 1]))
+    bubble = sum(solvent[k] * gamma[k] * wagner_psat(c, T) for k, c in enumerate((ETHANOL, WATER)))
+    partial = P_kPa * 1e3 - bubble
+    return measured / (partial / pg.dissolved_gas(CO2, WATER).henry_constant(T))
+
+
 def amounts(mass_percent_ethanol, mass_percent_sugar, co2_per_mole, basis=100.0):
     """Moles of (ethanol, water, D-glucose, CO2) for a mash given as mass percentages, plus CO2 as a mole
     fraction of the sugar-bearing liquid."""
@@ -214,31 +270,70 @@ class HenryRecordOfCarbonDioxide(unittest.TestCase):
         with self.assertRaises(mz.FaltaParametro):
             mz.Sistema('ideal-gas-henry', [WATER, CO2])
 
-    def test_the_declared_ethanol_assumption_and_its_measured_size(self):
-        """The package uses the pure-water constant for the whole solvent; this is how wrong that is."""
+    def test_the_declared_ethanol_assumption_measured_against_dalmolin(self):
+        """How wrong the pure-water constant is in an ethanol-water solvent, MEASURED, not estimated.
+
+        Repair M4: the first version of this test declared the size of the assumption from two guesses, a
+        logarithmic and a linear mixing of the two pure-solvent solubilities. Neither reproduces the measured
+        value (at x' = 0.1 they predict 1.28 and 2.08 against a measured 1.04 to 1.17), so both are withdrawn
+        and every number below is a ratio of Dalmolin's own data to this package."""
+        by_solvent = {}
+        for row in DALMOLIN:
+            by_solvent.setdefault((row[0], row[1]), []).append(dalmolin_ratio(row))
+        observed = {k: (min(v), max(v)) for k, v in by_solvent.items()}
+        # pure water, the record itself: the linear law to 1-2 % at 298 K and to 6 % at 308 K (repair L3)
+        self.assertAlmostEqual(observed[(0.00, 298.0)][0], 1.00, delta=0.02)
+        self.assertAlmostEqual(observed[(0.00, 298.0)][1], 1.02, delta=0.02)
+        self.assertLessEqual(observed[(0.00, 308.0)][1], 1.07)
+        # mole fraction 0.1 of ethanol, the declared ceiling: 4 to 9 % low at 298 K, 15 to 17 % at 308 K
+        self.assertAlmostEqual(observed[(0.10, 298.0)][0], 1.04, delta=0.02)
+        self.assertAlmostEqual(observed[(0.10, 298.0)][1], 1.09, delta=0.02)
+        self.assertAlmostEqual(observed[(0.10, 308.0)][0], 1.15, delta=0.03)
+        self.assertAlmostEqual(observed[(0.10, 308.0)][1], 1.17, delta=0.03)
+        # and how fast it grows above the ceiling, which is why the ceiling is there
+        self.assertAlmostEqual(observed[(0.25, 298.0)][0], 1.57, delta=0.05)
+        self.assertAlmostEqual(observed[(0.50, 298.0)][0], 3.66, delta=0.10)
+        self.assertAlmostEqual(observed[(1.00, 298.0)][0], 11.12, delta=0.20)
+        # two independent sources agree at the far end: Dalmolin's pure ethanol and SDS vol. 50's 11.85
         self.assertAlmostEqual(sds50_ethanol_solubility(T0), SDS50_TABLE1_298, delta=2e-5)
         self.assertLessEqual(SDS50_RANGE[0], T0)
         self.assertLessEqual(T0, SDS50_RANGE[1])
-        in_water = ATM / self.record.henry_constant(T0)
-        in_ethanol = sds50_ethanol_solubility(T0)
-        ratio = in_ethanol / in_water
+        ratio = sds50_ethanol_solubility(T0) / (ATM / self.record.henry_constant(T0))
         self.assertAlmostEqual(ratio, 11.85, delta=0.05)
-        # a finished mash at 10 % w/w ethanol
-        x_ethanol = (10.0 / M[ETHANOL]) / (10.0 / M[ETHANOL] + 90.0 / M[WATER])
-        self.assertAlmostEqual(x_ethanol, 0.041641, delta=1e-5)
-        linear = (1.0 - x_ethanol) * in_water + x_ethanol * in_ethanol
-        logarithmic = in_water * ratio ** x_ethanol
-        self.assertAlmostEqual(linear / in_water - 1.0, 0.452, delta=0.01)
-        self.assertAlmostEqual(logarithmic / in_water - 1.0, 0.108, delta=0.01)
-        # the package reports the pure-water value: the gap above is declared, not corrected
+        self.assertLess(abs(ratio / observed[(1.00, 298.0)][0] - 1.0), 0.08)
+        # the package reports the pure-water value: the gap above is declared and bounded, not corrected
         system = mz.Sistema(PACKAGE, SPECIES)
         self.assertAlmostEqual(system.esp[3].henry_constant(T0), self.record.henry_constant(T0), places=12)
+        # a finished mash at 10 % w/w ethanol sits well inside the ceiling
+        x_ethanol = (10.0 / M[ETHANOL]) / (10.0 / M[ETHANOL] + 90.0 / M[WATER])
+        self.assertAlmostEqual(x_ethanol, 0.041641, delta=1e-5)
+        self.assertLess(x_ethanol, mz.LIMITE_SOLVENTE_NO_ACUOSO)
 
     def test_the_declared_limit_of_the_linear_law(self):
         self.assertEqual(pg.DILUTE_LIMITS[(CO2, WATER)], 2e-3)
         self.assertEqual(self.record.limite_dilucion, 2e-3)
         self.assertIsNone(pg.dissolved_gas(NITROGEN, WATER).dilute_limit)
         self.assertEqual(pg.dissolved_gas(NITROGEN, WATER).limite_dilucion, pg.DILUTE_LIMIT)
+        # repair L3: the cap is inside measured territory. Dalmolin reaches x_CO2 = 2.84e-3 at 466 kPa and the
+        # linear law is still within 2 % there, so 2e-3 is not an extrapolation at either end.
+        highest = max(row[3] for row in DALMOLIN if row[0] == 0.0)
+        self.assertGreater(highest, self.record.limite_dilucion)
+        self.assertAlmostEqual(highest, 2.84e-3, delta=1e-5)
+
+    def test_the_effect_of_the_sugar_on_the_gas_is_ignored_and_unmeasured(self):
+        """Declared omission: the Henry constant does not see the dissolved sugar at all.
+
+        A salting-out of CO2 by glucose is real and this package has none of it. Nothing here measures the
+        size of that omission: Dalmolin's system carries no sugar, and no other source in this test does."""
+        system = mz.Sistema(PACKAGE, SPECIES)
+        record = system.esp[3]
+        self.assertEqual(record.henry_constant(305.0), pg.dissolved_gas(CO2, WATER).henry_constant(305.0))
+        # the same partial pressure over a 20 % w/w mash and over pure water gives the same dissolved amount
+        mash = system.equilibrio_TP(305.0, 1e5, amounts(5.0, 20.0, 2e-3))
+        liquid = next(f for f in mash.fases if f.tipo == 'liquido')
+        vapour = next(f for f in mash.fases if f.tipo == 'vapor')
+        partial = mash.P * vapour.x[3]
+        self.assertAlmostEqual(liquid.x[3] * record.henry_constant(mash.T) / partial, 1.0, delta=3e-3)
 
 
 class ExcessGibbsOfSolventsAndSolutes(unittest.TestCase):
@@ -386,18 +481,26 @@ class ReductionToThePublishedPackages(unittest.TestCase):
             self.assertAlmostEqual(activity / published[percent] - 1.0, error[percent], delta=1e-4)
 
     def test_the_existing_packages_keep_their_fingerprints(self):
-        """Nothing in the published packages moved: their data fingerprints are recorded here."""
-        fingerprints = {}
-        for package, species in (('unifac-dortmund-public', [ETHANOL, WATER]),
-                                 ('ideal-gas-henry', [WATER, NITROGEN]),
-                                 ('mezcla-ideal', [ETHANOL, WATER])):
-            fingerprints[package] = mz.Sistema(package, species).huella()
-        # the same systems built again must agree, and none of them may equal the new package's
-        for package, species in (('unifac-dortmund-public', [ETHANOL, WATER]),
-                                 ('ideal-gas-henry', [WATER, NITROGEN]),
-                                 ('mezcla-ideal', [ETHANOL, WATER])):
-            self.assertEqual(mz.Sistema(package, species).huella(), fingerprints[package])
-        self.assertNotIn(mz.Sistema(PACKAGE, [ETHANOL, WATER]).huella(), set(fingerprints.values()))
+        """Nothing in the published packages moved: these digests are LITERAL, recorded 31 December 2026.
+
+        Repair: the first version computed every fingerprint from the code and then compared the code with
+        itself, which cannot fail. The four digests below were taken from the working tree of 31 December 2026
+        and are written out here, so the test compares the code with that day. They are `own output` in the
+        sense of the module docstring: a change means a package's DATA changed, which for the three published
+        ones is a regression and for the fourth is a new version of this package."""
+        recorded = {
+            ('unifac-dortmund-public', (ETHANOL, WATER)):
+                'sha256:586bd55cc460051db53494c297bbbdfcee660e4998bec025167e890e7cc3c02d',
+            ('ideal-gas-henry', (WATER, NITROGEN)):
+                'sha256:c4eafcee9b3ea61ba7f06701eb995578da69d9eb43c62dadd08b5cd560e44f45',
+            ('mezcla-ideal', (ETHANOL, WATER)):
+                'sha256:5ab6eca704bb40f3c9f8103b815ffdf60ea2435f1c40047f3f9674dda5123e16',
+            (PACKAGE, (ETHANOL, WATER)):
+                'sha256:795e7ad0db7c23e6b4586e26c69c0b7008d15a435217a44243af91774931a201',
+        }
+        for (package, species), digest in recorded.items():
+            self.assertEqual(mz.Sistema(package, list(species)).huella(), digest, package)
+        self.assertEqual(len(set(recorded.values())), len(recorded))
 
 
 class FermenterFlash(unittest.TestCase):
@@ -549,6 +652,203 @@ class DeclaredLimits(unittest.TestCase):
         self.assertGreaterEqual(system.T_rango[1], 308.0)
         with self.assertRaises(mz.FueraDeAlcance):
             system.dominio(320.0, 1e5)
+
+
+class RepairsOfTheIndependentReview(unittest.TestCase):
+    """The findings of the review of 31 December 2026, each with the behaviour that replaced it.
+
+    Every test here states what the package DID before the repair, so that the test is a record of the defect
+    and not only of the fix. The findings are H1 (the pure-water constant at any ethanol content), M1 (the
+    aqueous anchor in a package that is not ideal for the solute), M2 (the UV, seeded PH and TV routes with a
+    non-volatile species), M3 (limits checked only in the flash) and L2 (no limit on the sugar)."""
+
+    def setUp(self):
+        self.system = mz.Sistema(PACKAGE, SPECIES)
+        self.mash = amounts(5.0, 20.0, 2e-3)
+
+    # --- H1 ----------------------------------------------------------------------------------------------
+    def test_h1_a_liquid_with_no_water_at_all_is_refused(self):
+        """Before: a flash of ethanol and CO2 alone certified, with water's Henry constant and no water."""
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            self.system.equilibrio_TP(305.0, 1e5, np.array([1.0, 0.0, 0.0, 0.05]))
+        self.assertTrue(raised.exception.datos.get('sin_agua') or
+                        raised.exception.datos.get('limite_dilucion'))
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            self.system.mu('liquido', 305.0, 1e5, np.array([0.9995, 0.0, 0.0, 5e-4]), [0, 1, 2, 3])
+        self.assertTrue(raised.exception.datos['sin_agua'])
+
+    def test_h1_the_solvent_ceiling_is_located_and_carries_its_source(self):
+        """Before: a solvent of 80 % ethanol was computed with the pure-water constant, silently."""
+        self.assertEqual(mz.LIMITE_SOLVENTE_NO_ACUOSO, 0.1)
+        self.assertIn('Dalmolin', mz.FUENTE_LIMITE_SOLVENTE)
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            self.system.equilibrio_TP(305.0, 1e5, np.array([0.8, 0.2, 0.0, 1e-4]))
+        self.assertTrue(raised.exception.datos['solvente_no_acuoso'])
+        self.assertIn('Dalmolin', raised.exception.mensaje)
+
+    def test_h1_the_ceiling_is_on_the_solute_free_basis_and_admits_a_finished_mash(self):
+        """A 10 % w/w mash is x' = 0.0416 of ethanol: inside. A 25 mol % solvent is outside."""
+        inside = self.system.equilibrio_TP(305.0, 1e5, amounts(10.0, 18.0, 1e-4))
+        liquid = next(f for f in inside.fases if f.tipo == 'liquido')
+        solvent = liquid.x[0] + liquid.x[1]
+        self.assertLess(liquid.x[0] / solvent, mz.LIMITE_SOLVENTE_NO_ACUOSO)
+        with self.assertRaises(mz.FueraDeAlcance):
+            self.system.fase('l', 'liquido', 305.0, 1e5, np.array([0.25, 0.745, 0.004, 0.001]), [0, 1, 2, 3])
+
+    # --- M1 ----------------------------------------------------------------------------------------------
+    def test_m1_the_aqueous_anchor_is_refused_where_the_solute_is_not_ideal(self):
+        """Before: `unifac-dortmund-public` took the aqueous record of the sugar and gave a potential
+        9.5 kJ/mol away from this package's, with no flag. Its ln gamma at infinite dilution is 5.47."""
+        unifac_system = mz.Sistema('unifac-dortmund-public', [ETHANOL, WATER, GLUCOSE])
+        lngamma = unifac_system._lngamma(T0, np.array([1e-9, 1.0 - 1e-9, 1e-12]), [0, 1, 2])
+        self.assertGreater(lngamma[2], 1.0)
+        with self.assertRaises(ce.ChemicalEquilibriumError) as raised:
+            ce.PackagePhase(unifac_system, 'liquido')
+        self.assertEqual(raised.exception.code, 'AQUEOUS_SOLUTE_NOT_IDEAL')
+        self.assertIn(GLUCOSE, raised.exception.detail['cas'])
+
+    def test_m1_every_package_that_is_ideal_for_the_solute_keeps_the_record(self):
+        """And they all give the SAME anchored potential, because the record is their standard state."""
+        n = np.array([2.0, 50.0, 1.25])
+        potentials = []
+        for package in (PACKAGE, 'mezcla-ideal'):
+            system = mz.Sistema(package, [ETHANOL, WATER, GLUCOSE])
+            self.assertTrue(system.soluto_ideal(2))
+            potentials.append(ce.PackagePhase(system, 'liquido').mu(305.0, 1e5, n)[2])
+        self.assertAlmostEqual(potentials[0] / potentials[1] - 1.0, 0.0, places=12)
+        self.assertFalse(mz.Sistema('unifac-dortmund-public', [ETHANOL, WATER]).soluto_ideal(0))
+        self.assertTrue(self.system.soluto_ideal(3))             # the dissolved gas is a solute too
+        self.assertFalse(self.system.soluto_ideal(0))            # ethanol is a solvent
+
+    def test_m1_unifac_does_assign_the_groups_of_the_sugar(self):
+        """The docstring of `catalogo.faltantes` said UNIFAC refused it for want of groups. It does not."""
+        self.assertEqual(catalogo.faltantes('unifac_dortmund', GLUCOSE), [])
+        self.assertEqual(catalogo.faltantes('unifac_original', GLUCOSE), [])
+        self.assertNotIn('refused by UNIFAC for want of groups', catalogo.faltantes.__doc__)
+
+    # --- M2 ----------------------------------------------------------------------------------------------
+    def test_m2_the_energy_and_volume_routes_answer_with_the_sugar_in_the_liquid(self):
+        """Before: UV raised a raw SinFaseVapor from its bracket, the seeded PH and UV raised
+        FaltaParametro instead of taking the certified route, and TV failed on the mash at 1 bar because its
+        search insisted on evaluating the state at 100 Pa."""
+        n = amounts(5.0, 18.0, 2e-3)
+        state = self.system.equilibrio_TP(305.0, 1e5, n)
+        self.assertEqual(len(state.fases), 2)
+        for closure, args in (('PH', (1e5, state.H)), ('UP', (1e5, state.U)),
+                              ('TV', (305.0, state.V)), ('UV', (state.U, state.V))):
+            got = getattr(self.system, 'equilibrio_' + closure)(*args, n)
+            self.assertAlmostEqual(got.T, 305.0, delta=1e-6, msg=closure)
+            self.assertAlmostEqual(got.P / 1e5, 1.0, delta=1e-6, msg=closure)
+            seeded = self.system.flash_rapido(closure if closure != 'TV' else 'TP',
+                                              *(args if closure != 'TV' else (305.0, 1e5)), n, state)
+            self.assertAlmostEqual(seeded.T, 305.0, delta=1e-6, msg='seeded ' + closure)
+
+    def test_m2_the_hot_bracket_of_uv_keeps_the_non_volatile_species_in_its_liquid(self):
+        """There is no all-vapour state, so the bound is the volatile part as a gas and the rest as liquid.
+        The same repair answers UV for `mezcla-ideal` with the sugar, which failed the same way."""
+        ideal = mz.Sistema('mezcla-ideal', [ETHANOL, WATER, GLUCOSE])
+        n = np.array([2.0, 50.0, 1.5])
+        state = ideal.equilibrio_TP(305.0, 4e3, n)
+        self.assertAlmostEqual(ideal.equilibrio_UV(state.U, state.V, n).T, 305.0, delta=1e-5)
+
+    def test_m2_a_single_liquid_still_has_no_determined_pressure(self):
+        """Not a repair: with one liquid phase, V is the liquid's own volume and an incompressible model
+        does not determine P. The refusal is located and was already declared."""
+        n = amounts(5.0, 18.0, 1e-5)
+        state = self.system.equilibrio_TP(305.0, 1e5, n)
+        self.assertEqual(len(state.fases), 1)
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            self.system.equilibrio_TV(305.0, state.V, n)
+        self.assertEqual(raised.exception.motivo, 'no_soportado')
+
+    # --- M3 ----------------------------------------------------------------------------------------------
+    def test_m3_the_limits_hold_outside_the_flash_as_well(self):
+        """Before: `mu`, `fase`, `PackagePhase` and `solve_extents` answered far outside every declared band,
+        because the only check lived in `_empaquetar`. The review measured x_CO2 = 0.04 certified."""
+        far = np.array([1.0, 5.0, 1.0, 3.0])                       # x_CO2 = 0.3, 150 times the cap
+        x = far / far.sum()
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            self.system.mu('liquido', 305.0, 1e5, x, [0, 1, 2, 3])
+        self.assertTrue(raised.exception.datos['limite_dilucion'])
+        with self.assertRaises(mz.FueraDeAlcance):
+            self.system.fase('l', 'liquido', 305.0, 1e5, far, [0, 1, 2, 3])
+        with self.assertRaises(mz.FueraDeAlcance):
+            ce.PackagePhase(self.system, 'liquido').mu(305.0, 1e5, far)
+        with self.assertRaises(mz.FueraDeAlcance):
+            ce.solve_extents(ce.PackagePhase(self.system, 'liquido'), [[2, 0, -1, 2]], far, 305.0, 1e5)
+
+    def test_m3_the_temperature_domain_holds_outside_the_flash_as_well(self):
+        """Before: `mu` and `fase` answered at 320 K with the system's domain ending at 313.15 K."""
+        x = self.mash / self.mash.sum()
+        for call in (lambda: self.system.mu('liquido', 320.0, 1e5, x, [0, 1, 2, 3]),
+                     lambda: self.system.fase('l', 'liquido', 320.0, 1e5, self.mash, [0, 1, 2, 3])):
+            with self.assertRaises(mz.FueraDeAlcance) as raised:
+                call()
+            self.assertTrue(raised.exception.datos['T_fuera'])
+        self.system.mu('liquido', 313.0, 1e5, x, [0, 1, 2, 3])     # inside: answered
+
+    def test_m3_the_flash_still_searches_freely_and_its_answer_is_checked(self):
+        """The guard is held during the iteration and cleared for the result, so a tangent-plane search may
+        visit a composition the package would refuse while the state it returns may not be one."""
+        state = self.system.equilibrio_TP(305.0, 1e5, self.mash)
+        liquid = next(f for f in state.fases if f.tipo == 'liquido')
+        self.assertLessEqual(liquid.x[3], pg.DILUTE_LIMITS[(CO2, WATER)])
+        self.assertFalse(self.system.__dict__.get('_omitir_limites', False))
+        with self.system._sin_limites():
+            self.system.mu('liquido', 320.0, 1e5, np.array([0.5, 0.2, 0.2, 0.1]), [0, 1, 2, 3])
+        self.assertFalse(self.system.__dict__.get('_omitir_limites', False))
+
+    def test_m3_the_published_dissolved_gas_package_is_left_exactly_as_it_was(self):
+        """Nitrogen and oxygen have the same hole. Closing it would change what `ideal-gas-henry` answers for
+        compositions it answers today, and nine published units rest on it, so it is reported, not repaired."""
+        henry = mz.Sistema('ideal-gas-henry', [WATER, NITROGEN])
+        outside = np.array([0.9, 0.1])                             # 50 times the module's dilute limit
+        self.assertGreater(outside[1], pg.DILUTE_LIMIT)
+        self.assertTrue(np.all(np.isfinite(henry.mu('liquido', 330.0, 1e5, outside, [0, 1]))))
+        self.assertTrue(math.isfinite(henry.fase('l', 'liquido', 330.0, 1e5, outside, [0, 1]).g))
+
+    # --- L2 ----------------------------------------------------------------------------------------------
+    def test_l2_the_sugar_has_a_limit_its_own_source_supports(self):
+        """Before: a liquid of 95 mol % sugar was computed from a record measured at infinite dilution.
+
+        The only concentration range in the record is the independent check of its heat capacity, 0.20 to
+        1.54 mol/kg (Tewari, Goldberg and Kishore 1993), so 1.54 mol/kg of solvent water is the limit."""
+        limit, source = catalogo.limite_molal(GLUCOSE)
+        self.assertEqual(limit, 1.54)
+        self.assertIn('Tewari', source)
+        self.assertIsNone(catalogo.limite_molal(ETHANOL))
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            self.system.equilibrio_TP(305.0, 1e5, np.array([0.0, 0.05, 0.95, 0.0]))
+        self.assertTrue(raised.exception.datos['limite_molal'])
+        self.assertIn('1.54 mol/kg', raised.exception.mensaje)
+
+    def test_l2_where_the_limit_falls_on_the_declared_band_of_a_mash(self):
+        """1.54 mol/kg of WATER is 21.7 % w/w in a sugar-and-water solution and 20.6 % w/w beside 5 % w/w of
+        ethanol, so the roadmap's declared 15-25 % w/w band narrows to 15-20.6 % at that ethanol content."""
+        limit = catalogo.limite_molal(GLUCOSE)[0]
+        for percent, molality, inside in ((15.0, 1.041, True), (20.0, 1.480, True), (25.0, 1.982, False)):
+            n = amounts(5.0, percent, 1e-5)
+            got = n[2] / (n[1] * catalogo.M_AGUA_REFERENCIA)
+            self.assertAlmostEqual(got, molality, delta=2e-3, msg=str(percent))
+            self.assertEqual(got <= limit, inside, msg=str(percent))
+        mass = limit * M[GLUCOSE] * 1e3                            # grams of sugar per kg of water
+        self.assertAlmostEqual(mass / (1e3 + mass), 0.217, delta=0.001)
+        ceiling = 1e3 * limit * M[GLUCOSE] * 95.0 / (1e3 + limit * M[GLUCOSE] * 1e3)
+        self.assertAlmostEqual(ceiling, 20.63, delta=0.02)
+        inside_state = self.system.equilibrio_TP(305.0, 1e5, amounts(5.0, 20.0, 1e-5))
+        self.assertEqual(len(inside_state.fases), 1)
+        with self.assertRaises(mz.FueraDeAlcance):
+            self.system.equilibrio_TP(305.0, 1e5, amounts(5.0, 25.0, 1e-5))
+
+    def test_l1_the_molar_mass_ratio_of_the_solvent_is_computed_not_guessed(self):
+        """Before: the provenance said 1.15 and 0.35 kJ/mol. Neither follows from the two molar masses."""
+        mean = 1.0 / (0.10 / M[ETHANOL] + 0.90 / M[WATER])
+        self.assertAlmostEqual(mean, 19.183e-3, delta=1e-6)
+        ratio = mean / M[WATER]
+        self.assertAlmostEqual(ratio, 1.0648, delta=1e-4)
+        self.assertAlmostEqual(md.R * 305.0 * math.log(ratio), 159.2, delta=1.0)
+        self.assertIn('1.0648', catalogo.ESTADO_REFERENCIA_ACUOSO)
+        self.assertNotIn('1.15 times', catalogo.ESTADO_REFERENCIA_ACUOSO)
 
 
 class FormationReferencesOfBothSolutes(unittest.TestCase):
