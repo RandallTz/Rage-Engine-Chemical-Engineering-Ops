@@ -203,14 +203,16 @@ def no_volatil(cas):
 # DECLARED LIMIT. m0 is a molality in kilograms of WATER, while the mole fraction of the package is over the whole
 # liquid, water and ethanol together. The conversion above is therefore exact for the solute at infinite dilution
 # in pure water and approximate for a solvent that also holds ethanol: at the 10 % w/w ethanol of a finished mash
-# the mean molar mass of the solvent is 1.15 times that of water, so the shift is in error by R T ln(1.15) = 0.14
-# R T, about 0.35 kJ/mol at 305 K. The roadmap (F8c) records this with the reaction it affects.
+# the mean molar mass of the solvent is 19.183 g/mol, 1.0648 times water's 18.01528, so the shift is in error by
+# R T ln(1.0648) = 0.06279 R T, 0.1592 kJ/mol at 305 K. (An earlier revision of this note said 1.15 and
+# 0.35 kJ/mol; that ratio was not computed from the two molar masses. The repair is recorded in the roadmap,
+# F8c finding L1.) The roadmap (F8c) records this with the reaction it affects.
 ESTADO_REFERENCIA_ACUOSO = (
     "Tabulated on the aqueous standard state (ao): m0 = 1 mol/kg of solvent water, solute behaving as at infinite "
     "dilution. Converted to the mole-fraction standard state of this engine by mu^0_x = mu^0_m - R T ln(M_w m0), "
     "which keeps the formation enthalpy and lowers the standard entropy by R ln(1/(M_w m0)) = 33.39533 J/(mol K). "
-    "Exact for pure water; at 10 % w/w ethanol the solvent's mean molar mass is 1.15 times water's, so the shift "
-    "is about 0.35 kJ/mol out at 305 K (roadmap F8c).")
+    "Exact for pure water; at 10 % w/w ethanol the solvent's mean molar mass is 19.183 g/mol, 1.0648 times "
+    "water's, so the shift is 0.1592 kJ/mol out at 305 K (roadmap F8c).")
 MOLALIDAD_REFERENCIA = 1.0          # mol/kg of solvent water, the (ao) standard state
 M_AGUA_REFERENCIA = 18.01528e-3     # kg/mol (chemicals.identifiers.MW), the solvent of that standard state
 
@@ -245,6 +247,34 @@ def formacion_acuosa(cas):
 T0_REFERENCIA = 298.15          # K, the temperature the formation data above are tabulated at
 
 
+# F8c repair L2 (1 January 2027) - HOW CONCENTRATED THE IDEAL SOLUTE MAY BE.
+#
+# The literature record of a non-volatile solute is a STANDARD-STATE partial molar quantity: the volume at
+# infinite dilution and the heat capacity of the (ao) state. Used as the pure-liquid datum of an ideal solute,
+# it says nothing beyond the concentrations its own source measured. For D-glucose the only concentration range
+# in the record is the independent check of the heat capacity, the apparent molar C0p over 0.20 to 1.54 mol/kg
+# (Tewari, Goldberg and Kishore 1993, quoted in the cp_L note above); the volume and the formation data are at
+# infinite dilution with no upper concentration at all. So 1.54 mol/kg OF SOLVENT WATER is the highest molality
+# any datum of this species was measured at, and the package refuses a liquid above it instead of extrapolating.
+#
+# In mass terms 1.54 mol/kg of water is 277.4 g of glucose per kg of water, 21.7 % w/w of the solution, so a
+# fermenter mash of 15 to 20 % w/w (1.00 to 1.39 mol/kg) is inside the band and one of 25 % w/w (1.85 mol/kg)
+# is NOT: the roadmap's declared 15-25 % w/w band narrows to 15-21.7 % w/w. The limit is a molality in water,
+# not a mole fraction, because that is the variable the source reports; the package computes
+# m = x_solute / (x_water * M_w) from the liquid it is given.
+LIMITE_MOLAL = MappingProxyType({
+    "50-99-7": (1.54, "Tewari, Goldberg and Kishore 1993, apparent molar C0p of D-glucose(aq) over 0.20 to "
+                      "1.54 mol/kg, the only measured concentration range in this species' record; the partial "
+                      "molar volume and the formation data are at infinite dilution."),
+})
+
+
+def limite_molal(cas):
+    """(molality [mol/kg of water], source) above which the literature record of `cas` is an extrapolation, or
+    None when the species declares no such limit. See LIMITE_MOLAL."""
+    return LIMITE_MOLAL.get(cas)
+
+
 # Datos puros que necesita un paquete de mezcla, por especie (id, magnitud, unidad SI)
 DATOS_PUROS_MEZCLA = (
     ("masa_molar", "masa molar", "kg/mol"),
@@ -276,7 +306,11 @@ def faltantes(liquido, cas, paquete_id=None, solo_liquido=False):
     A species of REGISTRO_LITERATURA passes through this same rule: its per-species data are the literature
     records of DATOS_PUROS_LITERATURA instead of Psat and the ideal-gas cp (mezclas_datos.datos_puros_faltantes
     checks the record), and the per-package requirements below (UNIFAC group assignment, the NRTL-LLE pair)
-    still apply unchanged, so D-glucose is admitted by the ideal liquid and refused by UNIFAC for want of groups."""
+    still apply unchanged. D-glucose therefore passes BOTH the ideal liquid and UNIFAC: the Dortmund and original
+    tables do assign its groups (repair M1 of the F8c review, 1 January 2027 - an earlier revision of this
+    docstring said UNIFAC refused it for want of groups, which `faltantes('unifac_dortmund', '50-99-7')` does
+    not do). What a UNIFAC package does NOT give it is an activity coefficient of one, so its AQUEOUS formation
+    record is not valid there; `core.reactions.chemical_equilibrium` refuses that combination, not this rule."""
     nombre = paquete_id or liquido
     if liquido == "iapws95":
         if cas != CAS_AGUA:
