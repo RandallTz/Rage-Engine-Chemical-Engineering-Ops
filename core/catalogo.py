@@ -247,26 +247,68 @@ def formacion_acuosa(cas):
 T0_REFERENCIA = 298.15          # K, the temperature the formation data above are tabulated at
 
 
-# F8c repair L2 (1 January 2027) - HOW CONCENTRATED THE IDEAL SOLUTE MAY BE.
+# F8e repair R5 (1 January 2027) - HOW CONCENTRATED THE IDEAL SOLUTE MAY BE, AND WHY.
 #
-# The literature record of a non-volatile solute is a STANDARD-STATE partial molar quantity: the volume at
-# infinite dilution and the heat capacity of the (ao) state. Used as the pure-liquid datum of an ideal solute,
-# it says nothing beyond the concentrations its own source measured. For D-glucose the only concentration range
-# in the record is the independent check of the heat capacity, the apparent molar C0p over 0.20 to 1.54 mol/kg
-# (Tewari, Goldberg and Kishore 1993, quoted in the cp_L note above); the volume and the formation data are at
-# infinite dilution with no upper concentration at all. So 1.54 mol/kg OF SOLVENT WATER is the highest molality
-# any datum of this species was measured at, and the package refuses a liquid above it instead of extrapolating.
+# WHAT THE LIMIT IS FOR. The package treats a dissolved non-volatile solute as IDEAL in mole fraction, so the
+# quantity that decides how far it may be trusted is the ACTIVITY, not whichever datum happens to have the
+# narrowest measured range. The F8c version got this wrong: it took the 1.54 mol/kg of the apparent molar heat
+# capacity (Tewari, Goldberg and Kishore 1993) as the limit of the whole record, which refused a 25 % w/w mash
+# - inside the fermenter scope - and gave a reason that has nothing to do with the assumption being made. The
+# second independent review said so, and it is right.
 #
-# In mass terms 1.54 mol/kg of water is 277.4 g of glucose per kg of water, 21.7 % w/w of the solution, so a
-# fermenter mash of 15 to 20 % w/w (1.00 to 1.39 mol/kg) is inside the band and one of 25 % w/w (1.85 mol/kg)
-# is NOT: the roadmap's declared 15-25 % w/w band narrows to 15-21.7 % w/w. The limit is a molality in water,
-# not a mole fraction, because that is the variable the source reports; the package computes
-# m = x_solute / (x_water * M_w) from the liquid it is given.
+# THE MEASURED ACTIVITY. Goldberg and Tewari 1989, table 6, fit the isopiestic data of Stokes and Robinson and
+# others to 10 mol/kg; `tests/test_literature_species.py` derives the water activity from those parameters,
+# independently of this code, and compares it with the ideal-solution activity this package gives. The relative
+# error of the ideal assumption, derived here from that fit and verified against it:
+#
+#     % w/w    mol/kg     measured a_w    ideal a_w    relative error
+#       10     0.6167       0.988758       0.989011       0.0256 %
+#       15     0.9795       0.981933       0.982659       0.0739 %
+#       20     1.3877       0.974002       0.975610       0.1651 %
+#       25     1.8502       0.964672       0.967742       0.3183 %
+#       30     2.3789       0.953609       0.958905       0.5554 %
+#       35     2.9889       0.940452       0.948906       0.8989 %
+#       40     3.7005       0.924874       0.937501       1.3653 %
+#       50     5.5507       0.885672       0.909092       2.6444 %
+#
+# THE LIMIT IS 30 % w/w = 2.3789 mol/kg OF SOLVENT WATER, where the ideal assumption is still good to 0.56 %
+# against the measurement, which is the size this repository already declares for it. The fit reaches 10 mol/kg
+# (64.3 % w/w) and the error there is not measured by anything here, so the cut is where the declared size
+# stops being small, not where the source stops: at 50 % w/w the ideal activity is 2.6 % out, which no part of
+# this engine's scope tolerates. The whole 15-25 % w/w band of the fermenter is inside the limit, as it was
+# meant to be.
+#
+# WHAT IS AN EXTRAPOLATION INSIDE THE LIMIT, AND RECORDED RATHER THAN REFUSED. Above 1.54 mol/kg (21.7 % w/w)
+# the apparent molar heat capacity is an extrapolation of its own source's range, so h and s of the solute carry
+# that extrapolation between 1.54 and 2.3789 mol/kg. It is declared in LIMITE_EXTRAPOLACION and is not refused,
+# because cp enters the enthalpy and the entropy and not the activity, which is the assumption this package
+# rests on. The partial molar volume and the formation data are at infinite dilution with no upper
+# concentration at all.
+#
+# The limit is a molality in water, not a mole fraction, because that is the variable both sources report; the
+# package computes m = x_solute / (x_water * M_w) from the liquid it is given.
 LIMITE_MOLAL = MappingProxyType({
-    "50-99-7": (1.54, "Tewari, Goldberg and Kishore 1993, apparent molar C0p of D-glucose(aq) over 0.20 to "
-                      "1.54 mol/kg, the only measured concentration range in this species' record; the partial "
-                      "molar volume and the formation data are at infinite dilution."),
+    "50-99-7": (2.3789, "Goldberg and Tewari, J. Phys. Chem. Ref. Data 18 (1989) 809, table 6: their excess-"
+                        "Gibbs fit of the isopiestic data reaches 10 mol/kg, and against it the ideal-solution "
+                        "water activity this package gives is 0.56 % out at 2.3789 mol/kg (30 % w/w), 1.37 % at "
+                        "3.70 and 2.64 % at 5.55. 2.3789 mol/kg is where the declared size of the ideal "
+                        "assumption stops being small."),
 })
+# Declared, not refused: a datum of the record whose own source was measured over a narrower range than
+# LIMITE_MOLAL, with the quantities it affects.
+LIMITE_EXTRAPOLACION = MappingProxyType({
+    "50-99-7": ((1.54, "cp_L, and through it h_L and s_L"),
+                ("Tewari, Goldberg and Kishore 1993, apparent molar C0p of D-glucose(aq) over 0.20 to "
+                 "1.54 mol/kg. Above that molality the heat capacity of the aqueous solute is an "
+                 "extrapolation; the activity, which is what the ideal-solute assumption is about, is bounded "
+                 "by LIMITE_MOLAL instead.")),
+})
+
+
+def limite_extrapolacion(cas):
+    """((molality, what it affects), source) above which a datum of the record is an extrapolation but the
+    species is still accepted, or None. See LIMITE_EXTRAPOLACION."""
+    return LIMITE_EXTRAPOLACION.get(cas)
 
 
 def limite_molal(cas):

@@ -33,6 +33,7 @@ ausentes (n_i = 0) no entran: no se evalua log(0).
 """
 
 import contextlib
+import contextvars
 import math
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -81,6 +82,11 @@ def _malla_ternaria():
             w.setflags(write=False)
             puntos.append(w)
     return puntos, MallaFija("ternaria", np.array(puntos))
+
+
+# F8e repair R6: per thread and per task, never an attribute of a shared `Sistema`. Holds the ids of the
+# systems whose search is running in this context; `Sistema._sin_limites` sets and resets it with a token.
+_EN_BUSQUEDA = contextvars.ContextVar("mezclas_en_busqueda", default=())
 
 
 def _trial_phase_amounts_parciales(log_amounts, totals, columnas):
@@ -725,19 +731,28 @@ class Sistema:
     # units rest on it, so it is left exactly as it is and reported instead (roadmap F8c, "Not repaired here").
     # `_limites_liquido` returns at once for every other package, so no existing result moves by one bit.
     #
-    # WHY THE FLASH IS EXEMPT. A tangent-plane search evaluates trial compositions all over the simplex, most
-    # of them far outside any declared band; refusing there would break the search instead of the answer. So
-    # the guard `_sin_limites` is held during a flash's own iteration, and the limits are applied to what it
-    # returns, in `_empaquetar`, and to every call that comes from outside.
-    @contextlib.contextmanager
-    def _sin_limites(self):
-        """The declared composition limits are not applied to the flash's own trial compositions."""
-        previo = self.__dict__.get("_omitir_limites", False)
-        self.__dict__["_omitir_limites"] = True
-        try:
-            yield
-        finally:
-            self.__dict__["_omitir_limites"] = previo
+    # WHY A SEARCH IS EXEMPT, AND WHAT EXACTLY IS CHECKED (F8e repairs R1, R2, R3, 1 January 2027).
+    #
+    # A tangent-plane search evaluates trial compositions all over the simplex, a TV search sweeps the pressure
+    # from one end of the domain to the other, a bracket walks to both ends of the temperature domain, and a
+    # Newton step may overshoot before it comes back. The first version held the guard during a flash but
+    # checked the limits inside `_empaquetar`, which builds EVERY intermediate state a search evaluates, not
+    # only the one it returns. The second independent review measured what that costs: `solve_extents` refused
+    # 10 of 12 fermentations whose END is at x_CO2 = 6e-5, because the path there passes through states that are
+    # not; unseeded UV and TV refused a closed vessel at 305 K and 1 bar for any CO2 above 0.11 mol, because
+    # their hot end at 5 bar dissolves all of it; PH and UP refused the same way under vacuum. Each refusal was
+    # a false one: the state asked for is inside every declared band.
+    #
+    # THE RULE IS NOW ONE SENTENCE: the guard is held for the whole of an operation, and the limits are applied
+    # to the state that operation RETURNS, always. `_limites_estado` does that at the boundary, so an
+    # intermediate state is never judged and an answer never escapes unjudged. `mu`, `fase` and `lv_ln_k` check
+    # their own argument when they are themselves the outermost call, which is how a direct evaluation is
+    # caught.
+    #
+    # WHY A CONTEXTVAR (R6). The guard used to be a plain attribute of the instance, so two threads sharing one
+    # `Sistema` saw each other's: a flash in one thread turned the limits off for the other, and a flash that
+    # raised inside `finally` could leave them off for good. A ContextVar is per thread and per task, and the
+    # token restores exactly the value this frame found.
 
     def soluto_ideal(self, i):
         """True when the liquid model of this package gives species `i` an activity coefficient of exactly one at
@@ -749,32 +764,60 @@ class Sistema:
             return i in self.liq.solutos
         return False
 
+    @contextlib.contextmanager
+    def _sin_limites(self):
+        """Hold the guard for the whole of an operation that iterates over states of its own."""
+        ficha = _EN_BUSQUEDA.set(_EN_BUSQUEDA.get() + (id(self),))
+        try:
+            yield
+        finally:
+            _EN_BUSQUEDA.reset(ficha)
+
+    def _buscando(self):
+        return id(self) in _EN_BUSQUEDA.get()
+
+    def _limites_estado(self, e):
+        """The declared limits applied to the state an operation RETURNS: every liquid phase it holds, at the
+        state's own temperature. Called at the boundary, with the guard already released, so an intermediate
+        state is never judged and an answer is never published unjudged (F8e, R1-R3)."""
+        if self.paquete.liquido != "solvent_solute" or not hasattr(e, "fases"):
+            return
+        todas = list(range(len(self.cas)))
+        for f in e.fases:
+            if f.tipo != "vapor":
+                self._limites_liquido("The liquid of the state returned", e.T, f.x, todas)
+
     def _limites_liquido(self, operacion, T, x, idx):
         """Fail closed when a LIQUID composition or temperature lies outside what the data of the solvent-plus-
         solute package were measured over. `x` is over the species of `idx`, in that order."""
-        if self.paquete.liquido != "solvent_solute" or self.__dict__.get("_omitir_limites", False):
+        if self.paquete.liquido != "solvent_solute" or self._buscando():
             return
         if not self.T_rango[0] <= T <= self.T_rango[1]:
             raise FueraDeAlcance("fuera_de_dominio", f"{operacion}: T = {T:.6g} K fuera del dominio del sistema "
                                  f"[{self.T_rango[0]:.6g}, {self.T_rango[1]:.6g}] K.", T_fuera=True)
         x = np.asarray(x, dtype=float)
-        # 1. the linear Henry law, per pair (the same cap `_empaquetar` applies to a flash result)
-        disuelto = float(sum(x[k] for k, i in enumerate(idx) if i in self.gases))
-        limite = min((self.gases[i].limite_dilucion for i in idx if i in self.gases), default=math.inf)
+        # F8e repair R7: only the gases this liquid ACTUALLY HOLDS. A declared gas whose amount is exactly zero
+        # contributes nothing to the dilution sum, and its Henry constant is not used, so the solvent that
+        # constant was measured in cannot bound this liquid either. Before this repair a system that merely
+        # DECLARED CO2 refused a solvent of half ethanol and half water holding none of it.
+        presentes = [i for k, i in enumerate(idx) if i in self.gases and x[k] > 0]
+        # 1. the linear Henry law, per pair
+        disuelto = float(sum(x[k] for k, i in enumerate(idx) if i in presentes))
+        limite = min((self.gases[i].limite_dilucion for i in presentes), default=math.inf)
         if disuelto > limite:
             raise FueraDeAlcance("no_soportado", f"{operacion}: the liquid holds a mole fraction {disuelto:.3g} of "
                                  f"dissolved gas, above the {limite:g} limit of the linear Henry law.",
                                  limite_dilucion=True)
         # 2. the solvent the Henry constant is measured in (H1)
         from core.termodinamica import permanent_gases as pg
-        if self.gases:
+        if presentes:
             pos = {i: k for k, i in enumerate(idx)}
             solvente = float(sum(x[k] for k, i in enumerate(idx) if i not in self.liq.solutos))
             iw = self.cas.index(pg.WATER) if pg.WATER in self.cas else None
             agua = float(x[pos[iw]]) if iw is not None and iw in pos else 0.0
             if solvente > 0 and not agua > 0:
                 raise FueraDeAlcance("no_soportado", f"{operacion}: the liquid holds no water, and the Henry "
-                                     f"constant of {', '.join(self.cas[i] for i in idx if i in self.gases)} is "
+                                     f"constant of {', '.join(self.cas[i] for i in presentes)} is "
                                      "measured in water. " + FUENTE_LIMITE_SOLVENTE, sin_agua=True)
             if solvente > 0:
                 otro = (solvente - agua) / solvente
@@ -876,6 +919,7 @@ class Sistema:
         self._exigir_vapor("An L-V equilibrium ratio")
         self._exigir_volatil("An L-V equilibrium ratio", idx)
         x = np.asarray(x, dtype=float)
+        self._limites_liquido("An L-V equilibrium ratio", T, x, idx)        # F8e repair R4
         gig, gL = self._g_puros(T, P)
         return (gL[idx] - gig[idx]) / (R * T) + self._lngamma(T, x, idx) - math.log(P / P0)
 
@@ -1489,6 +1533,7 @@ class Sistema:
         return float(max(np.max(np.abs(f.mu[comun] - ref)) for f in estado.fases[1:]) / RT)
 
     def _empaquetar(self, espec, T, P, n, idx, fases):
+        fases = self._unir_iguales(fases)
         objs = []
         nliq = sum(1 for t, _ in fases if t == "liquido")
         orden = sorted(fases, key=lambda tf: (tf[0] != "vapor", 0))
@@ -1506,15 +1551,10 @@ class Sistema:
                     raise FueraDeAlcance("no_soportado", f"The liquid holds a mole fraction {dissolved:.3g} of dissolved "
                                          f"gas, above the {limite:g} limit of the linear Henry law.",
                                          limite_dilucion=True)
-            if self.paquete.liquido == "solvent_solute":
-                # F8c repair M3: the full set of declared limits, applied to the liquid the flash RETURNS even
-                # when its own iteration ran with the guard held.
-                sin = self.__dict__.get("_omitir_limites", False)
-                self.__dict__["_omitir_limites"] = False
-                try:
-                    self._limites_liquido("The equilibrium liquid", T, x, idx)
-                finally:
-                    self.__dict__["_omitir_limites"] = sin
+            # F8e repairs R2 and R3: the declared limits are NOT applied here. `_empaquetar` builds every
+            # intermediate state a search evaluates, so judging them here refused answers that are themselves
+            # inside every band, only because the road to them is not. `_limites_estado` judges the state the
+            # operation returns, at the boundary.
             dens.append(float(np.sum(x * self.M[idx]) / np.sum(x * self.vL[idx])))
         orden_l = sorted(range(len(liqs)), key=lambda k: -dens[k])
         for t, nf in fases:
@@ -1535,6 +1575,40 @@ class Sistema:
         res = float(np.max(np.abs(sum(f.n * f.x for f in objs) - n)) / n.sum())
         e.verificaciones["reconstruccion_material"] = (res, 1e-12, "max |sum_a n^a x_i^a - n_i| / n")
         return e
+
+    @staticmethod
+    def _unir_iguales(fases, tol=1e-10):
+        """Join phases of the same kind whose compositions are the same phase (F8e, new item V1).
+
+        Near a pure component the two-phase band is narrower than the stability test can resolve, so
+        `_isobaric_by_phase_amounts` seeds the Newton with the phases of the states on both sides of the root.
+        Those two vapours differ by more than the seed's own 1e-5 at the SEED and collapse onto each other at
+        the SOLUTION: the reviewer found a state of 12.9 + 148.8 mol carrying two vapours whose compositions
+        agreed to 1.6e-20 and whose molar enthalpies were equal to the last bit. Two phases of one kind and one
+        composition are one phase, and the Newton has no equation that fixes the split between them, so which
+        amounts come out is arbitrary: a consumer that keeps one of them (as the derived closure does) reads an
+        amount that is simply wrong.
+
+        The join is on the AMOUNT VECTORS, before any phase object exists, so the state is built exactly as if
+        the flash had produced the joined phase: the material balance is a vector sum and stays exact, the ids
+        are assigned once, and h, s, v, g and mu are computed once from the joined amounts rather than averaged.
+        `tol` is far below the 1e-5 that tells two seeds apart and far above the 1e-20 observed, so a real
+        liquid-liquid split is never joined. A state with no such pair is returned unchanged, element for
+        element, which is why no older result moves by one bit."""
+        if len(fases) < 2:
+            return fases
+        salida = []
+        for tipo, nf in fases:
+            nf = np.asarray(nf, dtype=float)
+            x = nf / nf.sum() if nf.sum() > 0 else nf
+            for q, (t0, n0) in enumerate(salida):
+                x0 = n0 / n0.sum() if n0.sum() > 0 else n0
+                if t0 == tipo and float(np.max(np.abs(x - x0))) <= tol:
+                    salida[q] = (t0, n0 + nf)
+                    break
+            else:
+                salida.append((tipo, nf))
+        return salida if len(salida) != len(fases) else fases
 
     # --- componente puro -----------------------------------------------------------
     def P_saturacion(self, T, i):
@@ -2811,27 +2885,35 @@ Sistema._jacobiano_reparto = _jacobiano_reparto
 
 
 # ------------------------------------------------------------------------------------------------------------
-# F8c repair M3 (1 January 2027): where the declared limits of the solvent-plus-solute package are NOT applied.
+# F8e repairs R1, R2, R3 and R6 (1 January 2027): the boundary where the declared limits are applied.
 #
-# Every operation below iterates over trial states of its own: a tangent-plane search walks the whole simplex, a
-# TV search sweeps the pressure from one end of the domain to the other, and a Newton step may overshoot before
-# it comes back. Refusing inside that iteration would break the search instead of the answer, so each of these
-# holds `Sistema._sin_limites` while it runs. What they RETURN is still checked, because `_empaquetar` clears
-# the guard around its own call to `_limites_liquido`, and so is every call that arrives from outside, because
-# `mu` and `fase` check whenever the guard is not held. The list is explicit rather than a blanket rule: an
-# operation that is added later and is not here keeps the limits on, which is the safe default.
+# Every operation below iterates over states of its own, so none of them can be judged state by state (the
+# reasons, and the false refusals the first version produced, are beside `_sin_limites`). Each of them holds the
+# guard for the whole of its run and, WHEN IT IS THE OUTERMOST SUCH CALL on this system, applies the declared
+# limits to the state it returns. A nested call checks nothing: the outermost one judges the answer, once.
+#
+# The list is explicit rather than a blanket rule, but the safe default now runs the other way round from the
+# first version's: an operation that is added later and is not here keeps the limits on for its own iteration,
+# which refuses too much rather than too little, and is visible at once instead of silently certifying a liquid
+# outside the band. `mu`, `fase` and `lv_ln_k` are deliberately NOT here: they are the entry points whose
+# argument IS the state, and they check it whenever they are not inside one of these.
 # ------------------------------------------------------------------------------------------------------------
-def _sin_limites_durante(f):
+def _limitado_al_devolver(f):
     import functools
 
     @functools.wraps(f)
     def envoltura(self, *a, **k):
-        with self._sin_limites():
+        if self._buscando():                       # nested: the outermost call judges what comes back
             return f(self, *a, **k)
+        with self._sin_limites():
+            salida = f(self, *a, **k)
+        self._limites_estado(salida)
+        return salida
     return envoltura
 
 
-for _nombre_iterativo in ("equilibrio_TP", "equilibrio_isobaro", "equilibrio_TV", "equilibrio_UV",
-                          "prueba_estabilidad", "flash_rapido", "_newton", "_uv_saturado", "_uv_trazas"):
-    setattr(Sistema, _nombre_iterativo, _sin_limites_durante(getattr(Sistema, _nombre_iterativo)))
+for _nombre_iterativo in ("equilibrio_TP", "equilibrio_isobaro", "equilibrio_PH", "equilibrio_UP",
+                          "equilibrio_TV", "equilibrio_UV", "prueba_estabilidad", "flash_rapido", "_newton",
+                          "_uv_saturado", "_uv_trazas", "_isobaric_by_phase_amounts", "_TP_seguro"):
+    setattr(Sistema, _nombre_iterativo, _limitado_al_devolver(getattr(Sistema, _nombre_iterativo)))
 del _nombre_iterativo

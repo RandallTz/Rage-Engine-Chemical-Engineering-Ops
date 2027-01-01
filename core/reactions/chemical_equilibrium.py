@@ -23,6 +23,7 @@ the residual from fresh potentials and is the acceptance test of every result.
 Units: SI (J/mol, K, Pa, mol).
 """
 
+import contextlib
 import math
 from fractions import Fraction
 
@@ -186,9 +187,38 @@ class PackagePhase:
         return self.sistema.mu(self.tipo, T, P, x, idx) + self.Hf - T * self.S0
 
     def mu_standard(self, T, P):
-        """mu_i^0: pure ideal gas at (T, P0) or pure liquid at (T, P), element referenced."""
+        """mu_i^0: pure ideal gas at (T, P0) or pure liquid at (T, P), element referenced.
+
+        F8e repair R4: the temperature domain of the system is checked here too. This is a PURE-component
+        potential, so no composition limit applies to it, but the statement that every entry point to the
+        package is checked was false while this one answered at any temperature at all."""
+        self.sistema.dominio(T, P)
         gig, gL = self.sistema._g_puros(T, P)
         return (gig if self.tipo == "vapor" else gL) + self.Hf - T * self.S0
+
+    def search_guard(self):
+        """Hold the package's declared composition limits for the whole of an extent search (F8e repair R1).
+
+        `solve_extents` walks the extents from the initial amounts to the equilibrium ones, and the path passes
+        through compositions the declared band does not cover even when BOTH ENDS are inside it. The second
+        review measured the cost: 10 of 12 fermentations of this package were refused although the end is at
+        x_CO2 = 6e-5, two orders of magnitude inside the 2e-3 cap. The limits are applied instead to the state
+        the search returns, in `certify`, which is also where the residuals are recomputed from scratch.
+
+        `PackagePhase` also wraps an `EOSSystem`, which declares no composition limits at all, so there is
+        nothing to hold for one: the guard is then a no-op and that path is untouched."""
+        if not hasattr(self.sistema, "_sin_limites"):
+            return contextlib.nullcontext()
+        return self.sistema._sin_limites()
+
+    def check_limits(self, T, P, n):
+        """The declared limits of the package, applied to a FINAL composition (F8e repair R1). A system that
+        declares none, such as an `EOSSystem`, has nothing to check."""
+        if not hasattr(self.sistema, "_limites_liquido"):
+            return
+        n = np.asarray(n, dtype=float)
+        self.sistema._limites_liquido("The equilibrium composition", T, n / n.sum(),
+                                      list(range(len(self.cas))))
 
     def stability(self, T, P, n):
         """Tangent-plane test of the package (vapor and liquid trials): min tm < 0 means this single phase is
@@ -307,6 +337,10 @@ def certify(phase, NU, n, n0, T, P, A=None):
            "tolerance": TOLERANCE}
     if A is not None:
         out["element_residual"] = float(np.max(np.abs(np.asarray(A) @ (n - n0)))) / max(1.0, float(n0.sum()))
+    if hasattr(phase, "check_limits"):
+        # F8e repair R1: the declared limits of the package, on the composition this certificate is about. A
+        # state outside the band is refused here, where it is the answer, and not along the road to it.
+        phase.check_limits(T, P, n)
     if hasattr(phase, "stability"):
         out["phase_stability"] = phase.stability(T, P, n)
     out["certified"] = (out["max_reaction_residual"] < TOLERANCE and out["min_moles"] > 0
@@ -376,49 +410,53 @@ def solve_extents(phase, NU, n0, T, P, A=None, xi0=None):
     def moles(xi):
         return n0 + NI.T @ xi
 
+    guard = phase.search_guard() if hasattr(phase, "search_guard") else contextlib.nullcontext()
     xi = np.zeros(len(NI)) if xi0 is None else np.asarray(xi0, dtype=float)
     if np.any(moles(xi) <= 0):                           # start inside: shift toward the products present
         xi = _interior_start(NI, n0)
     # Damped Newton in z = ln n on the affinities of the independent reactions plus the reaction
     # invariants B (n - n0) = 0. Amounts are carried directly, so a nearly exhausted reactant keeps its
     # relative precision (n0 + nu xi would lose it to cancellation) and every iterate stays positive.
-    Binv = st["invariants"]
-    z = np.log(moles(xi))
+    # F8e repair R1: the declared composition limits are held for the whole of the search below, and applied
+    # to the state it returns, by `certify` just after this block. Nothing inside the `with` is judged.
+    with guard:
+        Binv = st["invariants"]
+        z = np.log(moles(xi))
 
-    def rows(z):
-        """Invariant rows reduced on the current amounts, and the size of their terms (see reduce_conservation)."""
-        Br, _ = reduce_conservation(Binv, np.exp(z))
-        return Br, row_magnitude(Br, np.exp(z))
+        def rows(z):
+            """Invariant rows reduced on the current amounts, and the size of their terms (see reduce_conservation)."""
+            Br, _ = reduce_conservation(Binv, np.exp(z))
+            return Br, row_magnitude(Br, np.exp(z))
 
-    def F(z, Br, mag):
-        n = np.exp(z)
-        # B n - B n0, not B (n - n0): subtracting a feed of order one from a trace amount first would round the
-        # trace amount to the resolution of the feed (2e-16), which is a relative 1e-4 at 1e-12 mol
-        return np.concatenate([NI @ phase.mu(T, P, n) / (R * T), (Br @ n - Br @ n0) / mag])
+        def F(z, Br, mag):
+            n = np.exp(z)
+            # B n - B n0, not B (n - n0): subtracting a feed of order one from a trace amount first would round the
+            # trace amount to the resolution of the feed (2e-16), which is a relative 1e-4 at 1e-12 mol
+            return np.concatenate([NI @ phase.mu(T, P, n) / (R * T), (Br @ n - Br @ n0) / mag])
 
-    Br, mag = rows(z)
-    f = F(z, Br, mag)
-    for it in range(500):
-        if np.max(np.abs(f)) < 1e-14:
-            break
-        n = np.exp(z)
-        Jz = np.vstack([NI @ _dmu_dn(phase, T, P, n) * n / (R * T), (Br * n) / mag[:, None]])
-        dz = np.linalg.lstsq(Jz, -f, rcond=None)[0]
-        alpha = min(1.0, 5.0 / max(float(np.max(np.abs(dz))), 1e-300))   # at most a factor e^5 per step
-        while True:
-            trial = z + alpha * dz
-            f_trial = F(trial, Br, mag)
-            if np.linalg.norm(f_trial) < (1 - 1e-4 * alpha) * np.linalg.norm(f) or alpha < 1e-12:
-                break
-            alpha *= 0.5
-        step = float(np.max(np.abs(trial - z)))
-        z = trial
         Br, mag = rows(z)
         f = F(z, Br, mag)
-        if step < 1e-15:
-            break
-    xi = np.linalg.lstsq(NI.T, np.exp(z) - n0, rcond=None)[0]
-    n = np.exp(z)
+        for it in range(500):
+            if np.max(np.abs(f)) < 1e-14:
+                break
+            n = np.exp(z)
+            Jz = np.vstack([NI @ _dmu_dn(phase, T, P, n) * n / (R * T), (Br * n) / mag[:, None]])
+            dz = np.linalg.lstsq(Jz, -f, rcond=None)[0]
+            alpha = min(1.0, 5.0 / max(float(np.max(np.abs(dz))), 1e-300))   # at most a factor e^5 per step
+            while True:
+                trial = z + alpha * dz
+                f_trial = F(trial, Br, mag)
+                if np.linalg.norm(f_trial) < (1 - 1e-4 * alpha) * np.linalg.norm(f) or alpha < 1e-12:
+                    break
+                alpha *= 0.5
+            step = float(np.max(np.abs(trial - z)))
+            z = trial
+            Br, mag = rows(z)
+            f = F(z, Br, mag)
+            if step < 1e-15:
+                break
+        xi = np.linalg.lstsq(NI.T, np.exp(z) - n0, rcond=None)[0]
+        n = np.exp(z)
     cert = certify(phase, NU, n, n0, T, P, A)
     if not cert["certified"]:
         raise ChemicalEquilibriumError("NOT_CERTIFIED", "The extent solve ended at a state that fails the "
