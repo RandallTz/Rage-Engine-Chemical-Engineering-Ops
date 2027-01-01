@@ -1288,5 +1288,197 @@ class FormationReferencesOfBothSolutes(unittest.TestCase):
         self.assertEqual(list(np.abs(A @ nu)), [0.0] * len(elements))
 
 
+class IncipientVapour(unittest.TestCase):
+    """F8f: the vapour of a liquid that has only just crossed its bubble point.
+
+    The amounts of such a vapour are of order 1e-12 of the mixture, and the Newton of `_lv_no_volatil` solves
+    for them: that direction of its Jacobian scales as beta / x, so the central difference in ln v is rounding
+    and no step improves the residual. It returned nothing, and the caller was left with a liquid its own
+    tangent-plane test refuses -- the fermenter could not be published because two of its range ends passed
+    through such a state (roadmap, the fourth look at the fermenter).
+
+    The reference here is the amount, and it is written out in `dilute_amount` below from the structure of the
+    problem alone, not read from the code under test: at a liquid composition x the vapour must hold
+    yhat_i = exp((mu_i^L - g_i^ig0) / R T - ln(P / P0)), and S = sum_i yhat_i - 1 is the supersaturation (equal
+    to -tm of the vapour trial). One mole of vapour of composition y takes (y_i - x_i) of species i out of the
+    liquid, so to first order in the amount
+
+        beta* = S(0) / sum_i K_i (y_i - x_i),     K_i = yhat_i / x_i,
+
+    which is exact in the dilute limit where K does not move. The potentials are the package's -- they are not
+    what is under test -- while the solve for the amount is independent of it.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sistema = mz.Sistema(PACKAGE, list(SPECIES))
+        cls.idx = [0, 1, 2, 3]
+        cls.iv = cls.sistema._idx_vapor(cls.idx)
+        cls.kv = [cls.idx.index(i) for i in cls.iv]
+        # A fermenting mash at one atmosphere: the state the fermenter's own runs pass through.
+        cls.mash = np.array([2.765545261e-02, 9.693058551e-01, 2.555833190e-03,
+                             4.828590710e-04])*864721.6982542404
+        cls.P = ATM
+        cls.Tsat = cls.bubble_point(cls.mash)
+
+    @classmethod
+    def supersaturation(cls, T, n):
+        """(S, y): how far the liquid is over its bubble point, and the vapour it asks for."""
+        x = np.asarray(n, dtype=float)/np.sum(n)
+        gig, _ = cls.sistema._g_puros(T, cls.P)
+        hat = np.exp((cls.sistema.mu('liquido', T, cls.P, x, cls.idx)[cls.kv] - gig[cls.iv])
+                     / (mz.R*T) - math.log(cls.P/mz.P0))
+        return float(hat.sum()) - 1., hat/float(hat.sum())
+
+    @classmethod
+    def bubble_point(cls, n, lo=300., hi=310.):
+        for _ in range(200):
+            mid = 0.5*(lo + hi)
+            if cls.supersaturation(mid, n)[0] < 0:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5*(lo + hi)
+
+    def dilute_amount(self, T, n):
+        """The vapour fraction of the mixture at first order, the independent reference of this class."""
+        s, y = self.supersaturation(T, n)
+        x = np.asarray(n, dtype=float)/np.sum(n)
+        gig, _ = self.sistema._g_puros(T, self.P)
+        hat = np.exp((self.sistema.mu('liquido', T, self.P, x, self.idx)[self.kv] - gig[self.iv])
+                     / (mz.R*T) - math.log(self.P/mz.P0))
+        return s/float(np.dot(hat/x[self.kv], y - x[self.kv]))
+
+    def answer(self, T, n):
+        """(phase kinds, vapour fraction, every check passed) of the state the package returns."""
+        estado = self.sistema.equilibrio_TP(T, self.P, np.asarray(n, dtype=float))
+        beta = sum(float(f.n) for f in estado.fases if f.tipo == 'vapor')/float(np.sum(n))
+        if beta == 0.:
+            beta = estado.estabilidad.get('beta_incipiente', 0.)
+        return ([f.tipo for f in estado.fases], beta,
+                all(r <= t for r, t, _ in estado.verificaciones.values()), estado)
+
+    def test_the_bubble_point_of_the_mash_is_where_the_tangent_plane_turns(self):
+        """The supersaturation of this class is -tm of the package's own vapour trial, on both sides."""
+        for d in (-1e-2, -1e-4, -1e-6):
+            s, _ = self.supersaturation(self.Tsat + d, self.mash)
+            kinds, _, ok, estado = self.answer(self.Tsat + d, self.mash)
+            self.assertEqual(kinds, ['liquido'])                       # below saturation: one liquid, stable
+            self.assertTrue(ok)
+            self.assertLess(s, 0.)
+            self.assertAlmostEqual(estado.estabilidad['tm_nueva']/-s, 1., delta=1e-2)
+            self.assertLess(estado.verificaciones['estabilidad'][0], mz.TOL_TM)
+        for d in (1e-4, 1e-2):
+            s, _ = self.supersaturation(self.Tsat + d, self.mash)
+            kinds, beta, ok, _ = self.answer(self.Tsat + d, self.mash)
+            self.assertGreater(s, 0.)                                  # above it: a vapour, and it is returned
+            self.assertEqual(sorted(kinds), ['liquido', 'vapor'])
+            self.assertTrue(ok and beta > 0.)
+
+    def test_the_amount_of_the_incipient_vapour_matches_the_dilute_limit(self):
+        """Above saturation the package returns the amount the first-order reference gives, to a part in 1000."""
+        seen = []
+        for d in (5e-8, 1e-7, 3e-7, 1e-6, 1e-5, 1e-4, 1e-3):
+            T = self.Tsat + d
+            kinds, beta, ok, _ = self.answer(T, self.mash)
+            reference = self.dilute_amount(T, self.mash)
+            self.assertTrue(ok, 'a check failed at T - Tsat = %g' % d)
+            self.assertGreater(beta, 0., 'no vapour at all at T - Tsat = %g' % d)
+            self.assertAlmostEqual(beta/reference, 1., delta=1e-3,
+                                   msg='amount %g against the reference %g at T - Tsat = %g' % (beta, reference, d))
+            seen.append(beta)
+        self.assertEqual(seen, sorted(seen))              # and it grows with the supersaturation, without a jump
+
+    def test_the_vapour_becomes_a_phase_where_the_package_calls_it_present(self):
+        """Below `N_AUSENTE` the state is the liquid with its amount recorded; above it the vapour is a phase."""
+        for d in (3e-8, 5e-8, 1e-7, 3e-7):
+            kinds, beta, ok, estado = self.answer(self.Tsat + d, self.mash)
+            self.assertTrue(ok)
+            if beta <= mz.N_AUSENTE:
+                self.assertEqual(kinds, ['liquido'])
+                if beta > 0.:
+                    self.assertIn('beta_incipiente', estado.estabilidad)
+                    self.assertAlmostEqual(beta/self.dilute_amount(self.Tsat + d, self.mash), 1., delta=1e-3)
+            else:
+                self.assertEqual(sorted(kinds), ['liquido', 'vapor'])
+        # and the recorded amount is in the description of the check, so a certificate carries the number
+        _, beta, _, estado = self.answer(self.Tsat + 5e-8, self.mash)
+        self.assertTrue(0. < beta <= mz.N_AUSENTE)
+        self.assertIn('below the 1e-12', estado.verificaciones['estabilidad'][2])
+
+    def test_nothing_falls_between_unstable_and_too_small_to_hold(self):
+        """Every state across the bubble point is answered: no refusal, on either side, in T and in the gas.
+
+        `T = Tsat + 4e-8` is the state the fourth look at the fermenter refused (tm -1.01e-09), and the two
+        dynamic range ends of the unit (20 000 kg of mash, 5 kg of sugar) were stopped at states of this kind.
+        """
+        for d in (-1e-2, -1e-4, -1e-6, -1e-8, 1e-8, 2e-8, 4e-8, 6e-8, 1e-7, 1e-6, 1e-4, 1e-2, 1.0):
+            kinds, _, ok, _ = self.answer(self.Tsat + d, self.mash)
+            self.assertTrue(ok, 'a check failed at T - Tsat = %g' % d)
+        for factor in (0.99, 1.0, 1.00001, 1.0001, 1.001, 1.01, 1.1):
+            n = self.mash.copy()
+            n[3] *= factor
+            kinds, _, ok, _ = self.answer(self.Tsat - 1e-3, n)
+            self.assertTrue(ok, 'a check failed with the dissolved gas at x %g' % factor)
+        # the same through enthalpy, which is how the fermenter's own runs close the vessel
+        H = self.sistema.equilibrio_TP(self.Tsat - 1e-4, self.P, self.mash).H
+        for f in (1 - 1e-7, 1 - 1e-9, 1., 1 + 1e-9, 1 + 1e-7, 1 + 1e-5):
+            estado = self.sistema.equilibrio_PH(self.P, H*f, self.mash)
+            self.assertTrue(all(r <= t for r, t, _ in estado.verificaciones.values()),
+                            'a check failed at H x %.9f' % f)
+
+    def test_the_resolvable_amount_is_far_below_the_amount_called_present(self):
+        """Nothing is decided on arithmetic the doubles cannot carry.
+
+        The smallest vapour that changes the liquid at all is the one whose species amounts are an ulp of the
+        liquid's: below it `nz - nv` is `nz` again and there are not two phases to speak of. That amount is a
+        liquid it is taken from: beta y_i N > eps n_i / 2, so beta > eps x_i / (2 y_i), and the species that
+        binds is the one the vapour is poorest in -- here the solvent water, x 0.97 against y 0.046, which
+        gives 2.3e-15 of the mixture. That is 430 times smaller than the 1e-12 the package calls present, and
+        the amount at the edge of the certification band (|tm| = TOL_TM) is 5.5e-13 of the mixture, 240 times
+        above the floor. The decision 'present or absent' therefore never rests on unresolvable arithmetic,
+        and no amount the band demands falls below what the doubles carry.
+        """
+        eps = np.finfo(float).eps
+        total = float(self.mash.sum())
+        y = np.array([0.0138, 0.0459, 0.9403])                 # the vapour of this mash: mostly carbon dioxide
+        x = (self.mash/total)[self.kv]
+        floor = float(np.max(eps*x/(2*y)))
+        self.assertAlmostEqual(floor/2.3e-15, 1., delta=0.2)
+        self.assertLess(floor*100, mz.N_AUSENTE)
+        nv = np.zeros(4)
+        nv[self.kv] = 4*floor*total*y
+        self.assertFalse(np.array_equal(self.mash - nv, self.mash))        # every species of the liquid moves
+        nv[self.kv] = 0.1*floor*total*y
+        self.assertEqual((self.mash - nv)[1], self.mash[1])                # the solvent no longer does
+        # the amount at the edge of the band the package certifies, from the reference of this class
+        edge = self.Tsat + 4e-8
+        s, _ = self.supersaturation(edge, self.mash)
+        self.assertAlmostEqual(s/mz.TOL_TM, 1., delta=0.05)
+        self.assertGreater(self.dilute_amount(edge, self.mash), 200*floor)
+
+    def test_a_mixture_without_a_non_volatile_species_is_untouched(self):
+        """Two states of the ethanol-water pair, bit for bit as the package returned them before this repair.
+
+        The hexadecimal amounts and fractions below were recorded from the package as it stood at commit
+        b6ebe3d1, before the incipient-vapour path existed. Nothing of that path can run for a mixture with
+        no non-volatile species, and these pin it.
+        """
+        pair = mz.Sistema('unifac-dortmund-public', [ETHANOL, WATER])
+        self.assertFalse(pair.no_volatiles)
+        estado = pair.equilibrio_TP(355., 101325., np.array([0.3, 0.7]))
+        self.assertEqual([(f.tipo, float(f.n).hex(), [float(v).hex() for v in np.asarray(f.x)])
+                          for f in estado.fases],
+                         [('vapor', '0x1.12f3dddf674adp-4',
+                           ['0x1.254dc743bbd76p-1', '0x1.b564717888514p-2']),
+                          ('liquido', '0x1.dda184441316ap-1',
+                           ['0x1.1f1834bd4d1f7p-2', '0x1.7073e5a159704p-1'])])
+        fria = pair.equilibrio_TP(351.5, 101325., np.array([0.4, 0.6]))
+        estado = pair.equilibrio_PH(101325., fria.H*0.98, np.array([0.4, 0.6]))
+        self.assertEqual(float(estado.T).hex(), '0x1.61c8ed0393c68p+8')
+        self.assertEqual([(f.tipo, float(f.n).hex()) for f in estado.fases],
+                         [('vapor', '0x1.b1327943c4bf4p-7'), ('liquido', '0x1.f93b361af0ed0p-1')])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

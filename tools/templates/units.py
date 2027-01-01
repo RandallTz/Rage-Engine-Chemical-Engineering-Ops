@@ -220,13 +220,13 @@ FERMENTER_LIMITS = [
     'reacting volume resolved by phase is a pending extension of the kinetic contract. At the default the vapour is 0.22 % of that volume, which moves the '
     'ethanol, the water and the outlet flow by less than 0.3 % and the temperature by less than 0.05 K, but the leftover sugar by 1.7 %, because it is the '
     'small difference between what is fed and what reacts.',
-    'The unit is NOT published yet, and therefore not certified: the publisher solves all 46 of its range ends at steady state, and the dynamic run at two of '
-    'them (the most water, 20 000 kg, and the least dissolved carbon dioxide, 5 kg) is refused by the engine itself. The cause is no longer the seed '
-    'of the flash, which the glucose work repaired: at those states the mash starts below saturation, so the run has to make the first bubble of carbon dioxide '
-    'appear, and right at that bubble point the package asks for a vapour whose amount is about a millionth of the liquid. Its liquid-vapour solver with a '
-    'non-volatile species finds such a vapour down to about 0.5 mol in 865 000, and below that returns nothing, while the tangent-plane test still refuses the '
-    'liquid alone (it is supersaturated by 1.7e-9 of R T per mole). The finding and its numbers are recorded in the roadmap; until it is repaired, a run that '
-    'starts below saturation may stop with that message, and a run that starts with its carbon dioxide already in a vapour does not meet it.',
+    'A run that starts BELOW saturation has to make the first bubble of carbon dioxide appear, and right at that bubble point the vapour the package '
+    'asks for weighs about 1e-12 of the mixture, under a millionth of a mole in 865 000. Two of the 46 range ends (the most water, 20 000 kg, and the least '
+    'dissolved carbon dioxide, 5 kg) were stopped there until the package was repaired on 1 January 2027: it now solves for the amount of such a vapour '
+    'instead of for its species amounts, and where that amount is below the 1e-12 of the mixture it calls a phase present, the state is the liquid alone '
+    'with the amount recorded beside the tangent plane it lowers. The amount agrees to four digits with the first-order bubble-point amount, and the '
+    'equality of potentials at the split holds to 7e-16 of R T. What is NOT covered is the mirror case, the last drop of liquid: a vessel driven to '
+    'dryness is outside this unit.',
     'The liquid outlet carries the leftover sugar and the dissolved carbon dioxide, so it can only feed units published for these same four species, this same '
     'package and this same formation reference; never the two-species ethanol-water units.',
     'The steady state is not unique. The substrate-inhibition factor makes the rate fall again at high sugar, so these balances '

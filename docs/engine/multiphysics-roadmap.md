@@ -1572,14 +1572,15 @@ At the published default (0.5 kg/s of a 15 % w/w mash at 303.15 K, 101.325 kPa, 
 2. **The dimension of a premise bound cannot be read once the data are numbers.** `core/compilador/derived.py` computes the dimension of the expression a bound measures, only to tell depletion of material from a limit of a premise. The rate of this unit is the first published one whose law contains a **sum** of concentrations, and the nonzero condition of its denominator reaches that code after the molar masses and the half-saturation constant have been folded into plain coefficients: the terms of `K_S + c + c²/K_I` then look like mol/m³, kg/m³ and (kg/m³)², and the lowering refused the whole document. Such a bound is never depletion, so an unreadable dimension is no longer a reason to refuse; it is treated as a limit of the premise.
 3. **The equilibrium-limit diagnostic refused a reacting volume that also holds a vapour.** `reaction_limit` in `core/compilador/derived_closure.py` raised `unsupported_reaction_phase` *after* the integration, when publishing the result, so a two-phase reacting vessel could never produce one. The certified limit of `core.reactions.chemical_equilibrium` is the equilibrium of one phase at a given T, P and inventory; with a second phase present the chemical equilibrium and the phase split must be solved together, which nothing here does. The check is now reported as **not covered** for such a volume, with its reason, instead of refusing the result: the kinetic state, the package certificate and the conservation checks are unaffected. A reacting two-phase equilibrium limit is a pending item.
 
-**What the unit declares, and what is not certified.** The limits are in the catalog entry, so the person reads them beside the unit: the theoretical 0.511 g/g yield and the 5 to 10 % that real plants lose to cells, glycerol and acids; no growth balance and therefore no washout; the heat of fermentation about 14 % low because of the package's excess enthalpy; the Henry constant measured in pure water; the ideal dissolved sugar; the 303 to 308 K band of the kinetic constants; and the concentrations built on the volume of the region rather than on the liquid alone, which at the default moves the ethanol, the water and the outlet flow by less than 0.3 % and the temperature by less than 0.05 K, but the leftover sugar by 1.7 %, because that sugar is the small difference between what is fed and what reacts. Two of these are pending extensions rather than errors: **a reacting volume resolved by phase** (the contract's concentrations are amounts of the region over the volume of the region, and a package closure owns that volume, so an authored relation setting it to the liquid volume is refused as `competing_closure`), and **the reacting two-phase equilibrium limit** above. The independent review of the unit is pending, and **the unit is not published**: the attempt and what stopped it are in the next section.
+**What the unit declares, and what is not certified.** The limits are in the catalog entry, so the person reads them beside the unit: the theoretical 0.511 g/g yield and the 5 to 10 % that real plants lose to cells, glycerol and acids; no growth balance and therefore no washout; the heat of fermentation about 14 % low because of the package's excess enthalpy; the Henry constant measured in pure water; the ideal dissolved sugar; the 303 to 308 K band of the kinetic constants; and the concentrations built on the volume of the region rather than on the liquid alone, which at the default moves the ethanol, the water and the outlet flow by less than 0.3 % and the temperature by less than 0.05 K, but the leftover sugar by 1.7 %, because that sugar is the small difference between what is fed and what reacts. Two of these are pending extensions rather than errors: **a reacting volume resolved by phase** (the contract's concentrations are amounts of the region over the volume of the region, and a package closure owns that volume, so an authored relation setting it to the liquid volume is refused as `competing_closure`), and **the reacting two-phase equilibrium limit** above. The independent review of the unit is pending, and **the unit is published** (1 January 2027, after the F8f incipient-vapour repair): the publication and what it took are in the next section.
 
 **The publication after the glucose work was merged (1 January 2027, `claude/fermenter-unit-542887` at `fa3481ad`).**
 With `claude/glucose-species-315122` (`f721c97c`) merged in, `tools/templates/publish.py fermenter-glucose-ethanol`
 deduces, replays and lowers the unit in 38 s, the loaded unit and the same unit deduced again are identical in every
 compared row, and **all 46 range ends now solve at steady state** (44 before the merge: the two that the seeded flash
 refused are solved). Nothing is inactive, nothing that is published as unused acts on the unit, and no end stops
-unexpectedly. **Two of the 46 dynamic runs are still refused**, and the reason is a new one:
+unexpectedly. **Two of the 46 dynamic runs were refused**, and the reason was a new one (they are solved
+since the F8f repair below, and the unit is published):
 
 - The ends are the most water (`fermenter.mass2` 20 000 kg) and the least dissolved carbon dioxide
   (`fermenter.mass4` 5 kg), as before, but the message is no longer about the seed: it is
@@ -1602,13 +1603,60 @@ unexpectedly. **Two of the 46 dynamic runs are still refused**, and the reason i
   phase is not the trivial solution; relaxing `TOL_TM` would certify a state the test knows is unstable. Narrowing is
   no help either: the same refusal appears at 17 000 kg of water and at 12 kg of carbon dioxide, next to the default
   (15 100 kg and 20 kg), which runs to the end, so no useful range excludes it.
-- **What the repair has to do.** `_lv_no_volatil` needs to reach a vapour fraction of 1e-7 and below: continuation in β
-  from a value where its Newton converges down to the incipient one, and a floor on the accepted amount that is a
-  declared property of the solver rather than `1e-12` of the mixture. The alternative, which the thermodynamics also
-  allows, is to let the package return the liquid **with a vapour of zero amount** at a bubble point it has located,
-  so that the phase set is right and the amount is what it is. This is work in `core/mezclas.py`, the file of the
-  glucose item, whose own review was open when this was found; it is not done here, and the fermenter is left
-  unpublished with the limit declared in its catalog entry. Every other gate of the publisher passes.
+- **F8f, the repair (1 January 2027, after the glucose review closed and `core/mezclas.py` was free).** The amount
+  was first measured, because it decides the shape of the repair: near saturation the vapour follows from the
+  supersaturation, beta* = |tm| x_g / (y_g (y_g - x_g)), which is **9e-13 of the mixture** at the refused state --
+  under a millionth of a mole in 865 000, not the 1e-7 the old Newton could still reach. Two things in
+  `_lv_no_volatil` stopped it at once, as the reviewer read them: its floor of `1e-12` of the mixture discarded the
+  answer, and the Newton's Jacobian in ln v is near singular in the total amount (that direction scales as beta/x,
+  so the central difference of 1e-6 is pure rounding). More seeds or a lower floor alone would not have been a
+  repair.
+  **The amount is separated from the composition instead.** The vapour of this package is ideal, so the liquid alone
+  fixes the unnormalised fraction of every volatile species, ln yhat_i = (mu_i^L(x) - g_i^ig0)/RT - ln(P/P0), and
+  S(beta) = sum_i yhat_i - 1 is a function of the amount alone, the composition being yhat / sum yhat (a fixed point
+  reached in one step, because yhat does not depend on it). S(0) is exactly -tm of the vapour trial, so the
+  supersaturated liquid is the only state that enters, and the amount is the root of S, bracketed from zero upwards
+  and solved in ln beta where the problem is well conditioned. `_beta_incipiente` and `_reparto_incipiente` do this
+  where the Newton returns nothing; the Newton itself is untouched, so the answers it already gave do not move.
+  **And the decision the amount then demands.** The package calls a phase below `N_AUSENTE` = 1e-12 of the mixture
+  absent, which is the same 1e-12 the old floor used. Above that amount the vapour is returned as the phase it is;
+  at or below it the state **is** the liquid alone by the package's own rule, so `equilibrio_TP` certifies it and
+  records both numbers (the tangent plane it lowers, and the vapour that implies) in `estabilidad` and in the
+  published description of the stability check. That second half is what the two refused ends needed: their amounts
+  are 6.8e-13 and 9.4e-13, just under the absence threshold. The acceptance is gated on the package holding a
+  non-volatile species and on the phase set being a single liquid whose worst trial is a vapour, so no other path
+  can reach it.
+- **What it was measured against (1 January 2027).** The reference is the first-order amount above, written out
+  independently of the code. At the mash's bubble point (`T = 305.251357659993` K at 101 325 Pa, located by
+  bisection on S) a sweep of T on both sides and a sweep of the dissolved carbon dioxide give: below saturation one
+  liquid, certified, with no vapour; above it an amount that **agrees with the reference to four digits** (ratio
+  1.0000 at |tm| from 1.3e-9 to 2.5e-5, 1.0017 at 2.5e-2, where the dilute limit itself starts to bend) and grows
+  continuously with the supersaturation through the absence threshold: tm -1.26e-9 -> 6.88e-13 (liquid alone, amount
+  recorded), -2.52e-9 -> 1.38e-12 (the vapour is a phase), -2.52e-8 -> 1.38e-11, -2.52e-6 -> 1.38e-9. **No state
+  between 'unstable' and 'too small to hold' is refused**, in either sweep, through TP and through PH closures.
+  At the split it returns, mu_i^V - mu_i^L is **7e-16 of R T**, four orders inside `TOL_MU`.
+- **The smallest amount the arithmetic resolves, and why nothing falls through.** A vapour changes the liquid only
+  if each of its species amounts exceeds half an ulp of the amount it is taken from: beta > eps x_i / (2 y_i), whose
+  binding species is the one the vapour is poorest in -- here the solvent water, x 0.97 against y 0.046 -- giving
+  **2.3e-15 of the mixture**. That is 430 times below the 1e-12 the package calls present, and the amount at the
+  edge of the certification band (|tm| = `TOL_TM`) is 5.5e-13 of the mixture, 240 times above the floor. So the
+  present/absent decision is never made on unresolvable arithmetic, and no amount the band demands falls below what
+  the doubles carry.
+- **Nothing else moved.** A grid of 54 closures recorded bit for bit before and after the repair (hexadecimal
+  amounts, fractions, T, H, U and every check) differs in **one** state: the one that was refused. All 26 states of
+  mixtures without a non-volatile species -- ethanol-water and ethanol-butanol-water, TP and PH, one phase and two
+  -- are identical bit for bit, and two of them are pinned in the tests with their hexadecimal values. The tests are
+  `tests/test_solvent_solute_package.py::IncipientVapour`, six of them, which carry the sweeps, the named refused
+  state, the resolution floor and those pins.
+- **The publication (1 January 2027).** `tools/templates/publish.py fermenter-glucose-ethanol --workers 3`:
+  deduced, replayed and lowered in 18 s, **46 of 46 range ends solved**, none refused, none inactive, none
+  unexpectedly stopped, in 1209 s (CPU 70.8 s loaded against 156.7 s deduced again). **The unit is published**, in
+  `published-templates/fermenter-glucose-ethanol/`. The nine older units are outdated by this core change and are
+  published again once, after the join, by the session that owns that step. A first version of the bracketing
+  carried the vapour composition between its calls, which made S(beta) depend on the order in which it was asked:
+  16 ends then failed with `f(a) and f(b) must have different signs` from `brentq`. The search is deterministic
+  now -- every call starts the composition from the liquid's own trial -- and the sign of the bracket is checked
+  before the root solver is called; it is how the 46 ends were obtained.
 
 **A hand check of the published ports, matter and energy (1 January 2027).** The default steady solution was read
 back from the ports of the publication plant and checked outside the engine, with the package's own molar masses
