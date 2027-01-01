@@ -68,6 +68,122 @@ REGISTRO_SOLO_LIQUIDO = MappingProxyType({r.cas: r for r in (
                       "DIPPR_PERRY_8E"),
 )})
 
+# ------------------------------------------------------------------------------------------------------------------
+# F8b (31 December 2026) - Literature-record species: pure data written HERE, not read from the `chemicals` tables.
+#
+# A sugar, an acid or a biomolecule is absent from the Wagner and Poling tables, so the route of REGISTRO cannot
+# build its potential at all: without an ideal-gas cp polynomial there is no g_ig0, and without g_ig0 there is no
+# pure liquid through Psat. `mezclas_datos.datos_puros_faltantes` therefore rejects it property by property. This
+# second route carries the pure data as LITERATURE RECORDS of this repository, each datum with its own source
+# string and its own temperature domain, and declares the species NON-VOLATILE: it has no vapour pressure in this
+# engine, so it never enters a vapour phase, while the system KEEPS its vapour for the other species (the
+# structural exclusion of core/mezclas.py). Admission stays the SAME single rule, `faltantes`, which reports per
+# property what a package misses; a literature species is in neither REGISTRO (the published vapour-liquid
+# catalog) nor REGISTRO_SOLO_LIQUIDO, so no existing catalog, capability or fingerprint changes.
+#
+# Which data a literature species declares, instead of Psat and the ideal-gas cp: DATOS_PUROS_LITERATURA.
+# ------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DatoLiteratura:
+    """One pure datum taken from the literature: its coefficients in SI, its own temperature domain and its source.
+
+    `coeficientes` are those of sum_k c_k T^k, so a single measured value is the one-element tuple (value,). The
+    domain is the datum's OWN range of validity, not the package's: the system's temperature range is the
+    intersection of the domains of every datum it uses (core/mezclas_datos.Especie.T_rango)."""
+    coeficientes: tuple
+    unidad: str
+    T: tuple                    # (Tmin, Tmax) in K, the range the datum itself holds in
+    fuente: str
+    nota: str = ""
+
+    def valor(self, T):
+        return sum(c * T ** k for k, c in enumerate(self.coeficientes))
+
+
+@dataclass(frozen=True)
+class RegistroLiteratura:
+    """A species whose pure data are literature records. `no_volatil` is the declared reason it has no vapour
+    pressure (non-empty: the declaration is what admits it beside volatile species), and `anclaje` is the declared
+    h and s reference of its pure liquid, which cannot be the pure ideal gas at (T0, P0) because the species has
+    no ideal-gas state in these tables. `otros_datos` are literature data the phase model does NOT use, kept here
+    with their sources for the consumers that need them (formation data for core/reactions)."""
+    cas: str
+    nombre: str
+    M: float                    # kg/mol
+    fuente_M: str
+    vL: DatoLiteratura          # m3/mol
+    cp_L: DatoLiteratura        # J/(mol K)
+    no_volatil: str
+    anclaje: str
+    otros_datos: tuple = ()     # ((id, DatoLiteratura), ...)
+
+
+_ANCLAJE_LIQUIDO_PROPIO = (
+    "The pure liquid of this species is its own reference: h_L = 0 and s_L = 0 at T0 = 298.15 K, P0 = 1e5 Pa. The "
+    "reference of the other species, the pure ideal gas at (T0, P0), does not exist for it (no ideal-gas cp), and "
+    "the engine's h and s are already per species, so this changes no mixture property that is a difference within "
+    "one species. It does NOT give an absolute enthalpy: a reaction that consumes or produces the species needs the "
+    "formation data of `otros_datos`, which core/reactions anchors separately.")
+
+_GOLDBERG = ("Goldberg and Tewari, J. Phys. Chem. Ref. Data 18 (1989) 809")
+_REGISTROS_LITERATURA = (
+    RegistroLiteratura(
+        cas="50-99-7", nombre="D-glucose", M=180.15588e-3, fuente_M=_M,
+        vL=DatoLiteratura(
+            coeficientes=(112.0e-6,), unidad="m3/mol", T=(293.15, 313.15),
+            fuente=f"{_GOLDBERG}, table 5: partial molar volume of D-glucose(aq) at infinite dilution, "
+                   "112.0 +- 0.1 cm3/mol at 298.15 K",
+            nota="Of the AQUEOUS species at infinite dilution, used here as the molar volume of the pure liquid: "
+                 "it is the volume the solute actually adds to the solution, which is what the incompressible "
+                 "liquid of this package needs. Independent check: 111.99 +- 0.10 cm3/mol (Tewari, Goldberg and "
+                 "Kishore 1993). The domain is a band around the single measured temperature, not a correlation."),
+        cp_L=DatoLiteratura(
+            coeficientes=(336.3,), unidad="J/(mol K)", T=(293.15, 313.15),
+            fuente=f"{_GOLDBERG}, table 15: C0p of D-glucose(ao), 336.3 +- 6.5 J/(mol K) at 298.15 K",
+            nota="Standard-state partial molar heat capacity of the aqueous species, taken as constant over the "
+                 "band around 298.15 K. Independent check: apparent molar C0p 345 +- 4 J/(mol K) over 0.20 to "
+                 "1.54 mol/kg (Tewari, Goldberg and Kishore 1993), 2.6 % higher."),
+        no_volatil=(
+            "D-glucose has no vapour pressure in this engine. It is in none of the four fixed tables (Wagner "
+            "Poling, Wagner McGarry, Poling ideal-gas cp, Perry liquid cp), so there is no ideal-gas state to "
+            "build a Psat route on; it decomposes near 420 K instead of boiling, so it has no critical point for "
+            "the Wagner form; and its measured sublimation line (Oja and Suuberg 1999, about 395 to 406 K) would "
+            "have to be extrapolated some 90 K below its data to reach fermentation temperature, where it gives a "
+            "mole fraction of order 1e-17. The decision and its evidence are in the roadmap, F8b."),
+        anclaje=_ANCLAJE_LIQUIDO_PROPIO,
+        otros_datos=(
+            ("entalpia_formacion", DatoLiteratura(
+                coeficientes=(-1262.194e3,), unidad="J/mol", T=(298.15, 298.15),
+                fuente=f"{_GOLDBERG}, table 15: standard formation enthalpy of D-glucose(ao), "
+                       "-1262.194 +- 0.88 kJ/mol at 298.15 K",
+                nota="Not used by the phase model. For the reaction anchor of core/reactions, which also needs a "
+                     "package that mixes an activity model with a dissolved gas (roadmap F8b, gap 3).")),
+            ("entropia_estandar", DatoLiteratura(
+                coeficientes=(271.525,), unidad="J/(mol K)", T=(298.15, 298.15),
+                fuente=f"{_GOLDBERG}, table 15: S0 of D-glucose(ao), 271.525 +- 5.6 J/(mol K) at 298.15 K",
+                nota="Not used by the phase model; see entalpia_formacion.")),
+        )),
+)
+REGISTRO_LITERATURA = MappingProxyType({r.cas: r for r in _REGISTROS_LITERATURA})
+
+# What a literature-record species declares INSTEAD of presion_vapor and cp_gas_ideal (which it does not have).
+DATOS_PUROS_LITERATURA = (
+    ("masa_molar", "masa molar", "kg/mol"),
+    ("volumen_liquido", "volumen molar del liquido (incompresible)", "m3/mol"),
+    ("cp_liquido", "capacidad calorifica del liquido", "J/(mol K)"),
+    ("anclaje_liquido", "referencia declarada de h y s del liquido puro", "-"),
+    ("no_volatilidad", "motivo declarado de que no tenga presion de vapor", "-"),
+)
+
+
+def no_volatil(cas):
+    """The declared reason species `cas` has no vapour pressure, or None if it has one."""
+    r = REGISTRO_LITERATURA.get(cas)
+    return r.no_volatil if r is not None else None
+
+
 # Datos puros que necesita un paquete de mezcla, por especie (id, magnitud, unidad SI)
 DATOS_PUROS_MEZCLA = (
     ("masa_molar", "masa molar", "kg/mol"),
@@ -95,7 +211,11 @@ def faltantes(liquido, cas, paquete_id=None, solo_liquido=False):
     'unifac_<variante>' o 'iapws95'). Lista vacia = admitida. Solo requisitos POR ESPECIE: los de pares o grupos
     (NRTL, interacciones UNIFAC) dependen del conjunto y se comprueban al construir el modelo.
     solo_liquido: the caller builds a liquid-only system (no vapour phase); only then are the species of
-    REGISTRO_SOLO_LIQUIDO admitted. Otherwise they are reported as ESPECIE_SOLO_LIQUIDO."""
+    REGISTRO_SOLO_LIQUIDO admitted. Otherwise they are reported as ESPECIE_SOLO_LIQUIDO.
+    A species of REGISTRO_LITERATURA passes through this same rule: its per-species data are the literature
+    records of DATOS_PUROS_LITERATURA instead of Psat and the ideal-gas cp (mezclas_datos.datos_puros_faltantes
+    checks the record), and the per-package requirements below (UNIFAC group assignment, the NRTL-LLE pair)
+    still apply unchanged, so D-glucose is admitted by the ideal liquid and refused by UNIFAC for want of groups."""
     nombre = paquete_id or liquido
     if liquido == "iapws95":
         if cas != CAS_AGUA:
@@ -110,7 +230,7 @@ def faltantes(liquido, cas, paquete_id=None, solo_liquido=False):
         return [_falta(cas, "fase_vapor", "ESPECIE_SOLO_LIQUIDO",
                        f"{cas} is admitted only in liquid-only systems of package {nombre}: "
                        f"{SOLO_LIQUIDO_MOTIVO[cas]} Vapour-liquid packages, flashes and L-V paths reject it.")]
-    if cas not in REGISTRO and cas not in REGISTRO_SOLO_LIQUIDO:
+    if cas not in REGISTRO and cas not in REGISTRO_SOLO_LIQUIDO and cas not in REGISTRO_LITERATURA:
         return [_falta(cas, "registro", "COMPONENTE_NO_SOPORTADO",
                        f"{cas} no esta en el registro de sustancias del motor: no hay datos de componente puro.")]
     from core import mezclas_datos
