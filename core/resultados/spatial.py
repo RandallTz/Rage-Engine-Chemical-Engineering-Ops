@@ -9,7 +9,7 @@ FIELDS = {'version', 'sourceSignature', 'recipe', 'fields', 'axes', 'cells', 'ch
 LATER = {'linearSystems'}      # absent in the results saved before it was published
 LINEAR = ('sparse_lu', 'multigrid_krylov')
 KINDS = ('value', 'flux', 'closed', 'exchange')
-NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reaction_layer', 'uneven_data', 'negative_values', 'time_layer', 'start_jump')
+NOTICES = ('corner_jump', 'corner_layer', 'side_jump', 'material_point', 'reaction_layer', 'uneven_data', 'negative_values', 'time_layer', 'start_jump', 'limit_layer')
 # Largest value of each check of a solved result, all relative.
 RESIDUAL, BALANCE, BEYOND = 1e-10, 1e-9, 1e-9
 RICHARDSON = 1.5

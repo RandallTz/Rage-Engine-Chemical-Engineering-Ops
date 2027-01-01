@@ -5,6 +5,8 @@ exact solutions are closed forms or a matrix exponential written here.
 """
 import copy
 import math
+import re
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -16,8 +18,9 @@ from scipy.special import erf, erfc, erfcx
 
 from core.cancellation import Cancelled, stoppable
 from core.resultados import ErrorResultados, leer_resultados
-from core.spatial import changes, execution, resolve, transient
+from core.spatial import changes, execution, limits, resolve, transient
 from core.spatial.errors import SpatialError
+from core.spatial.expressions import symbol
 from core.spatial.finite_volume import Coefficients
 from core.spatial.recipe import Data
 from core.spatial.structured import to_mesh
@@ -1184,3 +1187,119 @@ def test_a_heater_given_as_a_region_of_a_plate():
     result = run(model, 20, {D: (1e-5, DIFF), **values}, (100, 's', 2, 1e-4), regions=[('heater', {'x': ['3', '6'], 'y': ['2', '4']})],
                  fields={'S_0': ('0', {'heater': '2'}, 'kg/(m3*s)')})
     assert of(result, 'made:' + RHO) == pytest.approx([0.0, 2 * 30 * 0.03 * 0.02, 2 * 30 * 0.03 * 0.02], rel=1e-9)
+
+
+def named(units, text):
+    """The data whose names are in the text."""
+    return {n: v for n, v in units.items() if re.search(r'(?<!\w)' + n + r'(?!\w)', text)}
+
+
+def joined(k, seconds, start='T_0+G_a*x', limit=(8, 10), cells=10, source=None, wall=None, sizes=('10',), capacity=3e6):
+    """A closed plate of 10 cm, or with a given value on its left side, whose part ``limit`` (cm) conducts ``k[1]`` and the rest ``k[0]``."""
+    units = {'T_0': (300.0, 'K'), 'G_a': (1000.0, 'K/m'), 'S_0': (2e5, 'W/m3'), 't_a': (0.5 * seconds, 's'), 'D_T': (50.0, 'K'), 'b': (0.1, 'm')}
+    values = named(units, ' '.join((start, source or '', wall or '')))
+    model = Deduction(sizes=sizes, source=source, varying=True, transient=True, parameters=[(n, u) for n, (_, u) in values.items()])
+    model.temperature_on('left', wall) if wall else model.gradient_on('left')
+    for side in ('right', 'bottom', 'top', 'back', 'front')[:2 * len(sizes) - 1]:
+        model.gradient_on(side)
+    model.start_at(start)
+    box = {'x': [repr(v) for v in limit], **{axis: ['0', size] for axis, size in zip('yz', sizes[1:])}}
+    return run(model, cells, {'c': (capacity / 6000, 'J/(kg*K)'), DENSITY: SOLID[DENSITY], **values}, (seconds, 's', 1, 1e-5), regions=[('part', box)], fields={'k': (repr(k[0]), {'part': repr(k[1])}, 'W/(m*K)')})
+
+
+def joined_exactly(k, seconds, limit=(8, 10), cells=10, source=lambda x, t: 0 * x, start=lambda x: 300 + 1000 * x, wall=None, capacity=3e6, parts=60, turns=()):
+    """The means of the cells of ``joined``, from the exact solution in time of the balances of cells that are ``parts`` times thinner."""
+    n, h = cells * parts, 0.1 / (cells * parts)
+    x = (np.arange(n) + 0.5) * h
+    conductivity = np.where((x > limit[0] / 100) & (x < limit[1] / 100), k[1], k[0])
+    through = 2 / (1 / conductivity[1:] + 1 / conductivity[:-1]) / (h * h * capacity)
+    matrix = np.diag(np.r_[through, 0] + np.r_[0, through]) - np.diag(through, 1) - np.diag(through, -1)
+    first = 2 * conductivity[0] / (h * h * capacity) if wall else 0.0
+    matrix[0, 0] += first
+    rates, modes = np.linalg.eigh(matrix)
+    u, stops = start(x), [0.0, *turns, seconds]
+    for a, b in zip(stops, stops[1:]):
+        middle = (a + b) / 2
+        made = source(x, middle) / capacity
+        made[0] += first * wall(middle) if wall else 0.0
+        decay = np.maximum(rates, 0) * (b - a)
+        u = modes @ (np.exp(-decay) * (modes.T @ u) + (b - a) * np.where(decay > 1e-12, -np.expm1(-decay) / np.where(decay > 1e-12, decay, 1.0), 1.0) * (modes.T @ made))
+    return u.reshape(cells, parts).mean(axis=1)
+
+
+STARTED = '(1+abs(t-t_a)/(t-t_a))/2'
+
+
+@pytest.mark.parametrize('case, exact, told', [
+    (dict(k=(15.0, 0.03), seconds=100.0), {}, True),                                       # the start has 1000 K/m everywhere, and so a flux of its own in each part
+    (dict(k=(15.0, 0.03), seconds=100.0, limit=(4, 5)), {}, True),                         # a film of one cell
+    (dict(k=(0.075, 15.0), seconds=40.0), {}, True),
+    (dict(k=(15.0, 0.015), seconds=400.0, start='T_0', source='S_0*(1-x/b)*' + STARTED), dict(start=lambda x: 300 + 0 * x, source=lambda x, t: 2e5 * (1 - x / 0.1) * (t > 200), turns=(200.0,)), True),
+    (dict(k=(150.0, 0.015), seconds=400.0, start='T_0', wall='T_0+D_T*' + STARTED), dict(start=lambda x: 300 + 0 * x, wall=lambda t: 300 + 50 * (t > 200), turns=(200.0,)), True),
+    (dict(k=(15.0, 5.0), seconds=60.0), {}, False), (dict(k=(15.0, 1.5), seconds=200.0), {}, False), (dict(k=(15.0, 15.0), seconds=5.0), {}, False),
+    (dict(k=(0.15, 30.0), seconds=3600.0, limit=(5, 10), cells=20), {}, False)])
+def test_a_layer_at_a_limit_that_the_cells_do_not_follow_is_told(case, exact, told):
+    """While the layer is thinner than the cells of both meshes, both have the same wrong flow. Where the cells follow it, the estimate covers the error and nothing is said."""
+    result = joined(**case)
+    means = joined_exactly(**{**{n: v for n, v in case.items() if n in ('k', 'seconds', 'limit', 'cells')}, **exact})
+    error, limit = float(np.max(np.abs(of(result, 'field:T')[-1] - means))), estimate(result)['maximum'][-1]
+    assert (error > limit) == told == ('limit_layer' in codes(result)), (error, limit)
+    if told:
+        note = next(n for n in report(result)['notices'] if n['code'] == 'limit_layer')
+        assert note['sides'] == [] and 'Use smaller cells next to the limits' in note['message']
+
+
+def test_a_layer_at_a_limit_is_told_in_a_plate_and_in_a_box():
+    line, plate = joined((15.0, 0.03), 100.0), joined((15.0, 0.03), 100.0, sizes=('10', '10'), cells=(10, 3))
+    np.testing.assert_allclose(of(plate, 'field:T')[-1][:, 1], of(line, 'field:T')[-1], rtol=1e-9)
+    box = joined((15.0, 0.03), 100.0, sizes=('10', '10', '10'), cells=(10, 2, 2))
+    np.testing.assert_allclose(of(box, 'field:T')[-1][:, 1, 1], of(line, 'field:T')[-1], rtol=1e-9)
+    assert 'limit_layer' in codes(box) and 'limit_layer' in codes(plate) and 'limit_layer' in codes(joined((15.0, 0.03), 100.0, start='T_0+G_a*x*(1+y/b)', sizes=('10', '10'), cells=(10, 4)))
+    assert 'limit_layer' not in codes(joined((15.0, 5.0), 60.0, start='T_0+G_a*x*(1+y/b)', sizes=('10', '10'), cells=(10, 4)))
+
+
+def test_a_layer_that_cannot_be_calculated_again_is_not_taken_for_right(monkeypatch):
+    def failing(*_):
+        raise SpatialError('step_too_small', 'spatial', 'Too fast.')
+    monkeypatch.setattr(limits, '_again', failing)
+    note = next(n for n in report(joined((15.0, 0.03), 100.0))['notices'] if n['code'] == 'limit_layer')
+    assert 'could not be settled' in note['message']
+
+
+@pytest.mark.parametrize('source, told', [
+    ('S_0*(1+g*exp(-((x-x_0)/d)^2))*(%s)', True), ('S_0*(1+g*exp(-((x-x_0)/d)^2)*(%s))', True), ('S_0*(1+g*exp(-((x-x_0)/d)^2)*' + STEP + ')', True),
+    ('S_0*(%s)', False), ('S_0*(1+x/b)*(%s)', False), ('S_0*(1+x/b*' + STEP + ')', False)])
+def test_a_thin_spot_that_is_switched_in_time_is_told(source, told):
+    """A switch has no t of its own once its sign is fixed, so the datum seemed to be the one of the start."""
+    units = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (5.0, '1'), 'b': (0.03, 'm'), 'd': (1e-4, 'm'), 'x_0': (0.0325, 'm'), 't_a': (3.0, 's'), 't_b': (3.5, 's')}
+    source = source % OTHER if '%s' in source else source
+    assert ('uneven_data' in codes(alone(source, named(units, source), 20, (10, 's', 1, 1e-3), 1e-10))) == told
+
+
+def test_every_interval_between_turns_is_looked_at(monkeypatch):
+    """A source that goes on and off ten times, and a spot in one of the 20 intervals, more than those that were looked at."""
+    t, x, read = symbol('t'), symbol('x'), execution.read_problem
+    on = lambda n: (1 + sp.Abs(t - n) / (t - n)) / 2
+    even = sum(on(n) - on(n + 1) for n in range(1, 20, 2))
+
+    def told(source):
+        def changed(request):
+            name, problem = read(request)
+            return name, replace(problem, balances=(replace(problem.balances[0], source=source * symbol('S_0')),))
+        monkeypatch.setattr(execution, 'read_problem', changed)
+        return 'uneven_data' in codes(alone('S_0', {'S_0': (1.0, 'kg/(m3*s)')}, 20, (20, 's', 1, 1e-3), 1e-10))
+    spot = 5 * sp.exp(-((x - sp.Float(0.0325)) / sp.Float(1e-4)) ** 2)
+    assert not told(even) and all(told(even + spot * (on(n) - on(n + 1))) for n in (4, 11, 17))
+
+
+@pytest.mark.parametrize('g', [0.0, 5.0])
+def test_a_thin_spot_of_a_side_that_is_switched_in_time_is_told(g):
+    units = {'c_1': KG, 'g': '1', 'x_0': 'm', 'd': 'm', 't_a': 's', 't_b': 's'}
+    model = Species(sizes=('10', '10'), transient=True, parameters=tuple(units.items()))
+    model.temperature_on('left', 'c_1*(1+g*exp(-((y-x_0)/d)^2)*(%s))' % OTHER)
+    for side in ('right', 'bottom', 'top'):
+        model.gradient_on(side)
+    model.start_at('c_1')
+    values = {'c_1': 1.0, 'g': g, 'x_0': 0.0325, 'd': 1e-4, 't_a': 3.0, 't_b': 3.5}
+    result = run(model, (4, 20), {D: (1e-9, DIFF), **{n: (v, units[n]) for n, v in values.items()}}, (10, 's', 1, 1e-3))
+    assert ('uneven_data' in codes(result)) == (g > 0)

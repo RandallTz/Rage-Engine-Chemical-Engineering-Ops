@@ -14,7 +14,8 @@ from core.resultados import conjunto, eje, leer_resultados, serie
 from . import linear
 from .errors import SpatialError
 from .finite_volume import solve
-from .notices import notices, time_layers
+from .limits import unfollowed
+from .notices import limit_notice, notices, time_layers
 from .problem import ABSOLUTE, read_problem
 from .recipe import MAX_REGIONS, Data, read_data, read_mesh, read_times
 from .structured import REFINEMENT, largest, to_mesh
@@ -226,9 +227,26 @@ def _march(problem, data, grid, mesh, coefficients, times, chosen=None):
     def half(instant):
         begins, sizes = chosen.path
         return sizes[max(0, np.searchsorted(begins, instant + 1e-12 * times.duration, side='right') - 1)] / 2
-    forcing = Forcing(lambda t, inside: data.at(t, inside).supplies(mesh), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh)) if problem.driven_in_time else None
-    record = march(mesh, coefficients, data.starts(mesh), times.instants, times.tolerance * (1 if chosen is None else CHECK_TOLERANCE), keep, forcing, half if chosen else None, watch if chosen is None else None)
+    record = march(mesh, coefficients, data.starts(mesh), times.instants, times.tolerance * (1 if chosen is None else CHECK_TOLERANCE), keep, _forcing(problem, data, mesh), half if chosen else None, watch if chosen is None else None)
     return frames, views, record, seen
+
+
+def _forcing(problem, data, mesh, pick=lambda source, gamma: (source, gamma)):
+    if not problem.driven_in_time:
+        return None
+    return Forcing(lambda t, inside: pick(*data.at(t, inside).supplies(mesh)), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh))
+
+
+def _limit_layers(problem, data, grid, mesh, coefficients, frames, views, times, estimate):
+    """Notices of the layers at the limits between regions that the estimate does not cover."""
+    def again(line, its, start, pick):
+        found = []
+        march(line, its, start, times.instants, times.tolerance * CHECK_TOLERANCE, lambda n, frame: found.append(frame.solution.values), _forcing(problem, data, mesh, pick))
+        return found
+    first = problem.balances[0].field
+    found = unfollowed(data, grid, mesh, coefficients, frames, views, times, {field: row['maximum'] for field, row in estimate['fields'].items()},
+                       [(c.side, c.axis, c.end) for c in problem.conditions if c.field == first], again)
+    return [limit_notice(problem, field, _unit(problem.symbols[field]['dimension']), rows, times.instants) for field, rows in found.items()]
 
 
 def _same_supply(problem, chosen, finer):
@@ -327,10 +345,10 @@ def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, fine
     axes, rows, in_time = problem.axes, _field_rows(problem), times is not None
     lead, over = ([problem.time], lambda values: values) if in_time else ([], lambda values: values[0])
     found, marked = _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record)
-    early = {}
+    early, estimate = {}, _estimate(problem, mesh, views, finer[3], in_time)
     if in_time:
         early, more = time_layers(problem, data, mesh, coefficients, frames, times.instants)
-        found += more
+        found += more + _limit_layers(problem, data, grid, mesh, coefficients, frames, views, times, estimate)
     series = []
     for n, row in enumerate(rows):
         field, solutions = row['id'], [f.solution for f in frames]
@@ -369,7 +387,7 @@ def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, fine
               'axes': [_axis_summary(axis, edges) for axis, edges in zip(axes, grid.edges)], 'cells': grid.cells, 'checkCells': grid.cells * REFINEMENT ** len(axes),
               'regions': grid.regions.tolist(), 'sides': _side_rows(problem, lambda c: {'field': c.field, 'kind': c.kind, 'meshDependent': (c.field, c.side) in marked,
                                                                                          **({'unresolved': early.get((c.field, c.side), [])} if in_time else {})}),
-              'errorEstimate': _estimate(problem, mesh, views, finer[3], in_time), 'notices': found, 'linearSystems': {'chosen': systems[0], 'check': systems[1]}}
+              'errorEstimate': estimate, 'notices': found, 'linearSystems': {'chosen': systems[0], 'check': systems[1]}}
     if in_time:
         report['time'] = {'axis': problem.time, 'duration': times.duration, 'tolerance': times.tolerance, 'checkTolerance': times.tolerance * CHECK_TOLERANCE, 'steps': record.steps, 'rejected': record.rejected,
                           'smallest': record.smallest, 'largest': record.largest, 'checkSteps': finer[4].steps}

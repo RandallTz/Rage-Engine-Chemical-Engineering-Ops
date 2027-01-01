@@ -665,6 +665,15 @@ def test_a_closed_body_that_loses_what_it_makes(rate, diffusion, cells):
     assert abs(float(of(result, 'production:' + RHO))) < 1e-12 and float(np.mean(of(result, 'field:' + RHO))) == pytest.approx(1.05 / rate, rel=1e-9)
 
 
+@pytest.mark.parametrize('sizes, cells', [(('10',), 20), (('10', '10'), (6, 6)), (('10', '10', '10'), (4, 4, 4))])
+@pytest.mark.parametrize('rate, diffusion', [(1.0, 1e-4), (0.1, 1e-2), (1e-3, 1.0)])
+def test_a_closed_body_with_an_even_source_and_a_loss(sizes, cells, rate, diffusion):
+    """Nothing flows, and what is made is lost where it is made: the field is S/k_r everywhere, and the balance has only the rounding of both."""
+    result = body({'S_0': 1.0, 'k_r': rate}, 'S_0', 'k_r*rho', sizes=sizes, cells=cells, time=None, diffusion=diffusion)
+    np.testing.assert_allclose(of(result, 'field:' + RHO), 1 / rate, rtol=1e-12)
+    assert abs(float(of(result, 'production:' + RHO))) < 1e-12 and not report(result)['notices']
+
+
 def test_a_sign_that_is_zero_keeps_both_sides():
     """With s = -1 the argument of the inner sign is zero, and the two halves of each side added to one half."""
     s, x, g = symbol('sign of change 1'), symbol('x'), symbol('g')

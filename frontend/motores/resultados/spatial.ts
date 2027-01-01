@@ -20,7 +20,7 @@ export type LinearUse={method:'sparse_lu'|'multigrid_krylov';matrices:number;sol
 export type SpatialEvidence={/** Absent in the results saved before it was published. */linearSystems?:{chosen:LinearUse[];check:LinearUse[]};version:1|2;time?:SpatialTime;sourceSignature:string;recipe:SpatialRecipe;fields:SpatialField[];axes:MeshAxis[];cells:number;checkCells:number;regions:Nested[];
   sides:{id:string;axis:string;end:'lower'|'upper';conditions:{field:string;kind:SideKind;meshDependent:boolean;/** Only in time: the instants, by number, whose flow says how large the cells are. */unresolved?:number[]}[]}[];errorEstimate:{/** Of the mean of each cell; `cells_cut_in_three`, in results saved before, of its centre. */method:'cell_means_cut_in_three'|'cells_cut_in_three';factor:number;fields:Record<string,FieldEstimate|HistoryEstimate>};
   notices:{code:string;field:string;sides:string[];message:string}[]};
-const NOTICES=['corner_jump','corner_layer','side_jump','material_point','reaction_layer','uneven_data','negative_values','time_layer','start_jump'],KINDS=['value','flux','closed','exchange'];
+const NOTICES=['corner_jump','corner_layer','side_jump','material_point','reaction_layer','uneven_data','negative_values','time_layer','start_jump','limit_layer'],KINDS=['value','flux','closed','exchange'];
 // Largest tolerance of each check of a solved result, as in core/resultados/spatial.py.
 /** Seconds in the units of time that the interface offers. Python checks the duration in any other. */
 const SECONDS:Record<string,number>={ms:1e-3,s:1,min:60,h:3600,day:86400};

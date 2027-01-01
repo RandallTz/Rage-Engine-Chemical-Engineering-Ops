@@ -5,6 +5,7 @@ any number of the result. This is told from the datum alone: what it does to the
 """
 
 import numpy as np
+from sympy import Integer
 
 from .errors import SpatialError
 from .expressions import symbol
@@ -142,6 +143,14 @@ def _moments(data, mesh, steps):
     return sorted(found.items())
 
 
+def _between(data, expression, environment):
+    """What an expression with signs is in one interval between turns: two intervals with the same answer have the same datum."""
+    signs = {s: np.unique(environment[s.name]) for s in expression.free_symbols if s.name in data.turns.arguments}
+    if all(len(v) == 1 for v in signs.values()):
+        return expression.xreplace({s: Integer(int(v[0])) for s, v in signs.items()})
+    return tuple((s.name, environment[s.name].tobytes()) for s in sorted(signs, key=str))       # a turn that is not at the same instant in every region
+
+
 def unseen(data, grid, mesh, coefficients, start=None, steps=None):
     """{(field, what, side or None): how far, in times its size there} of the data of the problem with values inside some cell that no mean shows.
 
@@ -191,15 +200,28 @@ def unseen(data, grid, mesh, coefficients, start=None, steps=None):
             if getattr(c, part) != problem.balances[i].diffusion:
                 look(data, (c.field, 'condition', c.side), getattr(c, part), getattr(coefficients, part)[i, rows], c.side, path='conditions.' + c.side)
         given(data, c, coefficients.gamma[i, rows])
-    if steps is not None and problem.driven_in_time:
-        moving = [[b for b in problem.balances if data.turns.move(b.source)], [c for c in problem.conditions if data.turns.move(c.gamma)]]
-        for instant, inside in _moments(data, mesh, steps) if any(moving) else ():
-            now = data.at(instant, inside)
-            source, gamma = now.supplies(mesh)
-            for b in moving[0]:
-                look(now, (b.field, 'source', None), b.source, source[order[b.field]], path='balances.' + b.field + '.source')
-            for c in moving[1]:
-                given(now, c, gamma[order[c.field], mesh.on(c.side)])
+    if steps is not None:
+        # What is only switched has no t of its own: it is the same all along each interval between turns, and many intervals repeat it.
+        moving = [(which, row) for which, rows in enumerate(([b for b in problem.balances if data.turns.move(b.source)], [c for c in problem.conditions if data.turns.move(c.gamma)])) for row in rows]
+        switched = [(which, row) for which, row in moving if symbol(problem.time) not in (row.gamma if which else row.source).free_symbols]
+        other = [pair for pair in moving if pair not in switched]
+        middles = [((a + b) / 2, (a + b) / 2) for a, b in zip(data.stops, data.stops[1:])]
+        for pairs, instants, repeats in ((other, _moments(data, mesh, steps) if other else (), False), (switched, middles if switched else (), True)):
+            seen = set()
+            for instant, inside in instants:
+                now = data.at(instant, inside)
+                source, gamma = now.supplies(mesh)
+                for number, (which, row) in enumerate(pairs):
+                    means = gamma[order[row.field], mesh.on(row.side)] if which else source[order[row.field]]
+                    if repeats:
+                        key = number, _between(data, row.gamma if which else row.source, now._places(mesh)[which])
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                    if which:
+                        given(now, row, means)
+                    else:
+                        look(now, (row.field, 'source', None), row.source, means, path='balances.' + row.field + '.source')
     return found
 
 
