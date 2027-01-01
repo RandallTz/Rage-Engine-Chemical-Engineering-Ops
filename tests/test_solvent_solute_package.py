@@ -69,6 +69,7 @@ should be read as bounding it.
 Run from the repository root:
     python tests/test_solvent_solute_package.py
 """
+import collections
 import math
 from pathlib import Path
 import sys
@@ -188,6 +189,29 @@ def independent_flash(T, P, z, v_liquid, seed=0.05):
 # Dalmolin et al. 2006 (reference 2): (x'_ethanol on the CO2-free solvent basis, T/K, total P/kPa, measured
 # x_CO2). Transcribed from the NIST ThermoML record of the paper; the solvent's own bubble pressure is removed
 # from the total pressure by this test before the Henry law is applied, so each row is a partial pressure.
+# F8e repair R5: the measured water activity of aqueous D-glucose, from the excess-Gibbs parameters of
+# Goldberg and Tewari 1989 table 6 (J kg^i mol^-(i+1), their fit of the isopiestic data, stated to 10 mol/kg),
+# derived here and never read from the code under test. See tests/test_literature_species.py, which checks that
+# this expression reproduces their published activities.
+GOLDBERG_TEWARI = (63.102, 27.543, -4.084, 0.183)
+
+
+def molality_of(mass_percent):
+    """mol of sugar per kg of SOLVENT WATER in a sugar-and-water solution of that mass percent."""
+    return (mass_percent / 100.0) / (M[GLUCOSE] * (1.0 - mass_percent / 100.0))
+
+
+def ideal_activity_error(mass_percent, T=305.0):
+    """|a_w(ideal) - a_w(measured)| / a_w(measured): the size of the ideal-solute assumption at that
+    concentration. RT ln gamma_w = -M_w sum_i i g_i m^(i+1), so a_w = x_w gamma_w."""
+    m = molality_of(mass_percent)
+    excess = sum((i + 1) * g * m ** (i + 2) for i, g in enumerate(GOLDBERG_TEWARI))
+    ln_gamma = -M[WATER] * excess / (8.314462618 * 298.15)
+    water = (1.0 - mass_percent / 100.0) / M[WATER]
+    sugar = (mass_percent / 100.0) / M[GLUCOSE]
+    ideal = water / (water + sugar)
+    measured = ideal * math.exp(ln_gamma)
+    return abs(ideal - measured) / measured
 DALMOLIN = (
     (0.00, 298.0, 100.920, 0.00059), (0.00, 298.0, 303.570, 0.00185), (0.00, 298.0, 465.994, 0.00284),
     (0.00, 308.0, 108.519, 0.00052), (0.00, 308.0, 473.390, 0.00226),
@@ -809,36 +833,59 @@ class RepairsOfTheIndependentReview(unittest.TestCase):
 
     # --- L2 ----------------------------------------------------------------------------------------------
     def test_l2_the_sugar_has_a_limit_its_own_source_supports(self):
-        """Before: a liquid of 95 mol % sugar was computed from a record measured at infinite dilution.
+        """Before F8c: a liquid of 95 mol % sugar was computed from a record measured at infinite dilution.
+        Before F8e (repair R5): the limit was the 1.54 mol/kg of the apparent molar HEAT CAPACITY, which has
+        nothing to do with the assumption being made and refused a 25 % w/w mash that is inside our scope.
 
-        The only concentration range in the record is the independent check of its heat capacity, 0.20 to
-        1.54 mol/kg (Tewari, Goldberg and Kishore 1993), so 1.54 mol/kg of solvent water is the limit."""
+        The assumption is that the solute is IDEAL IN MOLE FRACTION, so the measured quantity that bounds it is
+        the ACTIVITY. Goldberg and Tewari 1989 table 6 fit the isopiestic data to 10 mol/kg, and the error of
+        the ideal assumption against that fit is computed here, independently of the code under test."""
         limit, source = catalogo.limite_molal(GLUCOSE)
-        self.assertEqual(limit, 1.54)
-        self.assertIn('Tewari', source)
-        self.assertIsNone(catalogo.limite_molal(ETHANOL))
+        self.assertAlmostEqual(limit, 2.3789, places=4)
+        self.assertIn('Goldberg and Tewari', source)
+        self.assertIn('10 mol/kg', source)
+        self.assertIsNone(catalogo.limite_molal(ETHANOL))          # and `mezcla-ideal` declares none at all
+        # the error of the ideal solution against the measured activity, at the limit and beyond it
+        for percent, expected in ((30.0, 0.005554), (40.0, 0.013653), (50.0, 0.026444)):
+            self.assertAlmostEqual(ideal_activity_error(percent), expected, delta=1e-5, msg=str(percent))
+        self.assertAlmostEqual(molality_of(30.0), limit, delta=1e-4)
+        self.assertLess(ideal_activity_error(30.0), 0.006)          # the size this repository declares
+        self.assertGreater(ideal_activity_error(50.0), 0.02)        # and why the cut is not the fit's 10 mol/kg
         with self.assertRaises(mz.FueraDeAlcance) as raised:
             self.system.equilibrio_TP(305.0, 1e5, np.array([0.0, 0.05, 0.95, 0.0]))
         self.assertTrue(raised.exception.datos['limite_molal'])
-        self.assertIn('1.54 mol/kg', raised.exception.mensaje)
+        self.assertIn('2.3789 mol/kg', raised.exception.mensaje)
 
     def test_l2_where_the_limit_falls_on_the_declared_band_of_a_mash(self):
-        """1.54 mol/kg of WATER is 21.7 % w/w in a sugar-and-water solution and 20.6 % w/w beside 5 % w/w of
-        ethanol, so the roadmap's declared 15-25 % w/w band narrows to 15-20.6 % at that ethanol content."""
+        """2.3789 mol/kg of WATER is 30 % w/w in a sugar-and-water solution, so the whole 15-25 % w/w band the
+        roadmap declares for a mash is inside the limit, which is what R5 asked for."""
         limit = catalogo.limite_molal(GLUCOSE)[0]
-        for percent, molality, inside in ((15.0, 1.041, True), (20.0, 1.480, True), (25.0, 1.982, False)):
+        for percent, molality, inside in ((15.0, 1.041, True), (20.0, 1.480, True), (25.0, 1.982, True),
+                                          (35.0, 3.238, False)):
             n = amounts(5.0, percent, 1e-5)
             got = n[2] / (n[1] * catalogo.M_AGUA_REFERENCIA)
-            self.assertAlmostEqual(got, molality, delta=2e-3, msg=str(percent))
+            self.assertAlmostEqual(got, molality, delta=3e-3, msg=str(percent))
             self.assertEqual(got <= limit, inside, msg=str(percent))
         mass = limit * M[GLUCOSE] * 1e3                            # grams of sugar per kg of water
-        self.assertAlmostEqual(mass / (1e3 + mass), 0.217, delta=0.001)
-        ceiling = 1e3 * limit * M[GLUCOSE] * 95.0 / (1e3 + limit * M[GLUCOSE] * 1e3)
-        self.assertAlmostEqual(ceiling, 20.63, delta=0.02)
-        inside_state = self.system.equilibrio_TP(305.0, 1e5, amounts(5.0, 20.0, 1e-5))
-        self.assertEqual(len(inside_state.fases), 1)
+        self.assertAlmostEqual(mass / (1e3 + mass), 0.300, delta=0.001)
+        for percent in (15.0, 20.0, 25.0):
+            state = self.system.equilibrio_TP(305.0, 1e5, amounts(5.0, percent, 1e-5))
+            self.assertEqual(len(state.fases), 1, msg=str(percent))
         with self.assertRaises(mz.FueraDeAlcance):
-            self.system.equilibrio_TP(305.0, 1e5, amounts(5.0, 25.0, 1e-5))
+            self.system.equilibrio_TP(305.0, 1e5, amounts(5.0, 35.0, 1e-5))
+
+    def test_r5_the_heat_capacity_stays_an_extrapolation_and_says_so(self):
+        """Declared, not refused: above 1.54 mol/kg the heat capacity of the aqueous solute extrapolates its own
+        source, and h and s carry that. It is not a refusal because cp does not enter the activity."""
+        (molality, affects), source = catalogo.limite_extrapolacion(GLUCOSE)
+        self.assertEqual(molality, 1.54)
+        self.assertIn('cp_L', affects)
+        self.assertIn('Tewari', source)
+        self.assertLess(molality, catalogo.limite_molal(GLUCOSE)[0])
+        self.assertIsNone(catalogo.limite_extrapolacion(ETHANOL))
+        # a 25 % w/w mash is above it and is still answered, with its numbers
+        state = self.system.equilibrio_TP(305.0, 1e5, amounts(5.0, 25.0, 1e-5))
+        self.assertTrue(math.isfinite(state.H) and math.isfinite(state.fases[0].s))
 
     def test_l1_the_molar_mass_ratio_of_the_solvent_is_computed_not_guessed(self):
         """Before: the provenance said 1.15 and 0.35 kJ/mol. Neither follows from the two molar masses."""
@@ -950,6 +997,220 @@ class TheSeededNewtonWithANonVolatileSpecies(unittest.TestCase):
         self.assertEqual(reduced[0][2], 0.0)
         self.assertEqual(reduced[1][2], totals[2])
         self.assertIsNone(mz._trial_phase_amounts_parciales(np.log(np.array([3.0])), totals, [[0]]))
+
+
+class FalseRefusalsOfTheSecondReview(unittest.TestCase):
+    """F8e repairs R1, R2, R3, R4, R6, R7: the declared limits judged states that were only PROBED.
+
+    One cause behind four findings. The limits were checked inside `_empaquetar`, which builds every
+    intermediate state a search evaluates, so an operation was refused whenever the ROAD to its answer left the
+    band, although the answer itself is inside it. The rule is now one sentence: the guard is held for the whole
+    of an operation and the limits are applied to the state it returns, always."""
+
+    def setUp(self):
+        self.system = mz.Sistema(PACKAGE, SPECIES)
+
+    def test_r1_every_fermentation_of_the_package_is_certified(self):
+        """The reviewer's q5: 10 of 12 were refused although the end is at x_CO2 = 6e-5, two orders of
+        magnitude inside the 2e-3 cap. The road there passes through a gas-rich liquid; the end does not."""
+        from core.reactions import chemical_equilibrium as ce
+        phase = ce.PackagePhase(self.system, 'liquido')
+        for sugar in (0.001, 0.002, 0.005, 0.01, 0.02, 0.04):
+            for gas in (1e-3, 1e-2):
+                result = ce.solve_extents(phase, [[2, 0, -1, 2]], np.array([1e-3, 50.0, sugar, gas]),
+                                          305.0, 1e5)
+                moles = np.array(result['moles'])
+                self.assertTrue(result['certificate']['certified'], msg=f'{sugar} {gas}')
+                self.assertLess(moles[3] / moles.sum(), 2e-3, msg=f'{sugar} {gas}')
+
+    def test_r1_an_end_outside_the_band_is_still_refused_where_it_is_the_answer(self):
+        """The guard is not a way out of the limits: a fermentation whose END leaves the band is refused by
+        `certify`, which is where the residuals are recomputed from scratch."""
+        from core.reactions import chemical_equilibrium as ce
+        phase = ce.PackagePhase(self.system, 'liquido')
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            ce.solve_extents(phase, [[2, 0, -1, 2]], np.array([1e-3, 50.0, 1.0, 1e-3]), 305.0, 1e5)
+        # `certify` recomputes the potentials of the final state outside the guard, so the refusal is raised
+        # there, on the answer, and not anywhere along the road to it.
+        self.assertTrue(raised.exception.datos['limite_dilucion'])
+        self.assertIn('above the 0.002 limit of the linear Henry law', raised.exception.mensaje)
+
+    def test_r2_a_closed_vessel_rich_in_gas_closes_by_energy_and_volume(self):
+        """The reviewer's q4: UV and TV refused for any CO2 above 0.11 mol, because their hot end at 5 bar
+        dissolves all of it. The state asked for, at 305 K and 1 bar, is inside every band."""
+        for gas in (0.11, 0.15, 0.3, 1.0, 3.0):
+            n = np.array([2.0, 50.0, 1.0, gas])
+            reference = self.system.equilibrio_TP(305.0, 1e5, n)
+            self.assertEqual(len(reference.fases), 2, msg=str(gas))
+            for name, got in (('UV', self.system.equilibrio_UV(reference.U, reference.V, n)),
+                              ('TV', self.system.equilibrio_TV(305.0, reference.V, n))):
+                self.assertAlmostEqual(got.T, 305.0, delta=1e-5, msg=f'{name} {gas}')
+                self.assertAlmostEqual(got.P / 1e5, 1.0, delta=1e-6, msg=f'{name} {gas}')
+
+    def test_r3_the_same_under_vacuum_and_at_the_henry_edge(self):
+        """PH and UP refused the same way: the hot end of their bracket dissolves the gas."""
+        for n, T, P in ((np.array([0.5, 50.0, 1.0, 1e-4]), 305.0, 5.1e3),
+                        (np.array([2.0, 50.0, 1.0, 2e-3 * 53.0 / (1 - 2e-3)]), 305.0, 1e5)):
+            reference = self.system.equilibrio_TP(T, P, n)
+            for name, got in (('PH', self.system.equilibrio_PH(P, reference.H, n)),
+                              ('UP', self.system.equilibrio_UP(P, reference.U, n))):
+                self.assertAlmostEqual(got.T, T, delta=1e-5, msg=f'{name} {T}')
+                self.assertAlmostEqual(got.P / P, 1.0, delta=1e-6, msg=f'{name} {T}')
+
+    def test_r3_a_single_liquid_under_vacuum_has_no_volume_state_which_is_not_a_limit(self):
+        """Honest about what is left: with no ethanol and no gas at 299 K and 3.6 kPa the state is ONE liquid,
+        so UV and TV have nothing to determine. PH and UP answer. This is the physics, not a declared band."""
+        n = np.array([0.0, 50.0, 1.0, 0.0])
+        reference = self.system.equilibrio_TP(299.0, 3.6e3, n)
+        self.assertEqual([f.tipo for f in reference.fases], ['liquido'])
+        for name, call in (('UV', lambda: self.system.equilibrio_UV(reference.U, reference.V, n)),
+                           ('TV', lambda: self.system.equilibrio_TV(299.0, reference.V, n))):
+            with self.assertRaises(mz.FueraDeAlcance, msg=name) as raised:
+                call()
+            self.assertIn('volumen', raised.exception.mensaje)
+            self.assertIsNone(raised.exception.datos.get('limite_dilucion'))
+        self.assertAlmostEqual(self.system.equilibrio_PH(3.6e3, reference.H, n).T, 299.0, delta=1e-5)
+        self.assertAlmostEqual(self.system.equilibrio_UP(3.6e3, reference.U, n).T, 299.0, delta=1e-5)
+
+    def test_r4_the_equilibrium_ratio_and_the_standard_potential_are_checked_too(self):
+        """Before: `lv_ln_k` reached the same liquid model with no limit at all, and `mu_standard` answered at
+        any temperature, while the statement was that every entry point is checked."""
+        # an L-V ratio is over the VOLATILE species: an index holding the sugar is refused before any limit,
+        # because that species has no vapour state at all (F8b).
+        volatile = [0, 1, 3]
+        over = np.array([0.03, 0.93, 0.04])                        # x_CO2 = 0.04, twenty times the cap
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            self.system.lv_ln_k(305.0, 1e5, over, volatile)
+        self.assertTrue(raised.exception.datos['limite_dilucion'])
+        inside = np.array([0.0385, 0.9610, 5e-4])
+        self.assertTrue(np.all(np.isfinite(self.system.lv_ln_k(305.0, 1e5, inside, volatile))))
+        from core.reactions import chemical_equilibrium as ce
+        phase = ce.PackagePhase(self.system, 'liquido')
+        self.assertTrue(np.all(np.isfinite(phase.mu_standard(305.0, 1e5))))
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            phase.mu_standard(450.0, 1e5)
+        self.assertTrue(raised.exception.datos['T_fuera'])
+
+    def test_r6_the_guard_is_per_thread_and_is_never_left_on(self):
+        """Before: a plain attribute of the instance. A flash in one thread turned the limits off for another,
+        and one that raised could leave them off for good."""
+        import threading
+        over = np.array([0.02, 0.93, 0.01, 0.04])
+        idx = [0, 1, 2, 3]
+
+        def refused():
+            try:
+                self.system.mu('liquido', 305.0, 1e5, over, idx)
+                return False
+            except mz.FueraDeAlcance:
+                return True
+
+        self.assertTrue(refused())
+        seen, stop = [], []
+
+        def flashing():
+            while not stop:
+                try:
+                    self.system.equilibrio_TP(305.0, 1e5, np.array([2.0, 50.0, 1.0, 0.1]))
+                except Exception:
+                    pass
+
+        worker = threading.Thread(target=flashing, daemon=True)
+        worker.start()
+        try:
+            for _ in range(200):
+                seen.append(refused())
+        finally:
+            stop.append(True)
+            worker.join(timeout=30)
+        self.assertEqual(set(seen), {True}, 'a flash in another thread turned the limits off')
+        # and a flash that RAISES leaves nothing behind
+        with self.assertRaises(mz.FueraDeAlcance):
+            self.system.equilibrio_TP(305.0, 1e5, np.array([0.0, 0.05, 0.95, 0.0]))
+        self.assertTrue(refused())
+        self.assertFalse(self.system._buscando())
+
+    def test_r7_a_declared_gas_with_no_amount_applies_no_henry_limit(self):
+        """Before: a solvent of half ethanol and half water was refused for the solvent the CO2 Henry constant
+        is measured in, although the liquid held no CO2 at all and the constant was never used."""
+        system = mz.Sistema(PACKAGE, (ETHANOL, WATER, CO2))
+        for ethanol, water in ((0.5, 0.5), (0.25, 0.75), (0.9, 0.1)):
+            state = system.equilibrio_TP(305.0, 1e5, np.array([ethanol, water, 0.0]))
+            self.assertTrue(math.isfinite(state.H), msg=str(ethanol))
+        # and a trace of it brings the ceiling straight back, because the constant is then in use
+        with self.assertRaises(mz.FueraDeAlcance) as raised:
+            system.equilibrio_TP(305.0, 1e5, np.array([0.5, 0.5, 1e-9]))
+        self.assertTrue(raised.exception.datos['solvente_no_acuoso'])
+
+
+class OnePhaseIsNotPublishedAsTwo(unittest.TestCase):
+    """F8e new item V1: a certified state carried the vapour split into two phases of one composition.
+
+    Near a pure component the two-phase band is narrower than the stability test resolves, so
+    `_isobaric_by_phase_amounts` seeds the Newton with the phases of the states on both sides of the root. Two
+    vapours that differ by more than the seed's 1e-5 at the SEED collapse onto each other at the SOLUTION, and
+    nothing in the equations fixes the split between them, so the amounts that come out are arbitrary. This is
+    the ethanol-water package of the column, not the fermenter one."""
+
+    def setUp(self):
+        self.system = mz.Sistema('unifac-dortmund-public', (ETHANOL, WATER))
+        total = 161.7
+        self.n = np.array([1e-6 * total, (1 - 1e-6) * total])
+
+    def _near_pure_state(self, fraction, P=101325.0):
+        low = self.system.equilibrio_TP(372.0, P, self.n)
+        high = self.system.equilibrio_TP(374.5, P, self.n)
+        target = low.H + fraction * (high.H - low.H)
+        return self.system.equilibrio_PH(P, target, self.n), target
+
+    def test_the_reviewers_state_comes_back_with_one_vapour(self):
+        """The case measured: 2.5642 + 13.3524 mol of vapour, compositions equal to 1.6e-20 and molar
+        enthalpies equal to the last bit, beside 145.7834 mol of liquid."""
+        state, target = self._near_pure_state(0.1)
+        self.assertEqual([f.tipo for f in state.fases], ['vapor', 'liquido'])
+        self.assertAlmostEqual(state.T, 373.16102878928297, places=8)
+        vapour, liquid = state.fases
+        # the joined amount is the exact sum of the two the review saw
+        self.assertAlmostEqual(vapour.n, 2.564205898058805 + 13.35235236535978, places=12)
+        self.assertAlmostEqual(liquid.n, 145.7834417365814, places=10)
+        self.assertAlmostEqual(vapour.n + liquid.n, float(self.n.sum()), places=10)
+        self.assertAlmostEqual(state.H, target, delta=1e-8)
+
+    def test_no_state_of_the_near_pure_sweep_carries_a_repeated_phase(self):
+        """Nine states of the reviewer's sweep had one. None may."""
+        found = 0
+        for P in (101325.0, 1e5):
+            for fraction in np.linspace(0.0, 1.0, 21):
+                try:
+                    state, _ = self._near_pure_state(float(fraction), P)
+                except mz.FueraDeAlcance:
+                    continue
+                kinds = collections.Counter(f.tipo for f in state.fases)
+                self.assertEqual(max(kinds.values()), 1, msg=f'{P} {fraction} {kinds}')
+                found += 1
+        self.assertGreater(found, 20, 'the sweep evaluated almost nothing')
+
+    def test_the_joined_state_still_closes_every_verification(self):
+        state, _ = self._near_pure_state(0.1)
+        for name, (residual, tolerance, _) in state.verificaciones.items():
+            self.assertLessEqual(residual, tolerance, msg=name)
+        self.assertEqual(state.verificaciones['reconstruccion_material'][0], 0.0)
+
+    def test_the_join_is_on_the_amounts_and_leaves_everything_else_alone(self):
+        """A state with no repeated phase is returned element for element, which is why no older result moves.
+        A real liquid-liquid split is two compositions and is never joined."""
+        join = mz.Sistema._unir_iguales
+        one = [('vapor', np.array([0.4, 0.6])), ('liquido', np.array([0.1, 0.9]))]
+        self.assertIs(join(one), one)                               # the same list object, untouched
+        same = [('vapor', np.array([2.0, 3.0])), ('vapor', np.array([4.0, 6.0]))]
+        joined = join(same)
+        self.assertEqual(len(joined), 1)
+        self.assertEqual(joined[0][0], 'vapor')
+        self.assertTrue(np.array_equal(joined[0][1], np.array([6.0, 9.0])))
+        apart = [('liquido', np.array([0.9, 0.1])), ('liquido', np.array([0.1, 0.9]))]
+        self.assertEqual(len(join(apart)), 2)
+        near = [('vapor', np.array([0.5, 0.5])), ('vapor', np.array([0.5 * (1 + 1e-6), 0.5]))]
+        self.assertEqual(len(join(near)), 2, 'a 1e-6 difference is not the same phase')
 
 
 class FormationReferencesOfBothSolutes(unittest.TestCase):
