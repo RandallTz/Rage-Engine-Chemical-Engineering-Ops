@@ -243,6 +243,86 @@ UNITS = {
     'splitter-esterification': liquid_unit('splitter', 'small', ESTERIFICATION, (0.02, 0.02, 0.001, 0.001)),
 }
 
+
+# --- the units of a distillation column ---------------------------------------------------------------------------------
+# A column is an assembly of these two (published-assemblies/, tools/templates/publish_assembly.py). Its connections replace
+# the declared state of the inner inlets, so the numbers of that state are fixed here: they only make each unit complete alone.
+
+COLUMN_REVIEW = 'Pending. The stage repeats the operations of the accepted column of Demo 0.2; the condenser repeats those of the accepted splitter.'
+INNER = 'Declared state of an inlet that a column always connects; the connection replaces it. It is a stable single phase at every composition.'
+
+
+def column_stage():
+    import column_inputs
+    row = parameter
+    return {
+        'unit': 'column-stage', 'title': 'Equilibrium stage of a column: ethanol and water', 'build': lambda: column_inputs.author_stage()[0],
+        'summary': 'One stage of a distillation column: a feed, the liquid from above and the vapour from below meet, and the vapour and liquid that leave are in equilibrium. '
+                   'With a heat duty and no vapour from below it is the reboiler.',
+        'portNames': {'feed': 'Feed', 'liquidIn': 'Liquid from above', 'vapourIn': 'Vapour from below', 'vapour': 'Vapour', 'liquid': 'Liquid', 'heat': 'Heat duty'},
+        'parameters': [
+            row('solve.F', 'Feed flow rate', 0., 1., 'operation'),
+            row('feed.T', 'Feed temperature', 300., 375., 'operation', 'Up to the boiling point of water at the highest pressure of the units that can feed a column.'),
+            row('feed.P', 'Feed pressure', 9e4, 5e5, 'operation', 'Fixes the state of the entering liquid.'),
+            row('solve.liquidInletRate', 'Liquid from above', 0.02, 3., 'operation'),
+            row('solve.vapourInletRate', 'Vapour from below', 0., 2., 'operation'),
+            row('solve.Q', 'Heat duty', 0., 2e6, 'operation', 'Zero for a tray; positive for the reboiler.'),
+            row('stage.pressure', 'Stage pressure', 9.9e4, 1.03e5, 'operation'),
+            row('solve.Pout', 'Pressure at the liquid discharge', 1e5, 1.05e5, 'operation'),
+            row('solve.kV', 'Vapour withdrawal coefficient', 0.1, 5., 'operation', 'Molar vapour outflow for each mole of vapour in the stage. It sets the vapour holdup and no stream of a steady state.'),
+            row('solve.A', 'Stage cross-section', 0.1, 2., 'geometry'),
+            row('solve.pipeArea', 'Downcomer cross-section', 2e-3, 5e-3, 'geometry'),
+            row('solve.length', 'Downcomer length', 0.3, 3., 'geometry'),
+            row('solve.K', 'Downcomer loss coefficient', 8., 30., 'geometry'),
+            row('solve.fD', 'Darcy friction factor of the downcomer', 0.01, 0.05, 'geometry'),
+            row('stage.mass', 'Initial mass of ethanol', 5., 100., 'initial'),
+            row('stage.mass2', 'Initial mass of water', 20., 400., 'initial'),
+            row('stage.temperature', 'Initial temperature', 345., 362., 'initial'),
+            row('solve.F0', 'Initial liquid flow rate', 0.02, 4., 'initial')],
+        'feeds': {'feed': ({'1': 0., '2': 0.05}, {'1': 0.95, '2': 1.})},
+        'fixed': {**COMMON, **unused('stage'), **{f'{port}.{key}': ('constant', INNER) for port in ('liquidIn', 'vapourIn') for key in 'TP'}},
+        'limits': ['The vapour leaves in proportion to the vapour in the stage, at the given pressure: the stages of a column work at one pressure, without a pressure drop.',
+                   'Liquid and vapour that leave are in equilibrium: a real tray needs an efficiency, which is not included.',
+                   'The composition of the two inner inlets is fixed in the unit alone; a column connects them.', RANGE_LIMIT],
+        'dynamicStops': ('solve.Pout maximum',), 'review': COLUMN_REVIEW}
+
+
+def total_condenser():
+    import column_inputs
+    row = parameter
+    around = lambda value, low, high: (low * value, high * value)
+    return {
+        'unit': 'total-condenser', 'title': 'Total condenser and reflux drum: ethanol and water', 'build': lambda: column_inputs.author_condenser()[0],
+        'summary': 'Condenses a vapour completely, holds the liquid at a given temperature and divides it in reflux and distillate at a given fraction.',
+        'portNames': {'feed': 'Vapour', 'liquid': 'Reflux', 'second': 'Distillate', 'heat': 'Heat duty'},
+        'parameters': [
+            row('solve.F', 'Vapour flow rate', 0.05, 2., 'operation'),
+            row('solve.TR', 'Reflux temperature', 300., 359., 'operation', 'It must be below the boiling point of the distillate; otherwise vapour accumulates and there is no steady state.'),
+            row('solve.split', 'Fraction to the distillate', 0.02, 0.8, 'operation', 'Mass flow of the distillate divided by the condensed flow: 1/(1 + reflux ratio).'),
+            row('solve.gain', 'Gain of the temperature control', 5e3, 1e5, 'operation', 'It has no effect on a steady state.'),
+            row('solve.tau', 'Response time of the control valve', 5., 600., 'operation', 'It has no effect on a steady state.'),
+            row('drum.pressure', 'Condenser pressure', 9.9e4, 1.03e5, 'operation'),
+            row('solve.Pout', 'Pressure at the reflux discharge', 1e5, 1.05e5, 'operation'),
+            row('solve.Pout2', 'Pressure at the distillate discharge', 9.8e4, 1.02e5, 'operation'),
+            row('solve.A', 'Drum cross-section', 0.2, 2., 'geometry'),
+            *[row('solve.pipeArea' + i, f'{name} line cross-section', *around(area, 0.7, 1.5), 'geometry') for i, name, area in (('', 'Reflux', 1e-3), ('2', 'Distillate', 6e-3))],
+            row('solve.length', 'Reflux line length', 0.25, 1., 'geometry', 'Sets the inertia of the reflux. Wall friction is neglected against the local loss.'),
+            *[row('solve.K' + i, f'{name} line loss coefficient', *around(loss, 0.6, 2.), 'geometry') for i, name, loss in (('', 'Reflux', 24.), ('2', 'Distillate', 4.))],
+            row('drum.mass', 'Initial mass of ethanol', 20., 400., 'initial'),
+            row('drum.mass2', 'Initial mass of water', 2., 200., 'initial'),
+            row('drum.temperature', 'Initial temperature', 300., 350., 'initial'),
+            row('solve.F0', 'Initial reflux flow rate', 0.01, 0.7, 'initial'),
+            row('solve.F02', 'Initial distillate flow rate', 0.005, 0.3, 'initial')],
+        'feeds': {'feed': ({'1': 0.05, '2': 0.05}, {'1': 0.95, '2': 0.95})},
+        'fixed': {**COMMON, **unused('drum', 'path2.volume', 'solve.kV', 'solve.Q'), 'feed.T': ('constant', INNER), 'feed.P': ('constant', INNER),
+                  'solve.length2': ('constant', 'Length of the distillate line. It only sets the pressure that the control valve takes while the flow changes, and no stream depends on it.')},
+        'limits': ['It condenses everything: there is no vapour outlet. A reflux temperature at or above the boiling point of the distillate has no steady state.',
+                   'The coolant is not modelled: the duty is a result, and no coolant temperature or area is checked.', RANGE_LIMIT],
+        'dynamicStops': ('solve.Pout maximum',), 'review': COLUMN_REVIEW}
+
+
+UNITS.update({'column-stage-ethanol-water': column_stage(), 'total-condenser-ethanol-water': total_condenser()})
+
 INITIALIZATION = {'dynamic': 'Starts from the parameters of the group "initial"; the enthalpy follows from the package at the initial temperature, pressure and masses.',
                   'steady': 'Damped Newton with continuation from that initial state, on the same equations with their accumulation set to zero.'}
 

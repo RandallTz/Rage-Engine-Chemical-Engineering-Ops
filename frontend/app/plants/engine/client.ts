@@ -30,7 +30,7 @@ export async function calculatePlant(plant: Plant, signal: AbortSignal, report: 
   report('preparing');
   const prepared = applyFlowsheet(model, await prepareFlowsheet(model, 'steady', signal));
   report('solving');
-  const result = await solveFlowsheet(prepared, signal);
+  const result = await solveFlowsheet(prepared, signal, calculation.start ?? undefined);
   report('reading');
   return readPlantResult(await post('result', { plant, result }, signal), plant.id);
 }
@@ -55,9 +55,11 @@ export function describeError(error: unknown, plant: Plant): EngineError {
   if (error instanceof PlantNotReady) return { message: error.message, block: null, stream: null, code: 'plant_not_ready', findings: error.calculation.findings };
   if (error instanceof ModelDiagnosticError) {
     const row = (error.diagnostics[0] ?? {}) as Record<string, unknown>, premise = (row.premise ?? {}) as Record<string, unknown>;
-    const block = plant.blocks.find((b) => b.id === (row.instanceId ?? premise.instanceId)) ?? plant.blocks.find((b) => b.level === 'equipment' && error.message.includes(`Instance ${b.id}:`));
+    // The units inside a column are named by its position among the columns of the plant.
+    const instance = String(row.instanceId ?? premise.instanceId ?? /Instance (column-\d+-[\w-]+)/.exec(error.message)?.[1] ?? ''), inner = /^column-(\d+)-/.exec(instance);
+    const block = plant.blocks.find((b) => b.id === instance) ?? (inner ? plant.blocks.filter((b) => b.level === 'equipment' && b.kind === 'distillation_column')[Number(inner[1]) - 1] : undefined) ?? plant.blocks.find((b) => b.level === 'equipment' && error.message.includes(`Instance ${b.id}:`));
     const places = [row.path, error.path].map((path) => placeOf(path, plant)), at = block?.id ?? places.find((x) => x.block)?.block ?? null;
-    return { message: block ? error.message.replaceAll(`Instance ${block.id}`, block.name) : error.message, block: at, stream: at ? null : places.find((x) => x.stream)?.stream ?? null, code: error.code ?? (typeof row.code === 'string' ? row.code : null), findings: [] };
+    return { message: block ? error.message.replaceAll(`Instance ${inner ? instance : block.id}`, block.name) : error.message, block: at, stream: at ? null : places.find((x) => x.stream)?.stream ?? null, code: error.code ?? (typeof row.code === 'string' ? row.code : null), findings: [] };
   }
   const offline = error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError');
   return { message: offline ? 'The calculation service does not answer. Check that it is running and try again.' : error instanceof Error ? error.message : 'The calculation failed.', block: null, stream: null, code: offline ? 'offline' : null, findings: [] };

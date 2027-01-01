@@ -23,6 +23,8 @@ export function resultCsv(plant: Plant, result: PlantResult, units: DisplayUnits
       ...plant.substances.flatMap((x) => { const share = s.substances.find((y) => y.substance === x.id); return [share?.massFraction ?? null, share?.moleFraction ?? null]; })]), [],
     ['Equipment', 'Calculated as', name('Heat received', 'heat'), name('Temperature', 'temperature'), name('Liquid volume', 'volume')],
     ...result.equipment.map((e) => [block(e.block) ?? e.block, calculatedAs(plant.blocks, e), show('heat', e.heat), show('temperature', e.temperature), show('volume', e.liquidVolume)]),
+    ...result.equipment.flatMap((e): (string | number | null)[][] => (!e.column ? [] : [[], [`Stages of ${block(e.block) ?? e.block}, from the top`, name('Temperature', 'temperature'), name('Liquid', 'massFlow'), name('Vapour', 'massFlow'), ...plant.substances.flatMap((s) => [`${s.name}, mole fraction in the liquid`, `${s.name}, mole fraction in the vapour`])],
+      ...e.column.stages.map((row) => [row.stage, show('temperature', row.temperature), show('massFlow', row.liquid.massFlow), show('massFlow', row.vapour.massFlow), ...plant.substances.flatMap((s) => [row.liquid, row.vapour].map((v) => v.substances.find((x) => x.substance === s.id)?.moleFraction ?? null))])])),
   ];
   // The mark at the start tells spreadsheets that the text is UTF-8.
   return `\uFEFF${rows.map((r) => r.map((v) => cell(v, decimal)).join(decimal === ',' ? ';' : ',')).join('\r\n')}\r\n`;

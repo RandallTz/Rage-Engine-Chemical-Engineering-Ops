@@ -92,8 +92,8 @@ def stage_source(data=DEMO):
     """One prescribed-pressure package stage with a feed, two internal inlets and two phase outlets."""
     model = thermal_source((OWNER,))
     model.update(id='demo-0.2-column-stage', nombre='Demo 0.2 · Equilibrium stage')
-    model['componentes'] = [{'id': 1, 'nombre': 'benzene', 'simbolo': 'C6H6', 'identidadQuimica': {'cas': BENZENE}},
-                            {'id': 2, 'nombre': 'toluene', 'simbolo': 'C7H8', 'identidadQuimica': {'cas': TOLUENE}}]
+    model['componentes'] = [{'id': i, 'nombre': name, 'simbolo': symbol, 'identidadQuimica': {'cas': cas}} for i, (name, symbol, cas) in
+                            enumerate(data.get('substances', (('benzene', 'C6H6', BENZENE), ('toluene', 'C7H8', TOLUENE))), 1)]
     volume = model['volumenes'][0]
     volume['componenteIds'] = [1, 2]
     model['datos'][OWNER + '.mass2'] = copy.deepcopy(model['datos'][OWNER + '.mass'])

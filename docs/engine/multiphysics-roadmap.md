@@ -1412,6 +1412,83 @@ Tests: `tests/test_mixing_units.py`, `tests/test_plant_recycle.py`. A reactor in
 
 Findings, not repaired here: the published start of a unit is far from a mixture of pure feeds or a high split, and Newton then fails, so the plant gives the start itself; a heater that follows a hot recycle receives liquid above its published feed temperature (335 K) and says so in a notice; the heated tanks exist for narrow ranges, so one more size of heater, with a larger duty, would help most recycles. L1-A with a reaction still waits for a reaction whose species all have vapour data.
 
+#### Distillation column (31 December 2026, `sim-l1`)
+
+**Decision, written before the construction.** A drawn column is an **assembly** of certified units, not a new kind of template and not a sheet with an index set inside the flowsheet.
+
+- The flowsheet refuses a template that holds an index set or another flowsheet (`flowsheet_nested`). Lifting that rule changes `core/modelo` and `core/compilador`, and every certificate names the digest of that code, so the nine published units would need certification again. It would also give one large template for each number of stages, or a second mechanism for a size given as data.
+- The flowsheet already repeats a template as many times as needed, with other data each time, and solves recycles. So two units are published: an **equilibrium stage** (feed, liquid from above, vapour from below, heat duty) and a **total condenser** with its reflux drum. A tray, the feed stage and the reboiler are the same recorded stage with other data. No change in `core` is needed.
+- The assembly is one published record, `published-assemblies/<id>/<version>/assembly.json` (`rage.published-assembly` v1): the exact units with their fingerprints, how they are joined, the limits of the number of stages and of the feed stage, the ranges, the known limits and its own certificate, obtained from complete columns against an independent reference. It is refused when one of its units is no longer certified. The plant offers it like any other unit.
+- Stages are counted from the top. The last one is the reboiler and counts; the condenser condenses everything and does not count.
+- **Degrees of freedom.** With the stages, the feed stage, the pressure, the feed and a reflux 0.1 K below its boiling point, two numbers remain: the reflux ratio, and one of reboiler duty, distillate flow or distillate purity. Fewer or more are refused with that explanation. The last two are found as the duty of the reboiler, like the duty for a wanted temperature.
+- **Start.** `backend/stage_column.py`, a module without imports of this project, solves the stages with property functions given by the caller and gives the start of every stage. The result shown is always the one of the Engine on the published units.
+- **Limit of this way:** a flowsheet has at most 64 units, and every stage counts.
+
+**Delivered (31 December 2026; independently reviewed, accepted with repairs; repaired the same day, see below; a second look accepted the repairs for a column outside a recycle and asked for the last ones, which await the reviewer).** Two units are published and certified, `column-stage-ethanol-water` (39 ends of its ranges solved) and `total-condenser-ethanol-water` (42), and one assembly, `distillation-column-ethanol-water`, certified with six complete columns. `core` did not change; the nine earlier units keep their certificates and their recipes still give the same content. The equations come from the recorded operations: balances of each substance, of energy and of momentum, and the equilibrium of the package.
+
+| Check | Result |
+|---|---|
+| Six drawn columns (feed of 5, 8, 10, 30 and 60 % ethanol in moles, one of them at its boiling point; 3 to 20 stages) against an independent solution of the stage equations with the same package | Temperature within 9e-10 K, fractions 3e-11, flows 3e-11 of the feed, heat 9e-11 relative; mass closes within 4e-12 and energy within 1.5e-9 |
+| 10 stages, feed on 6, 8 % ethanol, reflux ratio 3, 0.08 of 0.5 kg/s distilled | Distillate 78.8 %, bottoms 1.78 % in moles; reboiler 393 kW, condenser 324 kW |
+| 20 stages, feed on 14, 10 % ethanol, reflux ratio 5 | Distillate 85.9 % in moles |
+| Azeotrope at 1.013 bar | 89.9 % in moles in the package; about 89.4 % in the literature. A purity above it is refused with that reason; a purity that more reflux or stages would reach is refused with the best one possible at that reflux ratio |
+| A flash drum before the column; two columns in series; a stream named like an inner one | Solved, and each column agrees with the independent one fed with the same liquid |
+| Limit cases of the start | McCabe-Thiele with constant molar overflow, and Fenske at total reflux |
+| A heater before the column; the screen of `/plants` | Same agreement; the profile by stage is a table of the equipment and goes to the spreadsheet |
+
+| From the drawing to the result, through the service | First use on a computer | Stored units |
+|---|---|---|
+| 10 stages | 65 s | 24 s repeated in the same process, 30 s in a new one; the reviewer measured 40 s in a new process on a busy computer |
+| 20 stages | 84 s, with the 10 stages stored | 59 s repeated in the same process; the reviewer measured 82 s in a new process on a busy computer |
+| Heater and 10 stages | 51 s, with the column stored | not measured |
+
+The target of one minute is met with stored units for 10 stages. For 20 stages it is met when the calculation is repeated, and not in a new process. The first use of a size is slower, because each piece is prepared once. A profile of 10 stages repeated in one process shows no cheap gain outside `core`: Newton takes about a tenth of the time, and most of the rest binds each stage to its data, writes the functions of the displayed quantities and certifies the solution. Shipping a filled store, or one change in `core` (labels, the limit of 8 prepared units, plans shared by pieces with other data), would remove that.
+
+Found while building: the declared mass scale of the drum was 1 kg for a content of 40 to 260 kg, and columns with much reflux were refused as ill-conditioned. With 100 kg, the scale of the stages, 31 stages stay 30 times inside the limit of the solver. No tolerance changed. `bubble_temperature` of the package differs up to 0.0067 K from its own equilibrium ratios, because `bubble_pressure` takes the Poynting factor as one, as it documents; the column corrects it, other uses do not. The published downcomer gives liquid levels of millimetres to centimetres; no stream depends on them.
+
+**Repairs after the independent review of db7a5aed (31 December 2026).** The reviewer's own stage equations agreed in six cases within 2e-10 K. No change in `core`; the stage was certified again (39 ends) and the assembly with it.
+
+| Finding | Before | After |
+|---|---|---|
+| H1. The best purity at a given reflux ratio was taken at a very small distillate. Purity rises and then falls with the distillate, so the maximum is now found first | Refused above 78.2 % (8 % feed, 10 stages, reflux 3), 85.8 % (10 %, 20 stages, reflux 5) and 14.7 % (1 %, 3 stages, reflux 20) | Maxima of 78.82, 85.92 and 33.82 %, which an independent column confirms; 78.8, 85.9 and 33.7 % are ready to calculate |
+| H2. A drum before the column started from its published data, 7.7 MJ away | `nonlinear_ill_conditioned` with 150 kW and 60 % purity, and with 250 kW and 0.05 kg/s | Every unit that the plant follows starts at its steady state; both are solved. A failure without a drawn recycle no longer speaks of one |
+| M1. A purity can belong to two columns | The one with more distillate, without saying so | The same choice, and a note with the distillate and the duty of both |
+| M2. Feed certified from 300 to 350 K | A feed at 85 °C, the liquid of a drum or the distillate of a column were "not tested there" | 300 to 375 K and 0.9 to 5 bar: every liquid up to its boiling point at the pressure of the column |
+| Low findings | A generic reason for a distillate close to the feed; a stream could collide with an inner name; up to five messages for one cause | The temperature of the reflux is named; inner names avoid those of the drawing; one message |
+
+*Second look at 81de1b4e (31 December 2026).* No change in `core`; the units and the assembly keep their certificates.
+
+| Finding | Before | After |
+|---|---|---|
+| H1b. Inside a recycle a purity was judged with the feed of one round | 8 % feed, 4 stages, reflux 1.5, half of the distillate returned: 61 to 63 % refused with "at most 60.7 %", the maximum of the fresh feed. 40 % feed with 60 % of the bottoms returned: 68 % refused | The distillate that gives the purity is searched around the closed recycle (`stage_column.distillate_for`), so 61, 63 and 68 % are solved and agree with an independent column whose recycle is closed by direct substitution. The maximum is that of the closed plant, 63.2 % in the first one, and does not move with the request |
+| M1b. Inside a recycle the other column of a purity was calculated with the feed of the first | A note with a distillate that gives another purity | No note there |
+| The reference took the feed at the pressure of the column | 0.001 K of difference for a feed at 3 bar | The reference takes the feed at its own pressure: within 1e-7 K at 372 K and 3 bar, and at 300 K and 5 bar |
+| L6, L7 | A refused purity was searched again at each recalculation; a distillate equal to the feed took 18 s and gave a generic reason | Refusals are kept like solutions; the distillate is compared with the feed to rounding |
+
+Two limits of this search. When the purity still rises at the smallest distillate, or the recycle does not close beside the best one, no maximum is stated and the distillate flow rate is advised. With two columns with a purity in the same recycle each one is judged with the feed of a round, as before; a refusal then says only that none was found.
+
+*Third look at 01ae286b (1 January 2027).* Changes in `backend/` and tests only; no change in `core`, in the units or in the assembly.
+
+| Finding | Cause | After |
+|---|---|---|
+| P1. 20 stages, 10 % feed, reflux 4: 70 to 83 % were declared ready and failed at the lower bound of a mass | The Engine bounds a mass at 1e-8 of its scale, 9.4e-7 kg; the last stage held 2e-7 to 5e-7 kg of ethanol. The bound is a numerical default, and what a stage holds depends on its size, which changes no stream | The vessel of such a stage is the largest published one, so 65 to 84 % are solved and agree with the independent column within 1e-9 K. Below about 4e-9 of ethanol in the bottoms it is refused before the run, with the purity and the distillate that can be calculated |
+| P1, in a recycle. "The declared seed is outside the admitted domain" | The property package, without a previous state, refuses some states of an almost pure liquid, and gives the vapour of others as two equal phases, of which `core/compilador/derived_closure.py` reads one | The first evaluation of each stage begins from a state beside it (`flowsheet_start._prepare_closures`); 20 stages at 84.6 % and 10 stages at 70 % are solved |
+| M1. Two columns in one recycle: 69.5 and 70.4 % refused | The search needed to see the purity fall again | It stops at the published ranges and takes the distillate that gives the purity on the way up: 69.5, 70.4 and 71 % are accepted, in 30 s instead of 140 to 170 s |
+| M2. A second column after the recycle was solved in every round | | Only the recycle and what feeds it are followed: 11 s instead of 125 s |
+| P2. Bottoms returned to 10 to 20 stages: too sensitive, and the message blamed the fraction returned | The default vapour withdrawal coefficient, 1 1/s | With 0.1 1/s the condition number is ten times lower and the five cases are solved, also half of the bottoms returned to 20 stages with reflux 4 and 8 (at most 9.6e6; the limit is 4.5e7). Beyond it the message says that the equations are too sensitive |
+
+*Fourth look at 07725367 (1 January 2027).* Changes in `backend/` and tests only.
+
+| Finding | After |
+|---|---|
+| H1. A vapour read in two parts at publication changed a flow (0.2239 instead of 0.2913 kg/s in stage 17 of the 82 % column) without a notice | The balances of every unit and of the plant are checked from the published streams and heats; above 1e-6 the result is refused (`backend/plant_balance.py`). When the package divides a vapour at the solution, the plant is solved again from there, beginning beside it (`flowsheet_start._solved`) |
+| M1. The advised purity could be above the largest one of the column | Each advised value is asked before it is said; otherwise only the distillate is |
+| L1. In a recycle, a purity beyond the published ranges lost its reason | The message gives the purity and the value out of range at the largest distillate tried |
+
+Finding for `core`, not repaired here: a closed state with two vapour phases should be joined or refused. `derived_closure` refuses two liquids only. Example: a stage of the 82 % column at 373.160 K with 12.9 and 148.8 mol of vapour.
+
+Limits: ethanol and water only, one liquid feed, one pressure, equilibrium stages without tray efficiency, no diameter or flooding, no coolant or steam, steady state only. Tests: `tests/test_stage_column.py`, `tests/test_plant_column.py`, `frontend/app/plants/verify_plants_column.mjs`; `python tools/templates/publish_assembly.py --check` reads the certificate.
+
 #### Ordered base work
 
 | # | Work (owning phase) | Depends on | Acceptance | Unlocks |

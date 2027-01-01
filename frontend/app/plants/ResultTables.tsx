@@ -4,6 +4,7 @@ import type { Plant } from './document/contract';
 import { findBlock } from './document/edit';
 import type { DisplayUnits, Measure } from './engine/displayUnits';
 import { calculatedAs, type Calculated } from './engine/study';
+import type { ColumnProfile } from './engine/contract';
 import type { PlantResult, ResultStream } from './engine/usePlantEngine';
 import { MaterialBar, Swatch } from './matter';
 import System from './System';
@@ -39,8 +40,16 @@ export function EquipmentTable({ plant, result, calculated, units, onShow, chose
   const limits = result.limits.filter((l) => l.texts.length);
   return <>
     <Table first title="Equipment" note="Heat received is negative when the equipment gives heat away." head={[['Equipment'], ['Calculated as'], ['Heat received', units.unit('heat')], ['Temperature', units.unit('temperature')], ['Liquid volume', units.unit('volume')]]}>{result.equipment.map((e) => { const b = findBlock(plant, e.block); return <tr key={e.block} {...picked(e.block === chosen)}><th scope="row">{b ? <button type="button" className={styles.link} onClick={() => onShow(e.block)}>{b.name}</button> : e.block}</th><td data-text>{calculatedAs(calculated, e)}</td><td><Value v={units.show('heat', e.heat)} /></td><td><Value v={shown(units, 'temperature', e.temperature)} /></td><td><Value v={shown(units, 'volume', e.liquidVolume)} /></td></tr>; })}</Table>
+    {result.equipment.map((e) => e.column && <ColumnTable key={e.block} plant={plant} units={units} name={findBlock(plant, e.block)?.name ?? e.block} column={e.column} />)}
     {limits.length > 0 && <section className={styles.resultSection} aria-label="What these results assume"><h3>What these results assume</h3>{limits.map((l) => <details key={l.block} className={styles.assumes}><summary>{findBlock(plant, l.block)?.name ?? l.block}</summary><ul>{l.texts.map((t) => <li key={t}>{t}</li>)}</ul></details>)}</section>}
   </>;
+}
+/** Each stage of a column, from the top. The condenser and the reboiler give the two duties. */
+function ColumnTable({ plant, units, name, column }: { plant: Plant; units: DisplayUnits; name: string; column: ColumnProfile }) {
+  const own = plant.substances.filter((s) => column.stages[0].liquid.substances.some((x) => x.substance === s.id)), share = (row: ColumnProfile['stages'][number]['liquid'], id: string) => row.substances.find((x) => x.substance === id)?.moleFraction ?? null;
+  return <Table title={`Stages of ${name}`} note={`From the top. The condenser gives away ${number(-units.show('heat', column.condenserHeat))} ${units.unit('heat')} and the reboiler, stage ${column.stages.length}, receives ${number(units.show('heat', column.reboilerHeat))} ${units.unit('heat')}. The heat of the column is the difference. Fractions in moles, of what leaves each stage.`}
+    head={[['Stage'], ['Temperature', units.unit('temperature')], ...own.map((s): [ReactNode, string] => [s.name, 'in the liquid']), ...own.map((s): [ReactNode, string] => [s.name, 'in the vapour']), ['Liquid', units.unit('massFlow')], ['Vapour', units.unit('massFlow')]]}>
+    {column.stages.map((row) => <tr key={row.stage}><th scope="row">{row.stage}{row.stage === column.feedStage ? ', feed' : ''}{row.stage === column.stages.length ? ', reboiler' : ''}</th><td><Value v={units.show('temperature', row.temperature)} /></td>{own.map((s) => <td key={s.id}><Value v={share(row.liquid, s.id)} /></td>)}{own.map((s) => <td key={s.id}><Value v={share(row.vapour, s.id)} /></td>)}<td><Value v={units.show('massFlow', row.liquid.massFlow)} /></td><td><Value v={units.show('massFlow', row.vapour.massFlow)} /></td></tr>)}</Table>;
 }
 export function BalanceTables({ plant, result, units }: Props) {
   const { mass, energy, substances } = result.balance, m = (v: number) => <Value v={units.show('massFlow', v)} />, h = (v: number) => <Value v={units.show('heat', v)} />;

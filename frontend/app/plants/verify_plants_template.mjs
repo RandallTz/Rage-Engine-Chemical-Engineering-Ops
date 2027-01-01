@@ -42,7 +42,7 @@ try {
 
   // The catalogue marks what the Engine cannot calculate, and nothing else. A unit without calculation does not say that it has one.
   const marked = () => page.locator('[data-drawn-only]').evaluateAll((rows) => rows.map((r) => r.dataset.item)), add = (kind) => page.locator(`[data-item="${kind}"]`).click(); await page.locator('[data-item="pump"]').getByText('No calculation yet').waitFor(); const cannot = await marked();
-  assert.ok(palette && !cannot.includes('heater') && ['pump', 'distillation_column'].every((k) => cannot.includes(k))); assert.deepEqual([...cannot].sort(), palette, 'what the Engine says'); await shot('7-catalogue');
+  assert.ok(palette && !cannot.includes('heater') && ['pump', 'turbine'].every((k) => cannot.includes(k)) && !cannot.includes('distillation_column')); assert.deepEqual([...cannot].sort(), palette, 'what the Engine says'); await shot('7-catalogue');
   await add('pump'); await until((p) => p.blocks.some((b) => b.kind === 'pump'), 'it can be drawn'); await pick('P-101'); await data.getByText('It needs a published unit, and none can calculate it now.').waitFor(); assert.equal(await data.getByText('from the laws in its published unit').count(), 0);
   // Work is offered only inside its operation, and it says why.
   await add('turbine'); await until((p) => p.blocks.some((b) => b.kind === 'turbine'), 'a turbine'); const work = await one(); const parentOfUnit = (p, kind) => p.blocks.find((b) => b.kind === kind).parent; if (parentOfUnit(work, 'pump') === parentOfUnit(work, 'turbine')) { await pick('KT-101'); await data.getByLabel('Stage', { exact: true }).selectOption({ label: 'New stage: Finishing' }); await until((p) => parentOfUnit(p, 'pump') !== parentOfUnit(p, 'turbine'), 'apart'); }

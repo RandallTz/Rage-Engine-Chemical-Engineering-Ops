@@ -87,4 +87,11 @@ eq(mixtureRequest({ model: { id: 'm', version: '1' }, axis: '1', other: '2', cut
   t = streamRows(two, v('mass', 'kg/h'), 'kmol/h', all.convert); assert.deepEqual([t.total, t.unit, t.other], [3600, 'kg/h', true], 'mass is never written as moles');
   t = streamRows(two, v('mass', 'kg/h'), 'percent-mole', all.convert); assert.deepEqual([t.total, t.unit, t.other], [100, '% by mass', true]);
   t = streamRows(two, null, 'kg/h', all.convert); assert.ok(t.total === null && t.rows.every((r) => r.value === null)); assert.equal(Object.keys(TABLE_UNITS).length, 8); }
+// A column: its profile is read whole or refused, and goes to the spreadsheet stage by stage. A start is optional and is sent back as it came.
+{ const { readPlantCalculation, readPlantResult } = load('app/plants/engine/contract'), flow = (x) => ({ massFlow: 0.3, molarFlow: 9, substances: [{ substance: 'sub1', massFraction: x, moleFraction: x }] });
+  const column = { condenserHeat: -4000, reboilerHeat: 9000, feedStage: 1, refluxRatio: 3, stages: [1, 2].map((stage) => ({ stage, temperature: 350 + stage, liquid: flow(0.25), vapour: flow(0.75) })) }, own = { ...result, equipment: [{ ...result.equipment[0], heat: 5000, column }] };
+  eq(readPlantResult(own, 'p').equipment[0].column, column); const table = resultCsv(plant, own, si); ok(/Stages of EQ, from the top/.test(table)); ok(/\n2,352,0\.3,0\.3,0\.25,0\.75/.test(table), table); ok(!/Stages of/.test(resultCsv(plant, result, si)));
+  for (const change of [(c) => { c.stages[1].stage = 3; }, (c) => { delete c.reboilerHeat; }, (c) => { c.stages[0].vapour.massFlow = null; }]) { const bad = structuredClone(own); change(bad.equipment[0].column); refused(() => readPlantResult(bad, 'p')); }
+  const answer = { format: 'rage.plant-calculation', version: 1, plant: 'p', ready: false, availability: [], findings: [{ severity: 'missing', code: 'x', subject: 'x', block: null, material: null, stream: null, field: null, message: 'x' }], materials: { mass: [], mole: [] }, model: null, selection: null };
+  eq(readPlantCalculation(answer, 'p').start, null); eq(readPlantCalculation({ ...answer, start: { a: 1 } }, 'p').start, { a: 1 }); refused(() => readPlantCalculation({ ...answer, start: 3 }, 'p')); }
 console.log(`plant results: ${checks} checks of kept results, units, studies, table and mixture diagrams`);

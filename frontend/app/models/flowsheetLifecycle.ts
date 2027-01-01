@@ -46,9 +46,9 @@ export async function prepareFlowsheet(model:HojaMotor,mode:'dynamic'|'steady',s
   if(report.selection.sourceSignature!==steadySignature(executableSource(source))||report.selection.mode!==mode||report.sourceModelId!==model.id)throw new Error('The prepared flowsheet does not match its source.');
   return report;
 }
-export async function solveFlowsheet(model:HojaMotor,signal?:AbortSignal){
+export async function solveFlowsheet(model:HojaMotor,signal?:AbortSignal,start?:unknown){
   const selected=currentFlowsheet(model);if(!selected)throw staleFlowsheet();
-  return readFlowsheetResult(await request('resolver',{modelo:flowsheetSource(model),flowsheetExecution:selected.selection},signal),selected.selection).result;
+  return readFlowsheetResult(await request('resolver',{modelo:flowsheetSource(model),flowsheetExecution:selected.selection,...(start?{flowsheetStart:start}:{})},signal),selected.selection).result;
 }
 export function flowsheetResult(model:HojaMotor,value:unknown,signature:string):ResultadoMotor{
   const selected=currentFlowsheet(model);if(!selected)throw staleFlowsheet();

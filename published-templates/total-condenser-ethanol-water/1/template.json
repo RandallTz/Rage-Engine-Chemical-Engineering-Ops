@@ -1,0 +1,4785 @@
+{
+ "assumptions": [
+  {
+   "family": "matter",
+   "text": "No chemical generation or consumption",
+   "volume": "drum"
+  },
+  {
+   "family": "matter",
+   "text": "Integrate over the control volume · Gauss and Reynolds",
+   "volume": "drum"
+  },
+  {
+   "family": "matter",
+   "text": "Define component inventories and partition the boundary into streams",
+   "volume": "drum"
+  },
+  {
+   "family": "matter",
+   "text": "Impermeable boundary outside the declared streams",
+   "volume": "drum"
+  },
+  {
+   "family": "matter",
+   "text": "No chemical generation or consumption",
+   "volume": "pipe"
+  },
+  {
+   "family": "matter",
+   "text": "Fixed control-volume boundary",
+   "volume": "pipe"
+  },
+  {
+   "family": "matter",
+   "text": "Integrate over the control volume · Gauss and Reynolds",
+   "volume": "pipe"
+  },
+  {
+   "family": "matter",
+   "text": "Define component inventories and partition the boundary into streams",
+   "volume": "pipe"
+  },
+  {
+   "family": "matter",
+   "text": "Impermeable boundary outside the declared streams",
+   "volume": "pipe"
+  },
+  {
+   "family": "matter",
+   "text": "Zero total accumulation · algebraic balance",
+   "volume": "pipe"
+  },
+  {
+   "family": "matter",
+   "text": "No chemical generation or consumption",
+   "volume": "pipe2"
+  },
+  {
+   "family": "matter",
+   "text": "Fixed control-volume boundary",
+   "volume": "pipe2"
+  },
+  {
+   "family": "matter",
+   "text": "Integrate over the control volume · Gauss and Reynolds",
+   "volume": "pipe2"
+  },
+  {
+   "family": "matter",
+   "text": "Define component inventories and partition the boundary into streams",
+   "volume": "pipe2"
+  },
+  {
+   "family": "matter",
+   "text": "Impermeable boundary outside the declared streams",
+   "volume": "pipe2"
+  },
+  {
+   "family": "matter",
+   "text": "Zero total accumulation · algebraic balance",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Separate pressure and viscous stress",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Negligible kinetic energy",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Negligible viscous work",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "No body-force work",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "No volumetric energy source",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Integrate the local first law and apply Gauss",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Apply Reynolds transport theorem",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Define total energy and oriented stream contributions",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Collect flow work into enthalpy",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Uniform temperature and specific internal energy",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Spatially uniform pressure",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Prescribed pressure",
+   "volume": "drum"
+  },
+  {
+   "family": "energy",
+   "text": "Separate pressure and viscous stress",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Negligible kinetic energy",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Negligible viscous work",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "No body-force work",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "No volumetric energy source",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Integrate the local first law and apply Gauss",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Apply Reynolds transport theorem",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Define total energy and oriented stream contributions",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Collect flow work into enthalpy",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Adiabatic boundary",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Zero total energy accumulation · algebraic constraint",
+   "volume": "pipe"
+  },
+  {
+   "family": "energy",
+   "text": "Separate pressure and viscous stress",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Negligible kinetic energy",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Negligible viscous work",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "No body-force work",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "No volumetric energy source",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Integrate the local first law and apply Gauss",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Apply Reynolds transport theorem",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Define total energy and oriented stream contributions",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Collect flow work into enthalpy",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Adiabatic boundary",
+   "volume": "pipe2"
+  },
+  {
+   "family": "energy",
+   "text": "Zero total energy accumulation · algebraic constraint",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Apply: Separate pressure and viscous stress",
+   "volume": "drum"
+  },
+  {
+   "family": "momentum",
+   "text": "Apply: Negligible convective momentum transport",
+   "volume": "drum"
+  },
+  {
+   "family": "momentum",
+   "text": "Apply: Negligible viscous stress",
+   "volume": "drum"
+  },
+  {
+   "family": "momentum",
+   "text": "Apply: No local momentum accumulation",
+   "volume": "drum"
+  },
+  {
+   "family": "momentum",
+   "text": "Apply: Uniform conservative gravity",
+   "volume": "drum"
+  },
+  {
+   "family": "momentum",
+   "text": "Apply: Constant reference density",
+   "volume": "drum"
+  },
+  {
+   "family": "momentum",
+   "text": "Apply: Gravity acts in the negative vertical direction",
+   "volume": "drum"
+  },
+  {
+   "family": "momentum",
+   "text": "Apply: Integrate pressure from a declared surface reference",
+   "volume": "drum"
+  },
+  {
+   "family": "momentum",
+   "text": "Decompose Cauchy stress into pressure and viscous stress",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Integrate momentum conservation · Gauss and Reynolds transport",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Fixed control-volume boundary",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Section averages · uniform local velocity components and pressure",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "No material flux through walls · two-port mass boundary",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Resolve inlet, outlet and wall momentum contributions",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Straight constant-area flow path · equal port areas",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Constant reference density over this reduced flow path",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Uniform conservative gravity · declared elevation difference",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Project onto the flow direction · retain hydraulic inertance",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Declare Darcy–Weisbach and local-loss constitutive closure",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Bind momentum ports to existing material streams",
+   "volume": "pipe"
+  },
+  {
+   "family": "momentum",
+   "text": "Decompose Cauchy stress into pressure and viscous stress",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Integrate momentum conservation · Gauss and Reynolds transport",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Fixed control-volume boundary",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Section averages · uniform local velocity components and pressure",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "No material flux through walls · two-port mass boundary",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Resolve inlet, outlet and wall momentum contributions",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Straight constant-area flow path · equal port areas",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Constant reference density over this reduced flow path",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Uniform conservative gravity · declared elevation difference",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Project onto the flow direction · retain hydraulic inertance",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Declare Darcy–Weisbach and local-loss constitutive closure",
+   "volume": "pipe2"
+  },
+  {
+   "family": "momentum",
+   "text": "Bind momentum ports to existing material streams",
+   "volume": "pipe2"
+  },
+  {
+   "family": "thermodynamics",
+   "text": "Select the configured equilibrium package and declared phase policy",
+   "volume": "drum"
+  },
+  {
+   "family": "matter",
+   "text": "Prescribed feed rate with the package composition of the declared inlet",
+   "volume": null
+  },
+  {
+   "family": "matter",
+   "text": "Phase donor: the stream has the liquid phase composition of this volume",
+   "volume": null
+  },
+  {
+   "family": "matter",
+   "text": "Definition of mass fraction from mole fraction, component molar mass and the phase mean molar mass",
+   "volume": null
+  },
+  {
+   "family": "matter",
+   "text": "Definition of component mass flow for a common convective stream velocity",
+   "volume": null
+  },
+  {
+   "family": "energy",
+   "text": "Inlet stream specific enthalpy at its declared exterior state (package)",
+   "volume": null
+  },
+  {
+   "family": "energy",
+   "text": "The outgoing material draws the donor liquid phase at its thermodynamic state, evaluated at the uniform pressure of the volume. Premises: negligible stream kinetic energy; the frictional dissipation of the path stays in the stream; the pressure dependence of the liquid enthalpy over the path pressure change is neglected",
+   "volume": null
+  },
+  {
+   "family": "energy",
+   "text": "Definition of molar enthalpy from mass-specific enthalpy and the mean molar mass",
+   "volume": null
+  },
+  {
+   "family": "energy",
+   "text": "Temperature control: the coolant takes the enthalpy difference between the entering stream and the liquid that leaves, and corrects the temperature error in proportion to a declared gain. In steady state the first law then leaves no error. Premise: the coolant can take that heat at once",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "The outlet port is at the lowest point of the liquid region",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "The pressure reference is the liquid free surface of a vertical prismatic liquid region",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "The uniform vapour-space pressure of the volume acts on the free surface",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "The hydrostatic column is the liquid phase of the package closure",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "The drawn liquid phase is present: positive liquid volume",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Continuous pressure at the shared material port",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Definition: hydraulic diameter of the declared circular section",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Distributed wall friction is neglected and the irreversible loss is the local-loss term: the wall loss is a small part of it at the largest flows, and a small pressure at the smallest",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Prescribed exterior pressure at the discharge port",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "No applied pressure drive or shaft work on the path",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "The path carries the drawn liquid phase: its reference density is the donor liquid density. Quasi-constant density: the path mass storage A L |d rho/dt| / F is neglected (monitored below 1e-3)",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Horizontal discharge path: equal endpoint elevations",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Forward-flow regime of the loss closure and of the donor orientation",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Positive geometry and loss coefficient",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Positive path geometry",
+   "volume": null
+  },
+  {
+   "family": "matter",
+   "text": "Set point of the ratio controller: the second outlet takes a declared fraction of the liquid that leaves the vessel",
+   "volume": null
+  },
+  {
+   "family": "matter",
+   "text": "Definition of component mass flow for a common convective stream velocity; both outlets draw the same liquid",
+   "volume": null
+  },
+  {
+   "family": "energy",
+   "text": "Both outlets draw the same liquid phase, so they carry the same specific enthalpy",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Ratio control: the control valve takes the pressure difference that the loss of the path leaves, and corrects the flow error with a first-order response of declared time constant. Premise: the valve reaches that pressure drop at once",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "The only device on the path is the control valve, and its pressure drop opposes the flow",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "The path carries the drawn liquid phase, with the density of its donor",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Prescribed exterior pressure at the second discharge port",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "A valve only dissipates: the vessel must push the liquid of the second outlet against its discharge pressure",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Forward flow through the second outlet",
+   "volume": null
+  },
+  {
+   "family": "momentum",
+   "text": "Positive response time of the controller",
+   "volume": null
+  }
+ ],
+ "certificate": {
+  "date": "2026-12-31",
+  "deductionSignature": "9447c3ce7280b2ac5ed4b1fa05d47c59b9877bb66d0dcb7b4b9f303173708d51",
+  "environment": {
+   "chemicals": "1.5.2",
+   "codeVersion": "b62b43086126b22e5b19bc8f2a5eb940203d19cbb5a543d7ed280284143a1cda",
+   "fluids": "1.3.1",
+   "mpmath": "1.3.0",
+   "numpy": "1.26.4",
+   "scipy": "1.16.2",
+   "sympy": "1.14.0",
+   "thermo": "0.6.1"
+  },
+  "files": {
+   "equations.json.gz": {
+    "bytes": 5781,
+    "sha256": "5fa1d19def3a43199fe6d15f4177ba1d7330ec2f129e17678df9c9dcf7917da4"
+   },
+   "replay.json.gz": {
+    "bytes": 110330,
+    "sha256": "8764e392bd91bff1d0602886d24ab3f982969de9c43e5b6e60b5a11515a964ed"
+   }
+  },
+  "fingerprint": "529894906ed51e32c1350a23e453f0b22a44f2fbe07908ed471e832f3fcbe533",
+  "review": {
+   "deduction": "Pending. The stage repeats the operations of the accepted column of Demo 0.2; the condenser repeats those of the accepted splitter.",
+   "publication": "pending"
+  },
+  "signature": "dd982d806c18e762844a76753229315a4a947b665343008f087ef77b876a7e41",
+  "tests": [
+   {
+    "compared": [
+     "dynamic",
+     "initial",
+     "jacobian",
+     "rates",
+     "rows",
+     "steady"
+    ],
+    "description": "The loaded unit and the same unit deduced again without any stored result have identical rows, initial state, rates at three states, Jacobian, steady solution and trajectory.",
+    "id": "loaded_equals_fresh",
+    "result": "equal"
+   },
+   {
+    "count": 42,
+    "description": "Steady solution at each end of each parameter and feed-fraction range, the others at their defaults; each one changes the initial state, the rates or the steady solution.",
+    "id": "range_ends",
+    "result": "solved"
+   },
+   {
+    "count": 42,
+    "description": "Dynamic run at each of the same ends over the horizon of the document. At the ends listed in `stopped` the run ends early, at a recorded limit of the model.",
+    "id": "range_ends_dynamic",
+    "result": "stops_recorded",
+    "stopped": [
+     {
+      "code": "derived_validity",
+      "end": "solve.Pout maximum",
+      "reason": "Instance U1: Recorded domain limit reached at t = 0.101633475192 s: \\frac{M_{1} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{1}(t)}{M^{L}(t)} + \\frac{M_{2} \\operatorname{liquidMassFlow}{\\left(t \\right)} x^{L}_{2}(t)}{M^{L}(t)} \\neq 0 (equation operation.98). \\frac{M_{1} \\operatorname{liquid",
+      "time": 0.10163347519178229
+     }
+    ]
+   },
+   {
+    "description": "The data published as unused or numerical change neither the initial state, nor the rates, nor the steady solution (numerical data: to a relative 1e-9, because they change the rounding).",
+    "id": "fixed_data_inactive",
+    "result": "inactive"
+   }
+  ]
+ },
+ "components": [
+  {
+   "cas": "64-17-5",
+   "id": "1",
+   "name": "ethanol"
+  },
+  {
+   "cas": "7732-18-5",
+   "id": "2",
+   "name": "water"
+  }
+ ],
+ "feeds": [
+  {
+   "basis": "molar",
+   "default": {
+    "1": 0.1,
+    "2": 0.9
+   },
+   "maximum": {
+    "1": 0.95,
+    "2": 0.95
+   },
+   "minimum": {
+    "1": 0.05,
+    "2": 0.05
+   },
+   "name": "Vapour",
+   "port": "feed"
+  }
+ ],
+ "fixedData": [
+  {
+   "id": "solve.tf",
+   "kind": "study",
+   "reason": "The time horizon belongs to the study that all units of a flowsheet share.",
+   "unit": "s",
+   "value": "4000.0"
+  },
+  {
+   "id": "solve.g",
+   "kind": "constant",
+   "reason": "Standard acceleration of gravity.",
+   "unit": "m/s2",
+   "value": "9.80665"
+  },
+  {
+   "id": "solve.z0",
+   "kind": "reference",
+   "reason": "Elevation of the vessel floor. It only shifts the reported elevation of the liquid surface: the vessel drains at its floor.",
+   "unit": "m",
+   "value": "0.0"
+  },
+  {
+   "id": "scale.mass",
+   "kind": "numerical",
+   "reason": "Scale of the total-mass check; it is no property of the unit.",
+   "unit": "kg",
+   "value": "100.0"
+  },
+  {
+   "id": "drum.capacity",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "J/(kg*K)",
+   "value": "500"
+  },
+  {
+   "id": "drum.referenceEnergy",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "J/kg",
+   "value": "0"
+  },
+  {
+   "id": "drum.referenceTemperature",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "K",
+   "value": "300"
+  },
+  {
+   "id": "drum.minimumTemperature",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "K",
+   "value": "290"
+  },
+  {
+   "id": "drum.maximumTemperature",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "K",
+   "value": "370"
+  },
+  {
+   "id": "drum.volume",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "m3",
+   "value": "1"
+  },
+  {
+   "id": "path.volume",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "m3",
+   "value": "0.0005"
+  },
+  {
+   "id": "path2.volume",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "m3",
+   "value": "0.003"
+  },
+  {
+   "id": "solve.kV",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "1/s",
+   "value": "0.0"
+  },
+  {
+   "id": "solve.Q",
+   "kind": "unused",
+   "reason": "Declared by the starting document; no equation of this unit uses it.",
+   "unit": "W",
+   "value": "25.0"
+  },
+  {
+   "id": "feed.T",
+   "kind": "constant",
+   "reason": "Declared state of an inlet that a column always connects; the connection replaces it. It is a stable single phase at every composition.",
+   "unit": "K",
+   "value": "380.0"
+  },
+  {
+   "id": "feed.P",
+   "kind": "constant",
+   "reason": "Declared state of an inlet that a column always connects; the connection replaces it. It is a stable single phase at every composition.",
+   "unit": "Pa",
+   "value": "101325.0"
+  },
+  {
+   "id": "solve.length2",
+   "kind": "constant",
+   "reason": "Length of the distillate line. It only sets the pressure that the control valve takes while the flow changes, and no stream depends on it.",
+   "unit": "m",
+   "value": "0.5"
+  }
+ ],
+ "format": "rage.published-template",
+ "id": "total-condenser-ethanol-water",
+ "initialization": {
+  "dynamic": "Starts from the parameters of the group \"initial\"; the enthalpy follows from the package at the initial temperature, pressure and masses.",
+  "steady": "Damped Newton with continuation from that initial state, on the same equations with their accumulation set to zero."
+ },
+ "limits": [
+  "It condenses everything: there is no vapour outlet. A reflux temperature at or above the boiling point of the distillate has no steady state.",
+  "The coolant is not modelled: the duty is a result, and no coolant temperature or area is checked.",
+  "Each end of each range has a tested steady solution with the other values at their defaults. Combinations were not tested; every data set still passes the complete numerical admission, which may refuse it."
+ ],
+ "model": {
+  "componentes": [
+   {
+    "id": 1,
+    "identidadQuimica": {
+     "cas": "64-17-5"
+    },
+    "nombre": "ethanol",
+    "simbolo": "C1"
+   },
+   {
+    "id": 2,
+    "identidadQuimica": {
+     "cas": "7732-18-5"
+    },
+    "nombre": "water",
+    "simbolo": "C2"
+   }
+  ],
+  "corrientes": [
+   {
+    "componenteIds": [
+     1,
+     2
+    ],
+    "constante": false,
+    "desde": null,
+    "estadoExterior": {
+     "composicion": {
+      "base": "molar",
+      "fracciones": {
+       "1": 0.1,
+       "2": 0.9
+      }
+     },
+     "presion": {
+      "datoId": "feed.P",
+      "tipo": "dato"
+     },
+     "temperaturaId": "feed.T"
+    },
+    "hasta": "drum",
+    "id": "feed",
+    "materia": {
+     "base": "masica",
+     "caudalIds": {},
+     "modo": "por_componente"
+    },
+    "mecanismo": "convectivo"
+   },
+   {
+    "componenteIds": [
+     1,
+     2
+    ],
+    "constante": false,
+    "desde": "drum",
+    "extraccion": {
+     "drum": {
+      "fase": "liquido",
+      "tipo": "fase"
+     }
+    },
+    "hasta": "pipe",
+    "id": "liquid",
+    "materia": {
+     "base": "masica",
+     "caudalIds": {},
+     "modo": "por_componente"
+    },
+    "mecanismo": "convectivo"
+   },
+   {
+    "componenteIds": [
+     1,
+     2
+    ],
+    "constante": false,
+    "desde": "pipe",
+    "extraccion": {
+     "pipe": {
+      "fase": "liquido",
+      "tipo": "fase"
+     }
+    },
+    "hasta": null,
+    "id": "discharge",
+    "materia": {
+     "base": "masica",
+     "caudalIds": {},
+     "modo": "por_componente"
+    },
+    "mecanismo": "convectivo"
+   },
+   {
+    "componenteIds": [
+     1,
+     2
+    ],
+    "constante": false,
+    "desde": "drum",
+    "extraccion": {
+     "drum": {
+      "fase": "liquido",
+      "tipo": "fase"
+     }
+    },
+    "hasta": "pipe2",
+    "id": "second",
+    "materia": {
+     "base": "masica",
+     "caudalIds": {},
+     "modo": "por_componente"
+    },
+    "mecanismo": "convectivo"
+   },
+   {
+    "componenteIds": [
+     1,
+     2
+    ],
+    "constante": false,
+    "desde": "pipe2",
+    "extraccion": {
+     "pipe2": {
+      "fase": "liquido",
+      "tipo": "fase"
+     }
+    },
+    "hasta": null,
+    "id": "discharge2",
+    "materia": {
+     "base": "masica",
+     "caudalIds": {},
+     "modo": "por_componente"
+    },
+    "mecanismo": "convectivo"
+   }
+  ],
+  "datos": {
+   "drum.capacity": {
+    "declaracion": {
+     "texto": "500",
+     "unidad": "J/(kg*K)"
+    },
+    "funcion": "parametro",
+    "magnitud": "capacity",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "capacity"
+    }
+   },
+   "drum.mass": {
+    "declaracion": {
+     "texto": "100.0",
+     "unidad": "kg"
+    },
+    "funcion": "inicial",
+    "magnitud": "mass",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "mass"
+    }
+   },
+   "drum.mass2": {
+    "declaracion": {
+     "texto": "20.0",
+     "unidad": "kg"
+    },
+    "funcion": "inicial",
+    "magnitud": "mass",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "mass"
+    }
+   },
+   "drum.maximumTemperature": {
+    "declaracion": {
+     "texto": "370",
+     "unidad": "K"
+    },
+    "funcion": "parametro",
+    "magnitud": "maximumTemperature",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "maximumTemperature"
+    }
+   },
+   "drum.minimumTemperature": {
+    "declaracion": {
+     "texto": "290",
+     "unidad": "K"
+    },
+    "funcion": "parametro",
+    "magnitud": "minimumTemperature",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "minimumTemperature"
+    }
+   },
+   "drum.pressure": {
+    "declaracion": {
+     "texto": "101325.0",
+     "unidad": "Pa"
+    },
+    "funcion": "frontera",
+    "magnitud": "drum.pressure",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "drum.pressure"
+    }
+   },
+   "drum.referenceEnergy": {
+    "declaracion": {
+     "texto": "0",
+     "unidad": "J/kg"
+    },
+    "funcion": "parametro",
+    "magnitud": "referenceEnergy",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "referenceEnergy"
+    }
+   },
+   "drum.referenceTemperature": {
+    "declaracion": {
+     "texto": "300",
+     "unidad": "K"
+    },
+    "funcion": "parametro",
+    "magnitud": "referenceTemperature",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "referenceTemperature"
+    }
+   },
+   "drum.temperature": {
+    "declaracion": {
+     "texto": "345.0",
+     "unidad": "K"
+    },
+    "funcion": "inicial",
+    "magnitud": "temperature",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "temperature"
+    }
+   },
+   "drum.volume": {
+    "declaracion": {
+     "texto": "1",
+     "unidad": "m3"
+    },
+    "funcion": "geometria",
+    "magnitud": "volume",
+    "origen": {
+     "propietarioId": "volumen:drum",
+     "ruta": "volume"
+    }
+   },
+   "feed.P": {
+    "declaracion": {
+     "texto": "101325.0",
+     "unidad": "Pa"
+    },
+    "funcion": "frontera",
+    "magnitud": "feed.P",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "feed.P"
+    }
+   },
+   "feed.T": {
+    "declaracion": {
+     "texto": "380.0",
+     "unidad": "K"
+    },
+    "funcion": "frontera",
+    "magnitud": "feed.T",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "feed.T"
+    }
+   },
+   "path.volume": {
+    "declaracion": {
+     "texto": "0.0005",
+     "unidad": "m3"
+    },
+    "funcion": "frontera",
+    "magnitud": "path.volume",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "path.volume"
+    }
+   },
+   "path2.volume": {
+    "declaracion": {
+     "texto": "0.003",
+     "unidad": "m3"
+    },
+    "funcion": "frontera",
+    "magnitud": "path2.volume",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "path2.volume"
+    }
+   },
+   "scale.mass": {
+    "declaracion": {
+     "texto": "100.0",
+     "unidad": "kg"
+    },
+    "funcion": "parametro",
+    "magnitud": "scale.mass",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "scale.mass"
+    }
+   },
+   "solve.A": {
+    "declaracion": {
+     "texto": "0.5",
+     "unidad": "m2"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.A",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.A"
+    }
+   },
+   "solve.F": {
+    "declaracion": {
+     "texto": "0.5",
+     "unidad": "kg/s"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.F",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.F"
+    }
+   },
+   "solve.F0": {
+    "declaracion": {
+     "texto": "0.375",
+     "unidad": "kg/s"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.F0",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.F0"
+    }
+   },
+   "solve.F02": {
+    "declaracion": {
+     "texto": "0.125",
+     "unidad": "kg/s"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.F02",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.F02"
+    }
+   },
+   "solve.K": {
+    "declaracion": {
+     "texto": "24.0",
+     "unidad": "1"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.K",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.K"
+    }
+   },
+   "solve.K2": {
+    "declaracion": {
+     "texto": "4.0",
+     "unidad": "1"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.K2",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.K2"
+    }
+   },
+   "solve.Pout": {
+    "declaracion": {
+     "texto": "101325.0",
+     "unidad": "Pa"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.Pout",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.Pout"
+    }
+   },
+   "solve.Pout2": {
+    "declaracion": {
+     "texto": "101325.0",
+     "unidad": "Pa"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.Pout2",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.Pout2"
+    }
+   },
+   "solve.Q": {
+    "declaracion": {
+     "texto": "25.0",
+     "unidad": "W"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.Q",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.Q"
+    }
+   },
+   "solve.TR": {
+    "declaracion": {
+     "texto": "345.0",
+     "unidad": "K"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.TR",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.TR"
+    }
+   },
+   "solve.g": {
+    "declaracion": {
+     "texto": "9.80665",
+     "unidad": "m/s2"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.g",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.g"
+    }
+   },
+   "solve.gain": {
+    "declaracion": {
+     "texto": "20000.0",
+     "unidad": "W/K"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.gain",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.gain"
+    }
+   },
+   "solve.kV": {
+    "declaracion": {
+     "texto": "0.0",
+     "unidad": "1/s"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.kV",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.kV"
+    }
+   },
+   "solve.length": {
+    "declaracion": {
+     "texto": "0.5",
+     "unidad": "m"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.length",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.length"
+    }
+   },
+   "solve.length2": {
+    "declaracion": {
+     "texto": "0.5",
+     "unidad": "m"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.length2",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.length2"
+    }
+   },
+   "solve.pipeArea": {
+    "declaracion": {
+     "texto": "0.001",
+     "unidad": "m2"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.pipeArea",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.pipeArea"
+    }
+   },
+   "solve.pipeArea2": {
+    "declaracion": {
+     "texto": "0.006",
+     "unidad": "m2"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.pipeArea2",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.pipeArea2"
+    }
+   },
+   "solve.split": {
+    "declaracion": {
+     "texto": "0.25",
+     "unidad": "1"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.split",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.split"
+    }
+   },
+   "solve.tau": {
+    "declaracion": {
+     "texto": "60.0",
+     "unidad": "s"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.tau",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.tau"
+    }
+   },
+   "solve.tf": {
+    "declaracion": {
+     "texto": "4000.0",
+     "unidad": "s"
+    },
+    "funcion": "estudio",
+    "magnitud": "solve.tf",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.tf"
+    }
+   },
+   "solve.z0": {
+    "declaracion": {
+     "texto": "0.0",
+     "unidad": "m"
+    },
+    "funcion": "parametro",
+    "magnitud": "solve.z0",
+    "origen": {
+     "propietarioId": "estudio",
+     "ruta": "solve.z0"
+    }
+   }
+  },
+  "estudio": {
+   "atol": {
+    "cantidad": 1e-09,
+    "energia": 0.001
+   },
+   "metodoSolicitado": "bdf",
+   "muestras": 81,
+   "rtol": 1e-09,
+   "tiempoId": "solve.tf",
+   "tipo": "temporal"
+  },
+  "formato": "rage.modelo",
+  "id": "total-condenser-ethanol-water",
+  "intercambios": [],
+  "matematico": null,
+  "motores": {
+   "derivedExecution": {
+    "checks": [
+     {
+      "equationId": "matter.drum.total",
+      "scaleDataId": "scale.mass"
+     }
+    ],
+    "format": "rage.derived-execution",
+    "initialEquations": [],
+    "initialValues": {
+     "x196f512ed9": "drum.mass",
+     "x25a958217f": "drum.mass2",
+     "x50f6ad1a09": "solve.F0",
+     "x78fda4c9f0": "drum.temperature",
+     "xf7825871bd": "solve.F02"
+    },
+    "parameters": {
+     "x0edfa2e8d6": "solve.z0",
+     "x0fe3bf5bee": "solve.Pout",
+     "x114da7cc0a": "solve.Pout2",
+     "x27f1736caa": "solve.pipeArea2",
+     "x311e8b4001": "solve.K",
+     "x3de726b7e2": "solve.kV",
+     "x3e6d7a98c6": "solve.g",
+     "x47862c6696": "solve.Q",
+     "x517d953ee1": "solve.length",
+     "x653a981626": "drum.pressure",
+     "x668334893d": "solve.tau",
+     "x67c2a934ae": "solve.g",
+     "x7f010c31c7": "solve.A",
+     "x89a6587e76": "solve.pipeArea",
+     "x8e954c5cdc": "solve.length2",
+     "xa271008de6": "solve.TR",
+     "xcfa8fc766a": "solve.K2",
+     "xe11e049caa": "solve.F",
+     "xe4a550f636": "solve.g",
+     "xe5be23db85": "solve.split",
+     "xed1ed84922": "solve.gain"
+    },
+    "reconstructions": [
+     {
+      "equationId": "thermodynamics.drum.component-amount-1",
+      "quantityId": "x040faaedad"
+     },
+     {
+      "equationId": "thermodynamics.drum.component-amount-2",
+      "quantityId": "x843ee952c2"
+     },
+     {
+      "equationId": "matter.drum.total-definition",
+      "quantityId": "xee4bf2eabe"
+     },
+     {
+      "equationId": "operation.60",
+      "quantityId": "x5972b4a097"
+     },
+     {
+      "equationId": "matter.pipe.1.stationary",
+      "quantityId": "x2cf166f444"
+     },
+     {
+      "equationId": "matter.pipe.2.stationary",
+      "quantityId": "xc0e34d2def"
+     },
+     {
+      "equationId": "energy.pipe.zero-total-rate",
+      "quantityId": "x2c5bcf92a4"
+     },
+     {
+      "equationId": "operation.15",
+      "quantityId": "xce206d9154"
+     },
+     {
+      "equationId": "operation.26",
+      "quantityId": "x886188c4f6"
+     },
+     {
+      "equationId": "operation.88",
+      "quantityId": "xcaf80d1207"
+     },
+     {
+      "equationId": "operation.91",
+      "quantityId": "x904f7c0589"
+     },
+     {
+      "equationId": "operation.70",
+      "quantityId": "x08b6932918"
+     },
+     {
+      "equationId": "operation.47",
+      "quantityId": "x1fbbee4aa2"
+     },
+     {
+      "equationId": "operation.98",
+      "quantityId": "x224953c4b2"
+     },
+     {
+      "equationId": "matter.pipe2.1.stationary",
+      "quantityId": "x6f78491f7b"
+     },
+     {
+      "equationId": "matter.pipe2.2.stationary",
+      "quantityId": "xe292a9ef6e"
+     },
+     {
+      "equationId": "energy.pipe2.zero-total-rate",
+      "quantityId": "xe1a3d4ea2c"
+     },
+     {
+      "equationId": "operation.106",
+      "quantityId": "x23b595fd4f"
+     },
+     {
+      "equationId": "operation.137",
+      "quantityId": "x0a60bc185a"
+     },
+     {
+      "equationId": "operation.146",
+      "quantityId": "x360ad2585c"
+     },
+     {
+      "equationId": "operation.154",
+      "quantityId": "x65bad3036a"
+     },
+     {
+      "equationId": "operation.157",
+      "quantityId": "xe2c6a85a13"
+     },
+     {
+      "equationId": "operation.164",
+      "quantityId": "x0185dd3dde"
+     }
+    ],
+    "sourceSignature": "9447c3ce7280b2ac5ed4b1fa05d47c59b9877bb66d0dcb7b4b9f303173708d51",
+    "states": [
+     {
+      "equationId": "operation.109",
+      "quantityId": "x196f512ed9"
+     },
+     {
+      "equationId": "operation.113",
+      "quantityId": "x25a958217f"
+     },
+     {
+      "equationId": "operation.117",
+      "quantityId": "x2a595ce244"
+     },
+     {
+      "equationId": "operation.80",
+      "quantityId": "x50f6ad1a09"
+     },
+     {
+      "equationId": "operation.140",
+      "quantityId": "xf7825871bd"
+     }
+    ],
+    "timeId": "x8a44e00a1e",
+    "version": 1
+   },
+   "energyDerivation": {
+    "format": "rage.energy-derivation",
+    "version": 1,
+    "volumes": {
+     "drum": {
+      "operations": [
+       {
+        "changes": {
+         "separarPresion": true
+        },
+        "id": "step-1",
+        "title": "Separate pressure and viscous stress"
+       },
+       {
+        "changes": {
+         "sinCinetica": true
+        },
+        "id": "step-2",
+        "title": "Negligible kinetic energy"
+       },
+       {
+        "changes": {
+         "sinTrabajoViscoso": true
+        },
+        "id": "step-3",
+        "title": "Negligible viscous work"
+       },
+       {
+        "changes": {
+         "sinFuerzasVolumen": true
+        },
+        "id": "step-4",
+        "title": "No body-force work"
+       },
+       {
+        "changes": {
+         "sinFuenteVolumetrica": true
+        },
+        "id": "step-5",
+        "title": "No volumetric energy source"
+       },
+       {
+        "changes": {
+         "forma": "integrada"
+        },
+        "id": "step-6",
+        "title": "Integrate the local first law and apply Gauss"
+       },
+       {
+        "changes": {
+         "forma": "integral"
+        },
+        "id": "step-7",
+        "title": "Apply Reynolds transport theorem"
+       },
+       {
+        "changes": {
+         "forma": "total"
+        },
+        "id": "step-8",
+        "title": "Define total energy and oriented stream contributions"
+       },
+       {
+        "changes": {
+         "entalpia": true
+        },
+        "id": "step-9",
+        "title": "Collect flow work into enthalpy"
+       },
+       {
+        "changes": {
+         "uniforme": true
+        },
+        "id": "step-10",
+        "title": "Uniform temperature and specific internal energy"
+       },
+       {
+        "changes": {
+         "presionUniforme": true
+        },
+        "id": "step-11",
+        "title": "Spatially uniform pressure"
+       },
+       {
+        "changes": {
+         "presionPrescrita": true
+        },
+        "id": "step-12",
+        "title": "Prescribed pressure"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     },
+     "pipe": {
+      "operations": [
+       {
+        "changes": {
+         "separarPresion": true
+        },
+        "id": "step-1",
+        "title": "Separate pressure and viscous stress"
+       },
+       {
+        "changes": {
+         "sinCinetica": true
+        },
+        "id": "step-2",
+        "title": "Negligible kinetic energy"
+       },
+       {
+        "changes": {
+         "sinTrabajoViscoso": true
+        },
+        "id": "step-3",
+        "title": "Negligible viscous work"
+       },
+       {
+        "changes": {
+         "sinFuerzasVolumen": true
+        },
+        "id": "step-4",
+        "title": "No body-force work"
+       },
+       {
+        "changes": {
+         "sinFuenteVolumetrica": true
+        },
+        "id": "step-5",
+        "title": "No volumetric energy source"
+       },
+       {
+        "changes": {
+         "forma": "integrada"
+        },
+        "id": "step-6",
+        "title": "Integrate the local first law and apply Gauss"
+       },
+       {
+        "changes": {
+         "forma": "integral"
+        },
+        "id": "step-7",
+        "title": "Apply Reynolds transport theorem"
+       },
+       {
+        "changes": {
+         "forma": "total"
+        },
+        "id": "step-8",
+        "title": "Define total energy and oriented stream contributions"
+       },
+       {
+        "changes": {
+         "entalpia": true
+        },
+        "id": "step-9",
+        "title": "Collect flow work into enthalpy"
+       },
+       {
+        "changes": {
+         "adiabatico": true
+        },
+        "id": "step-10",
+        "title": "Adiabatic boundary"
+       },
+       {
+        "changes": {
+         "sinAcumulacionTotal": true
+        },
+        "id": "step-11",
+        "title": "Zero total energy accumulation · algebraic constraint"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     },
+     "pipe2": {
+      "operations": [
+       {
+        "changes": {
+         "separarPresion": true
+        },
+        "id": "step-1",
+        "title": "Separate pressure and viscous stress"
+       },
+       {
+        "changes": {
+         "sinCinetica": true
+        },
+        "id": "step-2",
+        "title": "Negligible kinetic energy"
+       },
+       {
+        "changes": {
+         "sinTrabajoViscoso": true
+        },
+        "id": "step-3",
+        "title": "Negligible viscous work"
+       },
+       {
+        "changes": {
+         "sinFuerzasVolumen": true
+        },
+        "id": "step-4",
+        "title": "No body-force work"
+       },
+       {
+        "changes": {
+         "sinFuenteVolumetrica": true
+        },
+        "id": "step-5",
+        "title": "No volumetric energy source"
+       },
+       {
+        "changes": {
+         "forma": "integrada"
+        },
+        "id": "step-6",
+        "title": "Integrate the local first law and apply Gauss"
+       },
+       {
+        "changes": {
+         "forma": "integral"
+        },
+        "id": "step-7",
+        "title": "Apply Reynolds transport theorem"
+       },
+       {
+        "changes": {
+         "forma": "total"
+        },
+        "id": "step-8",
+        "title": "Define total energy and oriented stream contributions"
+       },
+       {
+        "changes": {
+         "entalpia": true
+        },
+        "id": "step-9",
+        "title": "Collect flow work into enthalpy"
+       },
+       {
+        "changes": {
+         "adiabatico": true
+        },
+        "id": "step-10",
+        "title": "Adiabatic boundary"
+       },
+       {
+        "changes": {
+         "sinAcumulacionTotal": true
+        },
+        "id": "step-11",
+        "title": "Zero total energy accumulation · algebraic constraint"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     }
+    }
+   },
+   "equationWorkbench": {
+    "cursor": 164,
+    "format": "rage.equation-workbench",
+    "operations": [
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "feedRate",
+      "unit": "kg/s"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "withdrawalCoefficient",
+      "unit": "1/s"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "heatDuty",
+      "unit": "W"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "crossSectionArea",
+      "unit": "m2"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "floorElevation",
+      "unit": "m"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "outletPressure",
+      "unit": "Pa"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "vapourMolarOutflow",
+      "unit": "mol/s"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "liquidMassFlow",
+      "unit": "kg/s"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "x2f6c7372d5",
+      "reason": "Prescribed feed rate with the package composition of the declared inlet",
+      "relationKind": "constitutive",
+      "right": "feedRate*x79d4e4767a"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "liquidMassFraction_1",
+      "unit": "1"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "liquidMoleFraction_1",
+      "unit": "1"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "liquidMoleFraction_1",
+      "reason": "Phase donor: the stream has the liquid phase composition of this volume",
+      "relationKind": "constitutive",
+      "right": "x613f0d6e8a"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "liquidMassFraction_1*x0de64b97a6",
+      "reason": "Definition of mass fraction from mole fraction, component molar mass and the phase mean molar mass",
+      "relationKind": "definition",
+      "right": "liquidMoleFraction_1*x2f82d805f2"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.12",
+      "sourceSignatures": {
+       "operation.12": "a7af4f7bda830e6165295e20a0cebaed56d97c00b7aadb26906543abfe057f0a",
+       "operation.13": "3b3fdcde8296318393ac33e5356941f0f0be13932be3aac2a76c02d563e54613"
+      },
+      "sources": [
+       "operation.13"
+      ],
+      "symbol": "x5a314b2bda"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.14": "b19e535dcf88eadc25ea1fafb8e8e4c756ac6c616a077a9bc12070bef3ce4dea"
+      },
+      "sources": [
+       "operation.14"
+      ],
+      "symbol": "liquidMassFraction_1"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "x11b26c8f8d",
+      "reason": "Definition of component mass flow for a common convective stream velocity",
+      "relationKind": "definition",
+      "right": "liquidMassFlow*liquidMassFraction_1"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.15",
+      "sourceSignatures": {
+       "operation.15": "16119d50643f557b73beab8143519237c9288d776af2630422961b7a6bc2f30c",
+       "operation.16": "9c65c7a44dd6ee2e748835fd7b24965a658b384cf62d726a09c936071a3814a7"
+      },
+      "sources": [
+       "operation.16"
+      ],
+      "symbol": "xce206d9154"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.9",
+      "sourceSignatures": {
+       "matter.drum.1.closed": "083fa1c4fadbe16277848522c23601f46a419399b952f8c7a4b9c8f4b0664e3a",
+       "operation.9": "e54f74924425e012b13b60fdd54be5ecb2a29600c849cabfad74cfe0d1db3979"
+      },
+      "sources": [
+       "matter.drum.1.closed"
+      ],
+      "symbol": "x2f6c7372d5"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.17",
+      "sourceSignatures": {
+       "operation.17": "3b31a2749505469587a126c102f5bafb9cae6cb05adfda448553e4f0ea977dab",
+       "operation.18": "21c85ca8baa62a96166725859906a658dfc3d035b2e3b7e09bd452efa9f8361b"
+      },
+      "sources": [
+       "operation.18"
+      ],
+      "symbol": "x11b26c8f8d"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "xbf958d5f8e",
+      "reason": "Prescribed feed rate with the package composition of the declared inlet",
+      "relationKind": "constitutive",
+      "right": "feedRate*x5d6fe42efb"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "liquidMassFraction_2",
+      "unit": "1"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "liquidMoleFraction_2",
+      "unit": "1"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "liquidMoleFraction_2",
+      "reason": "Phase donor: the stream has the liquid phase composition of this volume",
+      "relationKind": "constitutive",
+      "right": "x55182387d9"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "liquidMassFraction_2*x0de64b97a6",
+      "reason": "Definition of mass fraction from mole fraction, component molar mass and the phase mean molar mass",
+      "relationKind": "definition",
+      "right": "liquidMoleFraction_2*x47787b801e"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.23",
+      "sourceSignatures": {
+       "operation.23": "d0933327e2ac3733cf1cf6e210d4dd4b43f28c53a7007a87fcde4b94ae53b0ce",
+       "operation.24": "b4a0c32a464ddd5d40fc98f6a5fd853ded26843a6152e911ecb19aef455255b8"
+      },
+      "sources": [
+       "operation.24"
+      ],
+      "symbol": "xbf0cf8580c"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.25": "572d70768916aa547f5643d1d272eca446d416f47fa55da7044584d23d3ae6ca"
+      },
+      "sources": [
+       "operation.25"
+      ],
+      "symbol": "liquidMassFraction_2"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "xec2fc31592",
+      "reason": "Definition of component mass flow for a common convective stream velocity",
+      "relationKind": "definition",
+      "right": "liquidMassFlow*liquidMassFraction_2"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.26",
+      "sourceSignatures": {
+       "operation.26": "51391b2dd54d7748424df13d7b8cdaac52e6a87b343d81db7a4330294ea3647b",
+       "operation.27": "fbf0d64dcdf8adeb66212a6384c2644d8448752d3d8f4f988e033c100efe1317"
+      },
+      "sources": [
+       "operation.27"
+      ],
+      "symbol": "x886188c4f6"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.20",
+      "sourceSignatures": {
+       "matter.drum.2.closed": "7e1265b20725129e9dbb97ce0d4617958216641193a2706b98969ec1c92932cb",
+       "operation.20": "2ca02ebd9ae5948a3667258fdf4e4faf07c3fb2583e0ecb3ce7b9f0be7a23ab1"
+      },
+      "sources": [
+       "matter.drum.2.closed"
+      ],
+      "symbol": "xbf958d5f8e"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.28",
+      "sourceSignatures": {
+       "operation.28": "4d44d7f6c6982157ed57ab287558e21a098d7fd4592e38bcaac66fe88dbd5510",
+       "operation.29": "3f3ca1e8686038a1bf8c6c819bde575f7ac6e9033f657251694854083a4a67f0"
+      },
+      "sources": [
+       "operation.29"
+      ],
+      "symbol": "xec2fc31592"
+     },
+     {
+      "family": "matter",
+      "kind": "combine",
+      "sourceSignatures": {
+       "operation.17": "3b31a2749505469587a126c102f5bafb9cae6cb05adfda448553e4f0ea977dab",
+       "operation.28": "4d44d7f6c6982157ed57ab287558e21a098d7fd4592e38bcaac66fe88dbd5510"
+      },
+      "sources": [
+       "operation.17",
+       "operation.28"
+      ]
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "thermodynamics.drum.phase-molar-mass-L",
+      "sourceSignatures": {
+       "operation.31": "a9fa560ce86bf4764cf4eca39bcbe7791e893daf5e7c70e1b7518d18d91c912f",
+       "thermodynamics.drum.phase-molar-mass-L": "8b8b39499f945f2b2e75bf03131632293fa105dff48e663d206955c7162dae51"
+      },
+      "sources": [
+       "operation.31"
+      ],
+      "symbol": "x0de64b97a6"
+     },
+     {
+      "family": "matter",
+      "kind": "factor",
+      "sourceSignatures": {
+       "operation.32": "18c4fca44cf698a940153ac86fd8d8dc54c36d6f2dbc8b83f59eaeeec2486dcf"
+      },
+      "sources": [
+       "operation.32"
+      ]
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.33": "83c0ea62bdaed882472d82d287b0b2566b085ef5df12105bfec17fbb60f3a219"
+      },
+      "sources": [
+       "operation.33"
+      ],
+      "symbol": "x11b26c8f8d"
+     },
+     {
+      "family": "matter",
+      "kind": "differentiate",
+      "sourceSignatures": {
+       "operation.33": "83c0ea62bdaed882472d82d287b0b2566b085ef5df12105bfec17fbb60f3a219"
+      },
+      "sources": [
+       "operation.33"
+      ],
+      "symbol": "x8a44e00a1e"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.35": "83e985626c9fb05e0518ca130245c944b25a4b50d6e69ea0403e677a7b341dd0"
+      },
+      "sources": [
+       "operation.35"
+      ],
+      "symbol": "xae7177aa0b"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.9",
+      "sourceSignatures": {
+       "energy.drum.enthalpy-balance": "2ed8753b04d96c2c0ed91c02aa4471b203f2cc0851878d0d9e6b65b17ad496b0",
+       "operation.9": "e54f74924425e012b13b60fdd54be5ecb2a29600c849cabfad74cfe0d1db3979"
+      },
+      "sources": [
+       "energy.drum.enthalpy-balance"
+      ],
+      "symbol": "x2f6c7372d5"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.20",
+      "sourceSignatures": {
+       "operation.20": "2ca02ebd9ae5948a3667258fdf4e4faf07c3fb2583e0ecb3ce7b9f0be7a23ab1",
+       "operation.37": "91b94003c42aa1967c3e7ae054782f30b24fc7f956ad7ba732180f0102c7bfd4"
+      },
+      "sources": [
+       "operation.37"
+      ],
+      "symbol": "xbf958d5f8e"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.17",
+      "sourceSignatures": {
+       "operation.17": "3b31a2749505469587a126c102f5bafb9cae6cb05adfda448553e4f0ea977dab",
+       "operation.38": "1e218b599a78d1a575bc9a0c2fb23977890e4d6151162943a3fa4024eeb216f5"
+      },
+      "sources": [
+       "operation.38"
+      ],
+      "symbol": "x11b26c8f8d"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.28",
+      "sourceSignatures": {
+       "operation.28": "4d44d7f6c6982157ed57ab287558e21a098d7fd4592e38bcaac66fe88dbd5510",
+       "operation.39": "72085cf22fb33db75d9095fd0a0b9f2837e18d0976e1fd5e6f45680ca8f41423"
+      },
+      "sources": [
+       "operation.39"
+      ],
+      "symbol": "xec2fc31592"
+     },
+     {
+      "family": "energy",
+      "kind": "declare_relation",
+      "left": "x6c67e1dead",
+      "reason": "Inlet stream specific enthalpy at its declared exterior state (package)",
+      "relationKind": "constitutive",
+      "right": "x85db98be3f"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.41",
+      "sourceSignatures": {
+       "operation.40": "5df31f559bd15012b0f90cabf7ae1f56a4130318ff561134522f3797a2e076ad",
+       "operation.41": "44c0eea9dde0b32c6e7728735b6cc2ca59923e962d53238ed271e259f5e122da"
+      },
+      "sources": [
+       "operation.40"
+      ],
+      "symbol": "x6c67e1dead"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "energy",
+      "kind": "declare_function",
+      "name": "liquidMolarEnthalpy",
+      "unit": "J/mol"
+     },
+     {
+      "family": "energy",
+      "kind": "declare_relation",
+      "left": "liquidMolarEnthalpy",
+      "reason": "The outgoing material draws the donor liquid phase at its thermodynamic state, evaluated at the uniform pressure of the volume. Premises: negligible stream kinetic energy; the frictional dissipation of the path stays in the stream; the pressure dependence of the liquid enthalpy over the path pressure change is neglected",
+      "relationKind": "constitutive",
+      "right": "x3b7ee88bbd"
+     },
+     {
+      "family": "energy",
+      "kind": "declare_relation",
+      "left": "x1fbbee4aa2*x0de64b97a6",
+      "reason": "Definition of molar enthalpy from mass-specific enthalpy and the mean molar mass",
+      "relationKind": "definition",
+      "right": "liquidMolarEnthalpy"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.44",
+      "sourceSignatures": {
+       "operation.44": "6fe733ec2d2320baedcb1db3aa25f324a7ef21cf5e3d6bb57a7dff43c2c1cc04",
+       "operation.45": "2837998b66971ae0c2b8295c12aeabf4a48ca6134929782def26f0d595a7e928"
+      },
+      "sources": [
+       "operation.45"
+      ],
+      "symbol": "x30a1bd91f7"
+     },
+     {
+      "family": "energy",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.46": "d9dfeeac6d0f8d4d8ebfd788a3eace4149602ebd92379b7f4ac48ec8ff86bebc"
+      },
+      "sources": [
+       "operation.46"
+      ],
+      "symbol": "x1fbbee4aa2"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.47",
+      "sourceSignatures": {
+       "operation.42": "c257e24f65f79ba954c54bcc2f02b9e46a6408972a2343c1bb2d62f498d29042",
+       "operation.47": "5f7337075c08d9685bcffcf14b7527d58b8e8b7a9e7f9c7243f9afb7c1891804"
+      },
+      "sources": [
+       "operation.42"
+      ],
+      "symbol": "x1fbbee4aa2"
+     },
+     {
+      "family": "energy",
+      "kind": "declare_symbol",
+      "name": "refluxTemperature",
+      "unit": "K"
+     },
+     {
+      "family": "energy",
+      "kind": "declare_symbol",
+      "name": "coolingGain",
+      "unit": "W/K"
+     },
+     {
+      "family": "energy",
+      "kind": "declare_relation",
+      "left": "x4465204014",
+      "reason": "Temperature control: the coolant takes the enthalpy difference between the entering stream and the liquid that leaves, and corrects the temperature error in proportion to a declared gain. In steady state the first law then leaves no error. Premise: the coolant can take that heat at once",
+      "relationKind": "constitutive",
+      "right": "feedRate*(x3b7ee88bbd/x0de64b97a6-x85db98be3f)+coolingGain*(refluxTemperature-x78fda4c9f0)"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.51",
+      "sourceSignatures": {
+       "operation.48": "63398d1439ce09d0f8d74b9661f962fadc8944faa8fba96622a99598976e9c09",
+       "operation.51": "09a3cda2745b50d6e257036897d54a3a762de1980c918be820ecf258c58058f9"
+      },
+      "sources": [
+       "operation.48"
+      ],
+      "symbol": "x4465204014"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "xfd7a493368",
+      "reason": "The outlet port is at the lowest point of the liquid region",
+      "relationKind": "definition",
+      "right": "floorElevation"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.53",
+      "sourceSignatures": {
+       "momentum.drum.storage.pressure": "c27373c4db2840a556b35bdf09a36c3d50ee2ba3eef87114deabe84f3a269164",
+       "operation.53": "38d4f21421c7e92807bb58e5207015eaf07ba34944bec0e530c9ded283fd6e7b"
+      },
+      "sources": [
+       "momentum.drum.storage.pressure"
+      ],
+      "symbol": "xfd7a493368"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x00a2c4ad58",
+      "reason": "The pressure reference is the liquid free surface of a vertical prismatic liquid region",
+      "relationKind": "definition",
+      "right": "floorElevation+xe6f61beed3/crossSectionArea"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.55",
+      "sourceSignatures": {
+       "operation.54": "82411b7f744d6fe54f03fc193c4d1110dff5c87238d5101169b5592e2d22835f",
+       "operation.55": "7cedfa3d4c0c90297891548879d1c456bf9b656566e44159094ff4c654999667"
+      },
+      "sources": [
+       "operation.54"
+      ],
+      "symbol": "x00a2c4ad58"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "xc0394dfbab",
+      "reason": "The uniform vapour-space pressure of the volume acts on the free surface",
+      "relationKind": "constitutive",
+      "right": "x653a981626"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.57",
+      "sourceSignatures": {
+       "operation.56": "5f6da4a20112f3e6de3a4fe859b84d3387ead54ce873759e8c2b56509d5a719b",
+       "operation.57": "2267a953161ef9e94049f22f57b5bae05b681b44f22b9822e7e1549a24332c10"
+      },
+      "sources": [
+       "operation.56"
+      ],
+      "symbol": "xc0394dfbab"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x52c231c5bf",
+      "reason": "The hydrostatic column is the liquid phase of the package closure",
+      "relationKind": "constitutive",
+      "right": "x0de64b97a6/x43efd977fd"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.59",
+      "sourceSignatures": {
+       "operation.58": "3103be7d318099b87cfad1d01ebbcb01c1d3b985e01e7a8a253d230331e82702",
+       "operation.59": "25593364ce6ce3ba310bd70b4202d06b511b6ea1327d8c2067171731010587db"
+      },
+      "sources": [
+       "operation.58"
+      ],
+      "symbol": "x52c231c5bf"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "The drawn liquid phase is present: positive liquid volume",
+      "sourceSignatures": {
+       "operation.60": "b5b274973542b70b52946b28d40cd88c79b48b994372ba6ddf82b4ad6e6798d4"
+      },
+      "sources": [
+       "operation.60"
+      ],
+      "symbol": "xe6f61beed3"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.36",
+      "sourceSignatures": {
+       "momentum.pipe.path.pressure-form": "b85ca3880bc97fd53e7aee12afc05102d8cc4afbd7292fe7974223443b699b20",
+       "operation.36": "ea993dc035a8685ef247caa2f5554ae64c52b6c9b61d9cf8d2d5cf9e9eaff3d7"
+      },
+      "sources": [
+       "momentum.pipe.path.pressure-form"
+      ],
+      "symbol": "xae7177aa0b"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "xba1636b258",
+      "reason": "Continuous pressure at the shared material port",
+      "relationKind": "constraint",
+      "right": "x5972b4a097"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.63",
+      "sourceSignatures": {
+       "operation.62": "a1e1d1dcf8edd7d830359866d3462a77e13c98237927065b6c21ae701d300ba0",
+       "operation.63": "8fb5e76cef0ec948c0c6206b16299f406b4f6096292613548dbe10c87ceb31be"
+      },
+      "sources": [
+       "operation.62"
+      ],
+      "symbol": "xba1636b258"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.60",
+      "sourceSignatures": {
+       "operation.60": "b5b274973542b70b52946b28d40cd88c79b48b994372ba6ddf82b4ad6e6798d4",
+       "operation.64": "357fbadb87e90e9e566904a878b1c09b04cb2656f53c315d57be47ea6721cd21"
+      },
+      "sources": [
+       "operation.64"
+      ],
+      "symbol": "x5972b4a097"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.34",
+      "sourceSignatures": {
+       "momentum.pipe.path.darcy-weisbach": "b1333266961d2a9c4862cf4a1674178cfdb851ec2cde460f19322e0a1cb77cc8",
+       "operation.34": "7f2c34b835ae1ae81cb7b812c45ef1fcc5fa6f4ef3b4e1ed0fd7cc2de7ebb8b8"
+      },
+      "sources": [
+       "momentum.pipe.path.darcy-weisbach"
+      ],
+      "symbol": "x11b26c8f8d"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x82ab543c7b",
+      "reason": "Definition: hydraulic diameter of the declared circular section",
+      "relationKind": "definition",
+      "right": "(4*x89a6587e76/pi)^(1/2)"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.67",
+      "sourceSignatures": {
+       "operation.66": "77f4cd7639a66f6932b4e9d69f5580b60ae2d9318fc3e435de07ae9daf04b991",
+       "operation.67": "29149b8898a3d175c3e0f1d89a6d7a0d7d8576fff0261806312298c3cdda2b64"
+      },
+      "sources": [
+       "operation.66"
+      ],
+      "symbol": "x82ab543c7b"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x867521b3f7",
+      "reason": "Distributed wall friction is neglected and the irreversible loss is the local-loss term: the wall loss is a small part of it at the largest flows, and a small pressure at the smallest",
+      "relationKind": "constitutive",
+      "right": "0",
+      "source": {
+       "citation": "Laminar friction f_D = 64/Re (Hagen-Poiseuille) and, above Re = 2300, the larger of it and the Blasius smooth-pipe law f_D = 0.316 Re^(-1/4)",
+       "kind": "order-of-magnitude bound",
+       "validRange": "Viscosity of at most 2.5 mPa s and density of at least 800 kg/m3 (estimates for 300-370 K). With the default geometry the wall loss is at most 6 % of the local loss at the largest flows, and 10 % at 0.04 kg/s through a mixer or outlet 1 and at 0.16 kg/s through outlet 2. Its share grows as the flow falls and passes 100 % at the smallest flows of outlet 2, but wherever it is above 10 % the wall loss is below 7 Pa. At the worst joined ends of area, length and loss coefficient it reaches 12 % at the largest flows. Neglecting it lowers the calculated liquid level and raises the pressure drop of a control valve; the outlet streams of a steady state do not depend on it."
+      }
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.69",
+      "sourceSignatures": {
+       "operation.68": "016366274bcf8d0ed0584c5d08a797d2d3bb0fdaa8f7bf835206753153d5f8ac",
+       "operation.69": "04b100c1c4e54a3590cb123404697980a9d736a09ba097626e5a3932cfd9647d"
+      },
+      "sources": [
+       "operation.68"
+      ],
+      "symbol": "x867521b3f7"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.70",
+      "sourceSignatures": {
+       "operation.65": "6c14694563d0716e048a5f07fe0da4799542ebae41ebcaf9aab4d30b53ddc092",
+       "operation.70": "bf9d97725605efca3edf52afcdf838b42bbaf9056fb857cc072a87cc747637fb"
+      },
+      "sources": [
+       "operation.65"
+      ],
+      "symbol": "x08b6932918"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "xfb439985c6",
+      "reason": "Prescribed exterior pressure at the discharge port",
+      "relationKind": "constitutive",
+      "right": "outletPressure"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.72",
+      "sourceSignatures": {
+       "operation.71": "74efc1d9955031fd1f57e028aed7c161a844d67be1a44d4cc4022b26c3d038ce",
+       "operation.72": "b8f0c345b2b0b2615f70a45997e6381ca098bd8af9f285edb7170ce8d53306e1"
+      },
+      "sources": [
+       "operation.71"
+      ],
+      "symbol": "xfb439985c6"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x4635f3498f",
+      "reason": "No applied pressure drive or shaft work on the path",
+      "relationKind": "constitutive",
+      "right": "0"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.74",
+      "sourceSignatures": {
+       "operation.73": "e38c4c1ce5ea12686cb0f8d6d6cb80b3e86f65067cedaaf30dbbdac1019fe5ed",
+       "operation.74": "ef9c2f6c6a78d4322bf0d28b9f383f0610f7f473dcfad1c0825ff1881e3c5ef1"
+      },
+      "sources": [
+       "operation.73"
+      ],
+      "symbol": "x4635f3498f"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x9bdfc4b972",
+      "reason": "The path carries the drawn liquid phase: its reference density is the donor liquid density. Quasi-constant density: the path mass storage A L |d rho/dt| / F is neglected (monitored below 1e-3)",
+      "relationKind": "constitutive",
+      "right": "x0de64b97a6/x43efd977fd"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.76",
+      "sourceSignatures": {
+       "operation.75": "a893d96b2d60cdd2576a9892082b1c27ef47b54e9d06f091d3bf10355eb0a1b9",
+       "operation.76": "b0c740d44074739e6a90403986e660e45b1f11cf8feb8a7aba7d5fa1c32a0354"
+      },
+      "sources": [
+       "operation.75"
+      ],
+      "symbol": "x9bdfc4b972"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x6778fb906f",
+      "reason": "Horizontal discharge path: equal endpoint elevations",
+      "relationKind": "definition",
+      "right": "xa3a556e82a"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.78",
+      "sourceSignatures": {
+       "operation.77": "9e0ad632224a1c93dbe98e567f54fe3834701c5718d1c3c6fd95e22d89f248ae",
+       "operation.78": "1a9d82a35a7d7428f9960588d8694a30f7deb9838e0eeb5addcc575159a3225b"
+      },
+      "sources": [
+       "operation.77"
+      ],
+      "symbol": "x6778fb906f"
+     },
+     {
+      "family": "momentum",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.79": "575bc3ae709a12df22234ba03dce7f76e3f101ff7d942018a855a1b979c7a350"
+      },
+      "sources": [
+       "operation.79"
+      ],
+      "symbol": "xce68eee1f7"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Forward-flow regime of the loss closure and of the donor orientation",
+      "sourceSignatures": {
+       "operation.70": "bf9d97725605efca3edf52afcdf838b42bbaf9056fb857cc072a87cc747637fb"
+      },
+      "sources": [
+       "operation.70"
+      ],
+      "symbol": "liquidMassFlow"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Positive geometry and loss coefficient",
+      "sourceSignatures": {
+       "operation.80": "98d5edae14fd8721f4732240e5a1801e9c0a82127640f66db31003bde5de3008"
+      },
+      "sources": [
+       "operation.80"
+      ],
+      "symbol": "crossSectionArea"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Positive geometry and loss coefficient",
+      "sourceSignatures": {
+       "operation.80": "98d5edae14fd8721f4732240e5a1801e9c0a82127640f66db31003bde5de3008"
+      },
+      "sources": [
+       "operation.80"
+      ],
+      "symbol": "x311e8b4001"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Positive path geometry",
+      "sourceSignatures": {
+       "operation.80": "98d5edae14fd8721f4732240e5a1801e9c0a82127640f66db31003bde5de3008"
+      },
+      "sources": [
+       "operation.80"
+      ],
+      "symbol": "x89a6587e76"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Positive path geometry",
+      "sourceSignatures": {
+       "operation.80": "98d5edae14fd8721f4732240e5a1801e9c0a82127640f66db31003bde5de3008"
+      },
+      "sources": [
+       "operation.80"
+      ],
+      "symbol": "x517d953ee1"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "matter.pipe.1.stationary",
+      "sourceSignatures": {
+       "matter.pipe.1.fixed-volume-apply": "3d962a3ec47ef9ad9268682334c78ff2a7a18d33ada30f8246a02335b6b82176",
+       "matter.pipe.1.stationary": "9ef3f40ae9a3defcbf306a0b7c7b9189dec3c6356eefe9fe93009fdc240257d4"
+      },
+      "sources": [
+       "matter.pipe.1.fixed-volume-apply"
+      ],
+      "symbol": "x2cf166f444"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.86": "e410f49ddb607f89c6bfb9cfd56cd1d658bd0dd79110b48be4d94ed4bb40104f"
+      },
+      "sources": [
+       "operation.86"
+      ],
+      "symbol": "xcaf80d1207"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.17",
+      "sourceSignatures": {
+       "operation.17": "3b31a2749505469587a126c102f5bafb9cae6cb05adfda448553e4f0ea977dab",
+       "operation.87": "0a510ad5cc6a886385b9f5b6fe6065a35a2b4d9f1ed2bb61d1830e0ed5d50e1a"
+      },
+      "sources": [
+       "operation.87"
+      ],
+      "symbol": "x11b26c8f8d"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "matter.pipe.2.stationary",
+      "sourceSignatures": {
+       "matter.pipe.2.fixed-volume-apply": "f9745b07175f8de2dc97172e3bdb9bae6f2fb30cc6fe82ef91aa263c5ea72218",
+       "matter.pipe.2.stationary": "b2e6188103e56f0664b9a8a8559c25841e6b2dc681ac3e410d49cdd5abb05f2c"
+      },
+      "sources": [
+       "matter.pipe.2.fixed-volume-apply"
+      ],
+      "symbol": "xc0e34d2def"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.89": "d7cfae5e63e8748d131c4b213f36e9acd7903cadddf60a4214d7ac0aa282ddcc"
+      },
+      "sources": [
+       "operation.89"
+      ],
+      "symbol": "x904f7c0589"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.28",
+      "sourceSignatures": {
+       "operation.28": "4d44d7f6c6982157ed57ab287558e21a098d7fd4592e38bcaac66fe88dbd5510",
+       "operation.90": "fc776c018f23420cbb0a4fdcaedbd442a0a06aecbb4d643cd0027f6594baa1de"
+      },
+      "sources": [
+       "operation.90"
+      ],
+      "symbol": "xec2fc31592"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "energy.pipe.zero-total-rate",
+      "sourceSignatures": {
+       "energy.pipe.closed-0.11": "a372637be77818b90e90c1657b2f8be3fa17e3a3dae634e7ccd23aff4b8454d2",
+       "energy.pipe.zero-total-rate": "1275c7b5e86591b5e38404e16a540055b8ffc3be6b0c456c96fed6c03593e68f"
+      },
+      "sources": [
+       "energy.pipe.closed-0.11"
+      ],
+      "symbol": "x2c5bcf92a4"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.17",
+      "sourceSignatures": {
+       "operation.17": "3b31a2749505469587a126c102f5bafb9cae6cb05adfda448553e4f0ea977dab",
+       "operation.92": "c43fb31485bd667a13a41e9ed7ff000681dc02360056921c93b12d6674f610ea"
+      },
+      "sources": [
+       "operation.92"
+      ],
+      "symbol": "x11b26c8f8d"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.88",
+      "sourceSignatures": {
+       "operation.88": "5ae86e2948cac4b27bf5ac132a7406fa63f1d5ce2e76dd2d13052d710c9b3e77",
+       "operation.93": "b2f04f822db8047238db895682bbc78c8610cc66c94f5066e87b26ce028721eb"
+      },
+      "sources": [
+       "operation.93"
+      ],
+      "symbol": "xcaf80d1207"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.28",
+      "sourceSignatures": {
+       "operation.28": "4d44d7f6c6982157ed57ab287558e21a098d7fd4592e38bcaac66fe88dbd5510",
+       "operation.94": "83f7baebc04968d2b5a7b1d8db0417e9497638459730c5353ee6f89591d010ad"
+      },
+      "sources": [
+       "operation.94"
+      ],
+      "symbol": "xec2fc31592"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.91",
+      "sourceSignatures": {
+       "operation.91": "4ce007bd1762cc90e4741e4370f8d0c426e61bee5045d17c21bbda99fc3e525b",
+       "operation.95": "9ff26376ba38b88951eec304e74b4009f4cb45bdebdddc8d585a3453d7bd57e4"
+      },
+      "sources": [
+       "operation.95"
+      ],
+      "symbol": "x904f7c0589"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.47",
+      "sourceSignatures": {
+       "operation.47": "5f7337075c08d9685bcffcf14b7527d58b8e8b7a9e7f9c7243f9afb7c1891804",
+       "operation.96": "1e347fa85bd149b1c00a0efbdd33cff24996fd2fd2b516b824f2af7ac08d0280"
+      },
+      "sources": [
+       "operation.96"
+      ],
+      "symbol": "x1fbbee4aa2"
+     },
+     {
+      "family": "energy",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.97": "1743a1509e01a111f85b8228966d77f7645fc03648e92d52c75fabc9dfed8c51"
+      },
+      "sources": [
+       "operation.97"
+      ],
+      "symbol": "x224953c4b2"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "splitFraction",
+      "unit": "1"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "secondOutletPressure",
+      "unit": "Pa"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_symbol",
+      "name": "controllerTime",
+      "unit": "s"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "secondMassFlow",
+      "unit": "kg/s"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "secondTargetFlow",
+      "unit": "kg/s"
+     },
+     {
+      "dependencies": [
+       "x8a44e00a1e"
+      ],
+      "family": "matter",
+      "kind": "declare_function",
+      "name": "valveDrop",
+      "unit": "Pa"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "(1-splitFraction)*secondTargetFlow",
+      "reason": "Set point of the ratio controller: the second outlet takes a declared fraction of the liquid that leaves the vessel",
+      "relationKind": "definition",
+      "right": "splitFraction*liquidMassFlow"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.105": "8d10740df87b2a8f0f3400609a668c8470d752a9e75b418af9e9dbbf5b4f4f19"
+      },
+      "sources": [
+       "operation.105"
+      ],
+      "symbol": "secondTargetFlow"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "x578d38de33",
+      "reason": "Definition of component mass flow for a common convective stream velocity; both outlets draw the same liquid",
+      "relationKind": "definition",
+      "right": "secondMassFlow*liquidMassFraction_1"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.15",
+      "sourceSignatures": {
+       "operation.107": "6ae232a06bcede33db2c365451d3aa7bdd2c90972d519bb24e26b9ee1d2b06a5",
+       "operation.15": "16119d50643f557b73beab8143519237c9288d776af2630422961b7a6bc2f30c"
+      },
+      "sources": [
+       "operation.107"
+      ],
+      "symbol": "xce206d9154"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.108",
+      "sourceSignatures": {
+       "operation.108": "92d29b5c3ccbcc208341adaa5ac16fc1c1d5068d439cfd6584ae61538dd1b825",
+       "operation.19": "e52f5546ce9da779d0a2757d51c95c44b608b594a04d45ec666bf9f8c49c21df"
+      },
+      "sources": [
+       "operation.19"
+      ],
+      "symbol": "x578d38de33"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.108",
+      "sourceSignatures": {
+       "operation.108": "92d29b5c3ccbcc208341adaa5ac16fc1c1d5068d439cfd6584ae61538dd1b825",
+       "operation.52": "5622bd28efa51199d436cd74603e2f1d0ba37e5b7acb1a48e3337794fdd910b5"
+      },
+      "sources": [
+       "operation.52"
+      ],
+      "symbol": "x578d38de33"
+     },
+     {
+      "family": "matter",
+      "kind": "declare_relation",
+      "left": "x31433ae675",
+      "reason": "Definition of component mass flow for a common convective stream velocity; both outlets draw the same liquid",
+      "relationKind": "definition",
+      "right": "secondMassFlow*liquidMassFraction_2"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.26",
+      "sourceSignatures": {
+       "operation.111": "5696c9c17f0e50789a8b6b51fbc4c80d9615cf077ce9f44e8eadb106b1627587",
+       "operation.26": "51391b2dd54d7748424df13d7b8cdaac52e6a87b343d81db7a4330294ea3647b"
+      },
+      "sources": [
+       "operation.111"
+      ],
+      "symbol": "x886188c4f6"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.112",
+      "sourceSignatures": {
+       "operation.112": "0febe538f37bd7e0928291f092cd9ab3bf8c9f2bdb88eae89df26cf4722de351",
+       "operation.30": "70c38dbb3ab61fbb901c7aac994e31ba4392cc8538ad12b069d806a4dbf316ff"
+      },
+      "sources": [
+       "operation.30"
+      ],
+      "symbol": "x31433ae675"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.112",
+      "sourceSignatures": {
+       "operation.110": "094e82d0ddce98507d1b24293346eda8014a81a17e2686e592b05558b2b709a8",
+       "operation.112": "0febe538f37bd7e0928291f092cd9ab3bf8c9f2bdb88eae89df26cf4722de351"
+      },
+      "sources": [
+       "operation.110"
+      ],
+      "symbol": "x31433ae675"
+     },
+     {
+      "family": "energy",
+      "kind": "declare_relation",
+      "left": "x72e3658ef9",
+      "reason": "Both outlets draw the same liquid phase, so they carry the same specific enthalpy",
+      "relationKind": "constitutive",
+      "right": "x1fbbee4aa2"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.47",
+      "sourceSignatures": {
+       "operation.115": "91d7268ef8bb7c907d5a6504c6d9e6cb70ecde1a7555181205029b0634c24be8",
+       "operation.47": "5f7337075c08d9685bcffcf14b7527d58b8e8b7a9e7f9c7243f9afb7c1891804"
+      },
+      "sources": [
+       "operation.115"
+      ],
+      "symbol": "x1fbbee4aa2"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.116",
+      "sourceSignatures": {
+       "operation.114": "0875e0d55b96932fff95115645a200646b9e425f4a26398a110642a256027697",
+       "operation.116": "5bbf3a07cc46ef676889f2159e1ff91b70aa7788f7a5179005dfce7f721b1b73"
+      },
+      "sources": [
+       "operation.114"
+      ],
+      "symbol": "x72e3658ef9"
+     },
+     {
+      "family": "matter",
+      "kind": "combine",
+      "sourceSignatures": {
+       "operation.108": "92d29b5c3ccbcc208341adaa5ac16fc1c1d5068d439cfd6584ae61538dd1b825",
+       "operation.112": "0febe538f37bd7e0928291f092cd9ab3bf8c9f2bdb88eae89df26cf4722de351"
+      },
+      "sources": [
+       "operation.108",
+       "operation.112"
+      ]
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "thermodynamics.drum.phase-molar-mass-L",
+      "sourceSignatures": {
+       "operation.118": "e8e5fae2c3172133111d76da4df5142c6bd0299f8e29b148af1b4ea5733c1c8a",
+       "thermodynamics.drum.phase-molar-mass-L": "8b8b39499f945f2b2e75bf03131632293fa105dff48e663d206955c7162dae51"
+      },
+      "sources": [
+       "operation.118"
+      ],
+      "symbol": "x0de64b97a6"
+     },
+     {
+      "family": "matter",
+      "kind": "factor",
+      "sourceSignatures": {
+       "operation.119": "af909072c562ea791c37ecd87abbbc6de9d19f08dc6de5a9b88773d5a364955f"
+      },
+      "sources": [
+       "operation.119"
+      ]
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.120": "be5a5fd40f13c3ca2eabdaff786bb729ac234600949439ace7ac7c9795928ac6"
+      },
+      "sources": [
+       "operation.120"
+      ],
+      "symbol": "x578d38de33"
+     },
+     {
+      "family": "matter",
+      "kind": "differentiate",
+      "sourceSignatures": {
+       "operation.120": "be5a5fd40f13c3ca2eabdaff786bb729ac234600949439ace7ac7c9795928ac6"
+      },
+      "sources": [
+       "operation.120"
+      ],
+      "symbol": "x8a44e00a1e"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.122": "ad17c2b899e83ceecd4e6a2ea3edf25b89f0ae6532a8374d177a5a4102391c00"
+      },
+      "sources": [
+       "operation.122"
+      ],
+      "symbol": "x004d20140a"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.121",
+      "sourceSignatures": {
+       "momentum.pipe2.path.darcy-weisbach": "4dfa85b1e924a4815166459a318cebe6e38b6565c33d8427b0f6b7612ce6185b",
+       "operation.121": "3a5ec8a356b1d4c4e82d67d62a7529d31b544d7a611ac079c22fa67351a12304"
+      },
+      "sources": [
+       "momentum.pipe2.path.darcy-weisbach"
+      ],
+      "symbol": "x578d38de33"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x42d7dab601",
+      "reason": "Definition: hydraulic diameter of the declared circular section",
+      "relationKind": "definition",
+      "right": "(4*x27f1736caa/pi)^(1/2)"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.125",
+      "sourceSignatures": {
+       "operation.124": "210c1fa327d5d0313eba55cfc1630fc26099e195b485b117bfa9f12bbb49bb7d",
+       "operation.125": "8dd1b467b9cd8c692a9fbdced5cd8a3ccb458a6c5781b65e7fe0c8cb50f8679e"
+      },
+      "sources": [
+       "operation.124"
+      ],
+      "symbol": "x42d7dab601"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x84cbb04098",
+      "reason": "Distributed wall friction is neglected and the irreversible loss is the local-loss term: the wall loss is a small part of it at the largest flows, and a small pressure at the smallest",
+      "relationKind": "constitutive",
+      "right": "0",
+      "source": {
+       "citation": "Laminar friction f_D = 64/Re (Hagen-Poiseuille) and, above Re = 2300, the larger of it and the Blasius smooth-pipe law f_D = 0.316 Re^(-1/4)",
+       "kind": "order-of-magnitude bound",
+       "validRange": "Viscosity of at most 2.5 mPa s and density of at least 800 kg/m3 (estimates for 300-370 K). With the default geometry the wall loss is at most 6 % of the local loss at the largest flows, and 10 % at 0.04 kg/s through a mixer or outlet 1 and at 0.16 kg/s through outlet 2. Its share grows as the flow falls and passes 100 % at the smallest flows of outlet 2, but wherever it is above 10 % the wall loss is below 7 Pa. At the worst joined ends of area, length and loss coefficient it reaches 12 % at the largest flows. Neglecting it lowers the calculated liquid level and raises the pressure drop of a control valve; the outlet streams of a steady state do not depend on it."
+      }
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.127",
+      "sourceSignatures": {
+       "operation.126": "8834cc1789fbe06c4cfde6fa1fd1c79a28d1280b9b0e3650bbaa2991be8761d3",
+       "operation.127": "fd9b311f3f56701bf401efcaac2a8ffe9c8582909f656c10d39d50b6e49e15a6"
+      },
+      "sources": [
+       "operation.126"
+      ],
+      "symbol": "x84cbb04098"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "valveDrop",
+      "reason": "Ratio control: the control valve takes the pressure difference that the loss of the path leaves, and corrects the flow error with a first-order response of declared time constant. Premise: the valve reaches that pressure drop at once",
+      "relationKind": "constitutive",
+      "right": "xf5dbdf7376-xbfe7c48ce5-x0a60bc185a+x8e954c5cdc/x27f1736caa*(secondMassFlow-secondTargetFlow)/controllerTime"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.106",
+      "sourceSignatures": {
+       "operation.106": "5301ded96714ffe7038353df6fd7f5582fabbaa89031c6a5183e2af36abb5899",
+       "operation.129": "dec5b2e20a8376009e7d27107b84647baa99dee80774c439985955e095a1d4be"
+      },
+      "sources": [
+       "operation.129"
+      ],
+      "symbol": "x23b595fd4f"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.123",
+      "sourceSignatures": {
+       "momentum.pipe2.path.pressure-form": "841702fbe7448c77059c7e11e30bd9f242bf2b812b2765855d22bd735f5bdd02",
+       "operation.123": "858090ab99d66033144b06449947c649c65ef92ddebf5694543ba2c5ecde5375"
+      },
+      "sources": [
+       "momentum.pipe2.path.pressure-form"
+      ],
+      "symbol": "x004d20140a"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x14eeeaaff2",
+      "reason": "The only device on the path is the control valve, and its pressure drop opposes the flow",
+      "relationKind": "constitutive",
+      "right": "-valveDrop"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.132",
+      "sourceSignatures": {
+       "operation.131": "7ac15d3a3d31c25ea7072a3e31fef237a2073a71e5695281a3791dab5b26992b",
+       "operation.132": "659202f0551e47f8da01f434f20e05deaaf83c8bd8c1a74b3ed772b0db49945b"
+      },
+      "sources": [
+       "operation.131"
+      ],
+      "symbol": "x14eeeaaff2"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.130",
+      "sourceSignatures": {
+       "operation.130": "c6f122c1510760a10fe33f2aa3d2537d056cda7cd78ada0524d3d48a0b611964",
+       "operation.133": "68feb949ab5ccd5780108d768a9c4649802cf1700f361b93503ac1cc0b0ed374"
+      },
+      "sources": [
+       "operation.133"
+      ],
+      "symbol": "x360ad2585c"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x3206d5fd40",
+      "reason": "The path carries the drawn liquid phase, with the density of its donor",
+      "relationKind": "constitutive",
+      "right": "x0de64b97a6/x43efd977fd"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.135",
+      "sourceSignatures": {
+       "operation.134": "360b0e07dd0e289fbd3b42e4a993d0cf0bd74ad455a080b5f80cb3df03d40751",
+       "operation.135": "7bed76b476b54f4cbc2bf3f52f9a851e1637d81fa9d0707a2f6d1de621109dfb"
+      },
+      "sources": [
+       "operation.134"
+      ],
+      "symbol": "x3206d5fd40"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.135",
+      "sourceSignatures": {
+       "operation.128": "72fd0ce926805355480d32cb05e427dc311a9a767317e94fe89500b5c4b0ee61",
+       "operation.135": "7bed76b476b54f4cbc2bf3f52f9a851e1637d81fa9d0707a2f6d1de621109dfb"
+      },
+      "sources": [
+       "operation.128"
+      ],
+      "symbol": "x3206d5fd40"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "x2873300de0",
+      "reason": "Horizontal discharge path: equal endpoint elevations",
+      "relationKind": "definition",
+      "right": "x34f3cbcd4a"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.138",
+      "sourceSignatures": {
+       "operation.136": "b2245962bc01b8a05c15e04638d5010a8fe4981278794677854adf79fbe689eb",
+       "operation.138": "7ebdaec3bff5d881ac39258025aced8979b6720af08fa14769674a00e8922cdf"
+      },
+      "sources": [
+       "operation.136"
+      ],
+      "symbol": "x2873300de0"
+     },
+     {
+      "family": "momentum",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.139": "dfd1637fa05ee8c23ba484063d97e2240fa9828786bcac93a973659193544092"
+      },
+      "sources": [
+       "operation.139"
+      ],
+      "symbol": "xc06a290d5a"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "xf5dbdf7376",
+      "reason": "Continuous pressure at the shared material port",
+      "relationKind": "constraint",
+      "right": "x5972b4a097"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.141",
+      "sourceSignatures": {
+       "operation.130": "c6f122c1510760a10fe33f2aa3d2537d056cda7cd78ada0524d3d48a0b611964",
+       "operation.141": "e36049e18feeb80d09dce2166c1e177342fb92573b0c21fd1690caf4a6fac692"
+      },
+      "sources": [
+       "operation.130"
+      ],
+      "symbol": "xf5dbdf7376"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.60",
+      "sourceSignatures": {
+       "operation.142": "848c513fc2cd6945c7a1ae470ab1b4967fd858b69602b9189a728bfa73ef5919",
+       "operation.60": "b5b274973542b70b52946b28d40cd88c79b48b994372ba6ddf82b4ad6e6798d4"
+      },
+      "sources": [
+       "operation.142"
+      ],
+      "symbol": "x5972b4a097"
+     },
+     {
+      "family": "momentum",
+      "kind": "declare_relation",
+      "left": "xbfe7c48ce5",
+      "reason": "Prescribed exterior pressure at the second discharge port",
+      "relationKind": "constitutive",
+      "right": "secondOutletPressure"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.144",
+      "sourceSignatures": {
+       "operation.143": "488a9b74bc306bec8989fd830e6bd7178a4b0c0955031304348663cc71ff51d9",
+       "operation.144": "757ac15eac1b583db1e3b484071a851a6b0e4ec17384953128c4849ca8ea10f4"
+      },
+      "sources": [
+       "operation.143"
+      ],
+      "symbol": "xbfe7c48ce5"
+     },
+     {
+      "family": "momentum",
+      "kind": "substitute",
+      "relation": "operation.137",
+      "sourceSignatures": {
+       "operation.137": "db2a4f1db6035b51525dfece94f9fb4a3105e254db69d8a025bfcbd98e4c8a5b",
+       "operation.145": "6dbaaae5b37d0738c79b685bf449b4c9e9e9f045f492655c99fa271af3c74589"
+      },
+      "sources": [
+       "operation.145"
+      ],
+      "symbol": "x0a60bc185a"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "A valve only dissipates: the vessel must push the liquid of the second outlet against its discharge pressure",
+      "sourceSignatures": {
+       "operation.146": "41aae7c9662bed4fbfb9db5f674fe31bcdae52777f3eb13c980112016d959017"
+      },
+      "sources": [
+       "operation.146"
+      ],
+      "symbol": "valveDrop"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Forward flow through the second outlet",
+      "sourceSignatures": {
+       "operation.140": "5f6dbce5e85782713294a4a1900232b040952aed251b28b9b5c550ec0c295788"
+      },
+      "sources": [
+       "operation.140"
+      ],
+      "symbol": "secondMassFlow"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Positive path geometry",
+      "sourceSignatures": {
+       "operation.146": "41aae7c9662bed4fbfb9db5f674fe31bcdae52777f3eb13c980112016d959017"
+      },
+      "sources": [
+       "operation.146"
+      ],
+      "symbol": "x27f1736caa"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Positive path geometry",
+      "sourceSignatures": {
+       "operation.146": "41aae7c9662bed4fbfb9db5f674fe31bcdae52777f3eb13c980112016d959017"
+      },
+      "sources": [
+       "operation.146"
+      ],
+      "symbol": "x8e954c5cdc"
+     },
+     {
+      "domain": "positive",
+      "family": "momentum",
+      "kind": "declare_domain",
+      "reason": "Positive response time of the controller",
+      "sourceSignatures": {
+       "operation.146": "41aae7c9662bed4fbfb9db5f674fe31bcdae52777f3eb13c980112016d959017"
+      },
+      "sources": [
+       "operation.146"
+      ],
+      "symbol": "controllerTime"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "matter.pipe2.1.stationary",
+      "sourceSignatures": {
+       "matter.pipe2.1.fixed-volume-apply": "9eb7f0531d1f8ab63e58d954531995b8a596ee944fd227b0176fde71588a617e",
+       "matter.pipe2.1.stationary": "c88b6144269c60b37c4c48eef287b26f9b638586c6ba69e6c729650c4481dc31"
+      },
+      "sources": [
+       "matter.pipe2.1.fixed-volume-apply"
+      ],
+      "symbol": "x6f78491f7b"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.152": "66987f0e5b3a9d252d87261cedb8a24b59bec705879cd1aa4ec6b17aa517458d"
+      },
+      "sources": [
+       "operation.152"
+      ],
+      "symbol": "x65bad3036a"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.108",
+      "sourceSignatures": {
+       "operation.108": "92d29b5c3ccbcc208341adaa5ac16fc1c1d5068d439cfd6584ae61538dd1b825",
+       "operation.153": "e9ec69863a9b00494aa629b33c9991028c6929f3de402787ddc7504d307c21f4"
+      },
+      "sources": [
+       "operation.153"
+      ],
+      "symbol": "x578d38de33"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "matter.pipe2.2.stationary",
+      "sourceSignatures": {
+       "matter.pipe2.2.fixed-volume-apply": "82ebd0d69795f1d6cf55ace2a36227a5ce1748495514cae8141599e4ee713749",
+       "matter.pipe2.2.stationary": "9b4dcd0bb42c6b79f2d6ed43e6b259d3d93cf40b58a4a72d6095612ea4aabee6"
+      },
+      "sources": [
+       "matter.pipe2.2.fixed-volume-apply"
+      ],
+      "symbol": "xe292a9ef6e"
+     },
+     {
+      "family": "matter",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.155": "37e3963505a2aba1ea54f64a3e8e558cbd56d895268a5a3f509360845266af80"
+      },
+      "sources": [
+       "operation.155"
+      ],
+      "symbol": "xe2c6a85a13"
+     },
+     {
+      "family": "matter",
+      "kind": "substitute",
+      "relation": "operation.112",
+      "sourceSignatures": {
+       "operation.112": "0febe538f37bd7e0928291f092cd9ab3bf8c9f2bdb88eae89df26cf4722de351",
+       "operation.156": "fda684f6a3dec031f9eb6166da88a2d5d54ca04b11656970cd08ec8d112d704b"
+      },
+      "sources": [
+       "operation.156"
+      ],
+      "symbol": "x31433ae675"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "energy.pipe2.zero-total-rate",
+      "sourceSignatures": {
+       "energy.pipe2.closed-0.11": "3bb0bf390bf9fd706f9d57f156fb4dab4237465242f95ff38e4088da5233a302",
+       "energy.pipe2.zero-total-rate": "61d95b1658f94607346017981690a833717644254eaec5b97c4bd333b93de1e0"
+      },
+      "sources": [
+       "energy.pipe2.closed-0.11"
+      ],
+      "symbol": "xe1a3d4ea2c"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.108",
+      "sourceSignatures": {
+       "operation.108": "92d29b5c3ccbcc208341adaa5ac16fc1c1d5068d439cfd6584ae61538dd1b825",
+       "operation.158": "95fb3584fdd10065311077b4e3904037f0443acae965a7ad858a4b7e131e8652"
+      },
+      "sources": [
+       "operation.158"
+      ],
+      "symbol": "x578d38de33"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.154",
+      "sourceSignatures": {
+       "operation.154": "739a68d24641e4773f371aa6a2e0504e277eac97b9bc96bb549031d23db0e76c",
+       "operation.159": "46c4197558e0efc150ec1035a479489ead63326b7bcb0c227f8a3f409a15dae7"
+      },
+      "sources": [
+       "operation.159"
+      ],
+      "symbol": "x65bad3036a"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.112",
+      "sourceSignatures": {
+       "operation.112": "0febe538f37bd7e0928291f092cd9ab3bf8c9f2bdb88eae89df26cf4722de351",
+       "operation.160": "2b416f7ea9dd80d3ad1fdba02c926779bed75bd61f492e73d4a402564952163c"
+      },
+      "sources": [
+       "operation.160"
+      ],
+      "symbol": "x31433ae675"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.157",
+      "sourceSignatures": {
+       "operation.157": "be0512e9cf783019599abe951a0d7cbae2f031191b390a62d86d3e4bde44ad15",
+       "operation.161": "a0f525241d4a499ea215c54f42d72a476e043ef39d343622511ad27a6ab0f57b"
+      },
+      "sources": [
+       "operation.161"
+      ],
+      "symbol": "xe2c6a85a13"
+     },
+     {
+      "family": "energy",
+      "kind": "substitute",
+      "relation": "operation.116",
+      "sourceSignatures": {
+       "operation.116": "5bbf3a07cc46ef676889f2159e1ff91b70aa7788f7a5179005dfce7f721b1b73",
+       "operation.162": "97c47a9f738c720a096ea0e8bcd0abd72163ab9ceb3f30a069a3355816ecdf4e"
+      },
+      "sources": [
+       "operation.162"
+      ],
+      "symbol": "x72e3658ef9"
+     },
+     {
+      "family": "energy",
+      "kind": "isolate",
+      "sourceSignatures": {
+       "operation.163": "ec1a0b49381463433abc2c78bdb2edc0aafecdfb5512b5856f840765d5e374c9"
+      },
+      "sources": [
+       "operation.163"
+      ],
+      "symbol": "x0185dd3dde"
+     }
+    ],
+    "version": 1
+   },
+   "materialDerivation": {
+    "format": "rage.material-derivation",
+    "version": 1,
+    "volumes": {
+     "drum": {
+      "operations": [
+       {
+        "changes": {
+         "campo": {
+          "consumoUniforme": false,
+          "difusion": "flujo",
+          "estacionario": false,
+          "generacionUniforme": false,
+          "sinConsumo": false,
+          "sinConveccion": false,
+          "sinDifusion": false,
+          "sinGeneracion": false,
+          "sinReaccion": true
+         }
+        },
+        "id": "step-1",
+        "title": "No chemical generation or consumption"
+       },
+       {
+        "changes": {
+         "vista": "integral"
+        },
+        "id": "step-2",
+        "title": "Integrate over the control volume · Gauss and Reynolds"
+       },
+       {
+        "changes": {
+         "vista": "cantidad"
+        },
+        "id": "step-3",
+        "title": "Define component inventories and partition the boundary into streams"
+       },
+       {
+        "changes": {
+         "restoImpermeable": true
+        },
+        "id": "step-4",
+        "title": "Impermeable boundary outside the declared streams"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     },
+     "pipe": {
+      "operations": [
+       {
+        "changes": {
+         "campo": {
+          "consumoUniforme": false,
+          "difusion": "flujo",
+          "estacionario": false,
+          "generacionUniforme": false,
+          "sinConsumo": false,
+          "sinConveccion": false,
+          "sinDifusion": false,
+          "sinGeneracion": false,
+          "sinReaccion": true
+         }
+        },
+        "id": "step-1",
+        "title": "No chemical generation or consumption"
+       },
+       {
+        "changes": {
+         "fija": true
+        },
+        "id": "step-2",
+        "title": "Fixed control-volume boundary"
+       },
+       {
+        "changes": {
+         "vista": "integral"
+        },
+        "id": "step-3",
+        "title": "Integrate over the control volume · Gauss and Reynolds"
+       },
+       {
+        "changes": {
+         "vista": "cantidad"
+        },
+        "id": "step-4",
+        "title": "Define component inventories and partition the boundary into streams"
+       },
+       {
+        "changes": {
+         "restoImpermeable": true
+        },
+        "id": "step-5",
+        "title": "Impermeable boundary outside the declared streams"
+       },
+       {
+        "changes": {
+         "sinAcumulacion": true
+        },
+        "id": "step-6",
+        "title": "Zero total accumulation · algebraic balance"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     },
+     "pipe2": {
+      "operations": [
+       {
+        "changes": {
+         "campo": {
+          "consumoUniforme": false,
+          "difusion": "flujo",
+          "estacionario": false,
+          "generacionUniforme": false,
+          "sinConsumo": false,
+          "sinConveccion": false,
+          "sinDifusion": false,
+          "sinGeneracion": false,
+          "sinReaccion": true
+         }
+        },
+        "id": "step-1",
+        "title": "No chemical generation or consumption"
+       },
+       {
+        "changes": {
+         "fija": true
+        },
+        "id": "step-2",
+        "title": "Fixed control-volume boundary"
+       },
+       {
+        "changes": {
+         "vista": "integral"
+        },
+        "id": "step-3",
+        "title": "Integrate over the control volume · Gauss and Reynolds"
+       },
+       {
+        "changes": {
+         "vista": "cantidad"
+        },
+        "id": "step-4",
+        "title": "Define component inventories and partition the boundary into streams"
+       },
+       {
+        "changes": {
+         "restoImpermeable": true
+        },
+        "id": "step-5",
+        "title": "Impermeable boundary outside the declared streams"
+       },
+       {
+        "changes": {
+         "sinAcumulacion": true
+        },
+        "id": "step-6",
+        "title": "Zero total accumulation · algebraic balance"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     }
+    }
+   },
+   "momentumDerivation": {
+    "format": "rage.momentum-derivation",
+    "version": 1,
+    "volumes": {
+     "drum": {
+      "operations": [
+       {
+        "changes": {
+         "pressureStress": true
+        },
+        "id": "step-1",
+        "title": "Apply: Separate pressure and viscous stress"
+       },
+       {
+        "changes": {
+         "negligibleConvection": true
+        },
+        "id": "step-2",
+        "title": "Apply: Negligible convective momentum transport"
+       },
+       {
+        "changes": {
+         "negligibleViscousStress": true
+        },
+        "id": "step-3",
+        "title": "Apply: Negligible viscous stress"
+       },
+       {
+        "changes": {
+         "zeroLocalAccumulation": true
+        },
+        "id": "step-4",
+        "title": "Apply: No local momentum accumulation"
+       },
+       {
+        "changes": {
+         "uniformGravity": true
+        },
+        "id": "step-5",
+        "title": "Apply: Uniform conservative gravity"
+       },
+       {
+        "changes": {
+         "referenceDensity": true
+        },
+        "id": "step-6",
+        "title": "Apply: Constant reference density"
+       },
+       {
+        "changes": {
+         "verticalGravity": true
+        },
+        "id": "step-7",
+        "title": "Apply: Gravity acts in the negative vertical direction"
+       },
+       {
+        "changes": {
+         "pressureReference": true
+        },
+        "id": "step-8",
+        "title": "Apply: Integrate pressure from a declared surface reference"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     },
+     "pipe": {
+      "operations": [
+       {
+        "changes": {
+         "pressureStress": true
+        },
+        "id": "step-1",
+        "title": "Decompose Cauchy stress into pressure and viscous stress"
+       },
+       {
+        "changes": {
+         "form": "integral"
+        },
+        "id": "step-2",
+        "title": "Integrate momentum conservation · Gauss and Reynolds transport"
+       },
+       {
+        "changes": {
+         "fixedBoundary": true
+        },
+        "id": "step-3",
+        "title": "Fixed control-volume boundary"
+       },
+       {
+        "changes": {
+         "uniformSections": true
+        },
+        "id": "step-4",
+        "title": "Section averages · uniform local velocity components and pressure"
+       },
+       {
+        "changes": {
+         "impermeableWall": true
+        },
+        "id": "step-5",
+        "title": "No material flux through walls · two-port mass boundary"
+       },
+       {
+        "changes": {
+         "form": "ports"
+        },
+        "id": "step-6",
+        "title": "Resolve inlet, outlet and wall momentum contributions"
+       },
+       {
+        "changes": {
+         "constantArea": true
+        },
+        "id": "step-7",
+        "title": "Straight constant-area flow path · equal port areas"
+       },
+       {
+        "changes": {
+         "referenceDensity": true
+        },
+        "id": "step-8",
+        "title": "Constant reference density over this reduced flow path"
+       },
+       {
+        "changes": {
+         "uniformGravity": true
+        },
+        "id": "step-9",
+        "title": "Uniform conservative gravity · declared elevation difference"
+       },
+       {
+        "changes": {
+         "form": "hydraulic"
+        },
+        "id": "step-10",
+        "title": "Project onto the flow direction · retain hydraulic inertance"
+       },
+       {
+        "changes": {
+         "darcyWeisbach": true
+        },
+        "id": "step-11",
+        "title": "Declare Darcy–Weisbach and local-loss constitutive closure"
+       },
+       {
+        "changes": {
+         "inletStreamId": "liquid",
+         "outletStreamId": "discharge"
+        },
+        "id": "step-12",
+        "title": "Bind momentum ports to existing material streams"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     },
+     "pipe2": {
+      "operations": [
+       {
+        "changes": {
+         "pressureStress": true
+        },
+        "id": "step-1",
+        "title": "Decompose Cauchy stress into pressure and viscous stress"
+       },
+       {
+        "changes": {
+         "form": "integral"
+        },
+        "id": "step-2",
+        "title": "Integrate momentum conservation · Gauss and Reynolds transport"
+       },
+       {
+        "changes": {
+         "fixedBoundary": true
+        },
+        "id": "step-3",
+        "title": "Fixed control-volume boundary"
+       },
+       {
+        "changes": {
+         "uniformSections": true
+        },
+        "id": "step-4",
+        "title": "Section averages · uniform local velocity components and pressure"
+       },
+       {
+        "changes": {
+         "impermeableWall": true
+        },
+        "id": "step-5",
+        "title": "No material flux through walls · two-port mass boundary"
+       },
+       {
+        "changes": {
+         "form": "ports"
+        },
+        "id": "step-6",
+        "title": "Resolve inlet, outlet and wall momentum contributions"
+       },
+       {
+        "changes": {
+         "constantArea": true
+        },
+        "id": "step-7",
+        "title": "Straight constant-area flow path · equal port areas"
+       },
+       {
+        "changes": {
+         "referenceDensity": true
+        },
+        "id": "step-8",
+        "title": "Constant reference density over this reduced flow path"
+       },
+       {
+        "changes": {
+         "uniformGravity": true
+        },
+        "id": "step-9",
+        "title": "Uniform conservative gravity · declared elevation difference"
+       },
+       {
+        "changes": {
+         "form": "hydraulic"
+        },
+        "id": "step-10",
+        "title": "Project onto the flow direction · retain hydraulic inertance"
+       },
+       {
+        "changes": {
+         "darcyWeisbach": true
+        },
+        "id": "step-11",
+        "title": "Declare Darcy–Weisbach and local-loss constitutive closure"
+       },
+       {
+        "changes": {
+         "inletStreamId": "second",
+         "outletStreamId": "discharge2"
+        },
+        "id": "step-12",
+        "title": "Bind momentum ports to existing material streams"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     }
+    }
+   },
+   "thermodynamicDerivation": {
+    "format": "rage.thermodynamic-derivation",
+    "version": 1,
+    "volumes": {
+     "drum": {
+      "operations": [
+       {
+        "changes": {
+         "closure": {
+          "model": {
+           "id": "unifac-dortmund-public",
+           "version": "1"
+          },
+          "packageId": "pkg",
+          "policy": {
+           "cambioInterno": "permitido",
+           "cantidad": "sin_restriccion",
+           "evaluacion": "equilibrio_estable"
+          }
+         },
+         "densidadConstante": false,
+         "modelo": "sin_declarar",
+         "monofasico": false,
+         "sinCambioFase": false
+        },
+        "id": "step-1",
+        "title": "Select the configured equilibrium package and declared phase policy"
+       }
+      ],
+      "origin": "reviewed_rebuild"
+     }
+    }
+   }
+  },
+  "nombre": "Total condenser and reflux drum: ethanol and water",
+  "procedencia": {
+   "publishedTemplate": {
+    "fingerprint": "529894906ed51e32c1350a23e453f0b22a44f2fbe07908ed471e832f3fcbe533",
+    "id": "total-condenser-ethanol-water",
+    "version": "1"
+   },
+   "tipo": "nuevo"
+  },
+  "template": {
+   "equipment": true,
+   "format": "rage.model-template",
+   "id": "total-condenser-ethanol-water",
+   "ports": [
+    {
+     "boundary": {
+      "id": "feed",
+      "type": "stream"
+     },
+     "direction": "inlet",
+     "exteriorState": "estadoExterior",
+     "id": "feed",
+     "kind": "material",
+     "variables": {
+      "composition": {
+       "unitSI": "1"
+      },
+      "flow": {
+       "unitSI": "kg/s"
+      },
+      "pressure": {
+       "unitSI": "Pa"
+      },
+      "specificEnthalpy": {
+       "unitSI": "J/kg"
+      },
+      "temperature": {
+       "unitSI": "K"
+      }
+     },
+     "volumeId": "drum"
+    },
+    {
+     "boundary": {
+      "id": "discharge",
+      "type": "stream"
+     },
+     "direction": "outlet",
+     "donorPhase": "liquido",
+     "id": "liquid",
+     "kind": "material",
+     "variables": {
+      "composition": {
+       "unitSI": "1"
+      },
+      "flow": {
+       "unitSI": "kg/s"
+      },
+      "pressure": {
+       "unitSI": "Pa"
+      },
+      "specificEnthalpy": {
+       "unitSI": "J/kg"
+      },
+      "temperature": {
+       "unitSI": "K"
+      }
+     },
+     "volumeId": "pipe"
+    },
+    {
+     "boundary": {
+      "id": "discharge2",
+      "type": "stream"
+     },
+     "direction": "outlet",
+     "donorPhase": "liquido",
+     "id": "second",
+     "kind": "material",
+     "variables": {
+      "composition": {
+       "unitSI": "1"
+      },
+      "flow": {
+       "unitSI": "kg/s"
+      },
+      "pressure": {
+       "unitSI": "Pa"
+      },
+      "specificEnthalpy": {
+       "unitSI": "J/kg"
+      },
+      "temperature": {
+       "unitSI": "K"
+      }
+     },
+     "volumeId": "pipe2"
+    },
+    {
+     "boundary": {
+      "id": "calor",
+      "type": "term"
+     },
+     "direction": "inlet",
+     "id": "heat",
+     "kind": "heat",
+     "variables": {
+      "power": {
+       "unitSI": "W"
+      }
+     },
+     "volumeId": "drum"
+    }
+   ],
+   "recipe": {
+    "journals": [
+     "materialDerivation",
+     "energyDerivation",
+     "momentumDerivation",
+     "thermodynamicDerivation",
+     "equationWorkbench"
+    ]
+   },
+   "templateVersion": "1",
+   "version": 1
+  },
+  "termodinamica": {
+   "paquetes": [
+    {
+     "id": "pkg",
+     "modelo": {
+      "id": "unifac-dortmund-public",
+      "version": "1"
+     }
+    }
+   ]
+  },
+  "version": 0,
+  "volumenes": [
+   {
+    "balances": {
+     "energia": true,
+     "materia": true,
+     "momento": true
+    },
+    "componenteIds": [
+     1,
+     2
+    ],
+    "frontera": {
+     "presionId": "drum.pressure",
+     "tipo": "presion_prescrita"
+    },
+    "id": "drum",
+    "inicial": {
+     "cantidades": {
+      "base": "masica",
+      "datoIds": {
+       "1": "drum.mass",
+       "2": "drum.mass2"
+      }
+     },
+     "energia": {
+      "datoId": "drum.temperature",
+      "tipo": "T"
+     }
+    },
+    "supuestos": {
+     "energia": {
+      "adiabatico": false,
+      "densidadConstante": false,
+      "entalpia": true,
+      "estacionario": false,
+      "forma": "total",
+      "modelo": "sin_declarar",
+      "monofasico": false,
+      "presionPrescrita": true,
+      "presionUniforme": true,
+      "separarPresion": true,
+      "sinAcumulacionTotal": false,
+      "sinCambioFase": false,
+      "sinCinetica": true,
+      "sinConduccionLocal": false,
+      "sinFuenteVolumetrica": true,
+      "sinFuerzasVolumen": true,
+      "sinTrabajoViscoso": true,
+      "trabajoTotalHeredado": false,
+      "uniforme": true
+     },
+     "materia": {
+      "campo": {
+       "consumoUniforme": false,
+       "difusion": "flujo",
+       "estacionario": false,
+       "generacionUniforme": false,
+       "sinConsumo": false,
+       "sinConveccion": false,
+       "sinDifusion": false,
+       "sinGeneracion": false,
+       "sinReaccion": true
+      },
+      "cantidadVolumen": false,
+      "consumoUniforme": false,
+      "coordenadas": "cartesianas",
+      "densidadComunPuertos": false,
+      "densidadMediaConstante": false,
+      "expandida": false,
+      "expandirProducto": false,
+      "fija": false,
+      "generacionUniforme": false,
+      "invariantes": [
+       false,
+       false,
+       false
+      ],
+      "restoImpermeable": true,
+      "sinAcumulacion": false,
+      "uniforme": false,
+      "vista": "cantidad"
+     }
+    },
+    "termodinamica": {
+     "paqueteId": "pkg",
+     "politica": {
+      "cambioInterno": "permitido",
+      "cantidad": "sin_restriccion",
+      "evaluacion": "equilibrio_estable"
+     },
+     "tipo": "equilibrio"
+    }
+   },
+   {
+    "balances": {
+     "energia": false,
+     "materia": false,
+     "momento": true
+    },
+    "componenteIds": [
+     1,
+     2
+    ],
+    "frontera": {
+     "datoId": "path.volume",
+     "tipo": "rigida"
+    },
+    "id": "pipe",
+    "inicial": {
+     "cantidades": {
+      "base": "masica",
+      "datoIds": {
+       "1": "drum.mass",
+       "2": "drum.mass2"
+      }
+     },
+     "energia": {
+      "datoId": "drum.temperature",
+      "tipo": "T"
+     }
+    },
+    "supuestos": {
+     "energia": {
+      "adiabatico": true,
+      "entalpia": true,
+      "estacionario": false,
+      "forma": "total",
+      "presionPrescrita": false,
+      "presionUniforme": false,
+      "separarPresion": true,
+      "sinAcumulacionTotal": true,
+      "sinCinetica": true,
+      "sinConduccionLocal": false,
+      "sinFuenteVolumetrica": true,
+      "sinFuerzasVolumen": true,
+      "sinTrabajoViscoso": true,
+      "trabajoTotalHeredado": false,
+      "uniforme": false
+     },
+     "materia": {
+      "campo": {
+       "consumoUniforme": false,
+       "difusion": "flujo",
+       "estacionario": false,
+       "generacionUniforme": false,
+       "sinConsumo": false,
+       "sinConveccion": false,
+       "sinDifusion": false,
+       "sinGeneracion": false,
+       "sinReaccion": true
+      },
+      "cantidadVolumen": false,
+      "consumoUniforme": false,
+      "coordenadas": "cartesianas",
+      "densidadComunPuertos": false,
+      "densidadMediaConstante": false,
+      "expandida": false,
+      "expandirProducto": false,
+      "fija": true,
+      "generacionUniforme": false,
+      "invariantes": [
+       false,
+       false,
+       false
+      ],
+      "restoImpermeable": true,
+      "sinAcumulacion": true,
+      "uniforme": false,
+      "vista": "cantidad"
+     }
+    },
+    "termodinamica": {
+     "motivo": "The path transports the drawn liquid phase without separate storage or a separate thermodynamic closure.",
+     "supuesto": "fase_no_evaluada",
+     "tipo": "supuesto"
+    }
+   },
+   {
+    "balances": {
+     "energia": false,
+     "materia": false,
+     "momento": true
+    },
+    "componenteIds": [
+     1,
+     2
+    ],
+    "frontera": {
+     "datoId": "path2.volume",
+     "tipo": "rigida"
+    },
+    "id": "pipe2",
+    "inicial": {
+     "cantidades": {
+      "base": "masica",
+      "datoIds": {
+       "1": "drum.mass",
+       "2": "drum.mass2"
+      }
+     },
+     "energia": {
+      "datoId": "drum.temperature",
+      "tipo": "T"
+     }
+    },
+    "supuestos": {
+     "energia": {
+      "adiabatico": true,
+      "entalpia": true,
+      "estacionario": false,
+      "forma": "total",
+      "presionPrescrita": false,
+      "presionUniforme": false,
+      "separarPresion": true,
+      "sinAcumulacionTotal": true,
+      "sinCinetica": true,
+      "sinConduccionLocal": false,
+      "sinFuenteVolumetrica": true,
+      "sinFuerzasVolumen": true,
+      "sinTrabajoViscoso": true,
+      "trabajoTotalHeredado": false,
+      "uniforme": false
+     },
+     "materia": {
+      "campo": {
+       "consumoUniforme": false,
+       "difusion": "flujo",
+       "estacionario": false,
+       "generacionUniforme": false,
+       "sinConsumo": false,
+       "sinConveccion": false,
+       "sinDifusion": false,
+       "sinGeneracion": false,
+       "sinReaccion": true
+      },
+      "cantidadVolumen": false,
+      "consumoUniforme": false,
+      "coordenadas": "cartesianas",
+      "densidadComunPuertos": false,
+      "densidadMediaConstante": false,
+      "expandida": false,
+      "expandirProducto": false,
+      "fija": true,
+      "generacionUniforme": false,
+      "invariantes": [
+       false,
+       false,
+       false
+      ],
+      "restoImpermeable": true,
+      "sinAcumulacion": true,
+      "uniforme": false,
+      "vista": "cantidad"
+     }
+    },
+    "termodinamica": {
+     "motivo": "The path transports the drawn liquid phase without separate storage or a separate thermodynamic closure.",
+     "supuesto": "fase_no_evaluada",
+     "tipo": "supuesto"
+    }
+   }
+  ]
+ },
+ "modes": [
+  "dynamic",
+  "steady"
+ ],
+ "packages": [
+  {
+   "id": "unifac-dortmund-public",
+   "version": "1"
+  }
+ ],
+ "parameters": [
+  {
+   "default": 0.5,
+   "description": "",
+   "group": "operation",
+   "id": "solve.F",
+   "maximum": 2.0,
+   "minimum": 0.05,
+   "name": "Vapour flow rate",
+   "unit": "kg/s"
+  },
+  {
+   "default": 345.0,
+   "description": "It must be below the boiling point of the distillate; otherwise vapour accumulates and there is no steady state.",
+   "group": "operation",
+   "id": "solve.TR",
+   "maximum": 359.0,
+   "minimum": 300.0,
+   "name": "Reflux temperature",
+   "unit": "K"
+  },
+  {
+   "default": 0.25,
+   "description": "Mass flow of the distillate divided by the condensed flow: 1/(1 + reflux ratio).",
+   "group": "operation",
+   "id": "solve.split",
+   "maximum": 0.8,
+   "minimum": 0.02,
+   "name": "Fraction to the distillate",
+   "unit": "1"
+  },
+  {
+   "default": 20000.0,
+   "description": "It has no effect on a steady state.",
+   "group": "operation",
+   "id": "solve.gain",
+   "maximum": 100000.0,
+   "minimum": 5000.0,
+   "name": "Gain of the temperature control",
+   "unit": "W/K"
+  },
+  {
+   "default": 60.0,
+   "description": "It has no effect on a steady state.",
+   "group": "operation",
+   "id": "solve.tau",
+   "maximum": 600.0,
+   "minimum": 5.0,
+   "name": "Response time of the control valve",
+   "unit": "s"
+  },
+  {
+   "default": 101325.0,
+   "description": "",
+   "group": "operation",
+   "id": "drum.pressure",
+   "maximum": 103000.0,
+   "minimum": 99000.0,
+   "name": "Condenser pressure",
+   "unit": "Pa"
+  },
+  {
+   "default": 101325.0,
+   "description": "",
+   "group": "operation",
+   "id": "solve.Pout",
+   "maximum": 105000.0,
+   "minimum": 100000.0,
+   "name": "Pressure at the reflux discharge",
+   "unit": "Pa"
+  },
+  {
+   "default": 101325.0,
+   "description": "",
+   "group": "operation",
+   "id": "solve.Pout2",
+   "maximum": 102000.0,
+   "minimum": 98000.0,
+   "name": "Pressure at the distillate discharge",
+   "unit": "Pa"
+  },
+  {
+   "default": 0.5,
+   "description": "",
+   "group": "geometry",
+   "id": "solve.A",
+   "maximum": 2.0,
+   "minimum": 0.2,
+   "name": "Drum cross-section",
+   "unit": "m2"
+  },
+  {
+   "default": 0.001,
+   "description": "",
+   "group": "geometry",
+   "id": "solve.pipeArea",
+   "maximum": 0.0015,
+   "minimum": 0.0007,
+   "name": "Reflux line cross-section",
+   "unit": "m2"
+  },
+  {
+   "default": 0.006,
+   "description": "",
+   "group": "geometry",
+   "id": "solve.pipeArea2",
+   "maximum": 0.009000000000000001,
+   "minimum": 0.0042,
+   "name": "Distillate line cross-section",
+   "unit": "m2"
+  },
+  {
+   "default": 0.5,
+   "description": "Sets the inertia of the reflux. Wall friction is neglected against the local loss.",
+   "group": "geometry",
+   "id": "solve.length",
+   "maximum": 1.0,
+   "minimum": 0.25,
+   "name": "Reflux line length",
+   "unit": "m"
+  },
+  {
+   "default": 24.0,
+   "description": "",
+   "group": "geometry",
+   "id": "solve.K",
+   "maximum": 48.0,
+   "minimum": 14.399999999999999,
+   "name": "Reflux line loss coefficient",
+   "unit": "1"
+  },
+  {
+   "default": 4.0,
+   "description": "",
+   "group": "geometry",
+   "id": "solve.K2",
+   "maximum": 8.0,
+   "minimum": 2.4,
+   "name": "Distillate line loss coefficient",
+   "unit": "1"
+  },
+  {
+   "default": 100.0,
+   "description": "",
+   "group": "initial",
+   "id": "drum.mass",
+   "maximum": 400.0,
+   "minimum": 20.0,
+   "name": "Initial mass of ethanol",
+   "unit": "kg"
+  },
+  {
+   "default": 20.0,
+   "description": "",
+   "group": "initial",
+   "id": "drum.mass2",
+   "maximum": 200.0,
+   "minimum": 2.0,
+   "name": "Initial mass of water",
+   "unit": "kg"
+  },
+  {
+   "default": 345.0,
+   "description": "",
+   "group": "initial",
+   "id": "drum.temperature",
+   "maximum": 350.0,
+   "minimum": 300.0,
+   "name": "Initial temperature",
+   "unit": "K"
+  },
+  {
+   "default": 0.375,
+   "description": "",
+   "group": "initial",
+   "id": "solve.F0",
+   "maximum": 0.7,
+   "minimum": 0.01,
+   "name": "Initial reflux flow rate",
+   "unit": "kg/s"
+  },
+  {
+   "default": 0.125,
+   "description": "",
+   "group": "initial",
+   "id": "solve.F02",
+   "maximum": 0.3,
+   "minimum": 0.005,
+   "name": "Initial distillate flow rate",
+   "unit": "kg/s"
+  }
+ ],
+ "phaseSets": [
+  {
+   "policy": {
+    "cambioInterno": "permitido",
+    "cantidad": "sin_restriccion",
+    "evaluacion": "equilibrio_estable"
+   },
+   "volume": "drum"
+  }
+ ],
+ "ports": [
+  {
+   "direction": "inlet",
+   "id": "feed",
+   "kind": "material",
+   "name": "Vapour",
+   "phase": null,
+   "variables": {
+    "composition": {
+     "unitSI": "1"
+    },
+    "flow": {
+     "unitSI": "kg/s"
+    },
+    "pressure": {
+     "unitSI": "Pa"
+    },
+    "specificEnthalpy": {
+     "unitSI": "J/kg"
+    },
+    "temperature": {
+     "unitSI": "K"
+    }
+   }
+  },
+  {
+   "direction": "outlet",
+   "id": "liquid",
+   "kind": "material",
+   "name": "Reflux",
+   "phase": "liquid",
+   "variables": {
+    "composition": {
+     "unitSI": "1"
+    },
+    "flow": {
+     "unitSI": "kg/s"
+    },
+    "pressure": {
+     "unitSI": "Pa"
+    },
+    "specificEnthalpy": {
+     "unitSI": "J/kg"
+    },
+    "temperature": {
+     "unitSI": "K"
+    }
+   }
+  },
+  {
+   "direction": "outlet",
+   "id": "second",
+   "kind": "material",
+   "name": "Distillate",
+   "phase": "liquid",
+   "variables": {
+    "composition": {
+     "unitSI": "1"
+    },
+    "flow": {
+     "unitSI": "kg/s"
+    },
+    "pressure": {
+     "unitSI": "Pa"
+    },
+    "specificEnthalpy": {
+     "unitSI": "J/kg"
+    },
+    "temperature": {
+     "unitSI": "K"
+    }
+   }
+  },
+  {
+   "direction": "inlet",
+   "id": "heat",
+   "kind": "heat",
+   "name": "Heat duty",
+   "phase": null,
+   "variables": {
+    "power": {
+     "unitSI": "W"
+    }
+   }
+  }
+ ],
+ "summary": "Condenses a vapour completely, holds the liquid at a given temperature and divides it in reflux and distillate at a given fraction.",
+ "templateVersion": "1",
+ "title": "Total condenser and reflux drum: ethanol and water",
+ "unit": "total-condenser",
+ "version": 1
+}

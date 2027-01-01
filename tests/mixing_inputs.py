@@ -72,7 +72,8 @@ def _adiabatic(model):
 def _source(data):
     """The liquid vessel with an adiabatic boundary and, for a mixer, two more inlets at declared exterior states."""
     model = copy.deepcopy(drum4_source(data))
-    _adiabatic(model)
+    if data.get('adiabatic'):
+        _adiabatic(model)
     components = model['volumenes'][0]['componenteIds']
     for name in (n for n in INLETS if n in data):
         row = data[name]
@@ -140,9 +141,9 @@ def _quantity(model):
     return replayed, lambda expression: next(k for k, v in quantities.items() if v == expression or str(v) == expression)
 
 
-def _finish(model, identity, title):
+def _finish(model, identity, title, mass=1):
     selection = model['motores']['derivedExecution']
-    selection['checks'][0]['scaleDataId'] = _datum(model, 'scale.mass', 1, 'kg')
+    selection['checks'][0]['scaleDataId'] = _datum(model, 'scale.mass', mass, 'kg')
     model.update(id=identity, nombre=title)
     selection['sourceSignature'] = source_signature(model, build(model))
     return model
@@ -173,8 +174,8 @@ def author_mixer(data=MIXER, method='bdf'):
     return _finish(model, 'liquid-mixer', 'Mixer of three liquid streams, adiabatic (equipment)'), out
 
 
-def author_splitter(data=SPLITTER, method='bdf'):
-    author, out = author_outlet(data, prepare=lambda model: _second_path(model, data), source_factory=_source, vapour=False)
+def author_splitter(data=SPLITTER, method='bdf', heat_builder=None):
+    author, out = author_outlet(data, prepare=lambda model: _second_path(model, data), source_factory=_source, vapour=False, heat_builder=heat_builder)
     add, q, o, p = author.append, author.quantity, OWNER, SECOND
     components = author.model['volumenes'][0]['componenteIds']
     area, length = (sp.Symbol(name + '__' + p, real=True) for name in ('A', 'L'))

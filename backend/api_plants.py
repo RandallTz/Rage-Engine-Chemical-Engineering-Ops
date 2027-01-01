@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException
 
-from backend import plant_calculation
+from backend import flowsheet_start, plant_calculation  # noqa: F401  (the first one lets the Engine keep the units of a column)
 from backend.cancellable import cancellable_post
 from core.modelo import ErrorModelo
 from core.resultados import ErrorResultados
