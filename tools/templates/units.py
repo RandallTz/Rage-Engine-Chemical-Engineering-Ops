@@ -217,6 +217,9 @@ FERMENTER_LIMITS = [
     'reacting volume resolved by phase is a pending extension of the kinetic contract. At the default the vapour is 0.22 % of that volume, which moves the '
     'ethanol, the water and the outlet flow by less than 0.3 % and the temperature by less than 0.05 K, but the leftover sugar by 1.7 %, because it is the '
     'small difference between what is fed and what reacts.',
+    'The unit is NOT published yet, and therefore not certified: the publisher solves 44 of its 46 range ends in both forms, but the dynamic run at some initial '
+    'states is refused by the engine itself, because the seed of the isobaric flash builds a vapour that holds the sugar, which has no vapour pressure. The '
+    'finding is recorded in the roadmap; until it is fixed, use the unit knowing that a run may stop with that message.',
     'The liquid outlet carries the leftover sugar and the dissolved carbon dioxide, so it can only feed units published for these same four species, this same '
     'package and this same formation reference; never the two-species ethanol-water units.',
     'A batch fermenter with a time programme is not this unit.',
@@ -279,7 +282,8 @@ UNITS = {
                    'an excess of it and stops at a declared ethanol concentration; the yeast is a catalyst at a declared constant concentration.',
         'portNames': {'feed': 'Mash feed', 'vapour': 'Carbon dioxide vent', 'liquid': 'Beer outlet', 'cooling': 'Cooling duty'},
         'parameters': [
-            parameter('solve.F', 'Mash flow rate', 0.3, 0.7, 'operation'),
+            parameter('solve.F', 'Mash flow rate', 0.4, 0.7, 'operation', 'Below 0.4 kg/s the steady Newton of the publisher finds no admissible step: the residence time is '
+                      'long enough for the ethanol to approach the concentration at which the rate stops, and the steady state is very stiff there.'),
             parameter('feed.T', 'Mash temperature', 300., 306., 'operation'),
             parameter('feed.P', 'Mash pressure', 1.5e5, 5e5, 'operation', 'Fixes the state of the entering stream.'),
             parameter('fermenter.pressure', 'Vessel pressure', 9.8e4, 1.05e5, 'operation'),
@@ -292,7 +296,8 @@ UNITS = {
                       'The declared cell concentration times the measured maximum specific productivity, as glucose consumed per unit reacting volume. '
                       'The published band spans 5 to 15 kg cells per m3 and 1.8 to 2.7 g ethanol per g cell and hour.'),
             parameter('solve.A', 'Vessel cross-section', 10., 40., 'geometry'),
-            parameter('solve.pipeArea', 'Outlet cross-section', 5e-4, 2e-3, 'geometry'),
+            parameter('solve.pipeArea', 'Outlet cross-section', 8e-4, 2e-3, 'geometry', 'Below 8e-4 m2 the liquid level needed to drive the outlet grows beyond what the '
+                      'steady Newton reaches from the published initial state.'),
             parameter('solve.length', 'Outlet length', 2., 10., 'geometry'),
             parameter('solve.K', 'Outlet loss coefficient', 30., 150., 'geometry'),
             parameter('solve.fD', 'Darcy friction factor of the outlet', 0.02, 0.035, 'geometry'),
@@ -302,7 +307,11 @@ UNITS = {
             parameter('fermenter.mass4', 'Initial mass of carbon dioxide', 5., 40., 'initial'),
             parameter('fermenter.temperature', 'Initial temperature', 303., 308., 'initial'),
             parameter('solve.F0', 'Initial liquid outlet flow rate', 0.2, 0.8, 'initial')],
-        'feeds': {'feed': ({'1': 0., '2': 0.9, '3': 0.005, '4': 0.}, {'1': 0.005, '2': 0.995, '3': 0.03, '4': 0.001})},
+        # A mash between 10 and 20 % w/w of sugar, in the molar basis of the document: 0.010989 and 0.024384.
+        # The bounds of the water are the fractions that those two ends leave for it, so that moving the sugar to
+        # either end keeps every other species inside its own range, which is what the publisher requires.
+        'feeds': {'feed': ({'1': 0., '2': 0.9753975777070863, '3': 0.010989, '4': 0.},
+                           {'1': 0.005, '2': 0.9887895788155003, '3': 0.024384, '4': 0.001})},
         'fixed': {**COMMON, **unused('fermenter'),
                   **{'molarMass%d' % i: ('constant', 'Molar mass of the species as the package reads it, rounded so that the stoichiometry conserves mass exactly.') for i in (1, 2, 3, 4)},
                   'solve.halfSaturation': ('kinetics', FERMENTATION_MECHANISM),
@@ -310,7 +319,7 @@ UNITS = {
                   'solve.ethanolMaximum': ('kinetics', 'The ethanol concentration at which production stops completely (114 g/L, Ghose and Tyagi 1979). It is the '
                                                        'declared domain of the rate, not an operating choice.')},
         'limits': FERMENTER_LIMITS,
-        'dynamicStops': ('fermenter.pressure minimum', 'solve.Pout maximum'),
+        'dynamicStops': (),
         'review': 'Independent review pending.'},
     'mixer-ethanol-water-process': liquid_unit('mixer', 'process', ('ethanol', 'water'), None),
     'mixer-esterification': liquid_unit('mixer', 'small', ESTERIFICATION, None),
