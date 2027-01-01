@@ -1660,6 +1660,7 @@ existed, now measured through the package.
 | The sugar's own limit (L2) | 1.54 mol/kg refused with its source; 15 % and 20 % w/w mashes inside (1.041 and 1.480 mol/kg), 25 % outside (1.982) |
 | The molar-mass ratio (L1) | 19.183 g/mol, 1.0648, 0.1592 kJ/mol at 305 K |
 | The published packages after the repairs | the reviewer's own 347 recorded quantities, zero differences; and four literal sha256 data fingerprints recorded in the test instead of recomputed |
+| The seeded Newton with the sugar (F8d) | the Newton converges from a seed at 306 K and 1.1 bar for TP, PH, UP and UV with a potential residual below 1e-12 and an exact 0.0 of sugar in the vapour; every seeded closure agrees with the unseeded route to 1e-6 in T, 1e-9 in P and 1e-8 in every mole fraction; the by-phase-amounts fallback returns a certified state and agrees with equilibrio_PH to 1e-7 K; three phases beside the sugar are refused on both paths |
 
 **Declared limits of the package** (the composition and temperature ones are ENFORCED wherever a liquid
 potential or property is computed since 1 January 2027, repair M3, not only in the flash). The Henry constant
@@ -1689,6 +1690,49 @@ the 1.54 mol/kg its record was measured over, where the package now refuses inst
 kinetics (gap 4); and `tools/templates/publish.py`, which was not run, so the nine published units are still
 outdated by the `core` changes of gaps 1, 2 and 3 together.
 
+###### F8d - the seeded Newton with a non-volatile species (1 January 2027, same branch)
+
+**Why the fermenter unit could not be published.** Diagnosed by the fermenter session. `Sistema.fase` asks
+`mu('vapor', ..., idx)`, and `_exigir_volatil` refuses a vapour evaluated over an index that holds D-glucose
+whatever the amount in it. The PUBLICATION path had already been taught this in gap 2: `_empaquetar` builds a
+vapour over the volatile part of the index, `_residuo_mu` compares potentials on the common support, and
+`_lv_no_volatil` solves one liquid with one vapour over the volatile species alone. The SOLVING path had not:
+`_semilla_de` built every phase over the whole index, the residual of `_newton` ran over the whole index, and
+in `_isobaric_by_phase_amounts` the fallback seed was built eagerly, so its refusal escaped even when a side
+state was a usable seed. Every seeded closure therefore refused a liquid holding sugar, and the unit's states
+could not close.
+
+**The repair.** The structure `_lv_no_volatil` already used, generalised to any number of phases:
+
+- **Each phase carries its own index.** A non-volatile species has no vapour state, so its amount in a vapour
+  is an EXACT ZERO and not an unknown; `ln n` does not exist for it. The vapour's unknown amounts are packed
+  over the volatile species alone, by `_trial_phase_amounts_parciales`, which returns amounts over the whole
+  index with those exact zeros in place. Over full columns it agrees with `_trial_phase_amounts` amount for
+  amount, and the caller uses that one then, so no existing trial is decoded through the new path.
+- **The equal-potential residual is taken on the support the two phases share**, which is the condition that
+  exists. The phase obtained by difference must hold every species, so it has to be a liquid: among the
+  liquids the most abundant is still chosen, for the precision reason in `_pulir`, even where a vapour is
+  larger than all of them. The reference phase of the tangent-plane test is that liquid too, since a vapour's
+  plane is not defined for the species.
+- **Seeds are built over their own index.** `_semilla_de` now reduces a vapour exactly as `_empaquetar` does.
+- **The fallback seed of `_isobaric_by_phase_amounts` is lazy**, so nothing that function does not use can
+  make it fail.
+- **The declared three-phase limit is kept on both paths.** `_minimizar_G` refuses more than one liquid beside
+  a vapour and a non-volatile species; the Newton now refuses the same set with `_Completo`, so the seeded
+  path cannot publish what the publication path refuses.
+
+**What was checked.** The Newton itself converges from a perturbed seed (306 K, 1.1 bar) for TP, PH, UP and UV
+on a two-phase mash, with a potential residual below 1e-12 and the sugar's vapour mole fraction an exact 0.0;
+every seeded closure agrees with the unseeded route in T to 1e-6, in P to 1e-9 and in every mole fraction to
+1e-8; `_isobaric_by_phase_amounts` returns a certified state instead of refusing and agrees with
+`equilibrio_PH` to 1e-7 K. Systems without a non-volatile species are untouched: the reviewer's 347 recorded
+quantities show zero differences, and the four literal data fingerprints are unchanged. A side effect worth
+recording: the package's own suite runs in 6.9 s instead of 108 s, because the seeded closures now solve
+instead of falling back to the full certified route each time.
+
+**Not checked here.** The fermenter unit's own states (mass2 = 20 000 and 17 000 kg, mass4 = 5 and 12 kg) are
+on the fermenter branch, not on this one, so that session re-runs them.
+
 ###### The independent review of 31 December 2026, and its repairs (1 January 2027)
 
 An independent review of `72c8f997` returned **accept with repairs**: the form of the excess Gibbs energy, the
@@ -1702,7 +1746,7 @@ these repairs with zero differences again. Eight findings were repaired; each is
 |---|---|---|
 | H1 | Used the pure-water Henry constant at ANY ethanol content, and certified a flash of ethanol and CO2 with no water in it at all (x_CO2 = 4.5e-4 where the real value is about 15 times that) | Refuses above mole fraction 0.1 of non-aqueous solvent on the solute-free basis, and refuses a liquid with no water, each with its place and the Dalmolin citation in the message |
 | M1 | In `unifac-dortmund-public` D-glucose silently took its AQUEOUS formation record, valid at infinite dilution, where its `ln gamma` tends to 5.47: the anchored potential came out 9.5 kJ/mol away from this package's, with no flag | `PackagePhase` refuses the combination (`AQUEOUS_SOLUTE_NOT_IDEAL`) unless the package gives the species an activity coefficient of exactly one; `Sistema.soluto_ideal` is the test. `unifac-dortmund-solutes` and `mezcla-ideal` then agree on that potential to the last digit |
-| M2 | `equilibrio_UV` escaped with a raw `SinFaseVapor` from its hot bracket, which asked every species for an ideal-gas enthalpy; the seeded PH and UV raised `FaltaParametro` instead of falling back to the certified route; `equilibrio_TV` failed on the four-species mash at 1 bar because its bracket insisted on evaluating the state at P_MIN = 100 Pa | All four closures and both seeded flashes answer at 305 K and 1 bar, to 1e-6. The hot UV bracket keeps the non-volatile species in its liquid; the seeded Newton, which cannot pin a phase amount at an exact zero, hands a non-volatile system to the certified route; the TV search walks in from P_MIN to the lowest evaluable pressure. The same repair answers UV for `mezcla-ideal` with the sugar, which failed the same way |
+| M2 | `equilibrio_UV` escaped with a raw `SinFaseVapor` from its hot bracket, which asked every species for an ideal-gas enthalpy; the seeded PH and UV raised `FaltaParametro` instead of falling back to the certified route; `equilibrio_TV` failed on the four-species mash at 1 bar because its bracket insisted on evaluating the state at P_MIN = 100 Pa | All four closures and both seeded flashes answer at 305 K and 1 bar, to 1e-6. The hot UV bracket keeps the non-volatile species in its liquid; the TV search walks in from P_MIN to the lowest evaluable pressure. The seeded Newton was handed to the certified route here and now solves these itself (F8d below). The same repair answers UV for `mezcla-ideal` with the sugar, which failed the same way |
 | M3 | The dilution cap was checked only in `_empaquetar`. `mu`, `fase`, `PackagePhase` and `solve_extents` answered far outside it (x_CO2 = 0.04 with `certified: true`) and at 320 K with the domain ending at 313.15 K | `_limites_liquido` is one checker and `mu`, `fase` and `_empaquetar` all call it, so every caller that arrives from outside is bounded. A flash's own trial compositions are exempt by an explicit guard, `_sin_limites`, and what it returns is checked |
 | M4 | The size of the ethanol assumption came from two mixing estimates, 11 % and 45 % | The measured Dalmolin table above, with the test reading the same rows |
 | L1 | The provenance said the mean molar mass of a 10 % w/w ethanol solvent is 1.15 times water's and the standard-state shift 0.35 kJ/mol | 19.183 g/mol, **1.0648** times water's 18.01528, shift **0.1592 kJ/mol** at 305 K, computed from the two molar masses |
