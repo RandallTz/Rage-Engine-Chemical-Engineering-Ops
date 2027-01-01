@@ -1443,10 +1443,10 @@ with S the glucose and P the ethanol concentration. `Ks` = 0.48 kg/m³ and `Ki` 
 
 1. **The substance registry only admits species that the `chemicals` tables carry.** `core/catalogo.py` records identity, and `core/mezclas_datos.py` then reads Wagner coefficients and a Poling ideal-gas cp polynomial by CAS; `datos_puros_faltantes` rejects anything absent from those tables. D-glucose is in neither. Adding it needs a route for a species whose pure data come from literature records, with its own source and domain per datum — the same route every sugar, acid and biomolecule of item 6 of the ordered base work will need. **Closed on 31 December 2026** (branch `claude/glucose-species-315122`), see «Gaps 1 and 2, closed» below.
 2. **A non-volatile dissolved solute has no representation that keeps the vapour phase.** Liquid-only systems (`solo_liquido`) reject every vapour evaluation, so they cannot hold the CO2 that leaves. The alternative inside the present code is to give glucose a vapour pressure from a measured sublimation line (Oja and Suuberg published one over 395–406 K; its coefficients were not read from the paper here and must be taken from it, not from a secondary source), which keeps every flash algorithm unchanged but puts a mole fraction near 1e−17 through the logarithms. Either way it is a decision about the phase model, not a parameter. **Closed on 31 December 2026** (branch `claude/glucose-species-315122`) by the structural exclusion, with the evidence below.
-3. **No package mixes an activity model with a dissolved gas.** `ideal-gas-henry` requires exactly one solvent and gives every species an activity coefficient of one (`core/mezclas.py`, `LiquidoHenry`, `_dissolved_gases`), and its only pairs are N2 and O2 in water. The fermenter needs ethanol and water by UNIFAC Dortmund, CO2 by Henry's law and glucose ideal, in one liquid. The consistent form is G^E = n_solvent · g^E(x'), with x' the solute-free solvent composition: the solvents then keep exactly their UNIFAC behaviour, the solutes get ln γ = 0, Gibbs–Duhem holds, and the package reduces exactly to `unifac-dortmund-public` for ethanol and water alone. It also needs the CO2 Henry record above and a formation reference for glucose(aq) and CO2 (`core/reactions/chemical_equilibrium.py` anchors each species with its formation enthalpy and standard entropy). Size: large, in files owned here.
+3. **No package mixes an activity model with a dissolved gas.** `ideal-gas-henry` requires exactly one solvent and gives every species an activity coefficient of one (`core/mezclas.py`, `LiquidoHenry`, `_dissolved_gases`), and its only pairs are N2 and O2 in water. The fermenter needs ethanol and water by UNIFAC Dortmund, CO2 by Henry's law and glucose ideal, in one liquid. The consistent form is G^E = n_solvent · g^E(x'), with x' the solute-free solvent composition: the solvents then keep exactly their UNIFAC behaviour, the solutes get ln γ = 0, Gibbs–Duhem holds, and the package reduces exactly to `unifac-dortmund-public` for ethanol and water alone. It also needs the CO2 Henry record above and a formation reference for glucose(aq) and CO2 (`core/reactions/chemical_equilibrium.py` anchors each species with its formation enthalpy and standard entropy). **Closed on 31 December 2026** (branch `claude/glucose-species-315122`), see «Gap 3, closed» below.
 4. **The kinetics contract admits only mass action with integer orders.** `core/modelo/reaction_definition.py` accepts `orders` of 0 to 6 per component and one rate constant, and `core/balances/reaction_equations.py` builds `rate = k · Π c^order`. A saturating rate with product inhibition cannot be declared. The smallest extension that covers it, and the Michaelis–Menten and Langmuir–Hinshelwood rates that later units will need, is a version 3 of `rage.kinetic-reactions` with two optional factors per reaction, each a declared datum with its unit: a saturation factor `c/(K + c + c²/Ki)` per component, and a linear product-inhibition factor `(1 − c/Cm)` per component, with `Cm > 0`, `K > 0` and the condition `c < Cm` recorded as a domain of the unit. The rate stays one constitutive relation with its conditions, deduced like the present one; `reaction_definition.py` is in a path the board assigns to Codex, so the claim needs the decision that retired Codex. Size: medium, plus the TypeScript mirror reader and the contract.
 
-**What remains, in the order it should be done:** ~~gap 1 and gap 2 together~~ (closed 31 December 2026, below); gap 3 (the solvent-plus-solute package, with CO2 against the IAPWS check value and the ethanol–water limit against the present package); gap 4 (version 3 of the kinetic contract, with its reader, its mirror and a rate checked against an independent evaluation); then the unit itself, authored through the recorded operations from the component, energy and momentum balances, with an independently written SciPy reference of the same steady state, exact element balances, the 0.511 g/g limit and the heat above; then publication, re-certification of the nine units, and the plant connection (`backend/plant_units.py`, `backend/plant_calculation.py` — whose `_reaching` adds product species only for `stirred_reactor` —, `frontend/app/plants/document/kinds.ts`, which already carries a `fermenter` kind, and the limits table of `docs/contracts/plant-document.md`).
+**What remains, in the order it should be done:** ~~gap 1 and gap 2 together~~ and ~~gap 3~~ (all three closed 31 December 2026, below); gap 4 (version 3 of the kinetic contract, with its reader, its mirror and a rate checked against an independent evaluation); then the unit itself, authored through the recorded operations from the component, energy and momentum balances, with an independently written SciPy reference of the same steady state, exact element balances, the 0.511 g/g limit and the heat above; then publication, re-certification of the nine units, and the plant connection (`backend/plant_units.py`, `backend/plant_calculation.py` — whose `_reaching` adds product species only for `stirred_reactor` —, `frontend/app/plants/document/kinds.ts`, which already carries a `fermenter` kind, and the limits table of `docs/contracts/plant-document.md`).
 
 ##### Gaps 1 and 2, closed (31 December 2026, branch `claude/glucose-species-315122`, F8b)
 
@@ -1528,6 +1528,128 @@ a pure glucose liquid's, over a 20 K band; the anchor gives no absolute enthalpy
 is possible until gap 3. Mixing the activity model with the dissolved gas (gap 3) must also carry the vapour's
 own index through its liquid: CO2 leaving the fermenter is a vapour forming beside the sugar, which is the path
 opened here.
+
+##### Gap 3, closed (31 December 2026, branch `claude/glucose-species-315122`, F8b)
+
+One liquid now holds ethanol and water by UNIFAC Dortmund, carbon dioxide by Henry's law and D-glucose as an
+ideal non-volatile solute, in the package `unifac-dortmund-solutes` (`core/mezclas.py`,
+`LiquidoSolventeSoluto`). Nothing is fitted here and no published package moved.
+
+**The form of the excess Gibbs energy.** The one consistent way to let the solvents keep their own model while
+the solutes are ideal is to write the excess Gibbs energy of the whole liquid on the solute-free composition:
+
+    G^E(T, n) = n_S g^E(T, x'),    n_S = sum over the solvents,    x'_j = n_j / n_S
+
+Because G^E is then homogeneous of degree one in n, the chemical potential of each species is its own
+derivative of it: a solute does not appear in G^E at all, so `ln gamma = 0` exactly for every solute, and a
+solvent gets `g^E(x') + sum_m (dg^E/dx'_m)(delta_mj - x'_m)`, which is exactly its own UNIFAC coefficient at
+x'. Gibbs-Duhem follows from that degree-one homogeneity and is checked numerically along a path inside the
+simplex. With one solvent `g^E` is identically zero, so the package reduces term by term to the ideal-dilute
+liquid of `ideal-gas-henry`.
+
+**How the references meet.** They do not have to be reconciled, and that is the point of the form above. With
+`ln gamma = 0` for every solute, each solute's activity is its mole fraction on ITS OWN reference, and that
+reference stays inside its own `g_L`: a dissolved gas on the infinite-dilution (Henry) reference of its
+(solute, water) pair, the non-volatile solute on the declared hypothetical pure liquid of its literature record
+(where `gamma = 1` at every composition, so the symmetric reference is consistent up to `x = 1`), and each
+solvent on its pure liquid. The pressure correction is likewise each species' own: the Poynting factor
+`v_L (P - Psat)` for a solvent, `v_inf (P - p1*(T))` on the solvent's saturation line for the dissolved gas,
+and `v_L (P - P0)` for the non-volatile solute. Mixing any of these would be an extra assumption, and there is
+none in the package.
+
+**The CO2 record.** `(A, B, C) = (-8.55445, 4.01195, 9.52345)` over 274.19-642.66 K, IAPWS G7-04 (2004) eq. 3
+and table 2, the same formulation and the same code path the package already used for N2 and O2; partial molar
+volume at infinite dilution 33.8 cm3/mol (Paulechka, Blokhin and Kazakov 2021; Moore et al. 1982 give 33.9).
+The guideline's own check value, `ln(k_H/GPa) = -1.7508` at 300 K, is reproduced to four decimals both by the
+record and by an independent evaluation of eq. 3 and eq. 4 written inside the test, and the solubility that
+follows at 298.15 K and 1 atm is x = 6.117e-4, that is 0.0340 mol per kg of water.
+
+CO2 is deliberately **not** added to `GASES`, the set that admits a species to `ideal-gas-henry`: its critical
+temperature, 304.13 K, is inside the fermenter's own 303-308 K window, so it is not a permanent gas and that
+published package keeps its stated premise. It is in the wider `SOLUTES` mapping this package uses.
+
+**The assumption about ethanol, and its measured size.** The Henry constant is measured in pure water, and the
+package uses it for the whole solvent mixture as if the ethanol did not change it. That is an underestimate. The
+recommended mole-fraction solubility of CO2 in pure ethanol at 101.3 kPa is 0.007251 at 298.15 K (IUPAC-NIST
+Solubility Data Series vol. 50, Fogg 1992, critical evaluation of carbon dioxide in alcohols: table 1, and its
+equation `ln x = -22.278 + 2027.1/T + 1.8521 ln T` over 277.9-333.4 K, sd 1.56e-5), which is **11.85 times** the
+6.117e-4 of pure water. At the 10 % w/w ethanol of a finished mash (x_ethanol = 0.0416) a solvent-averaged
+estimate therefore holds **11 %** more dissolved CO2 (logarithmic mixing of the two constants) to **45 %** more
+(linear mixing of the two solubilities) than the package predicts. No mixed constant is fitted: the package
+reports the pure-water value and the unit must declare this gap.
+
+**The limit of the linear law.** The point checked against published data is 101.3 kPa. The fermenter runs to
+2 bar, where 303 K gives x = 1.04e-3, about 1.7 times the checked partial pressure, so the package carries a
+declared limit of 2e-3 in mole fraction for the (CO2, water) pair, about 4 bar of CO2, and refuses the liquid
+above it with its reason. **Declared, not verified:** no measurement of the curvature of the CO2-water line
+above 101.3 kPa was read here, so everything above that pressure is an extrapolation of the linear law. The
+permanent gases keep the module's own 1e-3.
+
+**The formation reference of both solutes.** CO2 keeps the ideal-gas table (`chemicals`: -393.474 kJ/mol,
+213.8 J/(mol K)), which is right because its package potential already runs ideal gas -> Henry. D-glucose has no
+ideal-gas state at all, so `core/reactions/chemical_equilibrium.py` now reads its aqueous record through
+`catalogo.formacion_acuosa`. That record is tabulated on the aqueous standard state `(ao)`: molality
+m0 = 1 mol/kg of solvent water with the solute behaving as at infinite dilution, while every package potential
+is written on mole fractions. The conversion is
+
+    mu^0_x = mu^0_m - R T ln(M_w m0),    ln(M_w m0) = -4.0165350
+
+so the formation **enthalpy is unchanged**, -1262.194 kJ/mol, and the standard **entropy drops** by
+`R ln(1/(M_w m0)) = 33.39533 J/(mol K)`, from 271.525 to 238.12967 J/(mol K). Declared limit: m0 is a molality in
+kilograms of water, while the package's mole fraction is over the whole liquid; at 10 % w/w ethanol the
+solvent's mean molar mass is 1.15 times water's, so the shift is about 0.35 kJ/mol out at 305 K. A vapour phase
+over a non-volatile species is refused (`SPECIES_NOT_VOLATILE`), and `anchor='liquid'` is refused for an
+aqueous solute, which has no tabulated pure liquid.
+
+**The heat of fermentation this gives, and the 15 % the package misses.** From the anchored potentials at
+298.15 K, `glucose(aq) -> 2 ethanol + 2 CO2(g)` gives **-79.5 kJ/mol** with the ethanol as pure liquid (the
+study's -78.8 kJ/mol from the raw tables; the 0.7 kJ/mol is the difference between the tabulated Hfl of ethanol
+and the package's ideal-gas-plus-Psat route) and **-86.9 kJ/mol** with the ethanol at infinite dilution in
+water, against the **-101.28 kJ/mol** published by Gonzalez-Hernandez et al. 2024 for anaerobic fermentation.
+The whole difference is the heat of dissolving ethanol: UNIFAC Dortmund gives a partial excess enthalpy of
+-3.72 kJ/mol at infinite dilution, about a third of the -11.3 kJ/mol the published numbers need. The Engine's
+energy balance will therefore report a heat of fermentation about **14 %** below the published value. This is a
+property limit of UNIFAC Dortmund for the ethanol-water pair, not of the fermenter, and it must be declared
+with the unit rather than corrected by hand. It is the same number the study predicted before the package
+existed, now measured through the package.
+
+**The numbers checked (tests/test_solvent_solute_package.py).**
+
+| Check | Result |
+|---|---|
+| IAPWS G7-04 check value, CO2 in H2O at 300 K | `ln(k_H/GPa) = -1.7508` from the record and from an independently written eq. 3/eq. 4, agreeing to 1e-12 |
+| Solubility at 298.15 K, 1 atm | x = 6.117e-4, 0.0340 mol/kg of water |
+| Solvent activity coefficients | bit-identical to `unifac-dortmund-public` evaluated on the solute-free composition, at four compositions |
+| Solute activity coefficients | exactly 0.0, both solutes |
+| Gibbs-Duhem | `sum_i x_i d(ln gamma_i) = 0` to 1e-6 at three points of a path inside the simplex |
+| mu as a derivative of the total G | central differences of `n g(n)` agree with `Sistema.mu` to 2e-8 relative, all four species |
+| h by Gibbs-Helmholtz | `h = -T^2 d(g/T)/dT` to 1e-7 relative, liquid and vapour, three temperatures |
+| Reduction to `unifac-dortmund-public` | ethanol + water alone: h, s, g, v, M, every mu and the whole TP flash bit-identical |
+| Reduction to `ideal-gas-henry` | water + N2: every mu, h, s, g, v and the whole TP flash bit-identical |
+| Reduction to the ideal solute of gaps 1 and 2 | water + glucose gives the same water activities, +0.026 %, +0.165 % and +0.556 % against Goldberg and Tewari at 10, 20 and 30 % w/w |
+| Fermenter flash, four species | 303.15, 305 and 308 K at 1, 1.5 and 2 bar: one liquid and one vapour, against an independently written Rachford-Rice with the Wagner form written out in the test, agreeing in the vapour fraction to 1e-7 and in every mole fraction to 1e-6 relative |
+| The sugar in the vapour | exactly 0.0; every mole of it is in the liquid to 1e-12 |
+| No CO2 | a single certified liquid of three species, no division and no nan |
+| No sugar | bit-identical to the same package declared without the species |
+| No ethanol | one solvent, so every `ln gamma` is exactly 0 |
+| The vapour disappearing | at 4 bar every mole is in the liquid and the tangent-plane test certifies it |
+| Above the declared dilution limit | a located refusal (`limite_dilucion`) at twice the limit, a certified liquid at half of it |
+| Heat of fermentation | -79.5 and -86.9 kJ/mol as above, the second 14 % below the published -101.28 |
+| Element balance of the reaction | `C6H12O6 -> 2 C2H5OH + 2 CO2` closes exactly |
+
+**Declared limits of the package.** The Henry constant of the (solute, water) pair is used for the whole solvent
+mixture (size measured above); a solute of this package needs water among the solvents and a liquid with no
+solvent at all is refused; the linear law above 101.3 kPa is an extrapolation; the temperature range is
+293.15-313.15 K, set by the sugar's literature band, which covers the fermenter and nothing much beyond it; a
+liquid-only system with a dissolved solute is refused; more than one liquid beside the non-volatile species is
+still refused (the limit of gap 2); the UV trace start of `ideal-gas-henry`, which assumes a single solvent, is
+not used by this package, so a UV specification takes the general route; and the package is reachable in `core`
+only, not in the published catalog or the `/modelo` routes.
+
+**Not checked here.** The curvature of the CO2-water line above 101.3 kPa; the Henry constant in a solvent that
+holds ethanol (its error is measured, not corrected); the ideal solute outside the 15 to 25 % w/w band; any
+kinetics (gap 4); and `tools/templates/publish.py`, which was not run, so the nine published units are still
+outdated by the `core` changes of gaps 1, 2 and 3 together.
 
 #### Ordered base work
 
