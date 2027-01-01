@@ -32,6 +32,7 @@ con la prueba de estabilidad completa sobre la mu comun. Las especies
 ausentes (n_i = 0) no entran: no se evalua log(0).
 """
 
+import contextlib
 import math
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -40,6 +41,7 @@ import numpy as np
 from scipy.optimize import brentq, minimize
 
 from core import mezclas_datos as datos
+from core.mezclas_datos import SinFaseVapor
 from core.cancellation import check as check_cancelled
 from core.unifac import MallaFija
 
@@ -120,6 +122,12 @@ class FueraDeAlcance(Exception):
 # ----------------------------------------------------------------------
 # Modelos de liquido (energia de Gibbs de exceso)
 # ----------------------------------------------------------------------
+def _catalogo():
+    """core.catalogo, imported on use: core.catalogo imports core.mezclas for the NRTL-LLE table."""
+    from core import catalogo
+    return catalogo
+
+
 class LiquidoIdeal:
     nombre = "solución ideal (g^E = 0)"
 
@@ -150,6 +158,43 @@ class LiquidoHenry(LiquidoIdeal):
             raise FueraDeAlcance("no_soportado", "The dissolved-gas package needs its solvent: Henry's law has no liquid "
                                  "reference for a state of permanent gases alone.", falta_solvente=True)
         return LiquidoHenry(len(idx), list(idx).index(self.solvente))
+
+
+# F8c repairs H1 and L3 (1 January 2027) - HOW FAR THE PURE-WATER HENRY CONSTANT MAY BE USED.
+#
+# Every Henry record of this engine is measured in PURE WATER (IAPWS G7-04). The solvent-plus-solute package
+# lets the solvent hold more than one species, so the constant is an approximation the moment a second solvent
+# appears. The review of 31 December 2026 found that the first version declared that gap with two estimates
+# (logarithmic and linear mixing of the pure-solvent solubilities, "11 % to 45 %") and enforced nothing: a
+# liquid of pure ethanol, with no water at all, still certified.
+#
+# MEASURED SIZE. Dalmolin, Skovroinski, Biasi, Corazza, Dariva and Oliveira, "Solubility of carbon dioxide in
+# binary and ternary mixtures with ethanol and water", Fluid Phase Equilibria 245 (2006) 193-200,
+# doi 10.1016/j.fluid.2006.04.017 (the data as NIST ThermoML), measure x_CO2 in ethanol-water solvents at 298
+# and 308 K from about 93 to 474 kPa. Against this package, with the solvent's bubble pressure removed from the
+# measured total pressure, the ratio measured/package is
+#
+#     x'_ethanol   0      0.1      0.25     0.5      0.75   0.9    1.0
+#     298 K        1.00-1.02   1.04-1.09   1.57-1.72   3.66-3.75   5.61   8.06   11.12
+#     308 K        1.01-1.06   1.15-1.17
+#
+# (x' on the solute-free solvent basis). The pure-water column is the check of the record itself: the linear
+# Henry law holds to 1-2 % at 298 K and to 6 % at 308 K up to 466-473 kPa, that is up to x_CO2 = 2.8e-3, which
+# is ABOVE the 2e-3 dilution cap this package declares, so the cap is inside measured territory. The pure-
+# ethanol column, 11.12, agrees with the 11.85 the IUPAC-NIST Solubility Data Series vol. 50 gives, so the two
+# independent sources are consistent; neither of the two mixing estimates of the first version reproduced the
+# 0.1 column (they predicted 1.28 and 2.08 against a measured 1.04-1.17) and both are withdrawn.
+#
+# DECLARED LIMIT, NOW ENFORCED. The package refuses a liquid whose solvents other than water exceed a mole
+# fraction of 0.1 on the solute-free basis, the highest composition Dalmolin measures with the shortfall still
+# under 20 %, and refuses outright a liquid that holds no water, where the constant has no meaning at all. At
+# the 10 % w/w ethanol of a finished mash (x' = 0.0416) the liquid is well inside the ceiling and the shortfall
+# is below the 4-17 % measured at x' = 0.1. No mixed constant is fitted here.
+LIMITE_SOLVENTE_NO_ACUOSO = 0.1
+FUENTE_LIMITE_SOLVENTE = (
+    "Dalmolin et al., Fluid Phase Equilib. 245 (2006) 193-200 (doi 10.1016/j.fluid.2006.04.017): measured/"
+    "package ratio of dissolved CO2 is 1.00-1.06 in pure water, 1.04-1.09 at 298 K and 1.15-1.17 at 308 K for "
+    "a solvent of mole fraction 0.1 ethanol, 1.57-1.72 at 0.25 and 11.12 in pure ethanol")
 
 
 class LiquidoSolventeSoluto:
@@ -592,14 +637,20 @@ class Sistema:
         Unlike `_dissolved_gases`, the solvent mixture may hold more than one species, so the Henry record of each
         solute is read for ONE declared solvent: water, which is the solvent every IAPWS G7-04 record is measured
         in. THE ASSUMPTION, declared here and recorded in the roadmap (F8c): the Henry constant of the (solute,
-        water) pair is used for the whole solvent mixture, as if the other solvents did not change it. For the
-        fermenter, whose liquid reaches about 10 % w/w ethanol, that is an underestimate of the dissolved CO2: the
-        recommended mole-fraction solubility of CO2 in pure ethanol at 298.15 K and 101.3 kPa, 0.007251 (IUPAC-NIST
-        Solubility Data Series vol. 50, Fogg 1992, critical evaluation of CO2 in alcohols, table 1 and its
-        equation ln x = -22.278 + 2027.1/T + 1.8521 ln T over 277.9-333.4 K), is 11.85 times the 6.117e-4 this
-        record gives for pure water, so a solvent mixture at x_ethanol = 0.0416 holds between 11 % (logarithmic
-        mixing of the two constants) and 45 % (linear mixing of the two solubilities) more CO2 than the package
-        predicts. No mixed constant is fitted here: the package reports the pure-water value and declares the gap."""
+        water) pair is used for the whole solvent mixture, as if the other solvents did not change it.
+
+        ITS MEASURED SIZE, and the ceiling that now bounds it, are LIMITE_SOLVENTE_NO_ACUOSO and the note above
+        it: against Dalmolin et al. 2006 the package is 4 to 9 % low at 298 K and 15 to 17 % at 308 K for a
+        solvent of mole fraction 0.1 ethanol, and the liquid is refused above that composition and refused
+        outright with no water in it (F8c repairs H1 and M4 of the review of 31 December 2026, which withdrew
+        the two mixing estimates, "11 % to 45 %", that the first version declared in their place). An
+        independent anchor at the far end: the recommended mole-fraction solubility of CO2 in PURE ethanol at
+        298.15 K and 101.3 kPa, 0.007251 (IUPAC-NIST Solubility Data Series vol. 50, Fogg 1992, critical
+        evaluation of CO2 in alcohols, table 1 and its equation ln x = -22.278 + 2027.1/T + 1.8521 ln T over
+        277.9-333.4 K), is 11.85 times the 6.117e-4 this record gives for pure water, and Dalmolin's own pure-
+        ethanol point gives 11.12 against this package: two sources, measured 17 years apart, agree within 7 %.
+        No mixed constant is fitted here: the package reports the pure-water value and refuses outside the
+        composition where that value was checked."""
         from core.termodinamica import permanent_gases as pg
         solutos = {i: c for i, c in enumerate(cas) if c in pg.SOLUTES}
         if not solutos:
@@ -621,6 +672,98 @@ class Sistema:
                                  codigo="ESPECIE_SOLO_LIQUIDO",
                                  detalle={"tipo": "fase_vapor", "especies": list(solutos.values())})
         return {i: pg.dissolved_gas(c, pg.WATER) for i, c in solutos.items()}
+
+    # --- F8c repair M3: the declared limits of the solvent-plus-solute package ---------------------
+    #
+    # The first version checked the dilution cap in ONE place, `_empaquetar`, so it only ever saw the liquids a
+    # flash produced. `mu`, `fase`, `PackagePhase` and `solve_extents` reached the same model directly and
+    # returned numbers far outside it (the review measured x_CO2 = 0.04 certified, and a liquid at 320 K with
+    # the system's domain ending at 313.15 K). `_limites_liquido` is the single checker and every one of those
+    # entry points now calls it.
+    #
+    # WHY ONLY THIS PACKAGE. `ideal-gas-henry` has the same hole for nitrogen and oxygen. Closing it there
+    # would change what that published package answers for compositions it answers today, and nine published
+    # units rest on it, so it is left exactly as it is and reported instead (roadmap F8c, "Not repaired here").
+    # `_limites_liquido` returns at once for every other package, so no existing result moves by one bit.
+    #
+    # WHY THE FLASH IS EXEMPT. A tangent-plane search evaluates trial compositions all over the simplex, most
+    # of them far outside any declared band; refusing there would break the search instead of the answer. So
+    # the guard `_sin_limites` is held during a flash's own iteration, and the limits are applied to what it
+    # returns, in `_empaquetar`, and to every call that comes from outside.
+    @contextlib.contextmanager
+    def _sin_limites(self):
+        """The declared composition limits are not applied to the flash's own trial compositions."""
+        previo = self.__dict__.get("_omitir_limites", False)
+        self.__dict__["_omitir_limites"] = True
+        try:
+            yield
+        finally:
+            self.__dict__["_omitir_limites"] = previo
+
+    def soluto_ideal(self, i):
+        """True when the liquid model of this package gives species `i` an activity coefficient of exactly one at
+        every composition, so a standard state defined at infinite dilution (an aqueous formation record) is its
+        standard state here as well. Used by core.reactions (F8c repair M1)."""
+        if isinstance(self.liq, (LiquidoIdeal, LiquidoHenry)):
+            return True
+        if isinstance(self.liq, LiquidoSolventeSoluto):
+            return i in self.liq.solutos
+        return False
+
+    def _limites_liquido(self, operacion, T, x, idx):
+        """Fail closed when a LIQUID composition or temperature lies outside what the data of the solvent-plus-
+        solute package were measured over. `x` is over the species of `idx`, in that order."""
+        if self.paquete.liquido != "solvent_solute" or self.__dict__.get("_omitir_limites", False):
+            return
+        if not self.T_rango[0] <= T <= self.T_rango[1]:
+            raise FueraDeAlcance("fuera_de_dominio", f"{operacion}: T = {T:.6g} K fuera del dominio del sistema "
+                                 f"[{self.T_rango[0]:.6g}, {self.T_rango[1]:.6g}] K.", T_fuera=True)
+        x = np.asarray(x, dtype=float)
+        # 1. the linear Henry law, per pair (the same cap `_empaquetar` applies to a flash result)
+        disuelto = float(sum(x[k] for k, i in enumerate(idx) if i in self.gases))
+        limite = min((self.gases[i].limite_dilucion for i in idx if i in self.gases), default=math.inf)
+        if disuelto > limite:
+            raise FueraDeAlcance("no_soportado", f"{operacion}: the liquid holds a mole fraction {disuelto:.3g} of "
+                                 f"dissolved gas, above the {limite:g} limit of the linear Henry law.",
+                                 limite_dilucion=True)
+        # 2. the solvent the Henry constant is measured in (H1)
+        from core.termodinamica import permanent_gases as pg
+        if self.gases:
+            pos = {i: k for k, i in enumerate(idx)}
+            solvente = float(sum(x[k] for k, i in enumerate(idx) if i not in self.liq.solutos))
+            iw = self.cas.index(pg.WATER) if pg.WATER in self.cas else None
+            agua = float(x[pos[iw]]) if iw is not None and iw in pos else 0.0
+            if solvente > 0 and not agua > 0:
+                raise FueraDeAlcance("no_soportado", f"{operacion}: the liquid holds no water, and the Henry "
+                                     f"constant of {', '.join(self.cas[i] for i in idx if i in self.gases)} is "
+                                     "measured in water. " + FUENTE_LIMITE_SOLVENTE, sin_agua=True)
+            if solvente > 0:
+                otro = (solvente - agua) / solvente
+                if otro > LIMITE_SOLVENTE_NO_ACUOSO:
+                    raise FueraDeAlcance(
+                        "no_soportado", f"{operacion}: the solvents other than water are a mole fraction "
+                        f"{otro:.3g} of the solvent, above the {LIMITE_SOLVENTE_NO_ACUOSO:g} this package "
+                        "declares for the pure-water Henry constant. " + FUENTE_LIMITE_SOLVENTE,
+                        solvente_no_acuoso=True)
+        # 3. how concentrated an ideal solute of a literature record may be (L2)
+        if self.no_volatiles:
+            pos = {i: k for k, i in enumerate(idx)}
+            iw = self.cas.index(pg.WATER) if pg.WATER in self.cas else None
+            agua = float(x[pos[iw]]) if iw is not None and iw in pos else 0.0
+            for i in idx:
+                if i not in self.no_volatiles:
+                    continue
+                lim = _catalogo().limite_molal(self.cas[i])
+                if lim is None or not x[pos[i]] > 0:
+                    continue
+                if not agua > 0:
+                    raise FueraDeAlcance("no_soportado", f"{operacion}: the molality of {self.cas[i]} is defined "
+                                         "in solvent water and the liquid holds none.", sin_agua=True)
+                m = float(x[pos[i]]) / (agua * _catalogo().M_AGUA_REFERENCIA)
+                if m > lim[0]:
+                    raise FueraDeAlcance("no_soportado", f"{operacion}: {self.cas[i]} is at {m:.4g} mol/kg of "
+                                         f"solvent water, above the {lim[0]:g} mol/kg its record was measured "
+                                         f"over. {lim[1]}", limite_molal=True)
 
     def _idx_vapor(self, idx):
         """The part of `idx` a vapour phase can hold: a non-volatile species is structurally absent from it."""
@@ -683,6 +826,7 @@ class Sistema:
                 self._exigir_vapor("The vapour chemical potential")
                 self._exigir_volatil("The vapour chemical potential", idx)
                 return gig[idx] + R * T * np.log(x * P / P0)
+            self._limites_liquido("The liquid chemical potential", T, x, idx)
             lg = self._lngamma(T, x, idx)
             return gL[idx] + R * T * (np.log(x) + lg)
 
@@ -759,6 +903,7 @@ class Sistema:
             s = sum(xs[k] * (hs[1] - R * math.log(xs[k] * P / P0)) for k, hs in enumerate(puros))
             v = R * T / P
         else:
+            self._limites_liquido("A liquid phase", T, xs, idx)
             m = self._modelo_sub(idx)
             gE = R * T * float(np.real(m.gE_RT(T, xs)))
             dgE = dgE_dT(m, T, xs)
@@ -1313,15 +1458,24 @@ class Sistema:
         dens = []
         for nf in liqs:
             x = nf / nf.sum()
-            dissolved = sum(x[k] for k, i in enumerate(idx) if i in self.gases)
-            if self.gases:
+            if self.gases and self.paquete.liquido != "solvent_solute":
                 # the limit of the linear law, the smallest of those the present solutes declare (F8c: a pair may
                 # carry one of its own, as CO2 in water does; the others use the module's DILUTE_LIMIT)
+                dissolved = sum(x[k] for k, i in enumerate(idx) if i in self.gases)
                 limite = min((self.gases[i].limite_dilucion for i in idx if i in self.gases), default=math.inf)
                 if dissolved > limite:
                     raise FueraDeAlcance("no_soportado", f"The liquid holds a mole fraction {dissolved:.3g} of dissolved "
                                          f"gas, above the {limite:g} limit of the linear Henry law.",
                                          limite_dilucion=True)
+            if self.paquete.liquido == "solvent_solute":
+                # F8c repair M3: the full set of declared limits, applied to the liquid the flash RETURNS even
+                # when its own iteration ran with the guard held.
+                sin = self.__dict__.get("_omitir_limites", False)
+                self.__dict__["_omitir_limites"] = False
+                try:
+                    self._limites_liquido("The equilibrium liquid", T, x, idx)
+                finally:
+                    self.__dict__["_omitir_limites"] = sin
             dens.append(float(np.sum(x * self.M[idx]) / np.sum(x * self.vL[idx])))
         orden_l = sorted(range(len(liqs)), key=lambda k: -dens[k])
         for t, nf in fases:
@@ -1610,6 +1764,29 @@ class Sistema:
             return e
         f = lambda P: tp(P).V - V
         P_lo, P_hi = P_MIN, P_MAX
+        # F8c repair M2: P_MIN is 100 Pa, and a mixture need not HAVE an equilibrium state there: the review
+        # found the four-species mash at 1 bar failing because the bracket insisted on evaluating it at the
+        # bottom of the domain, where the flash does not certify. The lowest evaluable pressure is found the way
+        # `equilibrio_UV` finds the highest evaluable temperature, by walking in from the end; the bracket then
+        # starts there. A pressure refused for being OUT OF THE DOMAIN still ends the search, because that is a
+        # statement about the state and not about this flash.
+        try:
+            f(P_lo)
+        except FueraDeAlcance as x_lo:
+            if x_lo.motivo == "fuera_de_dominio":
+                raise
+            encontrado = False
+            for Pm in np.geomspace(P_MIN, P_MAX, 60)[1:]:
+                try:
+                    f(Pm)
+                except FueraDeAlcance as x_m:
+                    if x_m.motivo == "fuera_de_dominio":
+                        raise
+                    continue
+                P_lo, encontrado = float(Pm), True
+                break
+            if not encontrado:
+                raise x_lo
         if f(P_lo) < 0:
             raise FueraDeAlcance("fuera_de_dominio", "La presión del estado queda bajo el dominio.", P_fuera=True)
         if f(P_hi) > 0:
@@ -1770,6 +1947,13 @@ class Sistema:
         try:
             # Newton exacto en (T, P, repartos) desde el estado aproximado; certifica estabilidad
             e = self._newton("UV", U, V, n, ult[0])
+        except FaltaParametro as x_nv:
+            # F8c repair M2: this Newton cannot pin a vapour amount at zero (see flash_rapido), so a system with
+            # a non-volatile species is refined by the certified TV closure below instead.
+            if x_nv.codigo != "ESPECIE_NO_VOLATIL":
+                raise
+            T = brentq(F, max(T_lo, T - 0.01), min(T_hi, T + 0.01), xtol=1e-300, rtol=1e-14, maxiter=300)
+            e = self.equilibrio_TV(T, V, n, semilla=ult[0])
         except (_Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError):
             T = brentq(F, max(T_lo, T - 0.01), min(T_hi, T + 0.01), xtol=1e-300, rtol=1e-14, maxiter=300)
             e = self.equilibrio_TV(T, V, n, semilla=ult[0])
@@ -1807,12 +1991,27 @@ def _uv_acotado(self, U, V, n, iteraciones=6):
                 return self._newton("UV", U, V, n, semilla)
             except _NuevaSemilla as x:
                 semilla = x.semilla
+            except FaltaParametro as x:
+                if x.codigo != "ESPECIE_NO_VOLATIL":       # see flash_rapido: no exact zero in this Newton
+                    raise
+                return None
             except (_Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError):
                 return None
         return None
 
+    # F8c repair M2: the hot bracket is the state of highest enthalpy the inventory can reach. With every
+    # species volatile that is the whole inventory as an ideal gas. A NON-VOLATILE species has no ideal-gas
+    # state at all (h_ig raises SinFaseVapor, which is what the review found escaping this function), and it
+    # cannot leave the liquid, so the bound is the volatile part as an ideal gas with the non-volatile part
+    # still in its liquid. That is a true upper bound of U and a looser bracket, never a different answer: the
+    # regula falsi below only uses it to start.
+    nv = self.no_volatiles
+
+    def h_max(i, T):
+        return self.esp[i].h_L(T, P0) - P0 * self.vL[i] if i in nv else self.esp[i].h_ig(T) - R * T
+
     try:
-        a = raiz(lambda T: sum(n[i] * (self.esp[i].h_ig(T) - R * T) for i in idx) - U)
+        a = raiz(lambda T: sum(n[i] * h_max(i, T) for i in idx) - U)
         b = raiz(lambda T: sum(n[i] * self.esp[i].h_L(T, P0) for i in idx)
                  - P0 * float(np.sum(n[idx] * self.vL[idx])) - U)
         if b < a:
@@ -1840,7 +2039,7 @@ def _uv_acotado(self, U, V, n, iteraciones=6):
                 lado = -1
             T = (a * Fb - b * Fa) / (Fb - Fa) if Fa is not None and Fb is not None else 0.5 * (a + b)
     except (FueraDeAlcance, _Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError,
-            ZeroDivisionError):
+            ZeroDivisionError, SinFaseVapor):
         return None
     return None
 
@@ -1970,6 +2169,15 @@ def flash_rapido(self, espec, a, b, n, semilla):
             return self._newton(espec, a, b, n, sem)
         except _NuevaSemilla as x:
             sem = x.semilla                  # conjunto de fases corregido: se repite el Newton
+        except FaltaParametro as x:
+            # F8c repair M2: the seeded Newton parametrises every phase amount as exp(ln n), so it cannot hold a
+            # vapour amount at the EXACT zero a non-volatile species needs; asking it for the vapour potential of
+            # that species is what raises here. The certified full route below builds the vapour over the
+            # volatile index instead (`_idx_vapor`), so the operation is answered rather than refused. Any other
+            # missing parameter is a real one and still propagates.
+            if x.codigo != "ESPECIE_NO_VOLATIL":
+                raise
+            break
         except (_Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError):
             break
     try:
@@ -2488,3 +2696,30 @@ def _jacobiano_reparto(self, T, P, tipos, z, nz, idx, m, k):
 
 
 Sistema._jacobiano_reparto = _jacobiano_reparto
+
+
+# ------------------------------------------------------------------------------------------------------------
+# F8c repair M3 (1 January 2027): where the declared limits of the solvent-plus-solute package are NOT applied.
+#
+# Every operation below iterates over trial states of its own: a tangent-plane search walks the whole simplex, a
+# TV search sweeps the pressure from one end of the domain to the other, and a Newton step may overshoot before
+# it comes back. Refusing inside that iteration would break the search instead of the answer, so each of these
+# holds `Sistema._sin_limites` while it runs. What they RETURN is still checked, because `_empaquetar` clears
+# the guard around its own call to `_limites_liquido`, and so is every call that arrives from outside, because
+# `mu` and `fase` check whenever the guard is not held. The list is explicit rather than a blanket rule: an
+# operation that is added later and is not here keeps the limits on, which is the safe default.
+# ------------------------------------------------------------------------------------------------------------
+def _sin_limites_durante(f):
+    import functools
+
+    @functools.wraps(f)
+    def envoltura(self, *a, **k):
+        with self._sin_limites():
+            return f(self, *a, **k)
+    return envoltura
+
+
+for _nombre_iterativo in ("equilibrio_TP", "equilibrio_isobaro", "equilibrio_TV", "equilibrio_UV",
+                          "prueba_estabilidad", "flash_rapido", "_newton", "_uv_saturado", "_uv_trazas"):
+    setattr(Sistema, _nombre_iterativo, _sin_limites_durante(getattr(Sistema, _nombre_iterativo)))
+del _nombre_iterativo
