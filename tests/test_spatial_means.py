@@ -4,6 +4,7 @@ Findings of the independent review of F7-S1, each with a reference outside the c
 """
 import copy
 import math
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,7 +14,7 @@ from scipy.integrate import quad, solve_bvp
 
 from core.resultados import ErrorResultados, leer_resultados
 from core.spatial import SpatialError, prepare, resolve
-from core.spatial.digits import kept
+from core.spatial.digits import exactly, kept
 from core.spatial.expressions import evaluate, gathered, proportion, steps, symbol
 from core.spatial.means import bounds, means, slopes_of
 from core.spatial.recipe import Data, _without_tails
@@ -528,3 +529,59 @@ def test_bounds_hold_for_numbers_that_cannot_be_written():
                     assert least <= value + slack and value - slack <= most, (form, p, q, at)
                     if 1e-290 < abs(value) < 1e290:
                         assert float(evaluate(form, {'a': p, 'b': q, 'x': np.float64(at)})) == pytest.approx(float(value), rel=1e-9)
+
+
+@pytest.mark.parametrize('ratio', [1e-2, 1e-5, 1e-6, 1e-8])
+@pytest.mark.parametrize('place, cells', [(0.05, 20), (0.05, 40), (0.025, 16), (0.03, 40), (0.052, 20)])
+def test_two_materials_written_as_a_step_of_the_flux_coefficient(place, cells, ratio):
+    """Their resistances add. The place may be a face of the mesh, which is not zero to the last digit there, or be inside a cell."""
+    k, x, x_0, q = (symbol(n) for n in ('k', 'x', 'x_0', 'q'))
+    written = k * (1 + (q - 1) * (1 + (x - x_0) / sp.Abs(x - x_0)) / 2)
+    edges = np.linspace(0, 0.1, cells + 1)
+    found = means([1 / written], {'k': 10.0, 'x_0': place, 'q': ratio}, {'x': edges[:-1]}, {'x': edges[1:]}, 'K', body=False)[0][0]
+    assert np.mean(found) * 0.1 == pytest.approx((place + (0.1 - place) / ratio) / 10, rel=1e-9)
+
+
+def test_steps_multiplied_out_are_found_again():
+    """Another form is always the same function: with many digits, at places of both sides of every step."""
+    t, x, y, a, b, w = (symbol(n) for n in 'txyabw')
+    for step in (lambda u: (1 + u / sp.Abs(u)) / 2, lambda u: (1 + sp.Abs(u) / u) / 2):
+        in_time, in_x, in_y = step(t - a) - step(t - b), step(x - a) - step(x - b), step(y - a)
+        tent = 1 - sp.Abs(x - a) / w
+        for expression in (in_time * in_x, in_time * in_x * in_y, in_time + in_x, in_time * step(tent) * tent):
+            for written in (expression, sp.expand(expression), sp.together(expression)):
+                found = steps(written)
+                assert not any(p.exp.is_negative and p.base.has(t, x, y) for p in found.atoms(sp.Pow)), found
+                for values in np.random.default_rng(3).uniform(-0.5, 1.5, (20, 3)):
+                    point = {**dict(zip('txy', values)), 'a': 0.3, 'b': 0.7, 'w': 0.25}
+                    assert exactly(found - written, point) in (0, None) or abs(exactly(found, point) - exactly(written, point)) < 1e-30
+
+
+def test_an_exponential_with_long_numbers_is_one_number():
+    """As a power of exp(t/13957), of degree 1000, its factors took minutes."""
+    t, x = symbol('t'), symbol('x')
+    u = sp.Rational(500, 6979) * t - sp.Rational(3182, 997)
+    wave = 1 / (1 + sp.exp(sp.Rational(61002, 13957) - 1000 * t / 13957))
+    written = (sp.Abs(u) + u) / 2 * (1 + x) + wave * (1 + sp.Abs(u) / u)
+    begun = time.perf_counter()
+    found = steps(written)
+    assert time.perf_counter() - begun < 10
+    assert abs(exactly(found, {'t': 60, 'x': 0.05}) - exactly(written, {'t': 60, 'x': 0.05})) < 1e-30
+
+
+def test_a_term_without_limit_says_what_to_change():
+    with pytest.raises(SpatialError, match='a region of the mesh') as error:
+        heated('S_0*x_0/x', {'S_0': 1.0, 'x_0': 0.05}, 20)
+    assert error.value.code == 'not_integrated'
+
+
+@pytest.mark.parametrize('sizes, cells', [(('10',), 20), (('10', '10'), (20, 20))])
+@pytest.mark.parametrize('g, w, told', [(1e3, 1e-4, True), (1.0, 1e-4, False), (1e3, 2e-2, False)])
+def test_a_thin_spot_beside_an_even_source_in_a_steady_plate(sizes, cells, g, w, told):
+    """Here the flux spreads what the spot gives, so it is told only where it is large."""
+    place = '+'.join('((%s-x_0)/w)^2' % a for a in 'xy'[:len(sizes)])
+    model = Deduction(sizes=sizes, source='S_0*(1+g*exp(-(%s)))' % place, parameters=[('S_0', 'W/m3'), ('g', '1'), ('x_0', 'm'), ('w', 'm'), ('T_w', 'K')])
+    for side in ('left', 'right', 'bottom', 'top')[:2 * len(sizes)]:
+        model.temperature_on(side, 'T_w')
+    result = run(model, cells, {'S_0': (1e3, 'W/m3'), 'g': (g, '1'), 'x_0': (0.0525, 'm'), 'w': (w, 'm'), 'T_w': (300.0, 'K'), 'k': (10.0, 'W/(m*K)')})
+    assert ('uneven_data' in noted(result)) == told

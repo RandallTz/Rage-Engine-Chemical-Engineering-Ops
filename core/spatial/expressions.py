@@ -4,6 +4,7 @@ Coefficients are sympy expressions built node by node (text is never parsed),
 and ``evaluate`` walks them with NumPy (nothing is compiled).
 """
 import math
+from functools import lru_cache
 
 import numpy as np
 import sympy as sp
@@ -41,6 +42,8 @@ _NUMERIC = {**{symbolic: numeric for symbolic, numeric in FUNCTIONS.values()}, s
 # Keys of a linear form: FREE, (VALUE, u), (GRADIENT, u), (SLOPE, u, axis) for the coefficient of du/dx and
 # (FLUX, u, axis) for the K of d/dx(K du/dx). (RATE, u) is the coefficient of du/dt.
 MAX_STEPS = 20
+MAX_SIDES = 60          # operations of a divisor that is written apart on each side of a step
+MAX_UNITED, MAX_FACTORED = 3000, 200       # operations of an expression whose steps are looked for over one denominator, and that is then written as a product
 MAX_TERMS = 300         # of a sum of products that is put in order by its factors of place
 ROUNDING = 1e-14        # of the terms of a sum: a root of something less negative than this is the root of zero
 FREE = ('free',)
@@ -411,8 +414,89 @@ def _parts(expression):
     return expression
 
 
+def _parted(total):
+    """The factors of a sum, unless it is so long that finding them takes more than it is worth. exp(1000 t/13957) is one number there, and not a power."""
+    return sp.Mul.make_args(settled(total, sp.factor) if total.is_Add and sp.count_ops(total) <= MAX_FACTORED else total)
+
+
+def _factors(parts):
+    """What the absolute values have inside, each factor once and without its power."""
+    return {f.as_base_exp()[0] for part in parts for f in _parted(part.args[0]) if not f.is_number}
+
+
+def _unsettled(expression, factors):
+    """How many of the factors of the absolute values still divide something, and how many absolute values turn at two places."""
+    below = {f.as_base_exp()[0] for p in expression.atoms(sp.Pow) if p.exp.is_Integer and p.exp.is_negative for f in _parted(p.base)}
+    return sum(f in below or -f in below for f in factors) + sum(len(_factors([p])) > 1 for p in expression.atoms(sp.Abs))
+
+
+def _united(expression, divisors=()):
+    """The same function with every abs(a) as s a, s = sign(a), over one denominator, where the steps of a product or of a sum
+    multiplied out find the terms that they need to lose their divisors. What is not a step keeps its form.
+    ``divisors``: what was inside the absolute values that are signs already."""
+    # An absolute value inside another one, or inside a step, waits for its turn as one more number.
+    steps_in = {p: sp.Dummy(real=True) for p in expression.atoms(sp.sign)}
+    plain = expression.xreplace(steps_in)
+    waiting = {q: sp.Dummy(nonnegative=True) for p in plain.atoms(sp.Abs) for q in p.args[0].atoms(sp.Abs)}
+    names, rows = {}, dict(waiting)
+    for part in plain.atoms(sp.Abs) - waiting.keys():
+        rows[part] = value = settled(part.args[0].xreplace(waiting), sp.factor)
+        for factor in sp.Mul.make_args(value):
+            base, power = factor.as_base_exp() if factor.is_Pow and factor.exp.is_Integer else (factor, 1)
+            rows[part] *= sp.sign(factor) if factor.is_number else (names.get(base) or names.setdefault(base, sp.Dummy('s', real=True))) ** power
+    plain = plain.xreplace(rows)
+    signs = set(names.values())
+
+    def odd(e):
+        return e.replace(lambda p: p.is_Pow and p.base in signs and p.exp.is_Integer, lambda p: p.base ** (p.exp % 2))
+    plain = odd(sp.expand_power_base(plain))
+    closed = {p: sp.Dummy(real=True) for p in plain.atoms(sp.Function, sp.Pow) if not signs & p.free_symbols and not {p.as_base_exp()[0], -p.as_base_exp()[0]} & names.keys() and (p.is_Function or not p.exp.is_Integer or abs(p.exp) > 1 and p.base.is_Add)}
+    # Where a sign divides, as in 1/(w - s a), each side of it has its own divisor.
+    turning = {sp.expand(f.xreplace(rows)) for f in divisors}
+    below = [p.base for p in plain.atoms(sp.Pow) if p.exp.is_Integer and p.exp.is_negative and signs & p.base.free_symbols and sp.count_ops(p.base) <= MAX_SIDES] if turning else []
+    below = [b for b in below if any(sp.expand(way * f) in turning for f in _parted(b) for way in (1, -1))]
+    for name in [n for n in names.values() if any(n in b.free_symbols for b in below)]:
+        plain = sp.Add(*((1 + way * name) / 2 * settled(plain.xreplace({name: sp.Integer(way)})) for way in (1, -1)))
+    # The signs change apart from each other, so only the terms with the same ones can lose a divisor together.
+    found = {}
+    for term in sp.Add.make_args(odd(sp.expand(plain.xreplace(closed)))):
+        rest, kind = term.as_independent(*signs, as_Add=False)
+        found.setdefault(kind, []).append(rest)
+    found = sp.Add(*(kind * settled(sp.Add(*terms)) for kind, terms in found.items()))
+    if sp.count_ops(found) <= MAX_FACTORED:     # a product of a step in time and one of place is easier to average
+        found = settled(found, sp.factor)
+    found = found.xreplace({name: p for p, name in closed.items()})
+    later = {name: part for part, name in (*waiting.items(), *steps_in.items())}
+    found = found.xreplace({name: sp.sign(base) for base, name in names.items()})
+    while later.keys() & found.free_symbols:
+        found = found.xreplace(later)
+    divisors = {f for f in _factors(expression.atoms(sp.Abs)) if f.has(sp.Abs)}
+    return _united(found, divisors) if waiting and _unsettled(found, _factors(waiting) | divisors) else found
+
+
+@lru_cache(maxsize=512)
 def steps(expression):
     """a/abs(a) or abs(a)/a, an ideal step, written with sign(a), so that nothing is divided by zero where it jumps."""
+    factors = _factors(expression.atoms(sp.Abs))
+    if not factors:
+        return expression
+    if sp.count_ops(expression) > MAX_UNITED:
+        return _one_by_one(expression)
+    several = len(factors) > 1 and any(p.exp.is_Integer and p.exp.is_negative and p.base.is_Add and not {p.base, -p.base} & factors for p in expression.atoms(sp.Pow))
+    best = None
+    for way in (_united, _one_by_one) if several else (_one_by_one, _united):
+        found = way(expression)
+        if way is _united and sp.count_ops(found) > max(MAX_FACTORED, 4 * sp.count_ops(expression)):
+            continue        # a step inside a quotient, multiplied out: what it was is easier to average
+        left = _unsettled(found, factors)
+        if best is None or left < best[0]:      # data may divide as they are written: a/abs(b) leaves 1/b
+            best = left, found
+        if not left:
+            break
+    return best[1]
+
+
+def _one_by_one(expression):
     plain = expression.replace(lambda e: isinstance(e, sp.Abs), _apart)
     if not _steps_of(plain):
         return expression

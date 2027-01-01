@@ -941,7 +941,8 @@ def test_lost_digits_of_a_source_in_time():
     """(exp(g t) - 1)/g is t. With a second difference nothing is left of it, and the steps find nothing larger."""
     values = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (1e-13, '1'), 'w_0': (1.0, 's')}
     assert of(alone('S_0*(exp(g*t/w_0)-1)/g', values, 5, (10, 's', 1, 1e-5)), 'made:' + RHO)[-1] == pytest.approx(0.1 * 50, rel=1e-6)
-    refused('digits_lost', lambda: alone('S_0*(exp(g*t/w_0)-1-g*t/w_0)/g^2', values, 5, (10, 's', 1, 1e-2)))
+    # With a smaller g what is left has a few values instead of thousands, and the steps do not follow each of them.
+    refused('digits_lost', lambda: alone('S_0*(exp(g*t/w_0)-1-g*t/w_0)/g^2', {**values, 'g': (1e-15, '1')}, 5, (10, 's', 1, 1e-2)))
 
 
 @pytest.mark.parametrize('source, cells, sizes', [('S_0*(1+x/b)*exp(-((t-t_m)/w_0)^2)', 20, ('10',)), ('S_0*(1+x/b)*(1+y/b)*exp(-((t-t_m)/w_0)^2)', (10, 10), ('10', '5'))])
@@ -1106,3 +1107,79 @@ def test_a_thin_spot_beside_a_large_even_source(width, told):
     source = 'S_0*(1+g*b/d*exp(-((x-x_0)/d)^2)*exp(-((t-t_m)/w_0)^2))'
     values = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (0.005 if width < 0.01 else 0.05, '1'), 'b': (0.005, 'm'), 'd': (width, 'm'), 'x_0': (0.0525, 'm'), 't_m': (50.0, 's'), 'w_0': (5.0, 's')}
     assert ('uneven_data' in codes(alone(source, values, 20, (100, 's', 1, 1e-4), 1e-11))) == told
+
+
+@pytest.mark.parametrize('share, diffusion, told', [(1.0, 1e-11, True), (0.1, 1e-11, True), (1e-3, 1e-5, False)])
+def test_a_thin_spot_that_is_always_there(share, diffusion, told):
+    """Nothing changes by itself in time. The cell stores 277 where the centre of the spot reaches 5100, and the estimate says 531."""
+    values = {'S_0': (1.0, 'kg/(m3*s)'), 'g': (share, '1'), 'b': (0.005, 'm'), 'd': (1e-4, 'm'), 'x_0': (0.0525, 'm')}
+    result = alone('S_0*(1+g*b/d*exp(-((x-x_0)/d)^2))', values, 20, (100, 's', 1, 1e-4), diffusion)
+    assert ('uneven_data' in codes(result)) == told
+    if diffusion < 1e-10:       # nothing spreads in that time
+        error = abs(100 * (1 + share * 50) - of(result, 'field:' + RHO)[-1][10])
+        assert error > 2 * next(iter(report(result)['errorEstimate']['fields'].values()))['maximum'][-1]
+
+
+@pytest.mark.parametrize('source, told', [('S_0*(1+x/b+g*exp(-((x-x_0)/d)^2))', True), ('S_0*(1+x/b)', False), ('S_0*(1+(x-x_0)/abs(x-x_0))/2', False)])
+def test_what_the_cells_beside_show_is_not_uneven(source, told):
+    """A spot on a slope is told; the slope, and a step in the middle of a cell, are what the cells beside it say."""
+    values = {n: v for n, v in {'S_0': (1.0, 'kg/(m3*s)'), 'b': (0.01, 'm'), 'g': (5.0, '1'), 'x_0': (0.0525, 'm'), 'd': (1e-4, 'm')}.items() if n in source.replace('abs', '')}
+    assert ('uneven_data' in codes(alone(source, values, 20, (100, 's', 1, 1e-4), 1e-11))) == told
+
+
+def test_a_thin_spot_of_the_start_on_a_slope():
+    values = {'r_0': (1.0, 'kg/m3'), 'b': (0.001, 'm'), 'g': (5.0, '1'), 'x_0': (0.0525, 'm'), 'd': (1e-4, 'm')}
+    source = {'S_0': (0.0, 'kg/(m3*s)')}
+    assert 'uneven_data' in codes(alone('S_0', {**source, **values}, 20, (100, 's', 1, 1e-4), 1e-11, start='r_0*(1+x/b+g*exp(-((x-x_0)/d)^2))'))
+    assert 'uneven_data' not in codes(alone('S_0', {**source, **{n: values[n] for n in ('r_0', 'b')}}, 20, (100, 's', 1, 1e-4), 1e-11, start='r_0*(1+x/b)'))
+
+
+OTHER = '(1+abs(t-t_a)/(t-t_a))/2-(1+abs(t-t_b)/(t-t_b))/2'
+ZONE = '((1+(x-x_0)/abs(x-x_0))/2-(1+(x-x_1)/abs(x-x_1))/2)'
+
+
+@pytest.mark.parametrize('source', ['S_0*%s*%s' % (WINDOW, ZONE), 'S_0*(%s)*((1+abs(x-x_0)/(x-x_0))/2-(1+abs(x-x_1)/(x-x_1))/2)' % OTHER])
+@pytest.mark.parametrize('ends', [(0.03, 0.06), (0.0312, 0.0625)])
+def test_a_heater_that_is_on_for_a_while_in_one_zone(source, ends):
+    """The two ways to write a step, multiplied out by the deduction, with the zone on faces of the mesh and inside its cells."""
+    values = {'S_0': (2.0, 'kg/(m3*s)'), 't_a': (20.0, 's'), 't_b': (50.0, 's'), 'x_0': (ends[0], 'm'), 'x_1': (ends[1], 'm')}
+    result = alone(source, values, 20, (100, 's', 2, 1e-4))
+    assert of(result, 'made:' + RHO) == pytest.approx([0.0, 2 * 30 * (ends[1] - ends[0]), 2 * 30 * (ends[1] - ends[0])], rel=1e-9)
+    assert 'uneven_data' not in codes(result)
+
+
+@pytest.mark.parametrize('source', ['(t-t_a+abs(t-t_a))/t_a', '(1-abs(t-t_a)/t_b+abs(1-abs(t-t_a)/t_b))/2', '(1+(1-abs(t-t_a)/t_b)/abs(1-abs(t-t_a)/t_b))/2', '(x-x_0+abs(x-x_0))/x_0'])
+def test_a_ramp_that_begins_exactly_at_the_end(source):
+    """The ramp begins at the last instant, or at the last face: all that it gives is the rounding of two equal numbers."""
+    values = {'S_0': (1.0, 'kg/(m3*s)'), **{n: v for n, v in {'t_a': (10.0 if 't_b' not in source else 11.5, 's'), 't_b': (1.5, 's'), 'x_0': (0.1, 'm')}.items() if n in source}}
+    assert np.all(of(alone('S_0*' + source, values, 20, (10, 's', 2, 1e-4)), 'field:' + RHO) == 0)
+
+
+class Plate(Species):
+    """The same body, with an amount S_0 that has a value in each region."""
+
+    def _steady(self, row, varying):
+        if 'S_0' not in [q['name'].split('(')[0] for q in self.report['quantities']]:
+            self.op('declare_function', name='S_0', unit='kg/(m3*s)', dependencies=[self.q(a) for a in self.axes])
+        return super()._steady(row, varying)
+
+
+def test_what_was_prepared_for_one_mesh_is_not_used_on_the_other():
+    """One step in all, and the largest value in its middle: the second run begins with an instant that the first one had prepared."""
+    values = {'S_0': (1.0, 'kg/(m3*s)'), 'b': (0.05, 'm'), 'w': (1e3, 's'), 't_0': (50.0, 's')}
+    result = alone('S_0/(1+((t-t_0)/w)^2*(1+x/b))', values, 12, (100, 's', 1, 1e-4))
+    root = np.sqrt(1 + np.linspace(0, 0.1, 2001) / 0.05)
+    exact = trapezoid(2 * np.arctan(50 * root / 1e3) * 1e3 / root, np.linspace(0, 0.1, 2001))
+    assert of(result, 'made:' + RHO)[-1] == pytest.approx(exact, rel=1e-5)
+
+
+def test_a_heater_given_as_a_region_of_a_plate():
+    """In two dimensions the zone is a region of the mesh, and only the window in time is a formula."""
+    values = {'t_a': (20.0, 's'), 't_b': (50.0, 's')}
+    model = Plate(sizes=('10', '10'), produced='S_0(x, y)*' + WINDOW, transient=True, parameters=(('t_a', 's'), ('t_b', 's')))
+    for side in ('left', 'right', 'bottom', 'top'):
+        model.gradient_on(side)
+    model.start_at('0')
+    result = run(model, 20, {D: (1e-5, DIFF), **values}, (100, 's', 2, 1e-4), regions=[('heater', {'x': ['3', '6'], 'y': ['2', '4']})],
+                 fields={'S_0': ('0', {'heater': '2'}, 'kg/(m3*s)')})
+    assert of(result, 'made:' + RHO) == pytest.approx([0.0, 2 * 30 * 0.03 * 0.02, 2 * 30 * 0.03 * 0.02], rel=1e-9)

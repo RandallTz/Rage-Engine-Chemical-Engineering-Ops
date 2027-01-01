@@ -153,14 +153,18 @@ def _sides(expression, signs):
     A sign is 1 or -1, so nothing else is said by it; a square is not multiplied out again.
     """
     def apart(e):
-        found = sorted([p for p in e.atoms(sp.sign) if not p.args[0].has(sp.sign)] + [s for s in e.free_symbols if s.name in signs], key=str)
-        if 0 < len(found) <= WAYS:
-            for part in found:
-                e = sp.Add(*(((1 + way * part) / 2) ** 2 * settled(e.xreplace({part: sp.Integer(way)})) for way in (1, -1)))
-        return e
-    yield apart(expression)
-    if expression.is_Add:
-        yield sp.Add(*map(apart, expression.args))
+        found = sorted([*e.atoms(sp.sign), *(s for s in e.free_symbols if s.name in signs)], key=str)
+        if not 0 < len(found) <= WAYS:
+            return e
+        return sp.Add(*(sp.Mul(*(((1 + way * part) / 2) ** 2 for way, part in zip(ways, found)), settled(e.xreplace({p: sp.Integer(w) for p, w in zip(found, ways)})))
+                        for ways in itertools.product((1, -1), repeat=len(found))))
+    bent = expression
+    while bent.atoms(sp.Abs):       # a + abs(a) is zero on one side, and not what the rounding of the two leaves
+        bent = bent.xreplace({p: sp.sign(p.args[0]) * p.args[0] for p in bent.atoms(sp.Abs) if not p.args[0].has(sp.Abs)})
+    for form in dict.fromkeys((expression, bent)):
+        yield apart(form)
+        if form.is_Add:
+            yield sp.Add(*map(apart, form.args))
 
 
 def _sum(total):
@@ -216,9 +220,10 @@ def forms(expression, constants, ranges, signs=()):
         return paired(e.replace(lambda p: p.func is sp.log, _logarithm).replace(lambda p: p.is_Pow and _beside_one(p.base) is not None, _power))
     yield near(expression)
     yield from _sigmoids(expression)
-    for form in _sides(steps(expression), signs):
-        yield form
-        yield from _sigmoids(form)
+    for whole in dict.fromkeys((steps(expression), straight)):
+        for form in _sides(whole, signs):
+            yield form
+            yield from _sigmoids(form)
     if _short(expression):
         yield settled(expression)
         yield near(settled(expression))

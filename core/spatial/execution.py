@@ -16,9 +16,9 @@ from .errors import SpatialError
 from .finite_volume import solve
 from .notices import RELEVANT, notices, time_layers
 from .problem import ABSOLUTE, read_problem
-from .recipe import MAX_REGIONS, Data, read_data, read_mesh, read_times
+from .recipe import MAX_REGIONS, Data, read_data, read_mesh, read_times, times as multiplied
 from .structured import REFINEMENT, largest, to_mesh
-from .transient import Forcing, Frame, march
+from .transient import Forcing, Frame, Within, march
 
 PREVIEW = 'rage.spatial-discretization'
 ENGINE = 'rage.spatial'
@@ -290,6 +290,19 @@ def resolve(request):
     return _publish(model_id, problem, recipe, grid, data, times, systems, *found)
 
 
+def _further(mesh, left, chosen, finer, span):
+    """Whether a field is somewhere further from the value of its cell than the estimated error there and in the cells around it, where
+    the difference of two meshes may change its sign."""
+    error = np.abs(chosen - finer)
+    low, high = mesh.owner[:mesh.inner], mesh.neighbour[:mesh.inner]
+    for _ in range(mesh.centres.shape[1]):      # also those that share only a corner
+        around = error.copy()
+        np.maximum.at(around, low, error[high])
+        np.maximum.at(around, high, error[low])
+        error = around
+    return bool(np.any(left > COVERED * np.maximum(RICHARDSON * error, NOTICED * span)))
+
+
 def _uneven_in_time(problem, mesh, record, frames, views, finer):
     """The sources and given amounts that changed much inside the cells at some step, as ``Coefficients.uneven``.
 
@@ -300,17 +313,48 @@ def _uneven_in_time(problem, mesh, record, frames, views, finer):
     for i, field in enumerate(problem.fields):
         parts = [('source', None, slice(mesh.cells))] + [('condition', c.side, mesh.cells + mesh.on(c.side)) for c in problem.conditions if c.field == field]
         found += [(field, what, side) for what, side, at in parts if np.max(inside[i, at]) > RELEVANT * np.max(made[i, at])]
-        if (field, 'source', None) not in found and frames[0].within is not None and any(np.any(f.within[i] > COVERED * np.maximum(RICHARDSON * np.abs(a.values[i] - b.values[i]), NOTICED * record.spans[i])) for f, a, b in zip(frames, views, finer)):
+        if (field, 'source', None) not in found and frames[0].within is not None and any(_further(mesh, f.within[i], a.values[i], b.values[i], record.spans[i]) for f, a, b in zip(frames, views, finer)):
             found.append((field, 'source', None))
+    return tuple(found)
+
+
+def _uneven_inside(problem, mesh, coefficients, frames, views, finer, times, spans):
+    """The data that do not change by themselves in time and leave a field further from the value of some cell than the estimated error says there."""
+    count, found = len(problem.fields), []
+    for i, what, other, mean, spread, ends in coefficients.inside if mesh.cell_sizes is not None else ():
+        left = Within(mesh, coefficients, count)
+
+        def rows(size):
+            """The term of one balance, by the size of the field that it multiplies."""
+            whole = np.zeros((5, count, mesh.cells))
+            whole[:, i] = mean * size, spread * np.abs(size), *multiplied(ends, size)
+            return whole[0], whole[1], whole[2:]
+        if what == 'value at the start':
+            left.begin(*rows(1.0))
+        before = None
+        for n, (frame, a, b) in enumerate(zip(frames, views, finer)):
+            now = 1.0 if other is None else frame.solution.values[other]
+            if times is None:
+                left.pass_by(np.inf, *rows(now))
+            elif n:
+                step = times.instants[n] - times.instants[n - 1]
+                left.pass_by(step, *(rows((before + now) / 2) if what != 'value at the start' else (None, np.zeros(1))))
+            before = now
+            if _further(mesh, left.left[:, i].sum(axis=0), a.values[i], b.values[i], spans[i]):
+                found.append((problem.fields[i], what, None))
+                break
     return tuple(found)
 
 
 def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record, views, finer):
     """Notices of every instant after the start, once each, and those of the start itself."""
+    spans = record.spans if record is not None else np.ptp(np.concatenate([frames[0].solution.values, frames[0].solution.boundary_values], axis=1), axis=1)
+    always = _uneven_inside(problem, mesh, coefficients, frames, views, finer, times, spans)
+    coefficients = replace(coefficients, uneven=tuple(dict.fromkeys((*coefficients.uneven, *always))))
     if times is None:
         return notices(problem, data, grid, mesh, coefficients, frames[0].solution)
     found, marked = {}, set()
-    uneven = _uneven_in_time(problem, mesh, record, frames, views, finer) if problem.driven_in_time else ()      # of every step
+    uneven = (*always, *(_uneven_in_time(problem, mesh, record, frames, views, finer) if problem.driven_in_time else ()))      # of every step
     looks = [(t, n) for n, t in enumerate(times.instants) if n]
     if problem.driven_in_time:      # the sides may differ only between two results
         steps = seen['instants']

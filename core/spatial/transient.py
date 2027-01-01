@@ -50,7 +50,7 @@ class Forcing:
     ahead: object = lambda instants, inside: None   # told all the instants of a step before they are asked for
     allows: object = lambda begins, ends: True      # whether a step may go from one instant to the other
     peaks: tuple = ()           # instants at which each of them is about its largest
-    spreads: object = None      # (instant, inside) -> (4, m, cells and faces): their size, how large they are inside a cell where they change much, their mean and their spread
+    spreads: object = None      # (instant, inside) -> (7, m, cells and faces): their size, how large they are inside a cell where they change much, their mean, their spread, their ends in each cell and how far they go and come back there
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ class Record:
     path: tuple                 # (instants at which the steps begin, their sizes)
     given: tuple = None         # what the sources, and the sides with a given flux, supplied, each (2, m): by the stages, how far a finer look is from it in all the cells, and the sizes added
     highest: np.ndarray = None  # (m, cells and faces): of the sources and given amounts at any step
-    uneven: np.ndarray = None   # (4, m, cells and faces): ``Forcing.spreads`` added over the time
+    uneven: np.ndarray = None   # (7, m, cells and faces): ``Forcing.spreads`` added over the time
 
 
 def _growth(data):
@@ -93,7 +93,7 @@ def _growth(data):
     return float(np.max(np.where((np.real(values) > noise) | (np.abs(np.imag(values)) > 1e-4 * size), size, 0.0), initial=0.0))
 
 
-class _Within:
+class Within:
     """What data that change inside the cells leave there, which no mean shows: about how much the field differs inside each cell from its mean.
 
     A spot of amount a in a cell of size h is a(1 + 2 cos(2 pi x/h) + 2 cos(4 pi x/h) + ...), and diffusion takes away each wave of number k at
@@ -103,7 +103,7 @@ class _Within:
 
     def __init__(self, mesh, coefficients, fields):
         self.mesh, axes = mesh, mesh.centres.shape[1]
-        self.capacity = coefficients.capacity
+        self.capacity = coefficients.capacity if np.any(coefficients.capacity) else np.ones_like(coefficients.capacity)     # a steady field has none
         slowest = np.min(coefficients.diffusion, axis=0) if coefficients.diffusion.ndim == 3 else coefficients.diffusion
         waves = 2.0 ** np.arange(GROUPS)
         self.count = np.array([(4 * k - 1) ** axes - (2 * k - 1) ** axes for k in waves])
@@ -114,8 +114,8 @@ class _Within:
         self.along = np.argmax(np.abs(apart), axis=1)
         self.apart = apart[np.arange(mesh.inner), self.along]
 
-    def _excess(self, mean, spread):
-        """(how much higher than its mean, how far the mean is from those of the cells beside it)."""
+    def _excess(self, mean, spread, ends=None):
+        """(how much higher than its mean, or with ``ends`` than what the cells beside it show, how far the mean is from those of the cells beside it)."""
         (low, high), cells = self.sides, self.mesh.cells
         count = np.maximum(np.bincount(low, minlength=cells) + np.bincount(high, minlength=cells), 1)
         beside = (np.bincount(low, mean[high], cells) + np.bincount(high, mean[low], cells)) / count
@@ -127,12 +127,25 @@ class _Within:
         rest = np.sqrt(np.maximum(spread ** 2 - linear, 0.0))
         rest = np.where(rest > np.sqrt(linear), rest, 0.0)
         away = np.abs(mean - beside)
-        return np.clip(np.nan_to_num(np.sqrt(2) * rest * (rest / away), posinf=np.inf), rest, HIGHEST * rest), away
+        height = np.clip(np.nan_to_num(np.sqrt(2) * rest * (rest / away), posinf=np.inf), rest, HIGHEST * rest)
+        if ends is not None:        # a step between two cells is not higher than both, and it does not come back; what a smooth curve comes back is less than half of ``away``
+            least, most = mean.copy(), mean.copy()
+            for a, b in ((low, high), (high, low)):
+                np.minimum.at(least, a, mean[b])
+                np.maximum.at(most, a, mean[b])
+            height = np.where(np.isnan(ends[0]), height, np.maximum(np.where(rest > 0, np.maximum(ends[1] - most, least - ends[0]), 0.0), np.maximum(ends[2] - away / 2, 0.0)))
+        return height, away
 
-    def pass_by(self, step, mean, spread):
-        """``mean``, ``spread``: (m, n), of the supplies of a step in each unit of volume and time."""
-        damped = np.exp(-self.rate * step)
-        self.left *= damped
+    def pass_by(self, step, mean, spread, ends=None):
+        """``mean``, ``spread``: (m, n), of the supplies of a step in each unit of volume and time. A step without end leaves what a steady field has."""
+        self.left *= np.exp(-self.rate * step)
+        self._add(mean, spread, ends, lambda group, i: np.where(self.rate[group, i] * step > 1e-9, -np.expm1(-self.rate[group, i] * step) / self.rate[group, i], step) / self.capacity[i])
+
+    def begin(self, mean, spread, ends=None):
+        """The same of the fields themselves when the time begins."""
+        self._add(mean, spread, ends, lambda group, i: 1.0)
+
+    def _add(self, mean, spread, ends, lasting):
         if not np.any(spread):
             return
         with np.errstate(all='ignore'):
@@ -140,11 +153,11 @@ class _Within:
                 size = max(np.max(np.abs(mean[i])), np.max(spread[i]))
                 if not (size > 0 and np.isfinite(size)) or not np.any(spread[i]):
                     continue
-                rest, away = self._excess(mean[i] / size, spread[i] / size)
+                rest, away = self._excess(mean[i] / size, spread[i] / size, None if ends is None else ends[:, i] / size)
                 for group, waves in enumerate(self.count):
                     part = np.minimum(waves * away, rest) if group < GROUPS - 1 else rest
                     rest = rest - part
-                    self.left[group, i] += part * size / self.capacity[i] * np.where(self.rate[group, i] * step > 1e-9, -np.expm1(-self.rate[group, i] * step) / self.rate[group, i], step)
+                    self.left[group, i] += part * size * lasting(group, i)
 
 
 class _Walk:
@@ -168,8 +181,8 @@ class _Walk:
         self.factors, self.each = OrderedDict(), 0.0        # by level, and the MB of the latest
         self.stored, self.made, self.left = np.zeros(self.m), np.zeros(self.m), np.zeros((self.m, len(mesh.parts)))
         self.turned = np.zeros(self.m)      # all that was exchanged, to compare the accumulated balance
-        self.given, self.uneven = np.zeros((3, self.m, self.n + len(self.system.last))), np.zeros((4, self.m, self.n + len(self.system.last)))
-        self.within = _Within(mesh, coefficients, self.m) if forcing is not None and forcing.spreads is not None and mesh.cell_sizes is not None else None
+        self.given, self.uneven = np.zeros((3, self.m, self.n + len(self.system.last))), np.zeros((7, self.m, self.n + len(self.system.last)))
+        self.within = Within(mesh, coefficients, self.m) if forcing is not None and forcing.spreads is not None and mesh.cell_sizes is not None else None
         self.largest = np.zeros_like(self.uneven[0])
         self.most = self.gross.max(axis=1)       # of the flows between cells
         self.balance, self.cell_balance, self.residual = np.zeros(self.m), np.zeros(self.m), 0.0
@@ -310,7 +323,7 @@ class _Walk:
         self.given += given
         self.uneven += uneven
         if self.within is not None:
-            self.within.pass_by(step, uneven[2, :, :self.n] / step, uneven[3, :, :self.n] / step)
+            self.within.pass_by(step, uneven[2, :, :self.n] / step, uneven[3, :, :self.n] / step, uneven[4:, :, :self.n] / step)
         self.values = self.values + change
         self.flowing += self.system.flows(change)
         self.reacting = self.reacting + self.system.reacted(change)
