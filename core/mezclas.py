@@ -152,6 +152,101 @@ class LiquidoHenry(LiquidoIdeal):
         return LiquidoHenry(len(idx), list(idx).index(self.solvente))
 
 
+class LiquidoSolventeSoluto:
+    """One liquid with SOLVENTS described by an activity model and SOLUTES that are ideal in mole fraction (F8c).
+
+    The excess Gibbs energy of the whole liquid is written on the solute-free composition:
+
+        G^E(T, n) = n_S g^E(T, x'),   n_S = sum_{j in S} n_j,   x'_j = n_j / n_S
+
+    with S the solvents. G^E is homogeneous of degree one in n, so mu_i^E = (dG^E/dn_i)_{T,P,n_k} gives
+
+        solute k:   R T ln gamma_k = dG^E/dn_k = 0                      (G^E does not depend on n_k)
+        solvent j:  R T ln gamma_j = g^E(x') + sum_m (dg^E/dx'_m)(delta_mj - x'_m) = R T ln gamma_j^model(x')
+
+    that is, EXACTLY the solvents' own activity coefficients evaluated on the solute-free composition, and exactly
+    one for the solutes. Gibbs-Duhem holds because a degree-one G^E has it by construction; it is checked
+    numerically in tests/test_solvent_solute_package.py, together with mu as a derivative of the total G and h by
+    Gibbs-Helmholtz. For a single solvent g^E is identically zero, so the package then reduces, term by term, to
+    the ideal-dilute liquid of `ideal-gas-henry` (also a test).
+
+    REFERENCES. Each species keeps its own, and they never have to be reconciled, because ln gamma = 0 for every
+    solute makes each solute's activity its mole fraction on ITS OWN reference: a dissolved gas on the Henry
+    reference of its (solute, solvent) pair (gamma* = 1 at infinite dilution, core/termodinamica/permanent_gases),
+    a non-volatile solute on the declared hypothetical pure liquid of its literature record (gamma = 1 at every
+    composition, so the symmetric reference is consistent up to x = 1), and each solvent on its pure liquid with
+    the Poynting correction. The pressure correction likewise stays inside each species' own g_L: the Poynting
+    factor v_L (P - Psat) for a solvent, v_inf (P - p_s) on the solvent's saturation line for a dissolved gas, and
+    v_L (P - P0) for the non-volatile solute. MIXING ANY OF THESE WOULD BE AN EXTRA ASSUMPTION AND THERE IS NONE.
+
+    `solventes` and `solutos` are positions in this model's own species order. When every solvent is absent from a
+    composition (a pure-solute vertex of a stability trial), x' is indeterminate; the solvent coefficients are
+    then reported on a uniform x', which is finite and never read, because each is multiplied by its own
+    w_j = 0 in the tangent-plane distance."""
+
+    def __init__(self, solventes, solutos, modelo):
+        self.solventes, self.solutos, self.modelo = tuple(solventes), tuple(solutos), modelo
+        self.n = len(self.solventes) + len(self.solutos)
+        self._uno = len(self.solventes) == 1        # g^E of one component is identically zero
+        self.nombre = ("solventes " + ("ideales (un solo solvente)" if self._uno else getattr(modelo, "nombre", "?"))
+                       + " sobre la composicion sin solutos; solutos ideales (ln gamma = 0)")
+
+    def _xprima(self, X):
+        """(x' as a K x |S| batch, n_S as a K vector) of a K x n batch of compositions."""
+        Xs = X[:, list(self.solventes)]
+        ns = Xs.sum(axis=1)
+        seguro = np.where(ns > 0.0, ns, 1.0)
+        Xp = np.where((ns > 0.0)[:, None], Xs / seguro[:, None], 1.0 / len(self.solventes))
+        return Xp, ns
+
+    def gE_RT(self, T, x):
+        """g^E/RT of the whole liquid = (n_S/n) g^E(x')/RT. Admits complex T (complex-step derivative)."""
+        if self._uno:
+            return 0.0 * T
+        x = np.asarray(x)
+        xs = x[list(self.solventes)]
+        ns = xs.sum()
+        if not ns > 0:
+            return 0.0 * T
+        return ns * self.modelo.gE_RT(T, xs / ns)
+
+    def lngamma(self, T, x):
+        return self.lngamma_lote(T, np.asarray(x, dtype=float)[None, :])[0]
+
+    def lngamma_lote(self, T, X):
+        X = np.asarray(X, dtype=float)
+        lg = np.zeros_like(X)
+        if self._uno:
+            return lg
+        Xp, _ = self._xprima(X)
+        lg[:, list(self.solventes)] = self.modelo.lngamma_lote(T, Xp)
+        return lg
+
+    def subconjunto(self, idx):
+        """The same model for the species `idx` of this one, in that order."""
+        idx = list(idx)
+        sv = [k for k, i in enumerate(idx) if i in self.solventes]
+        su = [k for k, i in enumerate(idx) if i in self.solutos]
+        if not sv:
+            raise FueraDeAlcance("no_soportado", "The solvent-plus-solute package needs at least one solvent: a "
+                                 "Henry reference and a solute-free composition both need one.", falta_solvente=True)
+        if len(sv) == 1:
+            # one solvent: g^E = 0 for the whole liquid, so the liquid is ideal-dilute term by term
+            return LiquidoIdeal(len(idx))
+        sub = self.modelo.subconjunto([self.solventes.index(idx[k]) for k in sv])
+        if not su:
+            return sub              # the solvents alone: the solvent model itself, with no renormalization
+        return LiquidoSolventeSoluto(sv, su, sub)
+
+    def identidad(self):
+        d = {"forma": "G^E = n_S g^E(x'), x' la composicion sin solutos (F8c)",
+             "solventes": list(self.solventes), "solutos": list(self.solutos),
+             "modelo_solventes": "ideal (un solvente)" if self._uno else type(self.modelo).__name__}
+        if not self._uno and hasattr(self.modelo, "identidad"):
+            d["unifac"] = self.modelo.identidad()
+        return d
+
+
 class LiquidoNRTL:
     nombre = "NRTL (tau_ij = a_ij + b_ij/T)"
 
@@ -222,6 +317,10 @@ PAQUETES = {
         "unifac-dortmund-public", "1",
         "Vapor ideal + líquido UNIFAC modificado (Dortmund; parámetros DDBST publicados 2016, asignaciones DDBST)",
         "unifac_dortmund"),
+    "unifac-dortmund-solutes": DescripcionPaquete(
+        "unifac-dortmund-solutes", "1",
+        "Vapor ideal + un liquido con solventes por UNIFAC Dortmund sobre la composicion sin solutos, gases "
+        "disueltos por la ley de Henry y solutos no volatiles ideales", "solvent_solute"),
     "unifac-original-lle-public": DescripcionPaquete(
         "unifac-original-lle-public", "1",
         "Vapor ideal + líquido UNIFAC con la tabla dedicada a ELL (Magnussen et al. 1981; 10-40 °C)", "unifac_lle"),
@@ -353,8 +452,10 @@ class Sistema:
         self.gases = {}         # index -> DissolvedGas record of the 'henry' packages
         if self.paquete.liquido == "henry":
             self.gases = self._dissolved_gases(self.cas, self.solo_liquido, sustituciones)
+        elif self.paquete.liquido == "solvent_solute":
+            self.gases = self._dissolved_solutes(self.cas, self.solo_liquido, sustituciones)
         faltan = [c for i, c in enumerate(cas) if i not in self.gases and c not in datos.especies_disponibles()
-                  and c not in catalogo.REGISTRO_SOLO_LIQUIDO]
+                  and c not in catalogo.REGISTRO_SOLO_LIQUIDO and c not in catalogo.REGISTRO_LITERATURA]
         if faltan:
             raise FaltaParametro(f"Sin datos de componente puro para {', '.join(faltan)}.", tuple(faltan),
                                  codigo="COMPONENTE_NO_SOPORTADO",
@@ -374,6 +475,14 @@ class Sistema:
             from core import catalogo as _cat
             self.esp = [_cat.aplicar_sustituciones(e, self.sustituciones[c]) if c in self.sustituciones else e
                         for c, e in zip(cas, self.esp)]
+        # F8b (31 December 2026) - NON-VOLATILE species (core/catalogo.REGISTRO_LITERATURA, e.g. D-glucose):
+        # positions of the species that have no vapour pressure in this engine. The system KEEPS its vapour phase
+        # for the others; what is excluded is the species, not the phase. Every vapour evaluation runs on
+        # `_idx_vapor(idx)`, the volatile part of the index, so the vapour's mole fraction of a non-volatile
+        # species is exactly zero, never an extrapolated sublimation pressure put through a logarithm. The reason
+        # each species declares is in its record; the evidence for the decision is in the roadmap, F8b.
+        self.no_volatiles = frozenset(i for i, e in enumerate(self.esp)
+                                      if getattr(e, "no_volatil", None) is not None)   # a DissolvedGas has none
         self.M = np.array([e.M for e in self.esp])
         self.vL = np.array([e.vL for e in self.esp])
         if self.paquete.liquido == "nrtl_lle":
@@ -391,6 +500,38 @@ class Sistema:
         elif self.paquete.liquido == "nrtl" and len(cas) > 1:
             b, a, self.procedencia = parametros_nrtl(list(cas))
             self.liq = LiquidoNRTL(b, a)
+        elif self.paquete.liquido == "solvent_solute":
+            # F8c: positions of the three kinds. A dissolved gas is in self.gases; a non-volatile solute has a
+            # literature record; everything else is a solvent and is described by UNIFAC Dortmund.
+            solutos = sorted(set(self.gases) | {i for i, c in enumerate(cas) if c in catalogo.REGISTRO_LITERATURA})
+            solventes = [i for i in range(len(cas)) if i not in solutos]
+            if not solventes:
+                raise FaltaParametro("The solvent-plus-solute package needs at least one solvent: every declared "
+                                     "species is a solute.", tuple(cas), codigo="COMPONENTE_NO_SOPORTADO",
+                                     detalle={"tipo": "solvente", "especies": list(cas)})
+            fuentes = ["ideal solution for every solute (ln gamma = 0) on its own reference"]
+            if len(solventes) > 1:
+                from core import unifac
+                try:
+                    modelo = unifac.LiquidoUNIFAC([cas[i] for i in solventes], "dortmund")
+                except unifac.FaltaDatoUNIFAC as x:
+                    codigo = {"asignacion_ausente": "UNIFAC_ASIGNACION_AUSENTE", "grupo_desconocido":
+                              "UNIFAC_GRUPO_DESCONOCIDO", "interaccion_ausente": "UNIFAC_INTERACCION_AUSENTE"}[
+                        x.detalle["tipo"]]
+                    raise FaltaParametro(x.mensaje, tuple(x.detalle.get("especies") or [x.detalle.get("cas")]),
+                                         codigo=codigo, detalle=x.detalle)
+                t = unifac.tablas("dortmund")
+                fuentes.append(f"UNIFAC dortmund on the solute-free composition: {t['ident']['fuente_interacciones']}; "
+                               f"{t['ident']['fuente_asignaciones']}")
+            else:
+                modelo = LiquidoIdeal(1)
+                fuentes.append("a single solvent: g^E = 0")
+            self.liq = LiquidoSolventeSoluto(solventes, solutos, modelo)
+            fuentes += sorted({g.fuente_henry for g in self.gases.values()}
+                              | {g.fuente_vL for g in self.gases.values()})
+            fuentes += [f"{cas[i]}: {catalogo.REGISTRO_LITERATURA[cas[i]].vL.fuente}"
+                        for i in solutos if cas[i] in catalogo.REGISTRO_LITERATURA]
+            self.procedencia = "; ".join(fuentes)
         elif self.paquete.liquido.startswith("unifac_") and len(cas) > 1:
             from core import unifac
             variante = self.paquete.liquido.split("_", 1)[1]
@@ -444,6 +585,62 @@ class Sistema:
                                  detalle={"tipo": "fase_vapor", "especies": list(gases.values())})
         return {i: pg.dissolved_gas(c, solventes[0]) for i, c in gases.items()}
 
+    @staticmethod
+    def _dissolved_solutes(cas, solo_liquido, sustituciones):
+        """{index: record} of the species dissolved by Henry's law in the solvent-plus-solute package (F8c).
+
+        Unlike `_dissolved_gases`, the solvent mixture may hold more than one species, so the Henry record of each
+        solute is read for ONE declared solvent: water, which is the solvent every IAPWS G7-04 record is measured
+        in. THE ASSUMPTION, declared here and recorded in the roadmap (F8c): the Henry constant of the (solute,
+        water) pair is used for the whole solvent mixture, as if the other solvents did not change it. For the
+        fermenter, whose liquid reaches about 10 % w/w ethanol, that is an underestimate of the dissolved CO2: the
+        recommended mole-fraction solubility of CO2 in pure ethanol at 298.15 K and 101.3 kPa, 0.007251 (IUPAC-NIST
+        Solubility Data Series vol. 50, Fogg 1992, critical evaluation of CO2 in alcohols, table 1 and its
+        equation ln x = -22.278 + 2027.1/T + 1.8521 ln T over 277.9-333.4 K), is 11.85 times the 6.117e-4 this
+        record gives for pure water, so a solvent mixture at x_ethanol = 0.0416 holds between 11 % (logarithmic
+        mixing of the two constants) and 45 % (linear mixing of the two solubilities) more CO2 than the package
+        predicts. No mixed constant is fitted here: the package reports the pure-water value and declares the gap."""
+        from core.termodinamica import permanent_gases as pg
+        solutos = {i: c for i, c in enumerate(cas) if c in pg.SOLUTES}
+        if not solutos:
+            return {}
+        if pg.WATER not in cas:
+            raise FaltaParametro("A dissolved solute of this package needs water among the solvents: its Henry "
+                                 "constant is measured in water and no mixed constant is fitted.",
+                                 tuple(solutos.values()), detalle={"tipo": "solvente", "especies": list(cas)})
+        for c in solutos.values():
+            if (c, pg.WATER) not in pg.PAIRS:
+                raise FaltaParametro(f"No Henry constant for {c} in water; it is not replaced by a default.",
+                                     (c, pg.WATER), detalle={"tipo": "henry", "par": [c, pg.WATER]})
+            if c in (sustituciones or {}):
+                raise FaltaParametro(f"The data of the dissolved solute {c} belong to its Henry record and cannot "
+                                     "be substituted one by one.", (c,), detalle={"tipo": "sustitucion", "cas": c})
+        if solo_liquido:
+            raise FaltaParametro("A dissolved solute of this package needs the vapour phase: a liquid-only system "
+                                 "cannot limit the amount dissolved.", tuple(solutos.values()),
+                                 codigo="ESPECIE_SOLO_LIQUIDO",
+                                 detalle={"tipo": "fase_vapor", "especies": list(solutos.values())})
+        return {i: pg.dissolved_gas(c, pg.WATER) for i, c in solutos.items()}
+
+    def _idx_vapor(self, idx):
+        """The part of `idx` a vapour phase can hold: a non-volatile species is structurally absent from it."""
+        if not self.no_volatiles:
+            return list(idx)
+        return [i for i in idx if i not in self.no_volatiles]
+
+    def _exigir_volatil(self, operacion, idx):
+        """Fail closed when a vapour evaluation is asked for over an index that holds a non-volatile species. The
+        caller must reduce the index with `_idx_vapor`; this never invents a vapour pressure."""
+        if not self.no_volatiles:               # the ordinary path pays nothing for this check
+            return
+        nv = [i for i in idx if i in self.no_volatiles]
+        if nv:
+            raise FaltaParametro(
+                f"{operacion} cannot include {', '.join(self.cas[i] for i in nv)}: "
+                + self.esp[nv[0]].no_volatil, tuple(self.cas[i] for i in nv), codigo="ESPECIE_NO_VOLATIL",
+                detalle={"tipo": "especie_no_volatil", "operacion": operacion,
+                         "especies": [self.cas[i] for i in nv]})
+
     def _exigir_vapor(self, operacion):
         """A liquid-only system has no vapour phase: fail closed instead of using the ideal vapour."""
         if self.solo_liquido:
@@ -470,7 +667,12 @@ class Sistema:
         if clave not in cache:
             if len(cache) > 20000:
                 cache.clear()
-            cache[clave] = (np.array([e.g_ig0(T) for e in self.esp]), np.array([e.g_L(T, P) for e in self.esp]))
+            # g_ig0 of a non-volatile species does not exist (no ideal-gas state): nan marks it, and every
+            # vapour evaluation runs on the volatile index, so the nan is never read.
+            gig = (np.array([e.g_ig0(T) for e in self.esp]) if not self.no_volatiles else
+                   np.array([math.nan if getattr(e, "no_volatil", None) is not None else e.g_ig0(T)
+                             for e in self.esp]))
+            cache[clave] = (gig, np.array([e.g_L(T, P) for e in self.esp]))
         return cache[clave]
 
     def mu(self, tipo, T, P, x, idx):
@@ -479,6 +681,7 @@ class Sistema:
         with np.errstate(divide="raise"):
             if tipo == "vapor":
                 self._exigir_vapor("The vapour chemical potential")
+                self._exigir_volatil("The vapour chemical potential", idx)
                 return gig[idx] + R * T * np.log(x * P / P0)
             lg = self._lngamma(T, x, idx)
             return gL[idx] + R * T * (np.log(x) + lg)
@@ -488,6 +691,7 @@ class Sistema:
         (g_L,i - g_ig0,i) / RT + ln gamma_i(x) - ln(P / P0). Finite at x_i = 0 (infinite dilution), so a
         continuation can reach the pure-component ends; mu(liquid, x) = mu(vapor, K x) wherever x_i > 0."""
         self._exigir_vapor("An L-V equilibrium ratio")
+        self._exigir_volatil("An L-V equilibrium ratio", idx)
         x = np.asarray(x, dtype=float)
         gig, gL = self._g_puros(T, P)
         return (gL[idx] - gig[idx]) / (R * T) + self._lngamma(T, x, idx) - math.log(P / P0)
@@ -586,15 +790,33 @@ class Sistema:
         self.__dict__["_minimos_sin_refinar"] = sin_refinar
         if incluir_vapor:
             self._exigir_vapor("A vapour stability trial")
-            c = (np.array([self.esp[i].g_ig0(T) for i in idx]) + RT * math.log(P / P0) - mu_ref) / RT
-            e = np.exp(-(c - c.min()))
-            w = e / e.sum()
+            # The trial minimises tm over the compositions the vapour can hold. With a non-volatile species that
+            # is the face y_nv = 0 of the simplex, which is where the vapour really lives: no invented Psat, and
+            # the composition is published over the whole index with an exact zero there.
+            iv = idx if not self.no_volatiles else self._idx_vapor(idx)
+            if not iv:
+                raise FaltaParametro("A vapour stability trial needs at least one volatile species; every species "
+                                     "present is non-volatile.", tuple(self.cas[i] for i in idx),
+                                     codigo="ESPECIE_NO_VOLATIL",
+                                     detalle={"tipo": "especie_no_volatil", "operacion": "A vapour stability trial",
+                                              "especies": [self.cas[i] for i in idx]})
+            if iv is idx:
+                c = (np.array([self.esp[i].g_ig0(T) for i in idx]) + RT * math.log(P / P0) - mu_ref) / RT
+                e = np.exp(-(c - c.min()))
+                w = e / e.sum()
+            else:
+                pos = {i: k for k, i in enumerate(idx)}
+                mu_v = np.array([mu_ref[pos[i]] for i in iv])
+                c = (np.array([self.esp[i].g_ig0(T) for i in iv]) + RT * math.log(P / P0) - mu_v) / RT
+                e = np.exp(-(c - c.min()))
+                w = np.zeros(len(idx))
+                w[[pos[i] for i in iv]] = e / e.sum()
             sal.append(("vapor", w, float(-(np.log(e.sum()) - c.min()))))
         n = len(idx)
         if liquidas is not None:
             sin_refinar.extend(liquidas[1])
             return sal + liquidas[0]
-        if self.gases:
+        if self.gases and self.paquete.liquido == "henry":
             # gamma = 1 for every species: tm(w) = sum w_i (c_i + ln w_i) has one minimum, analytic like the vapour's
             self._modelo_sub(idx)
             c = (self._g_puros(T, P)[1][idx] - mu_ref) / RT
@@ -674,9 +896,11 @@ class Sistema:
         RT = R * T
         if len(idx) == 1:
             return self._puro_TP(T, P, n, idx, especificacion)
-        # fase unica de menor G
+        # fase unica de menor G. A system holding a non-volatile species has no single-vapour candidate: that
+        # phase cannot hold the species at all, so it is not a state of this inventory (F8b).
+        tipos_unicos = ("liquido",) if any(i in self.no_volatiles for i in idx) else ("liquido", "vapor")
         cand = []
-        for tipo in ("liquido", "vapor"):
+        for tipo in tipos_unicos:
             cand.append((float(np.sum(z * self.mu(tipo, T, P, z, idx))), tipo))
         cand.sort()
 
@@ -745,6 +969,20 @@ class Sistema:
         """Minimiza G sobre el reparto entre las fases actuales mas la nueva."""
         RT = R * T
         tipos = [t for t, _ in fases] + [nueva[0]]
+        if "vapor" in tipos and any(i in self.no_volatiles for i in idx):
+            # The generic partition solvers (Gibbs minimization, the equal-potential Newton and its Jacobian)
+            # carry one amount per species in EVERY phase, which a vapour that cannot hold the non-volatile
+            # species does not. One liquid and one vapour are solved by `_lv_no_volatil` instead, over the
+            # volatile species alone; more phases than that are refused with their reason rather than split
+            # with an invented trace of the species in the vapour (F8b).
+            if tipos == ["liquido", "vapor"]:
+                return self._lv_no_volatil(T, P, nueva[1], nz, idx)
+            raise FueraDeAlcance(
+                "no_soportado",
+                f"A T = {T:.6g} K, P = {P:.6g} Pa {len(tipos)} phases separate beside the non-volatile species "
+                f"{', '.join(self.cas[i] for i in idx if i in self.no_volatiles)}, one of them a vapour. Only one "
+                "liquid with one vapour is solved for such a system; this split is not published (roadmap F8b).",
+                vapor_con_no_volatil=True)
         k = len(tipos)
         m = len(idx)
         # semilla: la nueva fase con 10 % de cada especie segun su composicion de prueba
@@ -955,6 +1193,97 @@ class Sistema:
         ps = [np.exp(z[a * m:(a + 1) * m]) for a in range(k - 1)]
         return ps + [nz - np.sum(ps, axis=0)]
 
+    def _lv_no_volatil(self, T, P, w_vapor, nz, idx):
+        """One liquid and one vapour when a non-volatile species is present (F8b).
+
+        The species has no vapour pressure, so its amount in the vapour is not a small number to be solved for:
+        it is exactly zero, and the equilibrium conditions mu_i^V = mu_i^L exist only for the volatile species.
+        The unknowns are therefore ln v_k of the volatile species alone, and the liquid takes the rest, the whole
+        of the non-volatile species included. Newton on those conditions with a central-difference Jacobian; the
+        system is small (one unknown per volatile species) and its residual is the same one the caller certifies.
+        Returns [(tipo, amounts over idx)] with an exact zero in the vapour, or None, which leaves the caller's
+        tangent-plane certification to reject or accept the single liquid as before."""
+        iv = self._idx_vapor(idx)
+        if not iv:
+            return None
+        pos = {i: k for k, i in enumerate(idx)}
+        kv = [pos[i] for i in iv]                 # positions, within idx, of the species the vapour can hold
+        RT = R * T
+        m = len(idx)
+
+        def fases_de(v):
+            """(liquid, vapour) amounts over idx from the vapour's volatile amounts v."""
+            nv = np.zeros(m)
+            nv[kv] = v
+            return nz - nv, nv
+
+        def residuo(v):
+            nl, nv = fases_de(v)
+            if nl.min() <= 0 or v.min() <= 0:
+                return None
+            try:
+                with np.errstate(over="raise", invalid="raise", divide="raise"):
+                    mu_l = self.mu("liquido", T, P, nl / nl.sum(), idx)
+                    mu_v = self.mu("vapor", T, P, v / v.sum(), iv)
+                    r = (mu_v - mu_l[kv]) / RT
+            except (FloatingPointError, ValueError, OverflowError):
+                return None
+            return r if np.all(np.isfinite(r)) else None
+
+        semillas = []
+        for beta in (0.1, 1e-3, 1e-5, 0.5, 1e-7):
+            w = np.asarray(w_vapor, dtype=float)[kv]
+            if not np.all(w >= 0) or not w.sum() > 0:
+                continue
+            v0 = beta * float(np.sum(nz[kv])) * w / w.sum()
+            v0 = np.minimum(np.maximum(v0, 1e-12 * nz[kv]), 0.999 * nz[kv])
+            semillas.append(v0)
+        for v0 in semillas:
+            v, f = v0.copy(), residuo(v0)
+            if f is None:
+                continue
+            for _ in range(80):
+                if np.max(np.abs(f)) < 1e-14:
+                    break
+                z = np.log(v)
+                J = np.empty((len(v), len(v)))
+                ok = True
+                for j in range(len(v)):
+                    d = 1e-6
+                    zp, zm = z.copy(), z.copy()
+                    zp[j] += d
+                    zm[j] -= d
+                    rp, rm = residuo(np.exp(zp)), residuo(np.exp(zm))
+                    if rp is None or rm is None:
+                        ok = False
+                        break
+                    J[:, j] = (rp - rm) / (2 * d)
+                if not ok:
+                    break
+                try:
+                    paso = np.linalg.solve(J, -f)
+                except np.linalg.LinAlgError:
+                    break
+                a, mejorado = 1.0, False
+                for _ in range(40):
+                    vn = v * np.exp(a * paso)
+                    fn = residuo(vn)
+                    if fn is not None and np.max(np.abs(fn)) < np.max(np.abs(f)):
+                        v, f, mejorado = vn, fn, True
+                        break
+                    a *= 0.5
+                if not mejorado:
+                    break
+            if np.max(np.abs(f)) > TOL_MU:
+                continue
+            nl, nv = fases_de(v)
+            if nl.min() <= 0 or nv[kv].min() <= 0:
+                continue
+            if nv.sum() <= 1e-12 * nz.sum() or nl.sum() <= 1e-12 * nz.sum():
+                continue
+            return [("liquido", nl), ("vapor", nv)]
+        return None
+
     def _res_partes(self, T, P, tipos, partes, idx):
         """max |mu_i^a - mu_i^b|/(R T) entre las fases dadas como cantidades (inf si alguna no es positiva)."""
         if any(p.min() <= 0 for p in partes):
@@ -966,8 +1295,14 @@ class Sistema:
         if len(estado.fases) < 2:
             return 0.0
         RT = R * estado.T
-        ref = estado.fases[0].mu[idx]
-        return float(max(np.max(np.abs(f.mu[idx] - ref)) for f in estado.fases[1:]) / RT)
+        # The equality of potentials is a condition only for species present in BOTH phases. A non-volatile
+        # species is absent from the vapour, so it has no such condition and its mu there is nan: the comparison
+        # runs over the common support (F8b). Without a vapour phase, or without such a species, idx is unchanged.
+        comun = idx
+        if self.no_volatiles and any(f.tipo == "vapor" for f in estado.fases):
+            comun = self._idx_vapor(idx)
+        ref = estado.fases[0].mu[comun]
+        return float(max(np.max(np.abs(f.mu[comun] - ref)) for f in estado.fases[1:]) / RT)
 
     def _empaquetar(self, espec, T, P, n, idx, fases):
         objs = []
@@ -980,16 +1315,26 @@ class Sistema:
             x = nf / nf.sum()
             dissolved = sum(x[k] for k, i in enumerate(idx) if i in self.gases)
             if self.gases:
-                from core.termodinamica.permanent_gases import DILUTE_LIMIT
-                if dissolved > DILUTE_LIMIT:
+                # the limit of the linear law, the smallest of those the present solutes declare (F8c: a pair may
+                # carry one of its own, as CO2 in water does; the others use the module's DILUTE_LIMIT)
+                limite = min((self.gases[i].limite_dilucion for i in idx if i in self.gases), default=math.inf)
+                if dissolved > limite:
                     raise FueraDeAlcance("no_soportado", f"The liquid holds a mole fraction {dissolved:.3g} of dissolved "
-                                         f"gas, above the {DILUTE_LIMIT:g} limit of the linear Henry law.",
+                                         f"gas, above the {limite:g} limit of the linear Henry law.",
                                          limite_dilucion=True)
             dens.append(float(np.sum(x * self.M[idx]) / np.sum(x * self.vL[idx])))
         orden_l = sorted(range(len(liqs)), key=lambda k: -dens[k])
         for t, nf in fases:
             if t == "vapor":
-                objs.append(self.fase("vapor-1", "vapor", T, P, nf, idx))
+                # A vapour that holds a non-volatile species is impossible: its amount vector carries an exact
+                # zero there and the phase is built over the volatile part of the index, so x is published as a
+                # true zero instead of a logarithm of an invented trace (F8b).
+                iv = self._idx_vapor(idx)
+                if len(iv) != len(idx):
+                    pos = {i: k for k, i in enumerate(idx)}
+                    objs.append(self.fase("vapor-1", "vapor", T, P, np.asarray(nf)[[pos[i] for i in iv]], iv))
+                else:
+                    objs.append(self.fase("vapor-1", "vapor", T, P, nf, idx))
         for pos, k in enumerate(orden_l):
             objs.append(self.fase(f"liquido-{pos + 1}", "liquido", T, P, liqs[k], idx))
         e = EstadoMezcla(especificacion=espec, T=T, P=P, especies=self.cas, n=np.asarray(n, dtype=float),
@@ -1002,6 +1347,7 @@ class Sistema:
     def P_saturacion(self, T, i):
         """P de coexistencia del componente puro i a T en este modelo (con Poynting)."""
         self._exigir_vapor("A pure-component saturation pressure")
+        self._exigir_volatil("A pure-component saturation pressure", [i])
         if i in self.gases:
             self._modelo_sub([i])      # a permanent gas alone has no saturation: rejected with its reason
         e = self.esp[i]
@@ -1013,6 +1359,15 @@ class Sistema:
         """lado: fase ya conocida por quien llama (busqueda isobara a un lado de Tsat(P)). Sin el, dentro de la
         banda |P/Pe - 1| <= 1e-6 el TP es ambiguo y se rechaza; con el, se evalua esa fase (bien definida)."""
         i = idx[0]
+        if i in self.no_volatiles:
+            # A non-volatile species alone: the liquid is the only phase it has in this engine, so there is no
+            # saturation pressure to place T against and no vapour to compare its tangent plane with. The same
+            # single admission rule let it in (F9-R3), and its pure limit is that liquid, declared as such.
+            e = self._empaquetar(espec, T, P, n, idx, [("liquido", n[idx])])
+            e.verificaciones["equilibrio"] = (0.0, TOL_MU, "una fase")
+            e.estabilidad = {"tm_min": math.inf, "pruebas": 0, "candidatas": ["liquido"], "tm_nueva": math.inf,
+                             "sin_vapor": self.esp[i].no_volatil}
+            return e
         Pe = self.P_saturacion(T, i)
         if lado is None and abs(P / Pe - 1.0) <= 1e-6:
             raise FueraDeAlcance("saturacion", f"Componente puro en saturación a {T:.6g} K (Psat = {Pe:.9g} Pa): T y "
@@ -1352,7 +1707,9 @@ class Sistema:
             e = self._uv_saturado(U, V, n, idx[0])
             if e is not None:
                 return e
-        if self.gases:
+        if self.gases and self.paquete.liquido == "henry":
+            # the trace start assumes ONE solvent (core/mezclas.py, _uv_trazas); the solvent-plus-solute package
+            # may hold several, so it takes the general route
             e = self._uv_trazas(U, V, n)
             if e is not None:
                 return e

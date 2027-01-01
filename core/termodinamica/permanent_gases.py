@@ -34,6 +34,15 @@ Data (every record states its source and range; a pair without a record is rejec
 
 Domain. Ideal vapour (the common 1e2-5e5 Pa window), linear Henry law: the dissolved gas must stay below
 DILUTE_LIMIT as a mole fraction, and a state without the solvent is rejected because Henry's law then has no solvent.
+
+CARBON DIOXIDE (F8c, 31 December 2026) is a dissolved SOLUTE here, not a permanent gas. Its critical temperature
+is 304.13 K, inside the 303-308 K window of the fermenter, so the premise of this module's first paragraph does
+not hold for it: it has a pure liquid on one side of that window and none on the other, and a Raoult reference
+would be discontinuous across it. The Henry reference is continuous through it, so CO2 gets exactly the same
+g*, h*, s* functions as N2 and O2, from its own IAPWS G7-04 record. It is deliberately kept OUT of `GASES`, which
+is what admits a species to the package `ideal-gas-henry`: that package states it holds permanent gases, and
+adding a condensable species to it would widen a published package instead of building a new one. `SOLUTES` is
+the wider mapping the solvent-plus-solute package of `core/mezclas.py` uses, and `GASES` is a subset of it.
 """
 
 import math
@@ -46,6 +55,7 @@ R, T0, P0 = datos.R, datos.T0, datos.P0
 WATER = "7732-18-5"
 NITROGEN = "7727-37-9"
 OXYGEN = "7782-44-7"
+CARBON_DIOXIDE = "124-38-9"
 DILUTE_LIMIT = 1e-3        # largest total mole fraction of dissolved gas for which the linear law is used
 
 # IAPWS G7-04, eq. 4 and table 1 (H2O): ln(p1*/p_c) = T_R^-1 sum a_i tau^b_i
@@ -53,14 +63,29 @@ _TC, _PC = 647.096, 22.064e6
 _SATURATION = ((-7.85951783, 1.0), (1.84408259, 1.5), (-11.7866497, 3.0), (22.6807411, 3.5), (-15.9618719, 4.0),
                (1.80122502, 7.5))
 
-GASES = {NITROGEN: "nitrogen", OXYGEN: "oxygen"}
+GASES = {NITROGEN: "nitrogen", OXYGEN: "oxygen"}          # permanent gases: the species of `ideal-gas-henry`
+SOLUTES = {**GASES, CARBON_DIOXIDE: "carbon dioxide"}    # every species with a Henry record (see the docstring)
 _HENRY_SOURCE = "IAPWS G7-04 (2004), eq. 3 and table 2"
 _VOLUME_SOURCE = "Harvey, Kaplan and Burnett, Int. J. Thermophys. 26 (2005) 1495, eq. 10 and table IV at 25 degC"
+_VOLUME_SOURCE_CO2 = ("Paulechka, Blokhin and Kazakov, J. Chem. Thermodyn. 160 (2021) 106499 (recommended value of "
+                      "the partial molar volume of CO2(aq) at infinite dilution, 33.8 cm3/mol at 298.15 K); Moore, "
+                      "Battino, Rettich, Handa and Wilhelm, J. Chem. Eng. Data 27 (1982) 22 give 33.9 cm3/mol")
 # (gas, solvent) -> (A, B, C, T_min, T_max, v_inf [m3/mol])
 PAIRS = {
     (NITROGEN, WATER): (-9.67578, 4.72162, 11.70585, 278.12, 636.46, 33.75e-6),
     (OXYGEN, WATER): (-9.44833, 4.43822, 11.42005, 274.15, 616.52, 30.7e-6),
+    (CARBON_DIOXIDE, WATER): (-8.55445, 4.01195, 9.52345, 274.19, 642.66, 33.8e-6),
 }
+# Source of v_inf per pair; the default is the N2/O2 fit of Harvey, Kaplan and Burnett.
+_VOLUME_SOURCES = {(CARBON_DIOXIDE, WATER): _VOLUME_SOURCE_CO2}
+# Largest mole fraction of the solute for which the linear Henry law is used, per pair. The default DILUTE_LIMIT
+# covers the permanent gases of `ideal-gas-henry`, whose partial pressures in that package stay near air's.
+# CO2 in water: the point checked against published data here is 101.3 kPa, where the record gives x = 6.117e-4
+# (0.0340 mol/kg, tests/test_solvent_solute_package.py). The fermenter runs to 2 bar, where 303 K gives
+# x = 1.04e-3, so the law is used up to about 1.7 times the checked partial pressure. The limit below stops it at
+# roughly 4 bar of CO2. DECLARED, NOT VERIFIED: no measurement of the curvature of the CO2-water line above
+# 101.3 kPa was read here, so everything above that pressure is an extrapolation of the linear law (roadmap F8c).
+DILUTE_LIMITS = {(CARBON_DIOXIDE, WATER): 2e-3}
 
 
 def _ln_saturation(T):
@@ -88,6 +113,13 @@ class DissolvedGas:
     cp: tuple               # (a0..a4), cp/R = sum a_k T^k
     T_cp: tuple             # K
     fuente_cp: str
+    # Declared only where the pair has a limit of its own (CO2); None means the module's DILUTE_LIMIT. It stays
+    # None for N2 and O2, and `dataclasses.asdict` drops None fields, so their package fingerprints are unchanged.
+    dilute_limit: float = None
+
+    @property
+    def limite_dilucion(self):
+        return DILUTE_LIMIT if self.dilute_limit is None else self.dilute_limit
 
     # the catalog's own ideal-gas integrals (they read only self.cp): one reference formula for every package
     cp_ig = datos.Especie.cp_ig
@@ -137,7 +169,9 @@ def dissolved_gas(cas, solvent):
     with datos.CARGA_DATOS:
         c = heat_capacity.Cp_data_Poling.loc[cas]
         molar_mass = identifiers.MW(cas) * 1e-3
-    return DissolvedGas(cas, GASES[cas], solvent, molar_mass, volume, _VOLUME_SOURCE, (A, B, C), (low, high),
+    return DissolvedGas(cas, SOLUTES[cas], solvent, molar_mass, volume,
+                        _VOLUME_SOURCES.get((cas, solvent), _VOLUME_SOURCE), (A, B, C), (low, high),
                         _HENRY_SOURCE, tuple(float(c[k]) for k in ("a0", "a1", "a2", "a3", "a4")),
                         (float(c.Tmin), float(c.Tmax)),
-                        "Poling, Prausnitz and O'Connell 5th ed., appendix A (chemicals Cp_data_Poling)")
+                        "Poling, Prausnitz and O'Connell 5th ed., appendix A (chemicals Cp_data_Poling)",
+                        DILUTE_LIMITS.get((cas, solvent)))

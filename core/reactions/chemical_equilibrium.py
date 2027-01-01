@@ -104,7 +104,8 @@ class PackagePhase:
 
     def __init__(self, sistema, tipo, source=None, anchor="gas"):
         from chemicals import reaction as rx
-        from core.catalogo import REGISTRO_SOLO_LIQUIDO
+        from core.catalogo import REGISTRO_SOLO_LIQUIDO, formacion_acuosa
+        from core.catalogo import no_volatil as cat_no_volatil
         if tipo == "vapor" and getattr(sistema, "solo_liquido", False):
             raise ChemicalEquilibriumError("LIQUID_ONLY_SYSTEM", "A liquid-only system has no vapour phase.",
                                            cas=list(sistema.cas))
@@ -115,11 +116,28 @@ class PackagePhase:
                                            "reference must be the tabulated liquid (anchor='liquid'), not the "
                                            f"ideal gas (anchor={anchor!r}).", cas=liquid_only, anchor=anchor,
                                            native_code="ESPECIE_SOLO_LIQUIDO")
+        # F8c: a NON-VOLATILE species (core.catalogo.REGISTRO_LITERATURA) has no vapour state at all, so a vapour
+        # phase over it is refused here with the package's own reason instead of reaching a nan potential.
+        no_volatiles = [c for c in sistema.cas if cat_no_volatil(c) is not None]
+        if tipo == "vapor" and no_volatiles:
+            raise ChemicalEquilibriumError(
+                "SPECIES_NOT_VOLATILE", f"{', '.join(no_volatiles)} has no vapour state: "
+                + cat_no_volatil(no_volatiles[0]), cas=no_volatiles, native_code="ESPECIE_NO_VOLATIL")
         self.sistema, self.tipo, self.cas, self.anchor = sistema, tipo, tuple(sistema.cas), anchor
-        refs = [formation_reference(c, source) for c in self.cas]
+        # F8c: an AQUEOUS SOLUTE whose formation data are a literature record of this repository is anchored on
+        # that record, converted to the mole-fraction standard state of the packages (core.catalogo), because it
+        # has no ideal-gas state for `formation_reference` to read. Every other species keeps its route unchanged.
+        acuosos = {c: r for c in self.cas if (r := formacion_acuosa(c)) is not None}
+        refs = [acuosos[c] if c in acuosos else formation_reference(c, source) for c in self.cas]
         self.Hf = np.array([r[0] for r in refs])
         self.S0 = np.array([r[1] for r in refs])
         gas_shift_T0 = self.Hf - T0 * self.S0
+        if anchor == "liquid" and acuosos:
+            raise ChemicalEquilibriumError(
+                "AQUEOUS_ANCHOR_REQUIRED",
+                f"{', '.join(sorted(acuosos))} is anchored on its aqueous formation record and has no tabulated "
+                "pure liquid: anchor='gas' keeps that record and the ideal-gas route of the other species.",
+                cas=sorted(acuosos), anchor=anchor)
         if anchor == "liquid":
             Hl = np.array([rx.Hfl(c) if rx.Hfl(c) is not None else np.nan for c in self.cas], dtype=float)
             Sl = np.array([rx.S0l(c) if rx.S0l(c) is not None else np.nan for c in self.cas], dtype=float)
