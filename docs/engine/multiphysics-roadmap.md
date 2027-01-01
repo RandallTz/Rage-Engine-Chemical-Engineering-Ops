@@ -1528,7 +1528,62 @@ At the published default (0.5 kg/s of a 15 % w/w mash at 303.15 K, 101.325 kPa, 
 
 **What the unit declares, and what is not certified.** The limits are in the catalog entry, so the person reads them beside the unit: the theoretical 0.511 g/g yield and the 5 to 10 % that real plants lose to cells, glycerol and acids; no growth balance and therefore no washout; the heat of fermentation about 14 % low because of the package's excess enthalpy; the Henry constant measured in pure water; the ideal dissolved sugar; the 303 to 308 K band of the kinetic constants; and the concentrations built on the volume of the region rather than on the liquid alone, which at the default moves the ethanol, the water and the outlet flow by less than 0.3 % and the temperature by less than 0.05 K, but the leftover sugar by 1.7 %, because that sugar is the small difference between what is fed and what reacts. Two of these are pending extensions rather than errors: **a reacting volume resolved by phase** (the contract's concentrations are amounts of the region over the volume of the region, and a package closure owns that volume, so an authored relation setting it to the liquid volume is refused as `competing_closure`), and **the reacting two-phase equilibrium limit** above. The independent review of the unit is pending, and **the unit is not published**: the attempt and what stopped it are in the next section.
 
-**The publication was attempted and is blocked by a fourth finding of the engine (1 January 2027).** `tools/templates/publish.py fermenter-glucose-ethanol` deduces, replays and lowers the unit in 20 s, the loaded unit and the same unit deduced again are identical in every compared row, and **44 of the 46 range ends solve in both the steady and the dynamic form**. No end is inactive, none is unexpectedly stopped. Four ends were refused, two of them for a reason inside the unit and two for a reason inside the engine:
+**The publication after the glucose work was merged (1 January 2027, `claude/fermenter-unit-542887` at `fa3481ad`).**
+With `claude/glucose-species-315122` (`f721c97c`) merged in, `tools/templates/publish.py fermenter-glucose-ethanol`
+deduces, replays and lowers the unit in 38 s, the loaded unit and the same unit deduced again are identical in every
+compared row, and **all 46 range ends now solve at steady state** (44 before the merge: the two that the seeded flash
+refused are solved). Nothing is inactive, nothing that is published as unused acts on the unit, and no end stops
+unexpectedly. **Two of the 46 dynamic runs are still refused**, and the reason is a new one:
+
+- The ends are the most water (`fermenter.mass2` 20 000 kg) and the least dissolved carbon dioxide
+  (`fermenter.mass4` 5 kg), as before, but the message is no longer about the seed: it is
+  `El equilibrio a T = 305.193 K (305.251 K), P = 101325 Pa no se certifica (tm -1.24e-09 (-1.71e-09), mu 0)`.
+  The equality of chemical potentials is exact (`mu 0`); what refuses the state is the tangent-plane test.
+- **What the state actually is.** Instrumenting `prueba_estabilidad` and `_mu_comun` at the refused point: the state is
+  a **single liquid** of 864 722 mol, x = (0.0277 ethanol, 0.9693 water, 0.00256 glucose, 0.000483 CO2), and the trial
+  phase that lowers the tangent plane is a **vapour of 94 % carbon dioxide** with tm = −1.71e-9. The liquid trial is the
+  trivial one (tm = −1.5e-16, composition equal to the liquid to 6e-15). So the mash at that instant is supersaturated
+  with carbon dioxide by 1.7e-9 of R T per mole: the run starts below saturation and has to make the **first bubble**
+  appear, and these two ends are exactly the states that start with every molecule of the gas dissolved.
+- **Why nothing is added.** `_minimizar_G` sends one liquid and one vapour beside a non-volatile species to
+  `_lv_no_volatil` (F8b). Instrumenting it over the refused run: of 18 calls, 14 return two phases and 4 return nothing.
+  Those that succeed find vapours of 1.39, 2.86 and 2.97 mol at 305.501 K and **0.52 mol at 305.295 K** (β = 6.1e-7);
+  at 305.251 K, the temperature the closure is converging to, it returns `None`. Its Newton is seeded at
+  β = 0.1, 1e-3, 1e-5, 0.5 and 1e-7 with no continuation between them, and it discards any answer with
+  `nv.sum() <= 1e-12·nz.sum()`. So the vapour it must find is **smaller than the smallest it can reach**, the caller
+  keeps the single liquid, and the certification refuses it at 1.7e-9 against `TOL_TM = 1e-9`.
+- **It is not a tolerance to be relaxed and not a range to be narrowed.** The supersaturation is real and the trial
+  phase is not the trivial solution; relaxing `TOL_TM` would certify a state the test knows is unstable. Narrowing is
+  no help either: the same refusal appears at 17 000 kg of water and at 12 kg of carbon dioxide, next to the default
+  (15 100 kg and 20 kg), which runs to the end, so no useful range excludes it.
+- **What the repair has to do.** `_lv_no_volatil` needs to reach a vapour fraction of 1e-7 and below: continuation in β
+  from a value where its Newton converges down to the incipient one, and a floor on the accepted amount that is a
+  declared property of the solver rather than `1e-12` of the mixture. The alternative, which the thermodynamics also
+  allows, is to let the package return the liquid **with a vapour of zero amount** at a bubble point it has located,
+  so that the phase set is right and the amount is what it is. This is work in `core/mezclas.py`, the file of the
+  glucose item, whose own review was open when this was found; it is not done here, and the fermenter is left
+  unpublished with the limit declared in its catalog entry. Every other gate of the publisher passes.
+
+**A hand check of the published ports, matter and energy (1 January 2027).** The default steady solution was read
+back from the ports of the publication plant and checked outside the engine, with the package's own molar masses
+(ethanol 0.04606844, water 0.01801528, glucose 0.18015588, CO2 0.0440095 kg/mol, whose `2·M1 + 2·M4 - M3` is exactly
+zero). Mash 0.5 kg/s at 303.15 K and 2 bar, 15 % w/w sugar; beer 0.467909 kg/s, vent 0.032091 kg/s, duty -26 000 W.
+
+| Check | Result |
+|---|---|
+| Total mass | in 0.500000000, out 0.500000000 kg/s, 2.8e-12 relative |
+| Extent from the sugar | 0.35792267 mol/s (64.48 g/s of sugar consumed of 74.96 g/s fed) |
+| Ethanol made against `2·ξ·M` | 6.5e-13 relative; carbon dioxide 4.3e-11 relative |
+| Water | made -2.7e-14 kg/s: the zero coefficient is exact |
+| Yield | 0.51142866 against the theoretical 0.51142866 kg ethanol per kg sugar |
+| Elements | C 1.3e-11, H 1.1e-13, O 2.5e-12 relative over 2.507, 52.181 and 26.082 mol/s |
+| Energy | feed -7 258 015.663 W, duty -26 000 W, outlets -7 284 015.663 W; in + duty - out = -1.3e-5 W, 1.7e-12 of the largest term |
+
+The duty is 72.64 kJ per mole of sugar, below the 86.9 kJ that this package's reaction releases, because the beer
+leaves 1.68 K above the mash and the vent carries its own enthalpy; the balance above closes with both of those in it.
+The vent is 96.6 % carbon dioxide by mass and carries 1.5 % ethanol, which is what a scrubber would recover.
+
+**The earlier attempt, before the merge (31 December 2026), and the seed defect it found.** `tools/templates/publish.py fermenter-glucose-ethanol` deduces, replays and lowers the unit in 20 s, the loaded unit and the same unit deduced again are identical in every compared row, and **44 of the 46 range ends solve in both the steady and the dynamic form**. No end is inactive, none is unexpectedly stopped. Four ends were refused, two of them for a reason inside the unit and two for a reason inside the engine:
 
 - **Two ends are the unit's own, and its published ranges were narrowed to exclude them.** Below 0.4 kg/s of mash the steady Newton finds no admissible sufficient-decrease step (the residence time lets the ethanol approach the concentration at which the rate stops, and the steady state is very stiff there), and below 8e-4 m² of outlet cross-section the level needed to drive the outlet grows beyond what the Newton reaches from the published initial state. Both bounds are declared with their reason in the catalog entry. They are honest publication bounds, not repairs.
 - **Two ends are refused by the engine, and narrowing does not avoid them.** With the initial water at 20 000 kg, or the initial dissolved carbon dioxide at 5 kg, the dynamic run ends with *The vapour chemical potential cannot include 50-99-7*. The call site is `core/mezclas.py`: the PH closure of the volume reaches `equilibrio_PH` → `equilibrio_isobaro` → `_isobaric_by_phase_amounts`, which builds the seed of its Newton with `_semilla_de` (about line 2138), and that seed creates a **vapour phase over the whole index**, sugar included, so `_exigir_volatil` refuses. The flash's own phase split (`_idx_vapor`) and the vapour stability trial (`prueba_estabilidad`, which builds the trial on the face `y_nv = 0`) were both given the reduced index when D-glucose was admitted as a non-volatile species; this seed was not. It is reached only when the closure has to rebuild a two-phase seed during the integration, which is why the published default never meets it.
@@ -1543,6 +1598,38 @@ At the published default (0.5 kg/s of a 15 % w/w mash at 303.15 K, 101.325 kPa, 
 3. **Cut the plant at the fermenter** and let the user type the column's feed. Honest, but it gives up the drawn plant that the simulator promises.
 
 **Recommended: route 2**, because it needs no change to the connection rule and no new port semantics, and it is the honest physical picture. Route 1 should be revisited when per-port species sets are wanted for other reasons. Route 2 depends on the column stage (`claude/distillation-column-unit-17c225`) and on gap 3; neither was built here.
+
+**How the fermenter joins the column in a drawn plant: proposal, not built (1 January 2027).** The beer that leaves
+the fermenter is four species in the glucose package; the column units are two-substance units of ethanol and water.
+Sugar and carbon dioxide cannot enter them, and nothing should let them.
+
+- **The guard is already there, and it gives the reason.** `_fit` in `backend/plant_calculation.py` (about line 257)
+  compares the package id and version of the plant with the ones each published unit carries, and subtracts the unit's
+  CAS set from the species that reach the block, so a two-substance column behind the fermenter is rejected with *It
+  does not cover glucose, carbon dioxide*. `_reaching` already adds the product species of a `fermenter` block to what
+  travels downstream. So the drawing cannot connect them by accident today, and that behaviour stays.
+- **Why zero sugar is not an answer.** A certificate covers the species set and the package it was tested on, not the
+  amounts in one stream. A two-substance column may not receive the beer even with the sugar at zero, because nothing
+  in the published document says what that unit does with a species it never carried. The honest join has the foreign
+  species either **in** the receiving unit or **out** through a port of its own.
+- **Recommended: publish the separation train on the same four species and the same package** (route 2 of the
+  31 December note, unchanged). The physics is what a distillery does: the sugar is non-volatile, stays in the liquid
+  and leaves in the bottoms; the carbon dioxide is a permanent gas that leaves overhead with the vent. No connection
+  rule changes, and the two-substance units stay as they are for plants without sugar. Its cost is deduction and
+  publication time per unit, and one prerequisite that this item has just measured: **a column on this package will
+  meet the incipient-vapour refusal above on its own stages**, because a stage near the bubble point is exactly that
+  state. The solver repair comes first, or the column's top stages will be refused the way these two ends are.
+- **A degasser is useful but is not the join.** A vented drum published for the four species, between the fermenter and
+  the column, takes the carbon dioxide out through a real port and leaves a liquid of three species. It removes one
+  foreign species of the two; the sugar stays, so a two-substance column is still refused. It is worth publishing for
+  the plant's own sake (the vent is 97 % carbon dioxide and carries 1.5 % of the ethanol by mass, which a scrubber
+  would recover), not as a way around the species rule.
+- **What is refused: an adapter that drops species.** A stream unit that takes four species and delivers two, with the
+  rest simply gone, would close no balance and would take matter out of the drawing without a port. It is not
+  proposed, and `_fit` should keep refusing it.
+- **Order of work:** repair the incipient vapour in `core/mezclas.py`; publish the fermenter; deduce and publish the
+  column on the four-species package; only then draw fermenter → degasser → column, and check the plant's own matter
+  and energy closure end to end.
 
 **The Henry constant is for pure water: what gap 3 must declare, and what is still unmeasured (31 December 2026).** The IAPWS G7-04 correlation gives `k_H` of CO2 in **pure water**. A fermenter broth is water with up to about 10 % w/w ethanol, and CO2 is markedly more soluble in ethanol than in water, so the package must state what it assumes for the mixed solvent. The usual form, and the one that fits the proposed solvent-basis package, is the mixed-solvent rule `ln k_H(mix) = Σ x'_j ln k_H,j` over the solute-free solvent composition (Krichevsky; O'Connell and Prausnitz), which needs a Henry record for CO2 in ethanol beside the one in water and reduces to the pure-water value as the ethanol fraction goes to zero. **Its size was not measured here**, and no number for it should be written from memory. The measurements that settle it, and that gap 3 must read rather than cite at second hand: Dalmolin et al., *Fluid Phase Equilibria* **245** (2006) 193, DOI 10.1016/j.fluid.2006.04.017, which measured CO2 in water, in ethanol and in their mixtures from 288 to 323 K up to 6 atm and reported excess Henry constants (paywalled at the time of writing); and Tokunaga, *J. Chem. Eng. Data* (1975), solubilities of oxygen, nitrogen and carbon dioxide in aqueous alcohol solutions. Two open sources were checked and do **not** contain a usable value: the molecular-simulation paper arXiv:0904.4793 (its tables could not be read from the PDF) and *Sci. Rep.* **16** (2026) 25168, DOI 10.1038/s41598-025-16266-0, which is a high-pressure equation-of-state study whose only near-ambient water–ethanol item is a prediction at 50 % ethanol and 298.15 K that the paper itself says has no experimental data to validate it. Until a value is read from one of the two measurement sources, the package must either carry only the pure-water record and declare the mixed solvent as an **unquantified** assumption, or refuse above a declared ethanol fraction.
 

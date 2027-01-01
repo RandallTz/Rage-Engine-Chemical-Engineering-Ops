@@ -207,9 +207,12 @@ FERMENTER_LIMITS = [
     'The heat of fermentation that the energy balance reports is about 14 % below the published value (-86.9 against -101.28 kJ/mol, Gonzalez-Hernandez et al. '
     '2024). The whole gap is the partial excess enthalpy of ethanol at infinite dilution in water, which UNIFAC Dortmund gives as -3.7 kJ/mol instead of the '
     'measured -11.3 kJ/mol. This is a property limit of the package; do not correct the duty by hand.',
-    'The Henry constant of carbon dioxide is measured in pure water (IAPWS G7-04). Its change with up to about 10 % w/w ethanol is not quantified here: the '
-    'measurements that would settle it (Dalmolin et al. 2006; Tokunaga 1975) were not available, so the solubility of carbon dioxide in the mash carries that '
-    'unmeasured assumption.',
+    'The Henry constant of carbon dioxide is measured in pure water (IAPWS G7-04), and the mash is neither pure nor water. Two effects on it are ignored, both '
+    'unquantified here. The ethanol, up to about 10 % w/w, raises the solubility of carbon dioxide: the measurements that would settle it (Dalmolin et al. 2006; '
+    'Tokunaga 1975) were not available. The dissolved sugar, 10 to 20 % w/w of the mash, lowers it, as any dissolved non-electrolyte does, by taking part of the '
+    'water out of the solvent; no measurement of that salting-out for glucose and carbon dioxide was available either. The two move the solubility in opposite '
+    'directions and nothing here says that they cancel. So the dissolved carbon dioxide, the vent flow and the vessel pressure carry that assumption, and the '
+    'gas is the species whose amount is least certain in this unit.',
     'Dissolved glucose is an ideal solute in mole fraction: that misses the published water activity by 0.03 % at 10 % w/w, 0.16 % at 20 % and 0.53 % at 30 %.',
     'The published kinetic constants hold at 303 to 308 K and the literature record of D-glucose at 293.15 to 313.15 K; the rate carries no temperature factor, '
     'so outside that band the unit is not valid even where it solves.',
@@ -217,9 +220,13 @@ FERMENTER_LIMITS = [
     'reacting volume resolved by phase is a pending extension of the kinetic contract. At the default the vapour is 0.22 % of that volume, which moves the '
     'ethanol, the water and the outlet flow by less than 0.3 % and the temperature by less than 0.05 K, but the leftover sugar by 1.7 %, because it is the '
     'small difference between what is fed and what reacts.',
-    'The unit is NOT published yet, and therefore not certified: the publisher solves 44 of its 46 range ends in both forms, but the dynamic run at some initial '
-    'states is refused by the engine itself, because the seed of the isobaric flash builds a vapour that holds the sugar, which has no vapour pressure. The '
-    'finding is recorded in the roadmap; until it is fixed, use the unit knowing that a run may stop with that message.',
+    'The unit is NOT published yet, and therefore not certified: the publisher solves all 46 of its range ends at steady state, and the dynamic run at two of '
+    'them (the most water, 20 000 kg, and the least dissolved carbon dioxide, 5 kg) is refused by the engine itself. The cause is no longer the seed '
+    'of the flash, which the glucose work repaired: at those states the mash starts below saturation, so the run has to make the first bubble of carbon dioxide '
+    'appear, and right at that bubble point the package asks for a vapour whose amount is about a millionth of the liquid. Its liquid-vapour solver with a '
+    'non-volatile species finds such a vapour down to about 0.5 mol in 865 000, and below that returns nothing, while the tangent-plane test still refuses the '
+    'liquid alone (it is supersaturated by 1.7e-9 of R T per mole). The finding and its numbers are recorded in the roadmap; until it is repaired, a run that '
+    'starts below saturation may stop with that message, and a run that starts with its carbon dioxide already in a vapour does not meet it.',
     'The liquid outlet carries the leftover sugar and the dissolved carbon dioxide, so it can only feed units published for these same four species, this same '
     'package and this same formation reference; never the two-species ethanol-water units.',
     'The steady state is not unique. The substrate-inhibition factor makes the rate fall again at high sugar, so these balances '
