@@ -334,6 +334,73 @@ def azeotrope(properties, light=0):
     return float(brentq(difference, low, high, xtol=1e-12)) if difference(low) > 0 > difference(high) else None
 
 
+def distillate_for(purity, rich, begin, least):
+    """(the largest distillate with that purity or None, the highest purity when it is lower and was found between two others, or None).
+
+    `rich(distillate)` is the purity of any column whose feed may depend on its own products, or None without a steady state. As in
+    `with_purity`, the purity rises with the distillate and then falls. `begin` is where to look first and `least` the smallest distillate."""
+    from scipy.optimize import brentq, minimize_scalar
+    known, step = {}, 1.3
+
+    def at(amount):
+        if amount not in known:
+            known[amount] = rich(amount)
+        return -1. if known[amount] is None else known[amount]
+
+    class Met(Exception):
+        pass
+    for _ in range(5):
+        if at(begin) >= 0. or begin < least:
+            break
+        begin /= 2.
+    if at(begin) < 0.:
+        return None, None
+    # Up while the purity is enough or still rises; down only when it is not enough there.
+    last, amount = begin, begin * step
+    while at(amount) >= 0. and (at(amount) >= purity or at(amount) > at(last)):
+        last, amount = amount, amount * step
+    last, amount = begin, begin / step
+    while max(map(at, list(known))) < purity and last > least and at(amount) > at(last):
+        last, amount = amount, max(amount / step, least)
+    row = sorted(known)
+    top = max(row, key=at)
+    if at(top) < purity:
+        place = row.index(top)
+        if not 0 < place < len(row) - 1 or min(at(row[place - 1]), at(row[place + 1])) < 0.:
+            return None, None
+
+        def fall(s):
+            value = at(math.exp(s))
+            if value >= purity:
+                raise Met
+            return -value
+        try:
+            minimize_scalar(fall, bounds=(math.log(row[place - 1]), math.log(row[place + 1])), method='bounded', options={'xatol': 3e-3})
+        except Met:
+            pass
+        top = max(known, key=at)
+        if at(top) < purity:
+            return None, at(top)
+    low = max(a for a in known if at(a) >= purity)
+    high = min((a for a in known if a > low), default=None)
+    for _ in range(8):
+        if high is None or at(high) >= 0.:
+            break
+        middle = 0.5 * (low + high)         # no steady state there: look for one with less distillate
+        low, high = (middle, high) if at(middle) >= purity else (low, middle)
+    if high is None or at(high) < 0.:
+        return None, None
+
+    def gap(amount):
+        if at(amount) < 0.:
+            raise ColumnError('not_found', 'No steady state of the column was found with these data.')
+        return at(amount) - purity
+    try:
+        return float(brentq(gap, low, high, xtol=1e-10 * high, rtol=1e-10)), None
+    except ColumnError:
+        return None, None
+
+
 def with_purity(column, properties, purity, light=0, near=None, least=0.):
     """The column whose distillate has the mole fraction `purity` of component `light`, with the most distillate that allows it.
 

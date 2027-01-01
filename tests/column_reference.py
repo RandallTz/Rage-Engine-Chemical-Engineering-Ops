@@ -94,9 +94,9 @@ def azeotrope(P):
     return brentq(lambda x: np.subtract(*np.log(k_values(bubble(x, P), x, P))), .5, .99, xtol=1e-12)
 
 
-def column(n, nf, F, z, TF, reflux, P=101325., *, distillate=None, duty=None, subcooling=.1, near=None):
-    """F mol/s of a liquid with mole fraction z at TF; `distillate` in kg/s or `duty` of the reboiler in W. `near`: the `state` of a similar column, to begin there."""
-    hF = F * liquid(TF, z, P)
+def column(n, nf, F, z, TF, reflux, P=101325., *, P_feed=None, distillate=None, duty=None, subcooling=.1, near=None):
+    """F mol/s of a liquid with mole fraction z at TF and P_feed (that of the column when it is not given); `distillate` in kg/s or `duty` of the reboiler in W. `near`: the `state` of a similar column, to begin there."""
+    hF = F * liquid(TF, z, P if P_feed is None else P_feed)
     amount = lambda y: distillate / (y * MOLAR[0] + (1 - y) * MOLAR[1])
 
     def profile(u):

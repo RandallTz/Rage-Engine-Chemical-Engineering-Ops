@@ -14,7 +14,9 @@ steady state, with its reason; the heat duty that gives a wanted temperature; a 
 the values where the solver starts. The solver still decides: whatever is not known is not checked, and the result is always
 the one of the Engine.
 """
+from collections import OrderedDict
 from dataclasses import dataclass
+import json
 import math
 
 import numpy as np
@@ -31,7 +33,10 @@ FAR = 2.             # times outside the published flow range
 ROUNDS = 80          # times around the recycles
 CLOSED = 1e-11       # relative change around the recycles that is a converged one; ACCEPTED when the rounding of the flash allows no better
 ACCEPTED = 1e-8
+LOOSE = 1e-9         # the same while the distillate that gives a purity is being found
 FOLLOWED = ('mixer', 'splitter', 'distillation_column')      # with one of these the solver needs a start for every unit
+
+_FOUND = OrderedDict()      # the distillates found for the purities inside recycles, by the data of their plants
 
 
 @dataclass(frozen=True)
@@ -95,7 +100,22 @@ class _Walk:
         # Only then the composition after a reactor matters; otherwise a bound is enough and costs nothing.
         self.exact = bool(recycles or wanted) or any(plant.blocks[b]['kind'] in FOLLOWED for b in chosen)
         self.streams, self.duty, self.inside, self.memory, self.trouble, self.reactors, self.last, self.columns, self.held = {}, {}, {}, {}, {}, {}, {}, {}, {}
+        self.instead, self.near, self.searching = {}, {}, False     # the distillate that stands for a purity inside a recycle
         self.order = self._order()
+        self.around = {b for b in self.chosen if self._returns(b)} if recycles else set()
+
+    def _returns(self, identity):
+        """Whether something that leaves a block comes back to it."""
+        seen, ahead = set(), [identity]
+        while ahead:
+            at = ahead.pop()
+            for row in self.plant.connections:
+                if row['from']['block'] == at and row['to'].get('block') not in seen | {None}:
+                    if row['to']['block'] == identity:
+                        return True
+                    seen.add(row['to']['block'])
+                    ahead.append(row['to']['block'])
+        return False
 
     def _order(self):
         """The blocks from the raw materials down, with the recycles cut."""
@@ -218,14 +238,22 @@ class _Walk:
         place = lambda key: 'conditions.' + field[key] if key in field else key
         names = [c['name'] for c in unit['components']]
         self.columns.pop(identity, None)
+        asked = data if identity not in self.instead else {**{k: v for k, v in data.items() if k != plant_column.PURITY}, plant_column.DISTILLATE: self.instead[identity]}
         try:
-            profile = plant_column.design(unit, data, liquid.moles, liquid.enthalpy, names)
+            profile = plant_column.design(unit, asked, liquid.moles, liquid.enthalpy, names, self.near.get(identity))
         except plant_column.NoColumn as error:
-            findings.of_block(block, 'wrong', error.code, place(error.field), str(error))
-            raise _NoState(str(error)) from error
+            code, key, text = error.code, error.field, str(error)
+            if identity in self.around and plant_column.PURITY in data and key in plant_column.GIVEN and code != 'azeotrope':
+                # It was said of the feed of one round, which is not the one of the closed recycle.
+                code, key, text = 'purity_not_reached', plant_column.PURITY, plant_column.not_in_recycle(names)
+            findings.of_block(block, 'wrong', code, place(key), text)
+            raise _NoState(text) from error
         if profile is None:
             return {}
-        beyond = plant_column.outside(unit, data, profile, names)
+        if identity in self.instead:
+            self.near[identity] = profile
+        # Inside a recycle the ranges are judged with the feed of the closed one, not with that of a round.
+        beyond = [] if identity in self.around and isinstance(findings, _Draft) else plant_column.outside(unit, data, profile, names)
         for key, text in beyond:
             findings.of_block(block, 'wrong', 'out_of_range', place(key), text)
         if beyond:
@@ -236,6 +264,9 @@ class _Walk:
         for port, moles, T in (('liquid', profile.bottoms, float(profile.T[-1])), ('second', profile.distillate, profile.reflux_temperature)):
             caloric = bridge.phase_caloric(package, species, T, pressure, list(map(float, moles)))
             out[port] = Liquid(float(moles @ weights), dict(zip(species, map(float, moles))), float(np.dot(caloric['v_partial'], moles)), caloric['H'])
+        self.columns[identity] = profile
+        if self.searching:
+            return out
         _, drop, level = plant_column.start(1, unit, data, profile)
         for ok, port, key in ((level > 0, 'bottoms', discharge('liquid')), (drop > 0, 'distillate', discharge('second'))):
             if not ok:
@@ -243,11 +274,11 @@ class _Walk:
                 findings.of_block(block, 'wrong', 'no_liquid_level' if port == 'bottoms' else 'split_not_possible', 'conditions.pressure',
                                   f'Its {port} would have to flow from {show(pressure, "Pa")} into {show(data.get(key, pressure), "Pa")}{" in " + against if against else ""}, and its stages would '
                                   f'{"empty" if data.get(key, pressure) < pressure else "not push it there"}. Give both the same pressure.')
-        self.columns[identity] = profile
         self.duty[identity] = profile.reboiler_heat
         if plant_column.DUTY not in data:
             findings.of_block(block, 'note', 'duty_found', place(next(k for k in plant_column.GIVEN if k in data)), f'A reboiler duty of {show(profile.reboiler_heat, "W")} gives it.')
-        other = plant_column.twice(unit, data, profile, names)
+        # Inside a recycle the other one would have another feed, so nothing is said of it.
+        other = None if identity in self.around else plant_column.twice(unit, data, profile, names)
         if other:
             findings.of_block(block, 'note', 'two_solutions', place(plant_column.PURITY), other)
         return out
@@ -412,16 +443,76 @@ class _Walk:
 
         moles = np.concatenate([np.arange(a, b - 1) for a, b in zip(cut, cut[1:])])
         # From empty recycles first. A unit without a state then can have one with more liquid, so all that enters the plant is tried too.
-        stuck = None
-        for start in (lambda: np.zeros(cut[-1]), lambda: self._everything(rows, species, fresh, energy)):
-            x = start()
-            if x is None:
-                break
-            found, reason = self._rounds(around, x, moles, species, cut)
-            if found is not None or reason:
-                return found, reason
-            stuck = stuck or self._stuck()
-        return None, stuck
+        begin = lambda: np.zeros(cut[-1]), lambda: self._everything(rows, species, fresh, energy)
+
+        def settle(starts, closed=CLOSED):
+            stuck = None
+            for start in starts:
+                x = start()
+                if x is None:
+                    break
+                found, reason = self._rounds(around, x, moles, species, cut, closed)
+                if found is not None or reason:
+                    return found, reason
+                stuck = stuck or self._stuck()
+            return None, stuck
+        asked = [b for b in self.order if b in self.around and plant_column.PURITY in self.values[b]]
+        if len(asked) == 1:
+            packed = lambda streams: np.array([v for i, own in zip(self.recycles, species) for v in (*(streams[i].moles[cas] / fresh for cas in own), streams[i].enthalpy / energy / fresh)])
+            met = self._purity(asked[0], begin, settle, packed)
+            if met is not None:
+                return met
+        return settle(begin)
+
+    def _purity(self, identity, begin, settle, packed):
+        """The closed recycles for a column inside them with a given purity. Its feed depends on its distillate, so the purity is a result of the closed
+        plant: the distillate that gives it is found around the whole recycle. None when it is not that what decides."""
+        unit, solved, first = self.chosen[identity], {}, []
+        species = tuple(c['cas'] for c in unit['components'])
+        light = math.fsum(r['flow'] / r['molarMass'] * r['moles'].get(species[plant_column.LIGHT], 0.) for r in self.raws.values() if r['flow'] and r.get('molarMass') and r['moles'] and None not in r['moles'].values())
+
+        def rich(amount):
+            self.memory.clear()
+            self.instead[identity] = amount
+            near = solved[min(solved, key=lambda a: abs(math.log(a / amount)))] if solved else None
+            if near:
+                self.near[identity] = near[1]
+            found, reason = settle(begin if near is None else (lambda: near[0],), LOOSE)
+            first.append(reason)
+            if found is None:
+                return None
+            profile = self.columns[identity]
+            solved[amount] = packed(found), profile
+            return float(profile.y[0, plant_column.LIGHT])
+        # The same plant is checked again after every change of its drawing, so what was found for it is kept.
+        key = json.dumps([identity, self.values, self.wanted, self.raws, self.recycles, [[row['id'], row['from'], row['to']] for row in self.plant.connections],
+                          {b: [u['id'], u.get('templateVersion'), u.get('certificate')] for b, u in self.chosen.items()}], sort_keys=True, default=str)
+        if key in _FOUND:
+            result, solved = _FOUND[key]
+        else:
+            self.searching = True
+            try:
+                result = plant_column.distillate_in_recycle(unit, self.values[identity], light, rich)
+            finally:
+                self.searching = False
+                self.memory.clear()
+            if solved:
+                _FOUND[key] = result, solved
+                while len(_FOUND) > 32:
+                    _FOUND.popitem(last=False)
+        if result is None or not result[0]:
+            self.instead.pop(identity, None)
+            self.near.pop(identity, None)
+            if result is None:
+                return None
+            if not solved and first and first[0]:       # another unit, or a recycle that accumulates whatever the distillate is
+                return None, first[0]
+            names = [c['name'] for c in unit['components']]
+            return None, [(self.plant.blocks[identity], 'wrong', 'purity_not_reached', 'conditions.distillate_purity', plant_column.not_in_recycle(names, result[1]))]
+        self.instead[identity] = result[0]
+        nearest = solved[min(solved, key=lambda a: abs(a - result[0]))]
+        self.near[identity] = nearest[1]
+        return settle((lambda: nearest[0],))
 
     def _everything(self, rows, species, fresh, energy):
         """Each recycle as large as all the raw materials together, or None when they are not known."""
@@ -434,7 +525,7 @@ class _Walk:
             x += [*(math.fsum(l.moles[cas] for l in liquids) / fresh for cas in own), math.fsum(l.enthalpy for l in liquids) / energy / fresh]
         return np.array(x)
 
-    def _rounds(self, around, x, moles, species, cut):
+    def _rounds(self, around, x, moles, species, cut, closed=CLOSED):
         """(streams, None) when what comes back is what went in; (None, reason) when it never is; (None, None) when a unit has no state on the way."""
         plain, points, changes, best, away = None, [], [], (math.inf, None), 0.
         for _ in range(ROUNDS):
@@ -449,7 +540,7 @@ class _Walk:
             error = np.max(np.abs(change)) / max(1., np.max(np.abs(x)))
             if error < best[0]:
                 best = error, dict(self._tears())
-            if error < CLOSED:
+            if error < closed:
                 break
             if np.sum(reached[moles]) > 1e4:
                 break

@@ -1424,7 +1424,7 @@ Findings, not repaired here: the published start of a unit is far from a mixture
 - **Start.** `backend/stage_column.py`, a module without imports of this project, solves the stages with property functions given by the caller and gives the start of every stage. The result shown is always the one of the Engine on the published units.
 - **Limit of this way:** a flowsheet has at most 64 units, and every stage counts.
 
-**Delivered (31 December 2026; independently reviewed, accepted with repairs; repaired the same day, see below; the repairs await the reviewer).** Two units are published and certified, `column-stage-ethanol-water` (39 ends of its ranges solved) and `total-condenser-ethanol-water` (42), and one assembly, `distillation-column-ethanol-water`, certified with six complete columns. `core` did not change; the nine earlier units keep their certificates and their recipes still give the same content. The equations come from the recorded operations: balances of each substance, of energy and of momentum, and the equilibrium of the package.
+**Delivered (31 December 2026; independently reviewed, accepted with repairs; repaired the same day, see below; a second look accepted the repairs for a column outside a recycle and asked for the last ones, which await the reviewer).** Two units are published and certified, `column-stage-ethanol-water` (39 ends of its ranges solved) and `total-condenser-ethanol-water` (42), and one assembly, `distillation-column-ethanol-water`, certified with six complete columns. `core` did not change; the nine earlier units keep their certificates and their recipes still give the same content. The equations come from the recorded operations: balances of each substance, of energy and of momentum, and the equilibrium of the package.
 
 | Check | Result |
 |---|---|
@@ -1455,6 +1455,17 @@ Found while building: the declared mass scale of the drum was 1 kg for a content
 | M1. A purity can belong to two columns | The one with more distillate, without saying so | The same choice, and a note with the distillate and the duty of both |
 | M2. Feed certified from 300 to 350 K | A feed at 85 °C, the liquid of a drum or the distillate of a column were "not tested there" | 300 to 375 K and 0.9 to 5 bar: every liquid up to its boiling point at the pressure of the column |
 | Low findings | A generic reason for a distillate close to the feed; a stream could collide with an inner name; up to five messages for one cause | The temperature of the reflux is named; inner names avoid those of the drawing; one message |
+
+*Second look at 81de1b4e (31 December 2026).* No change in `core`; the units and the assembly keep their certificates.
+
+| Finding | Before | After |
+|---|---|---|
+| H1b. Inside a recycle a purity was judged with the feed of one round | 8 % feed, 4 stages, reflux 1.5, half of the distillate returned: 61 to 63 % refused with "at most 60.7 %", the maximum of the fresh feed. 40 % feed with 60 % of the bottoms returned: 68 % refused | The distillate that gives the purity is searched around the closed recycle (`stage_column.distillate_for`), so 61, 63 and 68 % are solved and agree with an independent column whose recycle is closed by direct substitution. The maximum is that of the closed plant, 63.2 % in the first one, and does not move with the request |
+| M1b. Inside a recycle the other column of a purity was calculated with the feed of the first | A note with a distillate that gives another purity | No note there |
+| The reference took the feed at the pressure of the column | 0.001 K of difference for a feed at 3 bar | The reference takes the feed at its own pressure: within 1e-7 K at 372 K and 3 bar, and at 300 K and 5 bar |
+| L6, L7 | A refused purity was searched again at each recalculation; a distillate equal to the feed took 18 s and gave a generic reason | Refusals are kept like solutions; the distillate is compared with the feed to rounding |
+
+Two limits of this search. When the purity still rises at the smallest distillate, or the recycle does not close beside the best one, no maximum is stated and the distillate flow rate is advised. With two columns with a purity in the same recycle each one is judged with the feed of a round, as before; a refusal then says only that none was found.
 
 Limits: ethanol and water only, one liquid feed, one pressure, equilibrium stages without tray efficiency, no diameter or flooding, no coolant or steam, steady state only. Tests: `tests/test_stage_column.py`, `tests/test_plant_column.py`, `frontend/app/plants/verify_plants_column.mjs`; `python tools/templates/publish_assembly.py --check` reads the certificate.
 

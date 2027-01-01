@@ -78,18 +78,36 @@ def _molar(package, species, purity):
 
 
 @lru_cache(maxsize=64)
-def _solved(package, species, pressure, stages, feed_stage, reflux, moles, enthalpy, kind, value, least):
+def _solved(*asked):
+    """The profile, or the reason why there is none, which is also kept: a plant is checked again after every change of its drawing."""
+    try:
+        return _solve(*asked)
+    except stage_column.ColumnError as error:
+        return error.with_traceback(None)
+
+
+def _solve(package, species, pressure, stages, feed_stage, reflux, moles, enthalpy, kind, value, least, near=None):
     properties = Properties(package, species, pressure)
     column = stage_column.Column(stages, feed_stage, np.array(moles), enthalpy, reflux, SUBCOOLING)
     if kind == DUTY:
         return stage_column.with_reboiler_heat(column, properties, value)
     if kind == PURITY:
         return stage_column.with_purity(column, properties, value, LIGHT, least=least / _molar(package, species, value))
-    return stage_column.with_distillate(column, properties, value, bridge.molar_masses(package, species, True))
+    return stage_column.with_distillate(column, properties, value, bridge.molar_masses(package, species, True), near)
 
 
-def design(unit, data, moles, enthalpy, names):
-    """The profile of the column for {cas: mol/s} that enter with that enthalpy [W, reference of the package]."""
+def distillate_in_recycle(unit, data, light, rich):
+    """`stage_column.distillate_for` of a column whose feed depends on its products, in kg/s. `light`: mol/s of the light substance that enter the plant;
+    `rich(kg/s)`: the purity once the recycle is closed. None when a purity that no column passes is asked, which `design` explains."""
+    species, package, purity = tuple(c['cas'] for c in unit['components']), unit['packages'][0]['id'], data[PURITY]
+    limit = azeotrope(package, species, data[PRESSURE])
+    if limit is not None and purity >= limit or not light > 0:
+        return None
+    return stage_column.distillate_for(purity, rich, 0.7 * light / purity * _molar(package, species, purity), parameter(unit, DISTILLATE)['minimum'])
+
+
+def design(unit, data, moles, enthalpy, names, near=None):
+    """The profile of the column for {cas: mol/s} that enter with that enthalpy [W, reference of the package]. `near`: the one of a similar column, to begin there."""
     species, package = tuple(moles), unit['packages'][0]['id']
     kind = next((key for key in GIVEN if key in data), None)
     if kind is None or not {STAGES, FEED_STAGE, REFLUX} <= data.keys():
@@ -108,10 +126,14 @@ def design(unit, data, moles, enthalpy, names):
                                  '(the azeotrope), and no number of stages goes past it. Ask for less.', 'azeotrope')
         if value <= z:
             raise NoColumn(kind, f'Its feed already has {percent(z)} of {light}. Ask for a richer distillate.')
-    if kind == DISTILLATE and value >= float(weights @ n):
+    if kind == DISTILLATE and value >= float(weights @ n) * (1. - 1e-9):        # the same flow, to the rounding of its sum
         raise NoColumn(kind, f'It is fed with {show(float(weights @ n), "kg/s")}, so its distillate must be smaller than that.')
     try:
-        return _solved(package, species, pressure, int(data[STAGES]), int(data[FEED_STAGE]), data[REFLUX], n, enthalpy, kind, value, parameter(unit, DISTILLATE)['minimum'])
+        asked = package, species, pressure, int(data[STAGES]), int(data[FEED_STAGE]), data[REFLUX], n, enthalpy, kind, value, parameter(unit, DISTILLATE)['minimum']
+        found = _solved(*asked) if near is None else _solve(*asked, near)
+        if isinstance(found, stage_column.ColumnError):
+            raise found
+        return found
     except stage_column.ColumnError as error:
         near = f' About {show(error.detail["limit"], "W")} is the limit.' if 'limit' in error.detail else ''
         text = {'dry_top': 'This heat duty does not bring vapour to the top: the feed takes it to reach its boiling point. Give more heat.' + near,
@@ -119,6 +141,15 @@ def design(unit, data, moles, enthalpy, names):
                 'purity': f'With these stages and this reflux ratio its distillate reaches at most {percent(math.floor(1e3 * error.detail.get("best", 0.)) / 1e3)} of {light}, whatever the heat and the distillate. Add stages, raise the reflux ratio or ask for less.',
                 }.get(error.code, 'No steady state was found for these conditions. Change the reflux ratio, the stages or what is asked of the distillate.')
         raise NoColumn(kind, text, 'purity_not_reached' if error.code == 'purity' else 'column_not_possible') from error
+
+
+def not_in_recycle(names, best=None):
+    """Why a purity was not met by a column whose products come back to it."""
+    if best is None:
+        return ('No column with this purity was found with the liquid that comes back to it. That does not prove that there is none, because its feed changes with its distillate. '
+                'Give its distillate flow rate instead: the calculation then tells the purity.')
+    return (f'With these stages, this reflux ratio and what comes back to it, its distillate reaches at most {100 * math.floor(1e3 * best) / 1e3:.1f} % in moles of {names[LIGHT]}. '
+            'Add stages, raise the reflux ratio, change the recycle or ask for less.')
 
 
 def twice(unit, data, profile, names):

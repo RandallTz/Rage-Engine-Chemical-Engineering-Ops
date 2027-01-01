@@ -26,7 +26,7 @@ MASS = {'distillate_flow': (.08, 'kg/s')}
 
 @pytest.fixture(scope='module', autouse=True)
 def published(tmp_path_factory):
-    publish(tmp_path_factory.mktemp('units'), (*UNITS, 'two-phase-drum-ethanol-water'))
+    publish(tmp_path_factory.mktemp('units'), (*UNITS, 'two-phase-drum-ethanol-water', 'mixer-ethanol-water-process', 'splitter-ethanol-water-process'))
     folder = tmp_path_factory.mktemp('assemblies')
     publish_assembly.draft(folder)
     yield folder
@@ -189,6 +189,57 @@ def test_two_columns_in_series():
     assert column_plant.agrees(found), found
     found = column_plant.compare(seen, stages=3, feed_stage=1, reflux=1., distillate=.04, block='U', top='top2', bottom='bottom2', **column_plant.fed_by(seen, 'column-1-reflux'))
     assert column_plant.agrees(found) and not seen['notices'], (found, seen['notices'])
+
+
+@pytest.mark.parametrize('T,P', [(372., 3e5), (300., 5e5)])
+def test_the_feed_keeps_its_own_pressure(T, P):
+    case = dict(z=.08, stages=4, feed_stage=2, reflux=2., flow=.5, T=T)
+    _, seen, _ = column_plant.solve(column_plant.column(**case, P=P, distillate_flow=(.06, 'kg/s')))
+    found = column_plant.compare(seen, **case, P=P, distillate=.06)
+    assert found['temperature'] < 1e-7 and max(found[k] for k in ('liquid', 'vapour', 'flows')) < 1e-8 and found['heat'] < 1e-7, found
+
+
+ENRICHED, DILUTED = (.08, 4, 2, 1.5, 'distillate', .5), (.4, 4, 2, 1.5, 'bottoms', .6)
+
+
+@pytest.mark.parametrize('case,purity', [(ENRICHED, .61), (ENRICHED, .63), (DILUTED, .67), (DILUTED, .68)])
+def test_a_purity_inside_a_recycle(case, purity):
+    """The fresh feed alone allows 60.7 % in the first plant: what comes back is richer. Review of 81de1b4e."""
+    made, seen, _ = column_plant.solve(column_plant.recycled(*case, distillate_purity=(purity, '1')))
+    assert not [row for row in made['findings'] if row['code'] == 'two_solutions']
+    top = next(row for row in seen['streams'] if row['id'] == 'top')
+    assert abs(next(s['moleFraction'] for s in top['substances'] if s['substance'] == 'ethanol') - purity) < 1e-7
+    other = column_plant.closed_reference(*case, distillate=top['massFlow'])
+    own = next(row for row in seen['equipment'] if row['block'] == 'T')['column']
+    assert abs(other['xD'] - purity) < 1e-7 and abs(own['reboilerHeat'] / other['reboiler'] - 1) < 1e-6
+    # The one with more distillate: a little more gives less purity.
+    assert column_plant.closed_reference(*case, distillate=1.02 * top['massFlow'])['xD'] < purity
+
+
+def test_the_best_purity_inside_a_recycle():
+    asked = lambda part: column_plant.recycled(*ENRICHED, distillate_purity=(part, '1'))
+    texts = [refused(asked(part), 'purity_not_reached', 'conditions.distillate_purity') for part in (.64, .7)]
+    assert texts[0] == texts[1] and 'what comes back to it' in texts[0]         # the maximum does not move with what is asked
+    said = float(re.search(r'at most ([0-9.]+) %', texts[0])[1]) / 100
+    best = max(column_plant.closed_reference(*ENRICHED, distillate=d)['xD'] for d in (.11, .12, .125, .13, .135, .14, .15))
+    assert 0 <= best - said < 1.1e-3 and not column_plant.refusals(asked(said))
+    # When no maximum was found, none is said.
+    text = refused(column_plant.recycled(*DILUTED, distillate_purity=(.75, '1')), 'purity_not_reached', 'conditions.distillate_purity')
+    assert 'at most' not in text and 'whatever' not in text and 'distillate flow rate' in text
+
+
+def test_a_refused_purity_is_kept(monkeypatch):
+    from backend import stage_column
+    plants_ = column(given={'distillate_purity': (85, 'percent')}), column_plant.recycled(*ENRICHED, distillate_purity=(.7, '1'))
+    before = [column_plant.refusals(plant) for plant in plants_]
+    monkeypatch.setattr(stage_column, 'with_purity', lambda *a, **k: pytest.fail('searched again'))
+    monkeypatch.setattr(stage_column, 'distillate_for', lambda *a, **k: pytest.fail('searched again'))
+    assert [column_plant.refusals(plant) for plant in plants_] == before
+
+
+def test_a_distillate_equal_to_the_feed():
+    for flow in (.3, .5, .7):
+        assert 'smaller than that' in refused(column(flow=flow, given={'distillate_flow': (flow, 'kg/s')}), 'column_not_possible', 'conditions.distillate_flow')
 
 
 def test_one_cause_has_one_message():

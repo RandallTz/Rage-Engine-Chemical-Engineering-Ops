@@ -21,6 +21,37 @@ def column(z=.08, stages=10, feed_stage=6, reflux=3., flow=.5, T=330., P=101325.
             .stream('feed', 'raw', ('T', 'feed')).stream('top', ('T', 'distillate'), 'spirit').stream('bottom', ('T', 'bottoms'), 'residue')).units()
 
 
+def recycled(z, stages, feed_stage, reflux, product, part, **given):
+    """A mixer, a column and a splitter that sends `part` of a product ('distillate' or 'bottoms') back to the mixer."""
+    out, other = ('top', 'bottom') if product == 'distillate' else ('bottom', 'top')
+    return (fed(z).equipment('M', 'mixer', 'M-101')
+            .equipment('T', 'distillation_column', 'T-101', stages=(stages, '1'), feed_stage=(feed_stage, '1'), reflux_ratio=(reflux, '1'), **given)
+            .equipment('X', 'splitter', 'X-101', split_fraction=(part, '1')).stream('feed', 'raw', ('M', 'inlet1')).stream('mix', ('M', 'outlet'), ('T', 'feed'))
+            .stream(out, ('T', product), ('X', 'inlet')).stream(other, ('T', 'bottoms' if product == 'distillate' else 'distillate'), 'whole')
+            .stream('out', ('X', 'outlet1'), 'product').stream('back', ('X', 'outlet2'), ('M', 'inlet2'))).units()
+
+
+def closed_reference(z, stages, feed_stage, reflux, product, part, distillate, flow=.5, T=330., P=101325.):
+    """The independent column with the same recycle, closed by direct substitution: nothing of the plant is used."""
+    from scipy.optimize import brentq
+    R, back, near = reference, (0., 0., 0.), None       # mol/s of ethanol, mol/s in all, W
+    fresh = flow / (z * R.MOLAR[0] + (1 - z) * R.MOLAR[1])
+    for _ in range(200):
+        F = fresh + back[1]
+        x = (fresh * z + back[0]) / F
+        h = (fresh * R.liquid(T, z, P) + back[2]) / F
+        seen = R.column(stages, feed_stage, F, x, brentq(lambda t: R.liquid(t, x, P) - h, 290., 380., xtol=1e-11), reflux, P, distillate=distillate, near=near)
+        near = seen['state']
+        at, amount, hot = ('xD', 'D', seen['Treflux']) if product == 'distillate' else ('xB', 'B', seen['T'][-1])
+        y = seen[at]
+        n = part * seen[amount] / (y * R.MOLAR[0] + (1 - y) * R.MOLAR[1])
+        new = n * y, n, n * R.liquid(hot, y, P)
+        if max(abs(new[0] - back[0]), abs(new[1] - back[1])) < 1e-12 * F:
+            return seen
+        back = new
+    raise ValueError('The recycle of the reference was not closed.')
+
+
 def refusals(plant):
     return [row for row in plants.calculation(plant)['findings'] if row['severity'] != 'note']
 
@@ -41,11 +72,11 @@ def fed_by(seen, stream):
     return {'z': next(s['moleFraction'] for s in row['substances'] if s['substance'] == 'ethanol'), 'flow': row['massFlow'], 'T': row['temperature']}
 
 
-def compare(seen, z, stages, feed_stage, reflux, flow, T, distillate=None, duty=None, block='T', top='top', bottom='bottom'):
-    """The largest differences between a solved column of a plant and the independent one."""
+def compare(seen, z, stages, feed_stage, reflux, flow, T, distillate=None, duty=None, P=None, block='T', top='top', bottom='bottom'):
+    """The largest differences between a solved column of a plant and the independent one. `P`: the pressure of the feed, when it is not that of the column."""
     F = flow / (z * reference.MOLAR[0] + (1 - z) * reference.MOLAR[1])
     # The split of the condenser is by mass; the reflux and the distillate have the same composition, so it is also the one by moles.
-    other = reference.column(stages, feed_stage, F, z, T, reflux, distillate=distillate, duty=duty)
+    other = reference.column(stages, feed_stage, F, z, T, reflux, distillate=distillate, duty=duty, P_feed=P)
     own = next(row for row in seen['equipment'] if row['block'] == block)['column']
     part = lambda row, phase: next(s['moleFraction'] for s in row[phase]['substances'] if s['substance'] == 'ethanol')
     rows, largest = own['stages'], lambda pairs: max(abs(a - b) for a, b in pairs)
