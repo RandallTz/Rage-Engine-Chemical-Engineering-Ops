@@ -213,8 +213,15 @@ class PackagePhase:
 
     def check_limits(self, T, P, n):
         """The declared limits of the package, applied to a FINAL composition (F8e repair R1). A system that
-        declares none, such as an `EOSSystem`, has nothing to check."""
-        if not hasattr(self.sistema, "_limites_liquido"):
+        declares none, such as an `EOSSystem`, has nothing to check.
+
+        A VAPOUR carries none of them either. Every band this asks about is a statement of the liquid model --
+        the dilute cap of a dissolved gas in the linear Henry law, the cap of an ideal solute, the ceiling on
+        non-aqueous solvent -- and a vapour has no Henry law and no solvent. Without this, `certify` on a
+        vapour of 40 % carbon dioxide was refused with a message about `the liquid`, although such a vapour is
+        ordinary (the fermenter vents one of 97 %). The temperature domain of the system is still checked
+        wherever the potential of the phase is taken (`mu` and `mu_standard` call `dominio`)."""
+        if self.tipo == "vapor" or not hasattr(self.sistema, "_limites_liquido"):
             return
         n = np.asarray(n, dtype=float)
         self.sistema._limites_liquido("The equilibrium composition", T, n / n.sum(),

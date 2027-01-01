@@ -236,6 +236,13 @@ FERMENTER_LIMITS = [
     'steady.root_depends_on_the_seed saying so. Read a steady state as one root, not as the operating point.',
     'Steady data far from the published ones stop the Newton in its line search rather than converging: a maximum rate at a tenth '
     'of the published value, or near zero, is refused that way. The dynamic run reaches those states; the steady solve does not.',
+    'Below about 8 kPa, and now and then in a closed vessel under one atmosphere, the FIRST closure of the vessel can be refused outright with "El '
+    'equilibrio ... no se certifica". It happens where the search passes a state with almost no liquid left, holding the sugar and a trace of a volatile: '
+    'n = [1, 50, 1.3, 1e-4] mol at 5 kPa is refused at 312 K and answered at 310 K, and the rigid closure of [4, 50, 0.5, 0.09] mol at 295.2895 K and '
+    '89 587 Pa is refused. A closure that starts from a previous state (every step of a run after the first) is not affected. The default vessel of this '
+    'unit is at 98 to 105 kPa, far from that region, and nothing here repairs it: it is declared so that a vacuum fermentation is not attempted in the '
+    'belief that the unit covers it. The equilibrium search of the chemical route (minimise_gibbs) also walks without the declared band held open, so a '
+    'path that leaves the band can be refused even when both of its ends are inside it.',
     'A batch fermenter with a time programme is not this unit.',
     RANGE_LIMIT,
 ]

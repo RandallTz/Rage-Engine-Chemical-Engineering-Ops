@@ -1528,6 +1528,27 @@ repairs of them incomplete, plus one defect of the Engine that the column's sess
      checks the phase set, the policy, the event functions and the amount, not only the output vector; two
      equal halves reproduce the whole vector bit for bit, while 0.08 and 0.92 reproduce it to 1e-15, because
      `0.08*a + 0.92*a` is not the bit pattern of `a`.
+   - **The vapour was judged by the bands of the liquid** (the fifth look, accepted with the glucose branch).
+     `PackagePhase.check_limits` (`core/reactions/chemical_equilibrium.py`) asked the package about any
+     composition whatever the phase was, and every band it asks about is a statement of the liquid model: the
+     dilute cap of a dissolved gas in the linear Henry law, the cap of the ideal solute, the ceiling on
+     non-aqueous solvent. So `certify` on a vapour of 40 % carbon dioxide was refused with a message about
+     *the liquid*, while the fermenter vents one of 97 %. The method now returns at once for a vapour; the
+     liquid keeps every band, and the temperature domain of the system still holds for both, because it is
+     checked where the potential of the phase is taken (`mu`, `mu_standard` -> `dominio`).
+     `tests/test_chemical_equilibrium.py::VapourBands` refuses the rich liquid, admits the rich vapour and
+     certifies it.
+   - **Declared, not solved: the first closure at low pressure.** Below about 8 kPa, and now and then in a
+     closed vessel under one atmosphere, the FIRST (unseeded) closure of a volume of this package can be
+     refused outright with *El equilibrio a T = 313.15 K ... no se certifica*, where the search passes a state
+     with almost no liquid left, holding the sugar and a trace of a volatile. The reviewer's cases:
+     `n = [1, 50, 1.3, 1e-4]` mol at 5 kPa is refused at 312 K and answered at 310 K, and the rigid (UV)
+     closure of `[4, 50, 0.5, 0.09]` mol at 295.2895 K and 89 587 Pa is refused. A closure seeded with a
+     previous state -- every step of a run after the first -- is not affected, and the fermenter's own vessel
+     (98 to 105 kPa) is far from that region. It is declared with the unit so that nobody attempts a vacuum
+     fermentation believing the unit covers it. In the same family: `minimise_gibbs` walks its search without
+     the declared band held open (`search_guard` covers `solve_extents`), so a path that leaves the band can
+     be refused even when both of its ends are inside it. Neither is repaired here.
    - **A note on the float half of R2.** The authored rows cannot carry a float at all: `parse_expression`
      reads every written number as a `Rational` (`core/mathematics/dimensions.py`, `convert`), so the
      two written forms of that duplicate row are exactly equal and exercise the plain path. A float reaches a

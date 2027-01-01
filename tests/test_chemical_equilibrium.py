@@ -293,5 +293,37 @@ class Facade(unittest.TestCase):
                                   standard_state="pure_liquid_TP")
 
 
+class VapourBands(unittest.TestCase):
+    """The declared bands of a package are statements of its liquid model, and a vapour carries none of them.
+
+    `PackagePhase.check_limits` asked the package about any composition, whatever the phase was, so `certify`
+    on a vapour of 40 % carbon dioxide was refused with a message about *the liquid* -- while the fermenter
+    vents one of 97 %. The liquid keeps every band, and the temperature domain still holds for both, because
+    it is checked where the potential of the phase is taken (review of 8f0ef83c).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from core.mezclas import Sistema
+        cls.sistema = Sistema("unifac-dortmund-solutes", [ETOH, H2O, CO2])
+
+    def test_a_vapour_is_not_judged_by_the_bands_of_the_liquid(self):
+        rich = [0.2, 0.4, 0.4]                      # mole fraction 0.4 of the dissolved gas: far above its cap
+        ce.PackagePhase(self.sistema, "vapor").check_limits(305., 1e5, rich)
+        with self.assertRaises(Exception) as caught:
+            ce.PackagePhase(self.sistema, "liquido").check_limits(305., 1e5, rich)
+        self.assertIn("0.002", str(caught.exception))
+        for kind in ("vapor", "liquido"):           # the temperature domain is not what this method holds
+            ce.PackagePhase(self.sistema, kind).check_limits(305., 1e5, [0.001, 0.998, 0.001])
+
+    def test_a_certificate_of_a_vapour_rich_in_the_gas_is_issued(self):
+        vapour = ce.PackagePhase(self.sistema, "vapor")
+        A, _ = ce.element_matrix(vapour.cas)
+        n = np.array([0.2, 0.4, 0.4])
+        out = ce.certify(vapour, [[0, 0, 0]], n, n, 330., 1e5, A)
+        self.assertTrue(out["certified"])
+        self.assertEqual(out["min_moles"], 0.2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
