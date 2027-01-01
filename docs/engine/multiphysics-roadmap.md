@@ -1646,6 +1646,8 @@ still refused (the limit of gap 2); the UV trace start of `ideal-gas-henry`, whi
 not used by this package, so a UV specification takes the general route; and the package is reachable in `core`
 only, not in the published catalog or the `/modelo` routes.
 
+**Where the two new sources are, and what was taken from them.** IAPWS G7-04 (2004) is the guideline the package already used for N2 and O2, published by the International Association for the Properties of Water and Steam and freely downloadable from iapws.org; three coefficients, a temperature range and one check value were taken from it. The IUPAC-NIST Solubility Data Series volume 50 (Fogg 1992) is distributed by NIST at srdata.nist.gov/solubility; one correlation, its range, its standard deviation and one table value were taken from it, and they are used only to measure the size of an assumption, never as a parameter of the package. Both are numerical constants with their citations written beside them in the code and in the test; no text of either is reproduced.
+
 **Not checked here.** The curvature of the CO2-water line above 101.3 kPa; the Henry constant in a solvent that
 holds ethanol (its error is measured, not corrected); the ideal solute outside the 15 to 25 % w/w band; any
 kinetics (gap 4); and `tools/templates/publish.py`, which was not run, so the nine published units are still
