@@ -83,6 +83,45 @@ def _malla_ternaria():
     return puntos, MallaFija("ternaria", np.array(puntos))
 
 
+def _trial_phase_amounts_parciales(log_amounts, totals, columnas):
+    """`_trial_phase_amounts` when the phases do not all hold the same species (F8d, 1 January 2027).
+
+    `columnas[q]` are the positions, within the common index, that independent phase q can hold. Every other
+    species has an EXACT ZERO there and is not an unknown: a vapour cannot hold a non-volatile species at all,
+    so its amount is not a small number to be solved for. The returned amounts are over the WHOLE index, with
+    those exact zeros in place, which is what `_empaquetar` and `_semilla_de` already expect.
+
+    The dependent phase takes the remainder and therefore has to hold every species, so the caller puts a
+    liquid last. With `columnas` covering every position this reduces to `_trial_phase_amounts`, and the
+    caller uses that one then, so no existing trial is decoded through here."""
+    totals = np.asarray(totals, dtype=float)
+    logs = np.asarray(log_amounts, dtype=float)
+    if not np.all(np.isfinite(totals)) or np.any(totals <= 0) or not np.all(np.isfinite(logs)):
+        return None
+    if logs.size != sum(len(c) for c in columnas):
+        return None
+    fases, j, remaining = [], 0, totals.copy()
+    for c in columnas:
+        trozo = logs[j:j + len(c)]
+        j += len(c)
+        if np.any(trozo > np.log(totals[c])):
+            return None
+        try:
+            with np.errstate(over="raise", under="raise", invalid="raise"):
+                v = np.exp(trozo)
+        except FloatingPointError:
+            return None
+        if np.any(v <= 0):
+            return None
+        fase = np.zeros_like(totals)
+        fase[c] = v
+        remaining = remaining - fase
+        fases.append(fase)
+    if np.any(remaining <= 0) or not np.all(np.isfinite(remaining)):
+        return None
+    return fases + [remaining]
+
+
 def _trial_phase_amounts(log_amounts, totals):
     """Decode a Newton trial only inside the positive material-balance domain.
 
@@ -1699,9 +1738,19 @@ class Sistema:
         # A side state that already holds every phase is the closest seed (e.g. just past a bubble point, a vapor
         # of order 1e-10 mol; an equal split would start the Newton about 0.5 mol away). The equal split remains
         # the fallback.
-        seeds = [s for s in sides if len(s.fases) == len(phases)]
-        seeds.append(self._semilla_de(T0, P, n, idx, [(t, x * nz.sum() / len(phases)) for t, x in phases]))
-        for seed in seeds:
+        # F8d (1 January 2027): the fallback seed is built LAZILY. It used to be constructed here, before the
+        # loop, so that a failure building it escaped even when a side state was a usable seed - which is what
+        # happened with a non-volatile species, because `_semilla_de` asked for the vapour potential of a
+        # species that has none. `_semilla_de` no longer does that, and the seed is still built only when it is
+        # reached, so nothing this function does not use can make it fail.
+        seeds = [(lambda s=s: s) for s in sides if len(s.fases) == len(phases)]
+        seeds.append(lambda: self._semilla_de(T0, P, n, idx,
+                                              [(t, x * nz.sum() / len(phases)) for t, x in phases]))
+        for construir in seeds:
+            try:
+                seed = construir()
+            except (FaltaParametro, FueraDeAlcance, FloatingPointError, ValueError):
+                continue
             e = None
             for _ in range(3):
                 try:
@@ -1948,8 +1997,8 @@ class Sistema:
             # Newton exacto en (T, P, repartos) desde el estado aproximado; certifica estabilidad
             e = self._newton("UV", U, V, n, ult[0])
         except FaltaParametro as x_nv:
-            # F8c repair M2: this Newton cannot pin a vapour amount at zero (see flash_rapido), so a system with
-            # a non-volatile species is refined by the certified TV closure below instead.
+            # F8c repair M2, superseded by F8d: the Newton solves these itself now. Kept as the net, with the
+            # certified TV closure as the refinement.
             if x_nv.codigo != "ESPECIE_NO_VOLATIL":
                 raise
             T = brentq(F, max(T_lo, T - 0.01), min(T_hi, T + 0.01), xtol=1e-300, rtol=1e-14, maxiter=300)
@@ -2170,11 +2219,11 @@ def flash_rapido(self, espec, a, b, n, semilla):
         except _NuevaSemilla as x:
             sem = x.semilla                  # conjunto de fases corregido: se repite el Newton
         except FaltaParametro as x:
-            # F8c repair M2: the seeded Newton parametrises every phase amount as exp(ln n), so it cannot hold a
-            # vapour amount at the EXACT zero a non-volatile species needs; asking it for the vapour potential of
-            # that species is what raises here. The certified full route below builds the vapour over the
-            # volatile index instead (`_idx_vapor`), so the operation is answered rather than refused. Any other
-            # missing parameter is a real one and still propagates.
+            # F8c repair M2, superseded by F8d: the Newton now gives each phase its own index and solves
+            # these systems itself, so this is no longer the path a non-volatile species takes. It stays as
+            # the net for whatever else may still ask a vapour for a species that has none - the certified
+            # full route below builds the vapour over the volatile index. Any other missing parameter is a
+            # real one and still propagates.
             if x.codigo != "ESPECIE_NO_VOLATIL":
                 raise
             break
@@ -2204,6 +2253,33 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
             raise _Completo()
         # la fase mas abundante al final: es la que se obtiene por diferencia (ver _pulir)
         fs_sem = sorted(semilla.fases, key=lambda f: f.n)
+        # F8d (1 January 2027) - A VAPOUR THAT CANNOT HOLD EVERY SPECIES.
+        #
+        # A non-volatile species has no vapour state, so its amount in a vapour is an EXACT ZERO and not an
+        # unknown: `ln n` does not exist for it. The first version carried one amount per species in every
+        # phase, asked `mu('vapor', ..., idx)` for the whole index and was refused by `_exigir_volatil`,
+        # whatever the amounts were. The publication path had its own solver for this (`_lv_no_volatil`) and
+        # reduced the vapour where it built one (`_empaquetar`, `_residuo_mu`); the SEEDED path did not, which
+        # is why every seeded closure, and the by-phase-amounts fallback, refused a liquid holding sugar.
+        #
+        # The repair is the structure `_lv_no_volatil` already uses, for any number of phases: each phase
+        # carries ITS OWN index, the vapour's unknown amounts are packed over the volatile species alone, and
+        # the equal-potential residual is taken on the support the two phases share, which is exactly the
+        # condition that exists. The phase obtained BY DIFFERENCE must hold every species, so it has to be a
+        # liquid; among the liquids the most abundant is still the one chosen, for the precision reason in
+        # `_pulir`, even when a vapour is larger than all of them.
+        #
+        # More than one liquid beside a vapour and a non-volatile species is refused here as well, with
+        # `_Completo`, so that the seeded path and the publication path (`_minimizar_G`) agree on the declared
+        # limit instead of the seeded one seeming to solve what the other refuses.
+        reducido = (bool(self.no_volatiles.intersection(idx))
+                    and any(f.tipo == "vapor" for f in fs_sem)
+                    and len(self._idx_vapor(idx)) != len(idx))
+        if reducido:
+            liquidas = [q for q, f in enumerate(fs_sem) if f.tipo != "vapor"]
+            if not liquidas or len(liquidas) > 1:
+                raise _Completo()
+            fs_sem = [f for q, f in enumerate(fs_sem) if q != liquidas[-1]] + [fs_sem[liquidas[-1]]]
         tipos = [f.tipo for f in fs_sem]
         nz = n[idx]
         k = len(tipos)
@@ -2218,9 +2294,15 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
         x0 = [] if espec == "TP" else [T]
         if espec == "UV":
             x0.append(math.log(P))
-        x0 += list(np.log(np.concatenate(part[:-1]))) if k > 1 else []
-        x0 = np.array(x0, dtype=float)
         m = len(idx)
+        # the positions, within idx, that each phase can hold (every position but for a reduced vapour)
+        pos_idx = {i: q for q, i in enumerate(idx)}
+        cols = [[pos_idx[i] for i in self._idx_vapor(idx)] if (reducido and t == "vapor") else list(range(m))
+                for t in tipos]
+        if k > 1:
+            x0 += list(np.log(np.concatenate(part[:-1] if not reducido
+                                             else [part[q][cols[q]] for q in range(k - 1)])))
+        x0 = np.array(x0, dtype=float)
 
         def desempaquetar(v):
             if not np.all(np.isfinite(v)):
@@ -2239,7 +2321,8 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
                 Pv = a
             if not self.T_rango[0] <= Tv <= self.T_rango[1] or not P_MIN <= Pv <= P_MAX:
                 return None
-            phases = _trial_phase_amounts(v[j:], nz)
+            phases = (_trial_phase_amounts(v[j:], nz) if not reducido
+                      else _trial_phase_amounts_parciales(v[j:], nz, cols[:-1]))
             return (Tv, Pv, phases) if phases is not None else None
 
         def F(v):
@@ -2249,12 +2332,22 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
             Tv, Pv, ps = trial
             RT = R * Tv
             res = []
-            if k > 1:
+            if k > 1 and not reducido:
                 mus = [self.mu(t, Tv, Pv, p / p.sum(), idx) for t, p in zip(tipos, ps)]
                 for q in range(k - 1):
                     res.extend((mus[q] - mus[-1]) / RT)
+            elif k > 1:
+                # each phase's potentials over its own index, compared on the support the pair shares. The
+                # dependent phase is a liquid and holds every species, so that support is the other phase's
+                # own index and the count of equations matches the count of unknowns exactly.
+                mus = [self.mu(t, Tv, Pv, p[c] / p[c].sum(), [idx[q] for q in c])
+                       for t, p, c in zip(tipos, ps, cols)]
+                for q in range(k - 1):
+                    res.extend((mus[q] - mus[-1][cols[q]]) / RT)
             if espec != "TP":
-                fs = [self.fase("x", t, Tv, Pv, p, idx) for t, p in zip(tipos, ps)]
+                fs = [self.fase("x", t, Tv, Pv, p[c], [idx[q] for q in c])
+                      for t, p, c in zip(tipos, ps, cols)] if reducido else \
+                     [self.fase("x", t, Tv, Pv, p, idx) for t, p in zip(tipos, ps)]
                 Hs = sum(f.n * f.h for f in fs)
                 Vs = sum(f.n * f.v for f in fs)
                 escala = max(RT * nz.sum(), abs(b)) if escala_objetivo else RT * nz.sum()
@@ -2303,7 +2396,12 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
                 raise _Completo()
             raise _NuevaSemilla(self._semilla_de(Tv, Pv, n, idx, restantes))
         fases = list(zip(tipos, ps))
-        mu_ref = self.mu(tipos[0], Tv, Pv, ps[0] / ps[0].sum(), idx)
+        # The tangent plane of the reference phase must be defined for every species, so with a reduced vapour
+        # the reference is the dependent LIQUID, which holds them all. At a converged equilibrium every phase
+        # shares that plane on the common support, so the choice changes no tm; without such a vapour the
+        # reference is the first phase, exactly as before.
+        q_ref = -1 if reducido else 0
+        mu_ref = self.mu(tipos[q_ref], Tv, Pv, ps[q_ref] / ps[q_ref].sum(), idx)
         pr = self.prueba_estabilidad(Tv, Pv, mu_ref, idx, incluir_vapor="vapor" not in tipos)
         nuevas_pr = _candidatas_nuevas(pr, [(t, p / p.sum()) for t, p in fases])
         peor = min(nuevas_pr, key=lambda q: q[2]) if nuevas_pr else (None, None, 0.0)
@@ -2342,8 +2440,22 @@ class _NuevaSemilla(Exception):
 
 
 def _semilla_de(self, T, P, n, idx, fases):
-    """EstadoMezcla minimo para sembrar el Newton con un conjunto de fases dado."""
-    objs = [self.fase(f"s{k}", t, T, P, nf, idx) for k, (t, nf) in enumerate(fases)]
+    """EstadoMezcla minimo para sembrar el Newton con un conjunto de fases dado.
+
+    F8d (1 January 2027): a VAPOUR is built over the volatile part of the index, exactly as `_empaquetar`
+    builds it, because a non-volatile species has no vapour state and the amount handed in for it is an exact
+    zero, whose logarithm does not exist. Before this repair the seed was built over the whole index and
+    `mu('vapor', ..., idx)` refused it, which is what kept every seeded closure from answering with the sugar
+    in the liquid. Without a non-volatile species every phase is built over the whole index, as before."""
+    objs = []
+    for k, (t, nf) in enumerate(fases):
+        ci, cantidades = idx, np.asarray(nf, dtype=float)
+        if t == "vapor" and self.no_volatiles:
+            iv = self._idx_vapor(idx)
+            if len(iv) != len(idx):
+                pos = {i: q for q, i in enumerate(idx)}
+                ci, cantidades = iv, cantidades[[pos[i] for i in iv]]
+        objs.append(self.fase(f"s{k}", t, T, P, cantidades, ci))
     return EstadoMezcla(especificacion="semilla", T=T, P=P, especies=self.cas, n=np.asarray(n, dtype=float),
                         fases=objs)
 
