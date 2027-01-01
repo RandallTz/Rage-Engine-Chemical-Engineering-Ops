@@ -1660,6 +1660,8 @@ existed, now measured through the package.
 | The sugar's own limit (L2) | 1.54 mol/kg refused with its source; 15 % and 20 % w/w mashes inside (1.041 and 1.480 mol/kg), 25 % outside (1.982) |
 | The molar-mass ratio (L1) | 19.183 g/mol, 1.0648, 0.1592 kJ/mol at 305 K |
 | The published packages after the repairs | the reviewer's own 347 recorded quantities, zero differences; and four literal sha256 data fingerprints recorded in the test instead of recomputed |
+| The false refusals of the second review (F8e) | 12 of 12 fermentations certified, ends from x_CO2 = 6.0e-5 to 1.8e-3; UV and TV at 305.000000 K and 100000.0 Pa for 0.11 to 3 mol of CO2; PH and UP under vacuum and at the Henry edge; 200 direct evaluations refused while another thread flashes the same system; the sugar limit 2.3789 mol/kg, where the ideal activity is 0.5554 % from the measurement |
+| One phase published as two (F8e, V1) | two vapours agreeing to 1.6e-20 joined into 15.916558263418587 mol, the exact sum of 2.564205898058805 and 13.35235236535978, material balance exactly 0.0, enthalpy target met to 9.3e-10 J; zero repeated phases over a sweep of two pressures and 41 enthalpies |
 | The seeded Newton with the sugar (F8d) | the Newton converges from a seed at 306 K and 1.1 bar for TP, PH, UP and UV with a potential residual below 1e-12 and an exact 0.0 of sugar in the vapour; every seeded closure agrees with the unseeded route to 1e-6 in T, 1e-9 in P and 1e-8 in every mole fraction; the by-phase-amounts fallback returns a certified state and agrees with equilibrio_PH to 1e-7 K; three phases beside the sugar are refused on both paths |
 
 **Declared limits of the package** (the composition and temperature ones are ENFORCED wherever a liquid
@@ -1689,6 +1691,83 @@ measures the size of that omission, because Dalmolin's ternary system carries no
 the 1.54 mol/kg its record was measured over, where the package now refuses instead of extrapolating; any
 kinetics (gap 4); and `tools/templates/publish.py`, which was not run, so the nine published units are still
 outdated by the `core` changes of gaps 1, 2 and 3 together.
+
+###### F8e - the second independent review, and what it cost to judge a state that was only probed (1 January 2027)
+
+The second look at e657e321 found F8d correct (1,200 seeded closures, no wrong number; the older packages
+bit-identical) and asked for seven repairs plus one new item. Six of the seven had **one cause**: the declared
+limits of the solvent-plus-solute package were checked inside `_empaquetar`, which builds EVERY intermediate
+state a search evaluates, not only the one it returns. An operation was therefore refused whenever the ROAD to
+its answer left the band, although the answer itself is inside it. Every such refusal was a false one.
+
+| Item | Before | After |
+|---|---|---|
+| R1 | `solve_extents` refused 10 of the 12 fermentations of the package at 305 K and 1 bar from [1e-3, 50, g, c0] mol, although the end is at x_CO2 = 6e-5, two orders of magnitude inside the 2e-3 cap: the extent path passes through a gas-rich liquid | The guard is held for the whole extent search and the limits are applied by `certify`, which recomputes the potentials of the final state from scratch. **12 of 12 certified**, x_CO2 at the end from 6.0e-5 to 1.8e-3. A fermentation whose END leaves the band is still refused, there |
+| R2 | unseeded UV and TV refused 305 K, 1 bar, n = [2, 50, 1, c] for every c >= 0.11 mol, because the hot end of their bracket at 5 bar dissolves all the CO2 | UV and TV answer 305.000000 K and 100000.0 Pa at c = 0.11, 0.15, 0.3, 1.0 and 3.0 mol |
+| R3 | the same in PH and UP under vacuum, and at the exact Henry edge | PH and UP answer at 305 K / 5.1 kPa and at the edge x_CO2 = 2e-3. With no ethanol and no gas at 299 K and 3.6 kPa the state is ONE liquid, so UV and TV have no volume state to determine: that is the physics, not a declared band, and it is recorded as such |
+| R4 | `lv_ln_k` reached the same liquid model with no limit at all; `PackagePhase.mu_standard` answered at any temperature | `lv_ln_k` checks its composition (over the volatile species: an index holding the sugar is refused earlier, for having no vapour state); `mu_standard` checks the system's temperature domain. It carries no composition, so no composition limit applies to it |
+| R5 | the 1.54 mol/kg sugar limit gave the range of the apparent molar HEAT CAPACITY as its reason and refused a 25 % w/w mash, inside our scope | the limit is **2.3789 mol/kg (30 % w/w)**, based on the quantity the assumption is actually about. See the table below. The heat capacity above 1.54 mol/kg is a declared extrapolation of h and s, recorded and not refused, because cp does not enter the activity. `mezcla-ideal` declares no limit at all, and that is said plainly |
+| R6 | the guard was a plain attribute of the instance: a flash in one thread turned the limits off for another, and one that raised could leave them off for good | a `ContextVar`, per thread and per task, set and reset with a token. 200 direct evaluations stay refused while another thread flashes the same system continuously |
+| R7 | a liquid of half ethanol and half water was refused for the solvent the CO2 Henry constant is measured in, although it held no CO2 at all | only the gases the liquid ACTUALLY HOLDS bound it. A trace of 1e-9 brings the ceiling straight back, because the constant is then in use |
+
+**The rule is now one sentence:** the guard is held for the whole of an operation, and the declared limits are
+applied to the state that operation returns, always. `mu`, `fase` and `lv_ln_k` are the entry points whose
+argument IS the state, and they check it whenever they are not inside such an operation. The safe default also
+changed direction: an operation added later and not on the list keeps the limits on for its own iteration,
+which refuses too much rather than certifying a liquid outside the band.
+
+**R5, the measured basis of the sugar limit.** The package treats the solute as ideal IN MOLE FRACTION, so the
+quantity that bounds it is the ACTIVITY, not whichever datum has the narrowest measured range. Goldberg and
+Tewari 1989 table 6 fit the isopiestic data of Stokes and Robinson and others to 10 mol/kg; this repository
+already derives the water activity from those parameters independently, in
+`tests/test_literature_species.py`. The error of the ideal assumption against that fit:
+
+| % w/w | mol/kg | measured a_w | ideal a_w | relative error |
+|---|---|---|---|---|
+| 10 | 0.6167 | 0.988758 | 0.989011 | 0.0256 % |
+| 15 | 0.9795 | 0.981933 | 0.982659 | 0.0739 % |
+| 20 | 1.3877 | 0.974002 | 0.975610 | 0.1651 % |
+| 25 | 1.8502 | 0.964672 | 0.967742 | 0.3183 % |
+| **30** | **2.3789** | **0.953609** | **0.958905** | **0.5554 %** |
+| 35 | 2.9889 | 0.940452 | 0.948906 | 0.8989 % |
+| 40 | 3.7005 | 0.924874 | 0.937501 | 1.3653 % |
+| 50 | 5.5507 | 0.885672 | 0.909092 | 2.6444 % |
+
+The cut is at 30 % w/w because that is where the declared size of the assumption stops being small, not where
+the source stops: the fit reaches 64.3 % w/w and the error there is measured by nothing here. The whole
+15-25 % w/w band the fermenter scope declares is now inside the limit, as it was meant to be.
+
+**V1, one phase published as two.** Near a pure component the two-phase band is narrower than the stability
+test can resolve, so `_isobaric_by_phase_amounts` seeds the Newton with the phases of the states on both sides
+of the root. Two vapours that differ by more than that seed's own 1e-5 at the SEED collapse onto each other at
+the SOLUTION, and nothing in the equations fixes the split between them, so which amounts come out is
+arbitrary; a consumer that keeps one of them reads an amount that is simply wrong. Reproduced here without the
+column: the ethanol-water package at 1e-6 mole fraction of ethanol in 161.7 mol, PH at 101325 Pa, returns
+**2.564205898058805 + 13.35235236535978 mol of vapour** whose compositions agree to **1.6e-20** and whose
+molar enthalpies, entropies and Gibbs functions are equal to the last bit, beside 145.7834417365814 mol of
+liquid. Nine states of a sweep over two pressures and 41 enthalpies had one.
+
+`_empaquetar` now joins phases of one kind whose compositions agree to 1e-10, on the AMOUNT VECTORS and before
+any phase object exists, so the state is built exactly as if the flash had produced the joined phase: the
+material balance is a vector sum and stays exactly 0.0, the ids are assigned once, and h, s, v, g and mu are
+computed once from the joined amounts rather than averaged. The reviewer's state comes back as one vapour of
+**15.916558263418587 mol**, the exact sum, at the same 373.16102878928297 K, with the enthalpy target met to
+9.3e-10 J and every verification inside its tolerance. The sweep now has **zero** repeated phases. A state with
+no such pair is returned as the same list object, element for element, and 1e-10 is far below the 1e-5 that
+tells two seeds apart and far above the 1e-20 observed, so a real liquid-liquid split is never joined.
+
+**The published packages.** The reviewer's 347 recorded quantities show **two** differences, both of them the
+R4 repair itself: `PackagePhase.mu_standard` at 330 K, outside the system's declared domain of 283.15 to
+313.15 K, which used to answer and is now refused. No other entry moved. The four literal data fingerprints
+are unchanged.
+
+**Not repaired, and not checked.** `ideal-gas-henry` still has no composition limit for nitrogen and oxygen;
+closing it would change what that published package answers for compositions it answers today, and nine
+published units rest on it (F8c, unchanged). The effect of the dissolved sugar on CO2 solubility is still
+ignored and still measured by nothing here. I could not read Goldberg and Tewari 1989 itself: the NIST copy is
+a scan of 1-bit images with no text layer, so the 10 mol/kg range and the table-6 parameters are taken from
+this repository's own earlier reading of it, recorded in `tests/test_literature_species.py`, and not verified
+again against the paper. `core/compilador/derived_closure.py` was not touched, as asked.
 
 ###### F8d - the seeded Newton with a non-volatile species (1 January 2027, same branch)
 
