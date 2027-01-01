@@ -32,6 +32,8 @@ con la prueba de estabilidad completa sobre la mu comun. Las especies
 ausentes (n_i = 0) no entran: no se evalua log(0).
 """
 
+import contextlib
+import contextvars
 import math
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -40,6 +42,7 @@ import numpy as np
 from scipy.optimize import brentq, minimize
 
 from core import mezclas_datos as datos
+from core.mezclas_datos import SinFaseVapor
 from core.cancellation import check as check_cancelled
 from core.unifac import MallaFija
 
@@ -81,6 +84,50 @@ def _malla_ternaria():
     return puntos, MallaFija("ternaria", np.array(puntos))
 
 
+# F8e repair R6: per thread and per task, never an attribute of a shared `Sistema`. Holds the ids of the
+# systems whose search is running in this context; `Sistema._sin_limites` sets and resets it with a token.
+_EN_BUSQUEDA = contextvars.ContextVar("mezclas_en_busqueda", default=())
+
+
+def _trial_phase_amounts_parciales(log_amounts, totals, columnas):
+    """`_trial_phase_amounts` when the phases do not all hold the same species (F8d, 1 January 2027).
+
+    `columnas[q]` are the positions, within the common index, that independent phase q can hold. Every other
+    species has an EXACT ZERO there and is not an unknown: a vapour cannot hold a non-volatile species at all,
+    so its amount is not a small number to be solved for. The returned amounts are over the WHOLE index, with
+    those exact zeros in place, which is what `_empaquetar` and `_semilla_de` already expect.
+
+    The dependent phase takes the remainder and therefore has to hold every species, so the caller puts a
+    liquid last. With `columnas` covering every position this reduces to `_trial_phase_amounts`, and the
+    caller uses that one then, so no existing trial is decoded through here."""
+    totals = np.asarray(totals, dtype=float)
+    logs = np.asarray(log_amounts, dtype=float)
+    if not np.all(np.isfinite(totals)) or np.any(totals <= 0) or not np.all(np.isfinite(logs)):
+        return None
+    if logs.size != sum(len(c) for c in columnas):
+        return None
+    fases, j, remaining = [], 0, totals.copy()
+    for c in columnas:
+        trozo = logs[j:j + len(c)]
+        j += len(c)
+        if np.any(trozo > np.log(totals[c])):
+            return None
+        try:
+            with np.errstate(over="raise", under="raise", invalid="raise"):
+                v = np.exp(trozo)
+        except FloatingPointError:
+            return None
+        if np.any(v <= 0):
+            return None
+        fase = np.zeros_like(totals)
+        fase[c] = v
+        remaining = remaining - fase
+        fases.append(fase)
+    if np.any(remaining <= 0) or not np.all(np.isfinite(remaining)):
+        return None
+    return fases + [remaining]
+
+
 def _trial_phase_amounts(log_amounts, totals):
     """Decode a Newton trial only inside the positive material-balance domain.
 
@@ -120,6 +167,12 @@ class FueraDeAlcance(Exception):
 # ----------------------------------------------------------------------
 # Modelos de liquido (energia de Gibbs de exceso)
 # ----------------------------------------------------------------------
+def _catalogo():
+    """core.catalogo, imported on use: core.catalogo imports core.mezclas for the NRTL-LLE table."""
+    from core import catalogo
+    return catalogo
+
+
 class LiquidoIdeal:
     nombre = "solución ideal (g^E = 0)"
 
@@ -150,6 +203,43 @@ class LiquidoHenry(LiquidoIdeal):
             raise FueraDeAlcance("no_soportado", "The dissolved-gas package needs its solvent: Henry's law has no liquid "
                                  "reference for a state of permanent gases alone.", falta_solvente=True)
         return LiquidoHenry(len(idx), list(idx).index(self.solvente))
+
+
+# F8c repairs H1 and L3 (1 January 2027) - HOW FAR THE PURE-WATER HENRY CONSTANT MAY BE USED.
+#
+# Every Henry record of this engine is measured in PURE WATER (IAPWS G7-04). The solvent-plus-solute package
+# lets the solvent hold more than one species, so the constant is an approximation the moment a second solvent
+# appears. The review of 31 December 2026 found that the first version declared that gap with two estimates
+# (logarithmic and linear mixing of the pure-solvent solubilities, "11 % to 45 %") and enforced nothing: a
+# liquid of pure ethanol, with no water at all, still certified.
+#
+# MEASURED SIZE. Dalmolin, Skovroinski, Biasi, Corazza, Dariva and Oliveira, "Solubility of carbon dioxide in
+# binary and ternary mixtures with ethanol and water", Fluid Phase Equilibria 245 (2006) 193-200,
+# doi 10.1016/j.fluid.2006.04.017 (the data as NIST ThermoML), measure x_CO2 in ethanol-water solvents at 298
+# and 308 K from about 93 to 474 kPa. Against this package, with the solvent's bubble pressure removed from the
+# measured total pressure, the ratio measured/package is
+#
+#     x'_ethanol   0      0.1      0.25     0.5      0.75   0.9    1.0
+#     298 K        1.00-1.02   1.04-1.09   1.57-1.72   3.66-3.75   5.61   8.06   11.12
+#     308 K        1.01-1.06   1.15-1.17
+#
+# (x' on the solute-free solvent basis). The pure-water column is the check of the record itself: the linear
+# Henry law holds to 1-2 % at 298 K and to 6 % at 308 K up to 466-473 kPa, that is up to x_CO2 = 2.8e-3, which
+# is ABOVE the 2e-3 dilution cap this package declares, so the cap is inside measured territory. The pure-
+# ethanol column, 11.12, agrees with the 11.85 the IUPAC-NIST Solubility Data Series vol. 50 gives, so the two
+# independent sources are consistent; neither of the two mixing estimates of the first version reproduced the
+# 0.1 column (they predicted 1.28 and 2.08 against a measured 1.04-1.17) and both are withdrawn.
+#
+# DECLARED LIMIT, NOW ENFORCED. The package refuses a liquid whose solvents other than water exceed a mole
+# fraction of 0.1 on the solute-free basis, the highest composition Dalmolin measures with the shortfall still
+# under 20 %, and refuses outright a liquid that holds no water, where the constant has no meaning at all. At
+# the 10 % w/w ethanol of a finished mash (x' = 0.0416) the liquid is well inside the ceiling and the shortfall
+# is below the 4-17 % measured at x' = 0.1. No mixed constant is fitted here.
+LIMITE_SOLVENTE_NO_ACUOSO = 0.1
+FUENTE_LIMITE_SOLVENTE = (
+    "Dalmolin et al., Fluid Phase Equilib. 245 (2006) 193-200 (doi 10.1016/j.fluid.2006.04.017): measured/"
+    "package ratio of dissolved CO2 is 1.00-1.06 in pure water, 1.04-1.09 at 298 K and 1.15-1.17 at 308 K for "
+    "a solvent of mole fraction 0.1 ethanol, 1.57-1.72 at 0.25 and 11.12 in pure ethanol")
 
 
 class LiquidoSolventeSoluto:
@@ -592,14 +682,20 @@ class Sistema:
         Unlike `_dissolved_gases`, the solvent mixture may hold more than one species, so the Henry record of each
         solute is read for ONE declared solvent: water, which is the solvent every IAPWS G7-04 record is measured
         in. THE ASSUMPTION, declared here and recorded in the roadmap (F8c): the Henry constant of the (solute,
-        water) pair is used for the whole solvent mixture, as if the other solvents did not change it. For the
-        fermenter, whose liquid reaches about 10 % w/w ethanol, that is an underestimate of the dissolved CO2: the
-        recommended mole-fraction solubility of CO2 in pure ethanol at 298.15 K and 101.3 kPa, 0.007251 (IUPAC-NIST
-        Solubility Data Series vol. 50, Fogg 1992, critical evaluation of CO2 in alcohols, table 1 and its
-        equation ln x = -22.278 + 2027.1/T + 1.8521 ln T over 277.9-333.4 K), is 11.85 times the 6.117e-4 this
-        record gives for pure water, so a solvent mixture at x_ethanol = 0.0416 holds between 11 % (logarithmic
-        mixing of the two constants) and 45 % (linear mixing of the two solubilities) more CO2 than the package
-        predicts. No mixed constant is fitted here: the package reports the pure-water value and declares the gap."""
+        water) pair is used for the whole solvent mixture, as if the other solvents did not change it.
+
+        ITS MEASURED SIZE, and the ceiling that now bounds it, are LIMITE_SOLVENTE_NO_ACUOSO and the note above
+        it: against Dalmolin et al. 2006 the package is 4 to 9 % low at 298 K and 15 to 17 % at 308 K for a
+        solvent of mole fraction 0.1 ethanol, and the liquid is refused above that composition and refused
+        outright with no water in it (F8c repairs H1 and M4 of the review of 31 December 2026, which withdrew
+        the two mixing estimates, "11 % to 45 %", that the first version declared in their place). An
+        independent anchor at the far end: the recommended mole-fraction solubility of CO2 in PURE ethanol at
+        298.15 K and 101.3 kPa, 0.007251 (IUPAC-NIST Solubility Data Series vol. 50, Fogg 1992, critical
+        evaluation of CO2 in alcohols, table 1 and its equation ln x = -22.278 + 2027.1/T + 1.8521 ln T over
+        277.9-333.4 K), is 11.85 times the 6.117e-4 this record gives for pure water, and Dalmolin's own pure-
+        ethanol point gives 11.12 against this package: two sources, measured 17 years apart, agree within 7 %.
+        No mixed constant is fitted here: the package reports the pure-water value and refuses outside the
+        composition where that value was checked."""
         from core.termodinamica import permanent_gases as pg
         solutos = {i: c for i, c in enumerate(cas) if c in pg.SOLUTES}
         if not solutos:
@@ -621,6 +717,135 @@ class Sistema:
                                  codigo="ESPECIE_SOLO_LIQUIDO",
                                  detalle={"tipo": "fase_vapor", "especies": list(solutos.values())})
         return {i: pg.dissolved_gas(c, pg.WATER) for i, c in solutos.items()}
+
+    # --- F8c repair M3: the declared limits of the solvent-plus-solute package ---------------------
+    #
+    # The first version checked the dilution cap in ONE place, `_empaquetar`, so it only ever saw the liquids a
+    # flash produced. `mu`, `fase`, `PackagePhase` and `solve_extents` reached the same model directly and
+    # returned numbers far outside it (the review measured x_CO2 = 0.04 certified, and a liquid at 320 K with
+    # the system's domain ending at 313.15 K). `_limites_liquido` is the single checker and every one of those
+    # entry points now calls it.
+    #
+    # WHY ONLY THIS PACKAGE. `ideal-gas-henry` has the same hole for nitrogen and oxygen. Closing it there
+    # would change what that published package answers for compositions it answers today, and nine published
+    # units rest on it, so it is left exactly as it is and reported instead (roadmap F8c, "Not repaired here").
+    # `_limites_liquido` returns at once for every other package, so no existing result moves by one bit.
+    #
+    # WHY A SEARCH IS EXEMPT, AND WHAT EXACTLY IS CHECKED (F8e repairs R1, R2, R3, 1 January 2027).
+    #
+    # A tangent-plane search evaluates trial compositions all over the simplex, a TV search sweeps the pressure
+    # from one end of the domain to the other, a bracket walks to both ends of the temperature domain, and a
+    # Newton step may overshoot before it comes back. The first version held the guard during a flash but
+    # checked the limits inside `_empaquetar`, which builds EVERY intermediate state a search evaluates, not
+    # only the one it returns. The second independent review measured what that costs: `solve_extents` refused
+    # 10 of 12 fermentations whose END is at x_CO2 = 6e-5, because the path there passes through states that are
+    # not; unseeded UV and TV refused a closed vessel at 305 K and 1 bar for any CO2 above 0.11 mol, because
+    # their hot end at 5 bar dissolves all of it; PH and UP refused the same way under vacuum. Each refusal was
+    # a false one: the state asked for is inside every declared band.
+    #
+    # THE RULE IS NOW ONE SENTENCE: the guard is held for the whole of an operation, and the limits are applied
+    # to the state that operation RETURNS, always. `_limites_estado` does that at the boundary, so an
+    # intermediate state is never judged and an answer never escapes unjudged. `mu`, `fase` and `lv_ln_k` check
+    # their own argument when they are themselves the outermost call, which is how a direct evaluation is
+    # caught.
+    #
+    # WHY A CONTEXTVAR (R6). The guard used to be a plain attribute of the instance, so two threads sharing one
+    # `Sistema` saw each other's: a flash in one thread turned the limits off for the other, and a flash that
+    # raised inside `finally` could leave them off for good. A ContextVar is per thread and per task, and the
+    # token restores exactly the value this frame found.
+
+    def soluto_ideal(self, i):
+        """True when the liquid model of this package gives species `i` an activity coefficient of exactly one at
+        every composition, so a standard state defined at infinite dilution (an aqueous formation record) is its
+        standard state here as well. Used by core.reactions (F8c repair M1)."""
+        if isinstance(self.liq, (LiquidoIdeal, LiquidoHenry)):
+            return True
+        if isinstance(self.liq, LiquidoSolventeSoluto):
+            return i in self.liq.solutos
+        return False
+
+    @contextlib.contextmanager
+    def _sin_limites(self):
+        """Hold the guard for the whole of an operation that iterates over states of its own."""
+        ficha = _EN_BUSQUEDA.set(_EN_BUSQUEDA.get() + (id(self),))
+        try:
+            yield
+        finally:
+            _EN_BUSQUEDA.reset(ficha)
+
+    def _buscando(self):
+        return id(self) in _EN_BUSQUEDA.get()
+
+    def _limites_estado(self, e):
+        """The declared limits applied to the state an operation RETURNS: every liquid phase it holds, at the
+        state's own temperature. Called at the boundary, with the guard already released, so an intermediate
+        state is never judged and an answer is never published unjudged (F8e, R1-R3)."""
+        if self.paquete.liquido != "solvent_solute" or not hasattr(e, "fases"):
+            return
+        todas = list(range(len(self.cas)))
+        for f in e.fases:
+            if f.tipo != "vapor":
+                self._limites_liquido("The liquid of the state returned", e.T, f.x, todas)
+
+    def _limites_liquido(self, operacion, T, x, idx):
+        """Fail closed when a LIQUID composition or temperature lies outside what the data of the solvent-plus-
+        solute package were measured over. `x` is over the species of `idx`, in that order."""
+        if self.paquete.liquido != "solvent_solute" or self._buscando():
+            return
+        if not self.T_rango[0] <= T <= self.T_rango[1]:
+            raise FueraDeAlcance("fuera_de_dominio", f"{operacion}: T = {T:.6g} K fuera del dominio del sistema "
+                                 f"[{self.T_rango[0]:.6g}, {self.T_rango[1]:.6g}] K.", T_fuera=True)
+        x = np.asarray(x, dtype=float)
+        # F8e repair R7: only the gases this liquid ACTUALLY HOLDS. A declared gas whose amount is exactly zero
+        # contributes nothing to the dilution sum, and its Henry constant is not used, so the solvent that
+        # constant was measured in cannot bound this liquid either. Before this repair a system that merely
+        # DECLARED CO2 refused a solvent of half ethanol and half water holding none of it.
+        presentes = [i for k, i in enumerate(idx) if i in self.gases and x[k] > 0]
+        # 1. the linear Henry law, per pair
+        disuelto = float(sum(x[k] for k, i in enumerate(idx) if i in presentes))
+        limite = min((self.gases[i].limite_dilucion for i in presentes), default=math.inf)
+        if disuelto > limite:
+            raise FueraDeAlcance("no_soportado", f"{operacion}: the liquid holds a mole fraction {disuelto:.3g} of "
+                                 f"dissolved gas, above the {limite:g} limit of the linear Henry law.",
+                                 limite_dilucion=True)
+        # 2. the solvent the Henry constant is measured in (H1)
+        from core.termodinamica import permanent_gases as pg
+        if presentes:
+            pos = {i: k for k, i in enumerate(idx)}
+            solvente = float(sum(x[k] for k, i in enumerate(idx) if i not in self.liq.solutos))
+            iw = self.cas.index(pg.WATER) if pg.WATER in self.cas else None
+            agua = float(x[pos[iw]]) if iw is not None and iw in pos else 0.0
+            if solvente > 0 and not agua > 0:
+                raise FueraDeAlcance("no_soportado", f"{operacion}: the liquid holds no water, and the Henry "
+                                     f"constant of {', '.join(self.cas[i] for i in presentes)} is "
+                                     "measured in water. " + FUENTE_LIMITE_SOLVENTE, sin_agua=True)
+            if solvente > 0:
+                otro = (solvente - agua) / solvente
+                if otro > LIMITE_SOLVENTE_NO_ACUOSO:
+                    raise FueraDeAlcance(
+                        "no_soportado", f"{operacion}: the solvents other than water are a mole fraction "
+                        f"{otro:.3g} of the solvent, above the {LIMITE_SOLVENTE_NO_ACUOSO:g} this package "
+                        "declares for the pure-water Henry constant. " + FUENTE_LIMITE_SOLVENTE,
+                        solvente_no_acuoso=True)
+        # 3. how concentrated an ideal solute of a literature record may be (L2)
+        if self.no_volatiles:
+            pos = {i: k for k, i in enumerate(idx)}
+            iw = self.cas.index(pg.WATER) if pg.WATER in self.cas else None
+            agua = float(x[pos[iw]]) if iw is not None and iw in pos else 0.0
+            for i in idx:
+                if i not in self.no_volatiles:
+                    continue
+                lim = _catalogo().limite_molal(self.cas[i])
+                if lim is None or not x[pos[i]] > 0:
+                    continue
+                if not agua > 0:
+                    raise FueraDeAlcance("no_soportado", f"{operacion}: the molality of {self.cas[i]} is defined "
+                                         "in solvent water and the liquid holds none.", sin_agua=True)
+                m = float(x[pos[i]]) / (agua * _catalogo().M_AGUA_REFERENCIA)
+                if m > lim[0]:
+                    raise FueraDeAlcance("no_soportado", f"{operacion}: {self.cas[i]} is at {m:.4g} mol/kg of "
+                                         f"solvent water, above the {lim[0]:g} mol/kg its record was measured "
+                                         f"over. {lim[1]}", limite_molal=True)
 
     def _idx_vapor(self, idx):
         """The part of `idx` a vapour phase can hold: a non-volatile species is structurally absent from it."""
@@ -683,6 +908,7 @@ class Sistema:
                 self._exigir_vapor("The vapour chemical potential")
                 self._exigir_volatil("The vapour chemical potential", idx)
                 return gig[idx] + R * T * np.log(x * P / P0)
+            self._limites_liquido("The liquid chemical potential", T, x, idx)
             lg = self._lngamma(T, x, idx)
             return gL[idx] + R * T * (np.log(x) + lg)
 
@@ -693,6 +919,7 @@ class Sistema:
         self._exigir_vapor("An L-V equilibrium ratio")
         self._exigir_volatil("An L-V equilibrium ratio", idx)
         x = np.asarray(x, dtype=float)
+        self._limites_liquido("An L-V equilibrium ratio", T, x, idx)        # F8e repair R4
         gig, gL = self._g_puros(T, P)
         return (gL[idx] - gig[idx]) / (R * T) + self._lngamma(T, x, idx) - math.log(P / P0)
 
@@ -759,6 +986,7 @@ class Sistema:
             s = sum(xs[k] * (hs[1] - R * math.log(xs[k] * P / P0)) for k, hs in enumerate(puros))
             v = R * T / P
         else:
+            self._limites_liquido("A liquid phase", T, xs, idx)
             m = self._modelo_sub(idx)
             gE = R * T * float(np.real(m.gE_RT(T, xs)))
             dgE = dgE_dT(m, T, xs)
@@ -1305,6 +1533,7 @@ class Sistema:
         return float(max(np.max(np.abs(f.mu[comun] - ref)) for f in estado.fases[1:]) / RT)
 
     def _empaquetar(self, espec, T, P, n, idx, fases):
+        fases = self._unir_iguales(fases)
         objs = []
         nliq = sum(1 for t, _ in fases if t == "liquido")
         orden = sorted(fases, key=lambda tf: (tf[0] != "vapor", 0))
@@ -1313,15 +1542,19 @@ class Sistema:
         dens = []
         for nf in liqs:
             x = nf / nf.sum()
-            dissolved = sum(x[k] for k, i in enumerate(idx) if i in self.gases)
-            if self.gases:
+            if self.gases and self.paquete.liquido != "solvent_solute":
                 # the limit of the linear law, the smallest of those the present solutes declare (F8c: a pair may
                 # carry one of its own, as CO2 in water does; the others use the module's DILUTE_LIMIT)
+                dissolved = sum(x[k] for k, i in enumerate(idx) if i in self.gases)
                 limite = min((self.gases[i].limite_dilucion for i in idx if i in self.gases), default=math.inf)
                 if dissolved > limite:
                     raise FueraDeAlcance("no_soportado", f"The liquid holds a mole fraction {dissolved:.3g} of dissolved "
                                          f"gas, above the {limite:g} limit of the linear Henry law.",
                                          limite_dilucion=True)
+            # F8e repairs R2 and R3: the declared limits are NOT applied here. `_empaquetar` builds every
+            # intermediate state a search evaluates, so judging them here refused answers that are themselves
+            # inside every band, only because the road to them is not. `_limites_estado` judges the state the
+            # operation returns, at the boundary.
             dens.append(float(np.sum(x * self.M[idx]) / np.sum(x * self.vL[idx])))
         orden_l = sorted(range(len(liqs)), key=lambda k: -dens[k])
         for t, nf in fases:
@@ -1342,6 +1575,40 @@ class Sistema:
         res = float(np.max(np.abs(sum(f.n * f.x for f in objs) - n)) / n.sum())
         e.verificaciones["reconstruccion_material"] = (res, 1e-12, "max |sum_a n^a x_i^a - n_i| / n")
         return e
+
+    @staticmethod
+    def _unir_iguales(fases, tol=1e-10):
+        """Join phases of the same kind whose compositions are the same phase (F8e, new item V1).
+
+        Near a pure component the two-phase band is narrower than the stability test can resolve, so
+        `_isobaric_by_phase_amounts` seeds the Newton with the phases of the states on both sides of the root.
+        Those two vapours differ by more than the seed's own 1e-5 at the SEED and collapse onto each other at
+        the SOLUTION: the reviewer found a state of 12.9 + 148.8 mol carrying two vapours whose compositions
+        agreed to 1.6e-20 and whose molar enthalpies were equal to the last bit. Two phases of one kind and one
+        composition are one phase, and the Newton has no equation that fixes the split between them, so which
+        amounts come out is arbitrary: a consumer that keeps one of them (as the derived closure does) reads an
+        amount that is simply wrong.
+
+        The join is on the AMOUNT VECTORS, before any phase object exists, so the state is built exactly as if
+        the flash had produced the joined phase: the material balance is a vector sum and stays exact, the ids
+        are assigned once, and h, s, v, g and mu are computed once from the joined amounts rather than averaged.
+        `tol` is far below the 1e-5 that tells two seeds apart and far above the 1e-20 observed, so a real
+        liquid-liquid split is never joined. A state with no such pair is returned unchanged, element for
+        element, which is why no older result moves by one bit."""
+        if len(fases) < 2:
+            return fases
+        salida = []
+        for tipo, nf in fases:
+            nf = np.asarray(nf, dtype=float)
+            x = nf / nf.sum() if nf.sum() > 0 else nf
+            for q, (t0, n0) in enumerate(salida):
+                x0 = n0 / n0.sum() if n0.sum() > 0 else n0
+                if t0 == tipo and float(np.max(np.abs(x - x0))) <= tol:
+                    salida[q] = (t0, n0 + nf)
+                    break
+            else:
+                salida.append((tipo, nf))
+        return salida if len(salida) != len(fases) else fases
 
     # --- componente puro -----------------------------------------------------------
     def P_saturacion(self, T, i):
@@ -1545,9 +1812,19 @@ class Sistema:
         # A side state that already holds every phase is the closest seed (e.g. just past a bubble point, a vapor
         # of order 1e-10 mol; an equal split would start the Newton about 0.5 mol away). The equal split remains
         # the fallback.
-        seeds = [s for s in sides if len(s.fases) == len(phases)]
-        seeds.append(self._semilla_de(T0, P, n, idx, [(t, x * nz.sum() / len(phases)) for t, x in phases]))
-        for seed in seeds:
+        # F8d (1 January 2027): the fallback seed is built LAZILY. It used to be constructed here, before the
+        # loop, so that a failure building it escaped even when a side state was a usable seed - which is what
+        # happened with a non-volatile species, because `_semilla_de` asked for the vapour potential of a
+        # species that has none. `_semilla_de` no longer does that, and the seed is still built only when it is
+        # reached, so nothing this function does not use can make it fail.
+        seeds = [(lambda s=s: s) for s in sides if len(s.fases) == len(phases)]
+        seeds.append(lambda: self._semilla_de(T0, P, n, idx,
+                                              [(t, x * nz.sum() / len(phases)) for t, x in phases]))
+        for construir in seeds:
+            try:
+                seed = construir()
+            except (FaltaParametro, FueraDeAlcance, FloatingPointError, ValueError):
+                continue
             e = None
             for _ in range(3):
                 try:
@@ -1610,6 +1887,29 @@ class Sistema:
             return e
         f = lambda P: tp(P).V - V
         P_lo, P_hi = P_MIN, P_MAX
+        # F8c repair M2: P_MIN is 100 Pa, and a mixture need not HAVE an equilibrium state there: the review
+        # found the four-species mash at 1 bar failing because the bracket insisted on evaluating it at the
+        # bottom of the domain, where the flash does not certify. The lowest evaluable pressure is found the way
+        # `equilibrio_UV` finds the highest evaluable temperature, by walking in from the end; the bracket then
+        # starts there. A pressure refused for being OUT OF THE DOMAIN still ends the search, because that is a
+        # statement about the state and not about this flash.
+        try:
+            f(P_lo)
+        except FueraDeAlcance as x_lo:
+            if x_lo.motivo == "fuera_de_dominio":
+                raise
+            encontrado = False
+            for Pm in np.geomspace(P_MIN, P_MAX, 60)[1:]:
+                try:
+                    f(Pm)
+                except FueraDeAlcance as x_m:
+                    if x_m.motivo == "fuera_de_dominio":
+                        raise
+                    continue
+                P_lo, encontrado = float(Pm), True
+                break
+            if not encontrado:
+                raise x_lo
         if f(P_lo) < 0:
             raise FueraDeAlcance("fuera_de_dominio", "La presión del estado queda bajo el dominio.", P_fuera=True)
         if f(P_hi) > 0:
@@ -1770,6 +2070,13 @@ class Sistema:
         try:
             # Newton exacto en (T, P, repartos) desde el estado aproximado; certifica estabilidad
             e = self._newton("UV", U, V, n, ult[0])
+        except FaltaParametro as x_nv:
+            # F8c repair M2, superseded by F8d: the Newton solves these itself now. Kept as the net, with the
+            # certified TV closure as the refinement.
+            if x_nv.codigo != "ESPECIE_NO_VOLATIL":
+                raise
+            T = brentq(F, max(T_lo, T - 0.01), min(T_hi, T + 0.01), xtol=1e-300, rtol=1e-14, maxiter=300)
+            e = self.equilibrio_TV(T, V, n, semilla=ult[0])
         except (_Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError):
             T = brentq(F, max(T_lo, T - 0.01), min(T_hi, T + 0.01), xtol=1e-300, rtol=1e-14, maxiter=300)
             e = self.equilibrio_TV(T, V, n, semilla=ult[0])
@@ -1807,12 +2114,27 @@ def _uv_acotado(self, U, V, n, iteraciones=6):
                 return self._newton("UV", U, V, n, semilla)
             except _NuevaSemilla as x:
                 semilla = x.semilla
+            except FaltaParametro as x:
+                if x.codigo != "ESPECIE_NO_VOLATIL":       # see flash_rapido: no exact zero in this Newton
+                    raise
+                return None
             except (_Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError):
                 return None
         return None
 
+    # F8c repair M2: the hot bracket is the state of highest enthalpy the inventory can reach. With every
+    # species volatile that is the whole inventory as an ideal gas. A NON-VOLATILE species has no ideal-gas
+    # state at all (h_ig raises SinFaseVapor, which is what the review found escaping this function), and it
+    # cannot leave the liquid, so the bound is the volatile part as an ideal gas with the non-volatile part
+    # still in its liquid. That is a true upper bound of U and a looser bracket, never a different answer: the
+    # regula falsi below only uses it to start.
+    nv = self.no_volatiles
+
+    def h_max(i, T):
+        return self.esp[i].h_L(T, P0) - P0 * self.vL[i] if i in nv else self.esp[i].h_ig(T) - R * T
+
     try:
-        a = raiz(lambda T: sum(n[i] * (self.esp[i].h_ig(T) - R * T) for i in idx) - U)
+        a = raiz(lambda T: sum(n[i] * h_max(i, T) for i in idx) - U)
         b = raiz(lambda T: sum(n[i] * self.esp[i].h_L(T, P0) for i in idx)
                  - P0 * float(np.sum(n[idx] * self.vL[idx])) - U)
         if b < a:
@@ -1840,7 +2162,7 @@ def _uv_acotado(self, U, V, n, iteraciones=6):
                 lado = -1
             T = (a * Fb - b * Fa) / (Fb - Fa) if Fa is not None and Fb is not None else 0.5 * (a + b)
     except (FueraDeAlcance, _Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError,
-            ZeroDivisionError):
+            ZeroDivisionError, SinFaseVapor):
         return None
     return None
 
@@ -1970,6 +2292,15 @@ def flash_rapido(self, espec, a, b, n, semilla):
             return self._newton(espec, a, b, n, sem)
         except _NuevaSemilla as x:
             sem = x.semilla                  # conjunto de fases corregido: se repite el Newton
+        except FaltaParametro as x:
+            # F8c repair M2, superseded by F8d: the Newton now gives each phase its own index and solves
+            # these systems itself, so this is no longer the path a non-volatile species takes. It stays as
+            # the net for whatever else may still ask a vapour for a species that has none - the certified
+            # full route below builds the vapour over the volatile index. Any other missing parameter is a
+            # real one and still propagates.
+            if x.codigo != "ESPECIE_NO_VOLATIL":
+                raise
+            break
         except (_Completo, np.linalg.LinAlgError, FloatingPointError, OverflowError, ValueError):
             break
     try:
@@ -1996,6 +2327,33 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
             raise _Completo()
         # la fase mas abundante al final: es la que se obtiene por diferencia (ver _pulir)
         fs_sem = sorted(semilla.fases, key=lambda f: f.n)
+        # F8d (1 January 2027) - A VAPOUR THAT CANNOT HOLD EVERY SPECIES.
+        #
+        # A non-volatile species has no vapour state, so its amount in a vapour is an EXACT ZERO and not an
+        # unknown: `ln n` does not exist for it. The first version carried one amount per species in every
+        # phase, asked `mu('vapor', ..., idx)` for the whole index and was refused by `_exigir_volatil`,
+        # whatever the amounts were. The publication path had its own solver for this (`_lv_no_volatil`) and
+        # reduced the vapour where it built one (`_empaquetar`, `_residuo_mu`); the SEEDED path did not, which
+        # is why every seeded closure, and the by-phase-amounts fallback, refused a liquid holding sugar.
+        #
+        # The repair is the structure `_lv_no_volatil` already uses, for any number of phases: each phase
+        # carries ITS OWN index, the vapour's unknown amounts are packed over the volatile species alone, and
+        # the equal-potential residual is taken on the support the two phases share, which is exactly the
+        # condition that exists. The phase obtained BY DIFFERENCE must hold every species, so it has to be a
+        # liquid; among the liquids the most abundant is still the one chosen, for the precision reason in
+        # `_pulir`, even when a vapour is larger than all of them.
+        #
+        # More than one liquid beside a vapour and a non-volatile species is refused here as well, with
+        # `_Completo`, so that the seeded path and the publication path (`_minimizar_G`) agree on the declared
+        # limit instead of the seeded one seeming to solve what the other refuses.
+        reducido = (bool(self.no_volatiles.intersection(idx))
+                    and any(f.tipo == "vapor" for f in fs_sem)
+                    and len(self._idx_vapor(idx)) != len(idx))
+        if reducido:
+            liquidas = [q for q, f in enumerate(fs_sem) if f.tipo != "vapor"]
+            if not liquidas or len(liquidas) > 1:
+                raise _Completo()
+            fs_sem = [f for q, f in enumerate(fs_sem) if q != liquidas[-1]] + [fs_sem[liquidas[-1]]]
         tipos = [f.tipo for f in fs_sem]
         nz = n[idx]
         k = len(tipos)
@@ -2010,9 +2368,15 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
         x0 = [] if espec == "TP" else [T]
         if espec == "UV":
             x0.append(math.log(P))
-        x0 += list(np.log(np.concatenate(part[:-1]))) if k > 1 else []
-        x0 = np.array(x0, dtype=float)
         m = len(idx)
+        # the positions, within idx, that each phase can hold (every position but for a reduced vapour)
+        pos_idx = {i: q for q, i in enumerate(idx)}
+        cols = [[pos_idx[i] for i in self._idx_vapor(idx)] if (reducido and t == "vapor") else list(range(m))
+                for t in tipos]
+        if k > 1:
+            x0 += list(np.log(np.concatenate(part[:-1] if not reducido
+                                             else [part[q][cols[q]] for q in range(k - 1)])))
+        x0 = np.array(x0, dtype=float)
 
         def desempaquetar(v):
             if not np.all(np.isfinite(v)):
@@ -2031,7 +2395,8 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
                 Pv = a
             if not self.T_rango[0] <= Tv <= self.T_rango[1] or not P_MIN <= Pv <= P_MAX:
                 return None
-            phases = _trial_phase_amounts(v[j:], nz)
+            phases = (_trial_phase_amounts(v[j:], nz) if not reducido
+                      else _trial_phase_amounts_parciales(v[j:], nz, cols[:-1]))
             return (Tv, Pv, phases) if phases is not None else None
 
         def F(v):
@@ -2041,12 +2406,22 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
             Tv, Pv, ps = trial
             RT = R * Tv
             res = []
-            if k > 1:
+            if k > 1 and not reducido:
                 mus = [self.mu(t, Tv, Pv, p / p.sum(), idx) for t, p in zip(tipos, ps)]
                 for q in range(k - 1):
                     res.extend((mus[q] - mus[-1]) / RT)
+            elif k > 1:
+                # each phase's potentials over its own index, compared on the support the pair shares. The
+                # dependent phase is a liquid and holds every species, so that support is the other phase's
+                # own index and the count of equations matches the count of unknowns exactly.
+                mus = [self.mu(t, Tv, Pv, p[c] / p[c].sum(), [idx[q] for q in c])
+                       for t, p, c in zip(tipos, ps, cols)]
+                for q in range(k - 1):
+                    res.extend((mus[q] - mus[-1][cols[q]]) / RT)
             if espec != "TP":
-                fs = [self.fase("x", t, Tv, Pv, p, idx) for t, p in zip(tipos, ps)]
+                fs = [self.fase("x", t, Tv, Pv, p[c], [idx[q] for q in c])
+                      for t, p, c in zip(tipos, ps, cols)] if reducido else \
+                     [self.fase("x", t, Tv, Pv, p, idx) for t, p in zip(tipos, ps)]
                 Hs = sum(f.n * f.h for f in fs)
                 Vs = sum(f.n * f.v for f in fs)
                 escala = max(RT * nz.sum(), abs(b)) if escala_objetivo else RT * nz.sum()
@@ -2095,7 +2470,12 @@ def _newton(self, espec, a, b, n, semilla, escala_objetivo=False):
                 raise _Completo()
             raise _NuevaSemilla(self._semilla_de(Tv, Pv, n, idx, restantes))
         fases = list(zip(tipos, ps))
-        mu_ref = self.mu(tipos[0], Tv, Pv, ps[0] / ps[0].sum(), idx)
+        # The tangent plane of the reference phase must be defined for every species, so with a reduced vapour
+        # the reference is the dependent LIQUID, which holds them all. At a converged equilibrium every phase
+        # shares that plane on the common support, so the choice changes no tm; without such a vapour the
+        # reference is the first phase, exactly as before.
+        q_ref = -1 if reducido else 0
+        mu_ref = self.mu(tipos[q_ref], Tv, Pv, ps[q_ref] / ps[q_ref].sum(), idx)
         pr = self.prueba_estabilidad(Tv, Pv, mu_ref, idx, incluir_vapor="vapor" not in tipos)
         nuevas_pr = _candidatas_nuevas(pr, [(t, p / p.sum()) for t, p in fases])
         peor = min(nuevas_pr, key=lambda q: q[2]) if nuevas_pr else (None, None, 0.0)
@@ -2134,8 +2514,22 @@ class _NuevaSemilla(Exception):
 
 
 def _semilla_de(self, T, P, n, idx, fases):
-    """EstadoMezcla minimo para sembrar el Newton con un conjunto de fases dado."""
-    objs = [self.fase(f"s{k}", t, T, P, nf, idx) for k, (t, nf) in enumerate(fases)]
+    """EstadoMezcla minimo para sembrar el Newton con un conjunto de fases dado.
+
+    F8d (1 January 2027): a VAPOUR is built over the volatile part of the index, exactly as `_empaquetar`
+    builds it, because a non-volatile species has no vapour state and the amount handed in for it is an exact
+    zero, whose logarithm does not exist. Before this repair the seed was built over the whole index and
+    `mu('vapor', ..., idx)` refused it, which is what kept every seeded closure from answering with the sugar
+    in the liquid. Without a non-volatile species every phase is built over the whole index, as before."""
+    objs = []
+    for k, (t, nf) in enumerate(fases):
+        ci, cantidades = idx, np.asarray(nf, dtype=float)
+        if t == "vapor" and self.no_volatiles:
+            iv = self._idx_vapor(idx)
+            if len(iv) != len(idx):
+                pos = {i: q for q, i in enumerate(idx)}
+                ci, cantidades = iv, cantidades[[pos[i] for i in iv]]
+        objs.append(self.fase(f"s{k}", t, T, P, cantidades, ci))
     return EstadoMezcla(especificacion="semilla", T=T, P=P, especies=self.cas, n=np.asarray(n, dtype=float),
                         fases=objs)
 
@@ -2488,3 +2882,38 @@ def _jacobiano_reparto(self, T, P, tipos, z, nz, idx, m, k):
 
 
 Sistema._jacobiano_reparto = _jacobiano_reparto
+
+
+# ------------------------------------------------------------------------------------------------------------
+# F8e repairs R1, R2, R3 and R6 (1 January 2027): the boundary where the declared limits are applied.
+#
+# Every operation below iterates over states of its own, so none of them can be judged state by state (the
+# reasons, and the false refusals the first version produced, are beside `_sin_limites`). Each of them holds the
+# guard for the whole of its run and, WHEN IT IS THE OUTERMOST SUCH CALL on this system, applies the declared
+# limits to the state it returns. A nested call checks nothing: the outermost one judges the answer, once.
+#
+# The list is explicit rather than a blanket rule, but the safe default now runs the other way round from the
+# first version's: an operation that is added later and is not here keeps the limits on for its own iteration,
+# which refuses too much rather than too little, and is visible at once instead of silently certifying a liquid
+# outside the band. `mu`, `fase` and `lv_ln_k` are deliberately NOT here: they are the entry points whose
+# argument IS the state, and they check it whenever they are not inside one of these.
+# ------------------------------------------------------------------------------------------------------------
+def _limitado_al_devolver(f):
+    import functools
+
+    @functools.wraps(f)
+    def envoltura(self, *a, **k):
+        if self._buscando():                       # nested: the outermost call judges what comes back
+            return f(self, *a, **k)
+        with self._sin_limites():
+            salida = f(self, *a, **k)
+        self._limites_estado(salida)
+        return salida
+    return envoltura
+
+
+for _nombre_iterativo in ("equilibrio_TP", "equilibrio_isobaro", "equilibrio_PH", "equilibrio_UP",
+                          "equilibrio_TV", "equilibrio_UV", "prueba_estabilidad", "flash_rapido", "_newton",
+                          "_uv_saturado", "_uv_trazas", "_isobaric_by_phase_amounts", "_TP_seguro"):
+    setattr(Sistema, _nombre_iterativo, _limitado_al_devolver(getattr(Sistema, _nombre_iterativo)))
+del _nombre_iterativo

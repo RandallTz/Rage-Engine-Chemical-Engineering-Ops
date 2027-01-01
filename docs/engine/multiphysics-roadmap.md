@@ -1668,22 +1668,38 @@ CO2 is deliberately **not** added to `GASES`, the set that admits a species to `
 temperature, 304.13 K, is inside the fermenter's own 303-308 K window, so it is not a permanent gas and that
 published package keeps its stated premise. It is in the wider `SOLUTES` mapping this package uses.
 
-**The assumption about ethanol, and its measured size.** The Henry constant is measured in pure water, and the
-package uses it for the whole solvent mixture as if the ethanol did not change it. That is an underestimate. The
-recommended mole-fraction solubility of CO2 in pure ethanol at 101.3 kPa is 0.007251 at 298.15 K (IUPAC-NIST
-Solubility Data Series vol. 50, Fogg 1992, critical evaluation of carbon dioxide in alcohols: table 1, and its
-equation `ln x = -22.278 + 2027.1/T + 1.8521 ln T` over 277.9-333.4 K, sd 1.56e-5), which is **11.85 times** the
-6.117e-4 of pure water. At the 10 % w/w ethanol of a finished mash (x_ethanol = 0.0416) a solvent-averaged
-estimate therefore holds **11 %** more dissolved CO2 (logarithmic mixing of the two constants) to **45 %** more
-(linear mixing of the two solubilities) than the package predicts. No mixed constant is fitted: the package
-reports the pure-water value and the unit must declare this gap.
+**The assumption about ethanol, and its measured size** (rewritten 1 January 2027, repairs H1, M4 and L3 of
+the review below; the first version of this paragraph estimated the size from two mixing rules, "11 % to 45 %",
+and neither reproduces the measurement). The Henry constant is measured in pure water and the package uses it
+for the whole solvent mixture as if the ethanol did not change it. Against **Dalmolin, Skovroinski, Biasi,
+Corazza, Dariva and Oliveira, "Solubility of carbon dioxide in binary and ternary mixtures with ethanol and
+water", Fluid Phase Equilibria 245 (2006) 193-200, doi 10.1016/j.fluid.2006.04.017** (the data as NIST
+ThermoML), with the solvent's own bubble pressure removed from each measured total pressure, the ratio
+measured/package of dissolved CO2 is
 
-**The limit of the linear law.** The point checked against published data is 101.3 kPa. The fermenter runs to
-2 bar, where 303 K gives x = 1.04e-3, about 1.7 times the checked partial pressure, so the package carries a
-declared limit of 2e-3 in mole fraction for the (CO2, water) pair, about 4 bar of CO2, and refuses the liquid
-above it with its reason. **Declared, not verified:** no measurement of the curvature of the CO2-water line
-above 101.3 kPa was read here, so everything above that pressure is an extrapolation of the linear law. The
-permanent gases keep the module's own 1e-3.
+| x' of ethanol (solute-free) | 0 | 0.1 | 0.25 | 0.5 | 0.75 | 0.9 | 1.0 |
+|---|---|---|---|---|---|---|---|
+| 298 K | 1.00-1.02 | 1.04-1.09 | 1.57-1.72 | 3.66-3.75 | 5.61 | 8.06 | 11.12 |
+| 308 K | 1.01-1.06 | 1.15-1.17 | | | | | |
+
+So the package is **4 to 9 % low at 298 K and 15 to 17 % low at 308 K** at a solvent of mole fraction 0.1
+ethanol, and the error grows fast above that. The pure-ethanol column, 11.12, agrees within 7 % with the 11.85
+that the IUPAC-NIST Solubility Data Series vol. 50 (Fogg 1992, critical evaluation of carbon dioxide in
+alcohols: table 1 and its equation `ln x = -22.278 + 2027.1/T + 1.8521 ln T` over 277.9-333.4 K, sd 1.56e-5)
+gives against this package, so the two sources, measured 14 years apart, are consistent. **The limit is now
+enforced, not only declared:** `core/mezclas.py` refuses a liquid whose solvents other than water exceed a mole
+fraction of 0.1 on the solute-free basis, and refuses outright a liquid with no water in it, each with its own
+located reason and the citation in the message. A finished mash at 10 % w/w ethanol is x' = 0.0416, well
+inside. No mixed constant is fitted.
+
+**The limit of the linear law** (rewritten 1 January 2027, repair L3). The same Dalmolin data check the
+pure-water record itself up to 465.994 kPa at 298 K and 473.390 kPa at 308 K, that is up to a measured
+x_CO2 of 2.84e-3: the linear Henry law of this package holds there **within 2 % at 298 K and within 6 % at
+308 K**. The declared cap of 2e-3 in mole fraction for the (CO2, water) pair, about 4 bar of CO2, is therefore
+**inside** measured territory at both ends and is no longer an extrapolation, as the first version of this
+paragraph said it was; the fermenter at 2 bar and 303 K sits at x = 1.04e-3, a factor of two below it. The
+liquid is refused above the cap with its reason, and the permanent gases keep the module's own 1e-3. What is
+still unmeasured is the curvature ABOVE 466 kPa, which the cap does not reach.
 
 **The formation reference of both solutes.** CO2 keeps the ideal-gas table (`chemicals`: -393.474 kJ/mol,
 213.8 J/(mol K)), which is right because its package potential already runs ideal gas -> Henry. D-glucose has no
@@ -1736,22 +1752,202 @@ existed, now measured through the package.
 | Above the declared dilution limit | a located refusal (`limite_dilucion`) at twice the limit, a certified liquid at half of it |
 | Heat of fermentation | -79.5 and -86.9 kJ/mol as above, the second 14 % below the published -101.28 |
 | Element balance of the reaction | `C6H12O6 -> 2 C2H5OH + 2 CO2` closes exactly |
+| CO2 in ethanol-water solvents (repairs H1, M4, L3) | 17 points of Dalmolin et al. 2006 at 298 and 308 K from 93 to 474 kPa: the measured/package ratios of the table above, each reproduced to within the test's own tolerance |
+| The solvent ceiling (H1) | a located refusal (`solvente_no_acuoso`) at x' = 0.25 and 0.8 of ethanol, a located refusal (`sin_agua`) with no water, and a certified mash at x' = 0.0416 |
+| The aqueous anchor outside an ideal solute (M1) | `AQUEOUS_SOLUTE_NOT_IDEAL` for both UNIFAC packages; `unifac-dortmund-solutes` and `mezcla-ideal` agree on the anchored potential of the sugar to 1e-12 relative |
+| The four closures with the sugar in the liquid (M2) | PH, UP, TV, UV and the seeded TP, PH and UV all return 305 K and 1 bar to 1e-6 on a two-phase mash; UV also answers for `mezcla-ideal` with the sugar |
+| The limits outside the flash (M3) | `mu`, `fase`, `PackagePhase.mu` and `solve_extents` all refuse at x_CO2 = 0.3 and at 320 K; `ideal-gas-henry` still answers at 0.1 of nitrogen, unchanged |
+| The sugar's own limit (L2) | 1.54 mol/kg refused with its source; 15 % and 20 % w/w mashes inside (1.041 and 1.480 mol/kg), 25 % outside (1.982) |
+| The molar-mass ratio (L1) | 19.183 g/mol, 1.0648, 0.1592 kJ/mol at 305 K |
+| The published packages after the repairs | the reviewer's own 347 recorded quantities, zero differences; and four literal sha256 data fingerprints recorded in the test instead of recomputed |
+| The false refusals of the second review (F8e) | 12 of 12 fermentations certified, ends from x_CO2 = 6.0e-5 to 1.8e-3; UV and TV at 305.000000 K and 100000.0 Pa for 0.11 to 3 mol of CO2; PH and UP under vacuum and at the Henry edge; 200 direct evaluations refused while another thread flashes the same system; the sugar limit 2.3789 mol/kg, where the ideal activity is 0.5554 % from the measurement |
+| One phase published as two (F8e, V1) | two vapours agreeing to 1.6e-20 joined into 15.916558263418587 mol, the exact sum of 2.564205898058805 and 13.35235236535978, material balance exactly 0.0, enthalpy target met to 9.3e-10 J; zero repeated phases over a sweep of two pressures and 41 enthalpies |
+| The seeded Newton with the sugar (F8d) | the Newton converges from a seed at 306 K and 1.1 bar for TP, PH, UP and UV with a potential residual below 1e-12 and an exact 0.0 of sugar in the vapour; every seeded closure agrees with the unseeded route to 1e-6 in T, 1e-9 in P and 1e-8 in every mole fraction; the by-phase-amounts fallback returns a certified state and agrees with equilibrio_PH to 1e-7 K; three phases beside the sugar are refused on both paths |
 
-**Declared limits of the package.** The Henry constant of the (solute, water) pair is used for the whole solvent
-mixture (size measured above); a solute of this package needs water among the solvents and a liquid with no
-solvent at all is refused; the linear law above 101.3 kPa is an extrapolation; the temperature range is
-293.15-313.15 K, set by the sugar's literature band, which covers the fermenter and nothing much beyond it; a
-liquid-only system with a dissolved solute is refused; more than one liquid beside the non-volatile species is
-still refused (the limit of gap 2); the UV trace start of `ideal-gas-henry`, which assumes a single solvent, is
-not used by this package, so a UV specification takes the general route; and the package is reachable in `core`
-only, not in the published catalog or the `/modelo` routes.
+**Declared limits of the package** (the composition and temperature ones are ENFORCED wherever a liquid
+potential or property is computed since 1 January 2027, repair M3, not only in the flash). The Henry constant
+of the (solute, water) pair is used for the whole solvent mixture, with the size measured above and a ceiling
+of 0.1 in mole fraction of non-aqueous solvent on the solute-free basis; a liquid with no water, and a liquid
+with no solvent at all, are refused; the dissolved gas is capped at 2e-3 in mole fraction for the (CO2, water)
+pair; an ideal solute of a literature record is capped at the highest molality its own source measured, 1.54
+mol/kg of solvent water for D-glucose (repair L2), which narrows the declared 15-25 % w/w band of a mash to
+15-20.6 % w/w beside 5 % w/w of ethanol; the temperature range is 293.15-313.15 K, set by the sugar's
+literature band, which covers the fermenter and nothing much beyond it; a liquid-only system with a dissolved
+solute is refused; more than one liquid beside the non-volatile species is still refused (the limit of gap 2);
+the UV trace start of `ideal-gas-henry`, which assumes a single solvent, is not used by this package, so a UV
+specification takes the general route; with a single liquid phase a TV or UV specification has no determined
+pressure, because the liquid is incompressible, and is refused with that reason; an AQUEOUS formation record is
+refused in any package that does not give the species an activity coefficient of exactly one (repair M1); and
+the package is reachable in `core` only, not in the published catalog or the `/modelo` routes.
 
 **Where the two new sources are, and what was taken from them.** IAPWS G7-04 (2004) is the guideline the package already used for N2 and O2, published by the International Association for the Properties of Water and Steam and freely downloadable from iapws.org; three coefficients, a temperature range and one check value were taken from it. The IUPAC-NIST Solubility Data Series volume 50 (Fogg 1992) is distributed by NIST at srdata.nist.gov/solubility; one correlation, its range, its standard deviation and one table value were taken from it, and they are used only to measure the size of an assumption, never as a parameter of the package. Both are numerical constants with their citations written beside them in the code and in the test; no text of either is reproduced.
 
-**Not checked here.** The curvature of the CO2-water line above 101.3 kPa; the Henry constant in a solvent that
-holds ethanol (its error is measured, not corrected); the ideal solute outside the 15 to 25 % w/w band; any
+**Not checked here** (revised 1 January 2027). The curvature of the CO2-water line above the 466-473 kPa
+Dalmolin reaches; the Henry constant in a solvent that holds ethanol (its error is measured and the liquid is
+refused above mole fraction 0.1 of non-aqueous solvent, not corrected); the **effect of the dissolved sugar on
+the solubility of CO2**, which this package ignores entirely - the Henry constant depends on temperature alone,
+so a 20 % w/w mash and pure water dissolve the same CO2 at the same partial pressure, and no source read here
+measures the size of that omission, because Dalmolin's ternary system carries no sugar; the ideal solute above
+the 1.54 mol/kg its record was measured over, where the package now refuses instead of extrapolating; any
 kinetics (gap 4); and `tools/templates/publish.py`, which was not run, so the nine published units are still
 outdated by the `core` changes of gaps 1, 2 and 3 together.
+
+###### F8e - the second independent review, and what it cost to judge a state that was only probed (1 January 2027)
+
+The second look at e657e321 found F8d correct (1,200 seeded closures, no wrong number; the older packages
+bit-identical) and asked for seven repairs plus one new item. Six of the seven had **one cause**: the declared
+limits of the solvent-plus-solute package were checked inside `_empaquetar`, which builds EVERY intermediate
+state a search evaluates, not only the one it returns. An operation was therefore refused whenever the ROAD to
+its answer left the band, although the answer itself is inside it. Every such refusal was a false one.
+
+| Item | Before | After |
+|---|---|---|
+| R1 | `solve_extents` refused 10 of the 12 fermentations of the package at 305 K and 1 bar from [1e-3, 50, g, c0] mol, although the end is at x_CO2 = 6e-5, two orders of magnitude inside the 2e-3 cap: the extent path passes through a gas-rich liquid | The guard is held for the whole extent search and the limits are applied by `certify`, which recomputes the potentials of the final state from scratch. **12 of 12 certified**, x_CO2 at the end from 6.0e-5 to 1.8e-3. A fermentation whose END leaves the band is still refused, there |
+| R2 | unseeded UV and TV refused 305 K, 1 bar, n = [2, 50, 1, c] for every c >= 0.11 mol, because the hot end of their bracket at 5 bar dissolves all the CO2 | UV and TV answer 305.000000 K and 100000.0 Pa at c = 0.11, 0.15, 0.3, 1.0 and 3.0 mol |
+| R3 | the same in PH and UP under vacuum, and at the exact Henry edge | PH and UP answer at 305 K / 5.1 kPa and at the edge x_CO2 = 2e-3. With no ethanol and no gas at 299 K and 3.6 kPa the state is ONE liquid, so UV and TV have no volume state to determine: that is the physics, not a declared band, and it is recorded as such |
+| R4 | `lv_ln_k` reached the same liquid model with no limit at all; `PackagePhase.mu_standard` answered at any temperature | `lv_ln_k` checks its composition (over the volatile species: an index holding the sugar is refused earlier, for having no vapour state); `mu_standard` checks the system's temperature domain. It carries no composition, so no composition limit applies to it |
+| R5 | the 1.54 mol/kg sugar limit gave the range of the apparent molar HEAT CAPACITY as its reason and refused a 25 % w/w mash, inside our scope | the limit is **2.3789 mol/kg (30 % w/w)**, based on the quantity the assumption is actually about. See the table below. The heat capacity above 1.54 mol/kg is a declared extrapolation of h and s, recorded and not refused, because cp does not enter the activity. `mezcla-ideal` declares no limit at all, and that is said plainly |
+| R6 | the guard was a plain attribute of the instance: a flash in one thread turned the limits off for another, and one that raised could leave them off for good | a `ContextVar`, per thread and per task, set and reset with a token. 200 direct evaluations stay refused while another thread flashes the same system continuously |
+| R7 | a liquid of half ethanol and half water was refused for the solvent the CO2 Henry constant is measured in, although it held no CO2 at all | only the gases the liquid ACTUALLY HOLDS bound it. A trace of 1e-9 brings the ceiling straight back, because the constant is then in use |
+
+**The rule is now one sentence:** the guard is held for the whole of an operation, and the declared limits are
+applied to the state that operation returns, always. `mu`, `fase` and `lv_ln_k` are the entry points whose
+argument IS the state, and they check it whenever they are not inside such an operation. The safe default also
+changed direction: an operation added later and not on the list keeps the limits on for its own iteration,
+which refuses too much rather than certifying a liquid outside the band.
+
+**R5, the measured basis of the sugar limit.** The package treats the solute as ideal IN MOLE FRACTION, so the
+quantity that bounds it is the ACTIVITY, not whichever datum has the narrowest measured range. Goldberg and
+Tewari 1989 table 6 fit the isopiestic data of Stokes and Robinson and others to 10 mol/kg; this repository
+already derives the water activity from those parameters independently, in
+`tests/test_literature_species.py`. The error of the ideal assumption against that fit:
+
+| % w/w | mol/kg | measured a_w | ideal a_w | relative error |
+|---|---|---|---|---|
+| 10 | 0.6167 | 0.988758 | 0.989011 | 0.0256 % |
+| 15 | 0.9795 | 0.981933 | 0.982659 | 0.0739 % |
+| 20 | 1.3877 | 0.974002 | 0.975610 | 0.1651 % |
+| 25 | 1.8502 | 0.964672 | 0.967742 | 0.3183 % |
+| **30** | **2.3789** | **0.953609** | **0.958905** | **0.5554 %** |
+| 35 | 2.9889 | 0.940452 | 0.948906 | 0.8989 % |
+| 40 | 3.7005 | 0.924874 | 0.937501 | 1.3653 % |
+| 50 | 5.5507 | 0.885672 | 0.909092 | 2.6444 % |
+
+The cut is at 30 % w/w because that is where the declared size of the assumption stops being small, not where
+the source stops: the fit reaches 64.3 % w/w and the error there is measured by nothing here. The whole
+15-25 % w/w band the fermenter scope declares is now inside the limit, as it was meant to be.
+
+**V1, one phase published as two.** Near a pure component the two-phase band is narrower than the stability
+test can resolve, so `_isobaric_by_phase_amounts` seeds the Newton with the phases of the states on both sides
+of the root. Two vapours that differ by more than that seed's own 1e-5 at the SEED collapse onto each other at
+the SOLUTION, and nothing in the equations fixes the split between them, so which amounts come out is
+arbitrary; a consumer that keeps one of them reads an amount that is simply wrong. Reproduced here without the
+column: the ethanol-water package at 1e-6 mole fraction of ethanol in 161.7 mol, PH at 101325 Pa, returns
+**2.564205898058805 + 13.35235236535978 mol of vapour** whose compositions agree to **1.6e-20** and whose
+molar enthalpies, entropies and Gibbs functions are equal to the last bit, beside 145.7834417365814 mol of
+liquid. Nine states of a sweep over two pressures and 41 enthalpies had one.
+
+`_empaquetar` now joins phases of one kind whose compositions agree to 1e-10, on the AMOUNT VECTORS and before
+any phase object exists, so the state is built exactly as if the flash had produced the joined phase: the
+material balance is a vector sum and stays exactly 0.0, the ids are assigned once, and h, s, v, g and mu are
+computed once from the joined amounts rather than averaged. The reviewer's state comes back as one vapour of
+**15.916558263418587 mol**, the exact sum, at the same 373.16102878928297 K, with the enthalpy target met to
+9.3e-10 J and every verification inside its tolerance. The sweep now has **zero** repeated phases. A state with
+no such pair is returned as the same list object, element for element, and 1e-10 is far below the 1e-5 that
+tells two seeds apart and far above the 1e-20 observed, so a real liquid-liquid split is never joined.
+
+**The published packages.** The reviewer's 347 recorded quantities show **two** differences, both of them the
+R4 repair itself: `PackagePhase.mu_standard` at 330 K, outside the system's declared domain of 283.15 to
+313.15 K, which used to answer and is now refused. No other entry moved. The four literal data fingerprints
+are unchanged.
+
+**Not repaired, and not checked.** `ideal-gas-henry` still has no composition limit for nitrogen and oxygen;
+closing it would change what that published package answers for compositions it answers today, and nine
+published units rest on it (F8c, unchanged). The effect of the dissolved sugar on CO2 solubility is still
+ignored and still measured by nothing here. I could not read Goldberg and Tewari 1989 itself: the NIST copy is
+a scan of 1-bit images with no text layer, so the 10 mol/kg range and the table-6 parameters are taken from
+this repository's own earlier reading of it, recorded in `tests/test_literature_species.py`, and not verified
+again against the paper. `core/compilador/derived_closure.py` was not touched, as asked.
+
+###### F8d - the seeded Newton with a non-volatile species (1 January 2027, same branch)
+
+**Why the fermenter unit could not be published.** Diagnosed by the fermenter session. `Sistema.fase` asks
+`mu('vapor', ..., idx)`, and `_exigir_volatil` refuses a vapour evaluated over an index that holds D-glucose
+whatever the amount in it. The PUBLICATION path had already been taught this in gap 2: `_empaquetar` builds a
+vapour over the volatile part of the index, `_residuo_mu` compares potentials on the common support, and
+`_lv_no_volatil` solves one liquid with one vapour over the volatile species alone. The SOLVING path had not:
+`_semilla_de` built every phase over the whole index, the residual of `_newton` ran over the whole index, and
+in `_isobaric_by_phase_amounts` the fallback seed was built eagerly, so its refusal escaped even when a side
+state was a usable seed. Every seeded closure therefore refused a liquid holding sugar, and the unit's states
+could not close.
+
+**The repair.** The structure `_lv_no_volatil` already used, generalised to any number of phases:
+
+- **Each phase carries its own index.** A non-volatile species has no vapour state, so its amount in a vapour
+  is an EXACT ZERO and not an unknown; `ln n` does not exist for it. The vapour's unknown amounts are packed
+  over the volatile species alone, by `_trial_phase_amounts_parciales`, which returns amounts over the whole
+  index with those exact zeros in place. Over full columns it agrees with `_trial_phase_amounts` amount for
+  amount, and the caller uses that one then, so no existing trial is decoded through the new path.
+- **The equal-potential residual is taken on the support the two phases share**, which is the condition that
+  exists. The phase obtained by difference must hold every species, so it has to be a liquid: among the
+  liquids the most abundant is still chosen, for the precision reason in `_pulir`, even where a vapour is
+  larger than all of them. The reference phase of the tangent-plane test is that liquid too, since a vapour's
+  plane is not defined for the species.
+- **Seeds are built over their own index.** `_semilla_de` now reduces a vapour exactly as `_empaquetar` does.
+- **The fallback seed of `_isobaric_by_phase_amounts` is lazy**, so nothing that function does not use can
+  make it fail.
+- **The declared three-phase limit is kept on both paths.** `_minimizar_G` refuses more than one liquid beside
+  a vapour and a non-volatile species; the Newton now refuses the same set with `_Completo`, so the seeded
+  path cannot publish what the publication path refuses.
+
+**What was checked.** The Newton itself converges from a perturbed seed (306 K, 1.1 bar) for TP, PH, UP and UV
+on a two-phase mash, with a potential residual below 1e-12 and the sugar's vapour mole fraction an exact 0.0;
+every seeded closure agrees with the unseeded route in T to 1e-6, in P to 1e-9 and in every mole fraction to
+1e-8; `_isobaric_by_phase_amounts` returns a certified state instead of refusing and agrees with
+`equilibrio_PH` to 1e-7 K. Systems without a non-volatile species are untouched: the reviewer's 347 recorded
+quantities show zero differences, and the four literal data fingerprints are unchanged. A side effect worth
+recording: the package's own suite runs in 6.9 s instead of 108 s, because the seeded closures now solve
+instead of falling back to the full certified route each time.
+
+**Not checked here.** The fermenter unit's own states (mass2 = 20 000 and 17 000 kg, mass4 = 5 and 12 kg) are
+on the fermenter branch, not on this one, so that session re-runs them.
+
+###### The independent review of 31 December 2026, and its repairs (1 January 2027)
+
+An independent review of `72c8f997` returned **accept with repairs**: the form of the excess Gibbs energy, the
+derivative identities and the exact reductions were confirmed, and the nine published packages were confirmed
+bit-identical by its own probe - 347 recorded quantities (data fingerprints, TP flashes, chemical potentials,
+PH/UV/TV closures, every pure-species datum of the whole catalogue) with **zero differences**, re-run after
+these repairs with zero differences again. Eight findings were repaired; each is a behaviour that existed in
+`72c8f997` and does not exist now.
+
+| # | What the package did at `72c8f997` | What it does now |
+|---|---|---|
+| H1 | Used the pure-water Henry constant at ANY ethanol content, and certified a flash of ethanol and CO2 with no water in it at all (x_CO2 = 4.5e-4 where the real value is about 15 times that) | Refuses above mole fraction 0.1 of non-aqueous solvent on the solute-free basis, and refuses a liquid with no water, each with its place and the Dalmolin citation in the message |
+| M1 | In `unifac-dortmund-public` D-glucose silently took its AQUEOUS formation record, valid at infinite dilution, where its `ln gamma` tends to 5.47: the anchored potential came out 9.5 kJ/mol away from this package's, with no flag | `PackagePhase` refuses the combination (`AQUEOUS_SOLUTE_NOT_IDEAL`) unless the package gives the species an activity coefficient of exactly one; `Sistema.soluto_ideal` is the test. `unifac-dortmund-solutes` and `mezcla-ideal` then agree on that potential to the last digit |
+| M2 | `equilibrio_UV` escaped with a raw `SinFaseVapor` from its hot bracket, which asked every species for an ideal-gas enthalpy; the seeded PH and UV raised `FaltaParametro` instead of falling back to the certified route; `equilibrio_TV` failed on the four-species mash at 1 bar because its bracket insisted on evaluating the state at P_MIN = 100 Pa | All four closures and both seeded flashes answer at 305 K and 1 bar, to 1e-6. The hot UV bracket keeps the non-volatile species in its liquid; the TV search walks in from P_MIN to the lowest evaluable pressure. The seeded Newton was handed to the certified route here and now solves these itself (F8d below). The same repair answers UV for `mezcla-ideal` with the sugar, which failed the same way |
+| M3 | The dilution cap was checked only in `_empaquetar`. `mu`, `fase`, `PackagePhase` and `solve_extents` answered far outside it (x_CO2 = 0.04 with `certified: true`) and at 320 K with the domain ending at 313.15 K | `_limites_liquido` is one checker and `mu`, `fase` and `_empaquetar` all call it, so every caller that arrives from outside is bounded. A flash's own trial compositions are exempt by an explicit guard, `_sin_limites`, and what it returns is checked |
+| M4 | The size of the ethanol assumption came from two mixing estimates, 11 % and 45 % | The measured Dalmolin table above, with the test reading the same rows |
+| L1 | The provenance said the mean molar mass of a 10 % w/w ethanol solvent is 1.15 times water's and the standard-state shift 0.35 kJ/mol | 19.183 g/mol, **1.0648** times water's 18.01528, shift **0.1592 kJ/mol** at 305 K, computed from the two molar masses |
+| L2 | No limit at all on the sugar: a liquid of 95 mol % glucose was computed from a record measured at infinite dilution | Capped at 1.54 mol/kg of solvent water, the only measured concentration range in the record (Tewari, Goldberg and Kishore 1993), with a located refusal above it |
+| L3 | The linear law above 101.3 kPa was "declared, not verified" | Verified against Dalmolin to 466-473 kPa and x_CO2 = 2.84e-3, above the declared cap |
+
+Two further points of the review were deliberately NOT repaired, and are recorded here instead.
+
+- **`ideal-gas-henry` keeps the M3 hole for nitrogen and oxygen.** Closing it would change what a published
+  package answers for compositions it answers today, and nine published units rest on it. `_limites_liquido`
+  returns immediately for every package but this one, which is why the 347 recorded quantities did not move.
+  Closing it is a separate change with its own re-certification.
+- **The `FloatingPointError` from `log(0)`** when a caller puts a zero-amount species in the index of `mu` is
+  generic to every package of this engine, not to this one, and is left as it is for the same reason. Where a
+  declared limit is violated at the same time, the located refusal now comes first.
+
+The review's own probes are at `C:\Users\randa\AppData\Local\Temp\claude\s\184310310952\scratchpad\rev-glucose`
+(`p1.py` to `p7.py`) and were re-run unchanged. One note for whoever re-runs them: `p1.py` tests the derivative
+identities on a mash of 1.665 mol/kg of glucose, which repair L2 now refuses, so it stops at its first call.
+Re-run with 1.25 mol of glucose instead of 1.5 and every identity holds: Gibbs-Helmholtz to 1.5e-9 relative,
+the chemical potentials as derivatives of the total Gibbs energy to 3.2e-9, Euler's relation to 1.1e-16,
+Gibbs-Duhem to 5.1e-9 and the Hessian symmetry to 1.5e-11.
 
 #### Ordered base work
 

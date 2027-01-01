@@ -203,14 +203,16 @@ def no_volatil(cas):
 # DECLARED LIMIT. m0 is a molality in kilograms of WATER, while the mole fraction of the package is over the whole
 # liquid, water and ethanol together. The conversion above is therefore exact for the solute at infinite dilution
 # in pure water and approximate for a solvent that also holds ethanol: at the 10 % w/w ethanol of a finished mash
-# the mean molar mass of the solvent is 1.15 times that of water, so the shift is in error by R T ln(1.15) = 0.14
-# R T, about 0.35 kJ/mol at 305 K. The roadmap (F8c) records this with the reaction it affects.
+# the mean molar mass of the solvent is 19.183 g/mol, 1.0648 times water's 18.01528, so the shift is in error by
+# R T ln(1.0648) = 0.06279 R T, 0.1592 kJ/mol at 305 K. (An earlier revision of this note said 1.15 and
+# 0.35 kJ/mol; that ratio was not computed from the two molar masses. The repair is recorded in the roadmap,
+# F8c finding L1.) The roadmap (F8c) records this with the reaction it affects.
 ESTADO_REFERENCIA_ACUOSO = (
     "Tabulated on the aqueous standard state (ao): m0 = 1 mol/kg of solvent water, solute behaving as at infinite "
     "dilution. Converted to the mole-fraction standard state of this engine by mu^0_x = mu^0_m - R T ln(M_w m0), "
     "which keeps the formation enthalpy and lowers the standard entropy by R ln(1/(M_w m0)) = 33.39533 J/(mol K). "
-    "Exact for pure water; at 10 % w/w ethanol the solvent's mean molar mass is 1.15 times water's, so the shift "
-    "is about 0.35 kJ/mol out at 305 K (roadmap F8c).")
+    "Exact for pure water; at 10 % w/w ethanol the solvent's mean molar mass is 19.183 g/mol, 1.0648 times "
+    "water's, so the shift is 0.1592 kJ/mol out at 305 K (roadmap F8c).")
 MOLALIDAD_REFERENCIA = 1.0          # mol/kg of solvent water, the (ao) standard state
 M_AGUA_REFERENCIA = 18.01528e-3     # kg/mol (chemicals.identifiers.MW), the solvent of that standard state
 
@@ -245,6 +247,76 @@ def formacion_acuosa(cas):
 T0_REFERENCIA = 298.15          # K, the temperature the formation data above are tabulated at
 
 
+# F8e repair R5 (1 January 2027) - HOW CONCENTRATED THE IDEAL SOLUTE MAY BE, AND WHY.
+#
+# WHAT THE LIMIT IS FOR. The package treats a dissolved non-volatile solute as IDEAL in mole fraction, so the
+# quantity that decides how far it may be trusted is the ACTIVITY, not whichever datum happens to have the
+# narrowest measured range. The F8c version got this wrong: it took the 1.54 mol/kg of the apparent molar heat
+# capacity (Tewari, Goldberg and Kishore 1993) as the limit of the whole record, which refused a 25 % w/w mash
+# - inside the fermenter scope - and gave a reason that has nothing to do with the assumption being made. The
+# second independent review said so, and it is right.
+#
+# THE MEASURED ACTIVITY. Goldberg and Tewari 1989, table 6, fit the isopiestic data of Stokes and Robinson and
+# others to 10 mol/kg; `tests/test_literature_species.py` derives the water activity from those parameters,
+# independently of this code, and compares it with the ideal-solution activity this package gives. The relative
+# error of the ideal assumption, derived here from that fit and verified against it:
+#
+#     % w/w    mol/kg     measured a_w    ideal a_w    relative error
+#       10     0.6167       0.988758       0.989011       0.0256 %
+#       15     0.9795       0.981933       0.982659       0.0739 %
+#       20     1.3877       0.974002       0.975610       0.1651 %
+#       25     1.8502       0.964672       0.967742       0.3183 %
+#       30     2.3789       0.953609       0.958905       0.5554 %
+#       35     2.9889       0.940452       0.948906       0.8989 %
+#       40     3.7005       0.924874       0.937501       1.3653 %
+#       50     5.5507       0.885672       0.909092       2.6444 %
+#
+# THE LIMIT IS 30 % w/w = 2.3789 mol/kg OF SOLVENT WATER, where the ideal assumption is still good to 0.56 %
+# against the measurement, which is the size this repository already declares for it. The fit reaches 10 mol/kg
+# (64.3 % w/w) and the error there is not measured by anything here, so the cut is where the declared size
+# stops being small, not where the source stops: at 50 % w/w the ideal activity is 2.6 % out, which no part of
+# this engine's scope tolerates. The whole 15-25 % w/w band of the fermenter is inside the limit, as it was
+# meant to be.
+#
+# WHAT IS AN EXTRAPOLATION INSIDE THE LIMIT, AND RECORDED RATHER THAN REFUSED. Above 1.54 mol/kg (21.7 % w/w)
+# the apparent molar heat capacity is an extrapolation of its own source's range, so h and s of the solute carry
+# that extrapolation between 1.54 and 2.3789 mol/kg. It is declared in LIMITE_EXTRAPOLACION and is not refused,
+# because cp enters the enthalpy and the entropy and not the activity, which is the assumption this package
+# rests on. The partial molar volume and the formation data are at infinite dilution with no upper
+# concentration at all.
+#
+# The limit is a molality in water, not a mole fraction, because that is the variable both sources report; the
+# package computes m = x_solute / (x_water * M_w) from the liquid it is given.
+LIMITE_MOLAL = MappingProxyType({
+    "50-99-7": (2.3789, "Goldberg and Tewari, J. Phys. Chem. Ref. Data 18 (1989) 809, table 6: their excess-"
+                        "Gibbs fit of the isopiestic data reaches 10 mol/kg, and against it the ideal-solution "
+                        "water activity this package gives is 0.56 % out at 2.3789 mol/kg (30 % w/w), 1.37 % at "
+                        "3.70 and 2.64 % at 5.55. 2.3789 mol/kg is where the declared size of the ideal "
+                        "assumption stops being small."),
+})
+# Declared, not refused: a datum of the record whose own source was measured over a narrower range than
+# LIMITE_MOLAL, with the quantities it affects.
+LIMITE_EXTRAPOLACION = MappingProxyType({
+    "50-99-7": ((1.54, "cp_L, and through it h_L and s_L"),
+                ("Tewari, Goldberg and Kishore 1993, apparent molar C0p of D-glucose(aq) over 0.20 to "
+                 "1.54 mol/kg. Above that molality the heat capacity of the aqueous solute is an "
+                 "extrapolation; the activity, which is what the ideal-solute assumption is about, is bounded "
+                 "by LIMITE_MOLAL instead.")),
+})
+
+
+def limite_extrapolacion(cas):
+    """((molality, what it affects), source) above which a datum of the record is an extrapolation but the
+    species is still accepted, or None. See LIMITE_EXTRAPOLACION."""
+    return LIMITE_EXTRAPOLACION.get(cas)
+
+
+def limite_molal(cas):
+    """(molality [mol/kg of water], source) above which the literature record of `cas` is an extrapolation, or
+    None when the species declares no such limit. See LIMITE_MOLAL."""
+    return LIMITE_MOLAL.get(cas)
+
+
 # Datos puros que necesita un paquete de mezcla, por especie (id, magnitud, unidad SI)
 DATOS_PUROS_MEZCLA = (
     ("masa_molar", "masa molar", "kg/mol"),
@@ -276,7 +348,11 @@ def faltantes(liquido, cas, paquete_id=None, solo_liquido=False):
     A species of REGISTRO_LITERATURA passes through this same rule: its per-species data are the literature
     records of DATOS_PUROS_LITERATURA instead of Psat and the ideal-gas cp (mezclas_datos.datos_puros_faltantes
     checks the record), and the per-package requirements below (UNIFAC group assignment, the NRTL-LLE pair)
-    still apply unchanged, so D-glucose is admitted by the ideal liquid and refused by UNIFAC for want of groups."""
+    still apply unchanged. D-glucose therefore passes BOTH the ideal liquid and UNIFAC: the Dortmund and original
+    tables do assign its groups (repair M1 of the F8c review, 1 January 2027 - an earlier revision of this
+    docstring said UNIFAC refused it for want of groups, which `faltantes('unifac_dortmund', '50-99-7')` does
+    not do). What a UNIFAC package does NOT give it is an activity coefficient of one, so its AQUEOUS formation
+    record is not valid there; `core.reactions.chemical_equilibrium` refuses that combination, not this rule."""
     nombre = paquete_id or liquido
     if liquido == "iapws95":
         if cas != CAS_AGUA:
