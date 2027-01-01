@@ -1477,6 +1477,14 @@ Two limits of this search. When the purity still rises at the smallest distillat
 | M2. A second column after the recycle was solved in every round | | Only the recycle and what feeds it are followed: 11 s instead of 125 s |
 | P2. Bottoms returned to 10 to 20 stages: too sensitive, and the message blamed the fraction returned | The default vapour withdrawal coefficient, 1 1/s | With 0.1 1/s the condition number is ten times lower and the five cases are solved, also half of the bottoms returned to 20 stages with reflux 4 and 8 (at most 9.6e6; the limit is 4.5e7). Beyond it the message says that the equations are too sensitive |
 
+*Fourth look at 07725367 (1 January 2027).* Changes in `backend/` and tests only.
+
+| Finding | After |
+|---|---|
+| H1. A vapour read in two parts at publication changed a flow (0.2239 instead of 0.2913 kg/s in stage 17 of the 82 % column) without a notice | The balances of every unit and of the plant are checked from the published streams and heats; above 1e-6 the result is refused (`backend/plant_balance.py`). When the package divides a vapour at the solution, the plant is solved again from there, beginning beside it (`flowsheet_start._solved`) |
+| M1. The advised purity could be above the largest one of the column | Each advised value is asked before it is said; otherwise only the distillate is |
+| L1. In a recycle, a purity beyond the published ranges lost its reason | The message gives the purity and the value out of range at the largest distillate tried |
+
 Finding for `core`, not repaired here: a closed state with two vapour phases should be joined or refused. `derived_closure` refuses two liquids only. Example: a stage of the 82 % column at 373.160 K with 12.9 and 148.8 mol of vapour.
 
 Limits: ethanol and water only, one liquid feed, one pressure, equilibrium stages without tray efficiency, no diameter or flooding, no coolant or steam, steady state only. Tests: `tests/test_stage_column.py`, `tests/test_plant_column.py`, `frontend/app/plants/verify_plants_column.mjs`; `python tools/templates/publish_assembly.py --check` reads the certificate.

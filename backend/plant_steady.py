@@ -527,6 +527,9 @@ class _Walk:
             if not solved and first and first[0]:       # another unit, or a recycle that accumulates whatever the distillate is
                 return None, first[0]
             names = [c['name'] for c in unit['components']]
+            limit = plant_column.range_before(unit, self.values[identity], solved[max(solved)][1], names) if solved and result[1] is None else None
+            if limit:
+                return None, [(self.plant.blocks[identity], 'wrong', 'out_of_range', 'conditions.distillate_purity', limit)]
             return None, [(self.plant.blocks[identity], 'wrong', 'purity_not_reached', 'conditions.distillate_purity', plant_column.not_in_recycle(names, result[1]))]
         self.instead[identity] = result[0]
         nearest = solved[min(solved, key=lambda a: abs(a - result[0]))]

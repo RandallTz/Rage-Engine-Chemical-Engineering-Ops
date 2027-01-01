@@ -171,6 +171,16 @@ def not_in_recycle(names, best=None):
             'Add stages, raise the reflux ratio, change the recycle or ask for less.')
 
 
+def range_before(unit, data, profile, names):
+    """Why the published units stop before a purity that a column in a recycle does not have yet with its largest distillate that was tried; None when that is not the reason."""
+    purity, beyond = float(profile.y[0, LIGHT]), outside(unit, data, profile, names)
+    if purity >= data[PURITY] or not beyond or not _largest(unit, profile):
+        return None
+    weights = np.array(bridge.molar_masses(unit['packages'][0]['id'], tuple(c['cas'] for c in unit['components']), True))
+    return (f'The published units do not reach this purity with what comes back to it. With {show(float(profile.distillate @ weights), "kg/s")} of distillate it would have '
+            f'{100 * math.floor(1e3 * purity) / 1e3:.1f} % in moles of {names[LIGHT]}, and that is already out of range. {beyond[0][1]}')
+
+
 def twice(unit, data, profile, names):
     """What to say when another column gives the same purity with less distillate; None when there is none that can be calculated."""
     other = profile.evidence.get('other') if PURITY in data else None
@@ -223,7 +233,7 @@ def _held(unit, data, profile, j):
     return None
 
 
-_PUREST = OrderedDict()     # the limits found, by what was asked
+_PUREST = OrderedDict()     # what was said, by what was asked
 
 
 def too_pure(unit, data, moles, enthalpy, profile, names, alone):
@@ -236,12 +246,15 @@ def too_pure(unit, data, moles, enthalpy, profile, names, alone):
     text = lambda found: f'{found.x[-1, LIGHT]:.1e}'
     message = f'Its bottoms would be almost free of {light}: {text(profile)} in moles, less than the calculation can follow with its stages.'
     key = unit['certificate']['fingerprint'], tuple(sorted(data.items())), tuple(moles.values()), enthalpy
-    if alone and key not in _PUREST:
+    best = None
+    if alone and key in _PUREST:
+        return _PUREST[key]
+    if alone:
         species, package = tuple(moles), unit['packages'][0]['id']
         weights = np.array(bridge.molar_masses(package, species, True))
         properties = Properties(package, species, data[PRESSURE])
         column = stage_column.Column(int(data[STAGES]), int(data[FEED_STAGE]), np.array(tuple(moles.values())), enthalpy, data[REFLUX], SUBCOOLING)
-        low, high, best, near = parameter(unit, DISTILLATE)['minimum'], float(profile.distillate @ weights), None, profile
+        low, high, near = parameter(unit, DISTILLATE)['minimum'], float(profile.distillate @ weights), profile
         try:
             for _ in range(40):         # less distillate leaves more of the light substance below
                 middle = high / 1.05 if best is None else 0.5 * (low + high)
@@ -251,19 +264,51 @@ def too_pure(unit, data, moles, enthalpy, profile, names, alone):
                 low, high, best = (middle, high, near) if holds(near) else (low, middle, best)
         except stage_column.ColumnError:
             pass
-        _PUREST[key] = best
-        while len(_PUREST) > 64:
-            _PUREST.popitem(last=False)
-    best = _PUREST[key] if alone else None
+
+    def said(text):
+        if alone:
+            _PUREST[key] = kind, text
+            while len(_PUREST) > 64:
+                _PUREST.popitem(last=False)
+        return kind, text
     if best is None:
-        return kind, message + ' Take less distillate, or use fewer stages or a smaller reflux ratio.'
+        return said(message + ' Take less distillate, or use fewer stages or a smaller reflux ratio.')
     weights = np.array(bridge.molar_masses(unit['packages'][0]['id'], tuple(moles), True))
     amount, purity, heat = float(best.distillate @ weights), float(best.y[0, LIGHT]), best.reboiler_heat
     down = lambda v: float(f'{v * (1 - 5e-4):.4g}')
     left = f' ({text(best)} then remains below)'
-    advice = {DISTILLATE: f'Take at most {down(amount):.4g} kg/s of distillate{left}', DUTY: f'Give at most {show(down(heat), "W")}{left}',
-              PURITY: f'Ask for {math.ceil(1e3 * purity + 0.05) / 10:.1f} % in moles of {light} or more, or for at most {down(amount):.4g} kg/s of distillate{left}'}[kind]
-    return kind, f'{message} {advice}, or use fewer stages.'
+
+    def accepted(key, value):
+        """Whether the column is calculated when it is asked as it is advised."""
+        given = {**{k: v for k, v in data.items() if k not in GIVEN}, key: value}
+        try:
+            found = design(unit, given, moles, enthalpy, names)
+        except NoColumn:
+            return False
+        return found is not None and not outside(unit, given, found, names) and holds(found)
+
+    def nearby(purity):
+        """Whether a column with a little less distillate has it. To prove that none has it takes a minute in a sharp column."""
+        species, package = tuple(moles), unit['packages'][0]['id']
+        column = stage_column.Column(int(data[STAGES]), int(data[FEED_STAGE]), np.array(tuple(moles.values())), enthalpy, data[REFLUX], SUBCOOLING)
+        near = best
+        try:
+            for share in (.995, .97, .9):
+                near = stage_column.with_distillate(column, Properties(package, species, data[PRESSURE]), share * amount, weights, near)
+                if near.y[0, LIGHT] >= purity:
+                    return True
+        except stage_column.ColumnError:
+            pass
+        return False
+    less, heat, more = down(amount), down(heat), math.ceil(1e3 * purity + 0.05) / 1e3
+    ways = {PURITY: (PURITY, more, f'Ask for {100 * more:.1f} % in moles of {light} or more'), DUTY: (DUTY, heat, f'Give at most {show(heat, "W")}')}
+    # The rounded purity can be above the largest one of the column: then only the distillate is said.
+    advice = [words for key, value, words in ([ways[kind]] if kind in ways else []) if (key != PURITY or nearby(value)) and accepted(key, value)]
+    if kind != DUTY and accepted(DISTILLATE, less):
+        advice.append(f'{"or for" if advice else "Take" if kind == DISTILLATE else "Ask, instead of a purity, for"} at most {less:.4g} kg/s of distillate')
+    if not advice:
+        return said(message + ' Use fewer stages or a smaller reflux ratio.')
+    return said(f'{message} {", ".join(advice)}{left}, or use fewer stages.')
 
 
 # --- the flowsheet -----------------------------------------------------------------------------------------

@@ -250,6 +250,44 @@ def test_one_cause_has_one_message():
     assert [row['code'] for row in rows] == ['out_of_range'] and 'temperature of the reflux' in rows[0]['message'], rows
 
 
+@pytest.fixture
+def forgetful(monkeypatch):
+    """The Engine as it is, except that the states from which the package continues are lost after a solution: the first `times` ones."""
+    from core.compilador.indexed_steady import IndexedSteadySystem
+    solve = IndexedSteadySystem.solve
+
+    def lose(times):
+        left = [times]
+
+        def solved(self, **options):
+            answer = solve(self, **options)
+            if left[0] > 0:
+                left[0] -= 1
+                for closure in (c for stage in self.dynamic.stages for c in stage.closures if not c.single):
+                    closure.seed = None
+                    closure.cache.clear()
+            return answer
+        monkeypatch.setattr(IndexedSteadySystem, 'solve', solved)
+        return left
+    return lose
+
+
+def test_a_vapour_read_in_two_parts_is_not_published(forgetful):
+    """The real package divides the vapour of stage 17 in two equal phases when it is called without a previous state, and the Engine reads the last one:
+    0.2239 kg/s were published instead of 0.2913, without a notice. Review of 07725367."""
+    from core.modelo.flowsheet import FlowsheetError
+    plant = column_plant.column(**LONG, distillate_purity=(82, 'percent'))
+    left = forgetful(1)             # lost once: it is solved again from the solution, and published right
+    _, seen, _ = column_plant.solve(plant)
+    assert left == [0]
+    top = next(row['massFlow'] for row in seen['streams'] if row['id'] == 'top')
+    assert column_plant.agrees(column_plant.compare(seen, **LONG, distillate=top))
+    forgetful(9)                    # lost always: refused, with its stage
+    with pytest.raises(FlowsheetError, match='balance of .* so the result is not shown') as caught:
+        column_plant.solve(plant)
+    assert caught.value.diagnostics[0]['code'] == 'plant_balance_not_closed' and caught.value.diagnostics[0]['instanceId'] in ('column-1-stage-16', 'column-1-stage-17')
+
+
 LONG = dict(z=.1, stages=20, feed_stage=12, reflux=4., flow=.5, T=330.)
 
 
@@ -275,6 +313,20 @@ def test_a_bottoms_too_pure_is_refused_with_what_can_be_asked():
     assert refused(asked(distillate_purity=(float(purity) - .5, 'percent')), 'bottoms_too_pure', 'conditions.distillate_purity')
     text = refused(asked(distillate_flow=(1.02 * float(flow), 'kg/s')), 'bottoms_too_pure', 'conditions.distillate_flow')
     assert f'at most {flow}' in text
+
+
+def test_an_advised_purity_is_one_that_is_accepted(monkeypatch):
+    """Its largest purity, rounded up, is not reached: only the distillate is said."""
+    case = dict(z=.3, stages=40, feed_stage=30, reflux=2., flow=.4, T=330.)
+    text = refused(column_plant.column(**case, distillate_purity=(75, 'percent')), 'bottoms_too_pure', 'conditions.distillate_purity')
+    assert 'Ask for' not in text and 'Ask, instead of a purity, for at most' in text, text
+    flow = float(re.search(r'at most ([0-9.]+) kg/s', text)[1])
+    assert not column_plant.refusals(column_plant.column(**case, distillate_flow=(flow, 'kg/s')))
+
+
+def test_a_purity_beyond_the_units_in_a_recycle_says_which_value():
+    text = refused(column_plant.recycled(.2, 4, 2, 6., 'distillate', .75, distillate_purity=(73.39, 'percent')), 'out_of_range', 'conditions.distillate_purity')
+    assert 'With ' in text and 'heat duty of the reboiler would be' in text and 'to 2000 kW' in text, text
 
 
 def test_bottoms_back_to_a_long_column():

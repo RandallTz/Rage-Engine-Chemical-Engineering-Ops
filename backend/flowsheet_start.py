@@ -11,6 +11,7 @@ import math
 
 import numpy as np
 
+from backend import plant_balance
 from core.modelo import preparation_cache
 from core.termodinamica import derived_bridge as bridge
 
@@ -65,24 +66,27 @@ def place(system, start):
     if rows:
         raise ValueError('The start names an instance that the flowsheet does not have: ' + ', '.join(sorted(rows)) + '.')
     system.seed = np.clip(seed, system.bounds[:, 0], system.bounds[:, 1])
-    _prepare_closures(system, start)
+    _prepare_closures(system, system.seed, start['instances'])
 
 
 NEAR = (1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4, 1e-3)        # relative changes of the enthalpy
 
 
-def _prepare_closures(system, start):
-    """Let the phase equilibrium of each instance begin beside its start.
+def _prepare_closures(system, values, instances=None):
+    """Let the phase equilibrium of each instance begin beside its state in `values`.
 
     When a liquid is almost pure, the package called without a previous state refuses a few states, here and there, and for a few others it
     gives the vapour as two equal phases, of which the Engine reads one. From a state beside them it finds the equilibrium and certifies it
-    with the same tests, and that is how the Engine goes from one iteration to the next. Only the first evaluation has no state before it."""
+    with the same tests, and that is how the Engine goes from one iteration to the next. Only the first evaluation has no state before it.
+
+    It is a help and no guarantee: none of the states beside may serve, and the Engine evaluates again without a state before when the one
+    it has does not serve. `_solved` looks at the solution again, and `plant_balance` at what is published."""
     from core.solvers import Detencion
-    dynamic, whole = system.dynamic, system.state(system.seed)
+    dynamic, whole = system.dynamic, system.state(values)
     for j, (row, stage) in enumerate(zip(dynamic.expansion['stages'], dynamic.stages)):
         local = whole[dynamic.offsets[j]:dynamic.offsets[j + 1]]
         energy = [i for i, name in enumerate(map(str, stage.states)) if name.startswith('H__')]
-        if row['instanceId'] not in start['instances'] or len(energy) != 1:
+        if instances is not None and row['instanceId'] not in instances or len(energy) != 1:
             continue
         for closure in (c for c in stage.closures if not c.single):
             for change in NEAR:
@@ -92,27 +96,62 @@ def _prepare_closures(system, start):
                 closure.cache.clear()
                 try:
                     for state in (beside, local):
-                        kinds = [phase.kind for phase in closure.evaluate(0., state, 'runtime')[1]['state'].phases]
-                    if len(kinds) == len(set(kinds)):
+                        found = closure.evaluate(0., state, 'runtime')
+                    if not _divided(found):
                         break
                 except Detencion:
                     continue
 
 
+def _divided(evaluated):
+    """Whether the package gave two phases of one kind. The Engine refuses two liquids, and reads only the last of two vapours."""
+    state = evaluated[1]['state']
+    kinds = [phase.kind for phase in state.phases] if state is not None else []
+    return len(kinds) != len(set(kinds))
+
+
+def _solved(system):
+    """The solution, solved again from itself when the package divides a vapour there: then the amounts inside, and what is published, would be false."""
+    from core.solvers import Detencion
+    solve = type(system).solve
+
+    def divided(root):
+        whole = system.state(root)
+        for j, stage in enumerate(system.dynamic.stages):
+            for closure in (c for c in stage.closures if not c.single):
+                try:
+                    if _divided(closure.evaluate(0., whole[system.dynamic.offsets[j]:system.dynamic.offsets[j + 1]], 'runtime')):
+                        return True
+                except Detencion:
+                    return True
+        return False
+    root, evidence = solve(system)
+    if divided(root):
+        system.seed = np.array(root)
+        _prepare_closures(system, root)
+        root, evidence = solve(system)
+    return root, evidence
+
+
 def resolve(model, selected, start=None):
-    """The published steady result, as `flowsheet_network.resolve` gives it."""
+    """The published steady result, as `flowsheet_network.resolve` gives it. That of a plant is refused when a balance of one of its units does not close."""
     from core.compilador import flowsheet_network as network
     from core.compilador.indexed_publication import steady_result
-    if start is None:
+    if start is None and not (plant_balance.is_plant(model) and selected['mode'] == 'steady'):
         return network.resolve(model, selected)
     network.validate_selection(model, selected)
-    if read(start)['sourceSignature'] != selected['sourceSignature'] or selected['mode'] != 'steady':
+    if start is not None and read(start)['sourceSignature'] != selected['sourceSignature'] or selected['mode'] != 'steady':
         raise ValueError('The start belongs to another flowsheet, or to a calculation in time.')
     system, report = network.prepare(model, 'steady')
-    place(system, start)
+    if start is not None:
+        place(system, start)
+    system.solve = lambda: _solved(system)
     result = steady_result(system)
     # The same closing as `flowsheet_network.resolve`. It can move there when the Engine is certified again.
     result['procedencia']['flowsheetCompilation'] = report
     result = json.loads(json.dumps(result, ensure_ascii=False, allow_nan=False))
     result['procedencia']['flowsheetResultSignature'] = network.digest(result)
-    return network.read_result(result, selected)
+    result = network.read_result(result, selected)
+    if plant_balance.is_plant(model):
+        plant_balance.require(model, result, 'flowsheet')
+    return result

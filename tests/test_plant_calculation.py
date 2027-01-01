@@ -181,6 +181,59 @@ def test_the_balances_close_to_the_solver_tolerance(solved, name):
     assert read_network_streams(result)['version'] == 1
 
 
+@pytest.mark.parametrize('name,unit', [('separation', 'D'), ('reaction', 'R'), ('separation', 'H')])
+def test_a_result_with_an_open_balance_is_refused(solved, name, unit):
+    """A published flow that does not agree with the solution: of a drum, a reactor and a heated tank. The signature is made again, as if the Engine had read it so."""
+    from backend import plant_balance
+    from core.compilador.flowsheet_network import digest
+    made, result, seen = solved[name]
+    errors = plant_balance.balances(made['model'], result)
+    assert set(errors) == {row['id'] for row in made['model']['flowsheet']['instances']} | {None}
+    assert max(v for own in errors.values() for v in own.values()) < 1e-8, errors
+    for part, field in ((3e-6, 'massFlow'), (1e-3, 'specificEnthalpy')):
+        wrong = copy.deepcopy(result)
+        row = next(r for r in wrong['procedencia']['networkStreams']['rows'] if (r['from'] or {}).get('instanceId') == unit)
+        row[field] *= 1 + part
+        for piece in row['components'] if field == 'massFlow' else ():
+            piece['massFlow'] *= 1 + part
+        wrong['procedencia'].pop('flowsheetResultSignature')
+        wrong['procedencia']['flowsheetResultSignature'] = digest(wrong)
+        with pytest.raises(FlowsheetError) as caught:
+            plants.summary(made_from(name), wrong)
+        assert caught.value.code == 'plant_balance_not_closed' and 'is not shown' in str(caught.value)
+        assert str(caught.value).split(':')[0] in [b['name'] for b in made_from(name)['blocks']]
+
+
+def made_from(name):
+    return {'separation': separation, 'reaction': reaction}[name]()
+
+
+def test_half_of_the_vapour_read_from_a_drum_is_refused(monkeypatch):
+    """Through the function of POST /modelo/resolver: the solution is right and only the publication reads a part of the vapour."""
+    from backend.flowsheet_start import resolve as answer
+    from core.compilador.derived_closure import PackageClosure
+    from core.compilador.indexed_steady import IndexedSteadySystem
+    made, solution, read = plants.calculation(separation()), IndexedSteadySystem.solve, PackageClosure._equilibrium
+    assert answer(made['model'], made['selection'])['estado'] == 'resuelto'
+
+    def half(self, n, energy, mechanical, stage):
+        _, values = read(self, n, energy, mechanical, stage)
+        if 'V' in values['phases']:
+            values = {**values, 'phases': {**values['phases'], 'V': {**values['phases']['V'], 'amount': .5 * values['phases']['V']['amount']}}}
+        return self._vector(values, float(sum(n)), n)
+
+    def solved(self, **options):
+        root = solution(self, **options)
+        for closure in (c for stage in self.dynamic.stages for c in stage.closures):
+            closure.cache.clear()
+        monkeypatch.setattr(PackageClosure, '_equilibrium', half)
+        return root
+    monkeypatch.setattr(IndexedSteadySystem, 'solve', solved)
+    with pytest.raises(FlowsheetError, match='^Instance D: the balance of') as caught:
+        answer(made['model'], made['selection'])
+    assert caught.value.diagnostics[0]['instanceId'] == 'D'
+
+
 def test_mass_fractions_and_a_molar_flow_describe_the_same_feed(solved):
     """30 % by mole of ethanol in water is 0.5228864886640908 by mass, and 0.5 kg/s is 18.917 mol/s."""
     rows = plants._raw_material(plants._Plant(separation()), separation()['materials'][0], plants._Findings())

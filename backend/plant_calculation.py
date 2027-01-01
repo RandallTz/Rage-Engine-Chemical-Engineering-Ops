@@ -8,7 +8,7 @@ plant, or a condition that the unit does not take, is refused with its reason.
 """
 import math
 
-from backend import plant_assembly, plant_column, plant_steady
+from backend import plant_assembly, plant_balance, plant_column, plant_steady
 from backend.plant_document import PlantInputError, check_plant
 from backend.plant_materials import amount, calculated_columns, composition, given_columns, quantity
 from backend.plant_units import EQUIPMENT, OUTFLOW, discharge, feed as _feed, instance_data, is_feed, parameter as _parameter, shell, show as _show, unavailable
@@ -791,6 +791,8 @@ def summary(document, result):
     streams = [_stream(plant, row, plant.by_cas) for row in rows]
     if result['estado'] != 'resuelto' or {row['id'] for row in streams} != expected:
         raise FlowsheetError('plant_result_incomplete', 'result', 'The Engine did not publish a complete steady result.')
+    # The solution was checked when it was made; this result can come from elsewhere.
+    plant_balance.require(made['model'], result, 'result', lambda own: plant.blocks[inner.get(own, (own,))[0]]['name'] + inner.get(own, ('', ''))[1])
     series = {row['id']: row for row in result['series']}
     network = result['indexedNetwork']
     labels = {row['seriesId']: row['label'] for row in network.get('display', [])}
