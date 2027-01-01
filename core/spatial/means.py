@@ -301,6 +301,19 @@ def _cut(cuts, environment, low, high):
     return cell, part, first, last, sides
 
 
+def turns_inside(expression, environment, low, high):
+    """[(coordinate, places)] inside the cells where an absolute value or a sign turns, when its argument is a straight line along one coordinate."""
+    found, (_, _, cuts) = [], _prepared(expression, tuple(low))
+    if cuts:
+        with np.errstate(all='ignore'):
+            cell, _, first, _, _ = _cut(cuts, environment, low, high)
+        for name in low:
+            inside = first[name] > low[name][cell]
+            if np.any(inside):
+                found.append((name, np.unique(first[name][inside])))
+    return found
+
+
 def _halves(expressions, slopes, data, left, urgency, cell, part, first, last, marks, whole):
     """The pieces that are ``left``, each cut in two along the coordinate by which its most urgent expression changes most. ``whole``: the size of the places."""
     choice, moving = np.zeros(int(np.sum(left)), dtype=int), list(first)

@@ -1246,7 +1246,7 @@ def test_a_layer_at_a_limit_that_the_cells_do_not_follow_is_told(case, exact, to
     assert (error > limit) == told == ('limit_layer' in codes(result)), (error, limit)
     if told:
         note = next(n for n in report(result)['notices'] if n['code'] == 'limit_layer')
-        assert note['sides'] == [] and 'Use smaller cells next to the limits' in note['message']
+        assert note['sides'] == [] and 'Put an edge of the cells at each limit, and use smaller cells next to it' in note['message']
 
 
 def test_a_layer_at_a_limit_is_told_in_a_plate_and_in_a_box():
@@ -1256,6 +1256,53 @@ def test_a_layer_at_a_limit_is_told_in_a_plate_and_in_a_box():
     np.testing.assert_allclose(of(box, 'field:T')[-1][:, 1, 1], of(line, 'field:T')[-1], rtol=1e-9)
     assert 'limit_layer' in codes(box) and 'limit_layer' in codes(plate) and 'limit_layer' in codes(joined((15.0, 0.03), 100.0, start='T_0+G_a*x*(1+y/b)', sizes=('10', '10'), cells=(10, 4)))
     assert 'limit_layer' not in codes(joined((15.0, 5.0), 60.0, start='T_0+G_a*x*(1+y/b)', sizes=('10', '10'), cells=(10, 4)))
+
+
+STEP_IN_PLACE = '(1+(x-x_0)/abs(x-x_0))/2'
+
+
+def one_expression(k, seconds, place, step=STEP_IN_PLACE, start='T_0+G_a*x', source=None, cells=10, sizes=('10',)):
+    """The plate of ``joined`` without regions: its conductivity is an expression that steps at ``place``, which need not be an edge of the cells."""
+    units = {'T_0': (300.0, 'K'), 'G_a': (1000.0, 'K/m'), 'S_0': (2e5, 'W/m3'), 'x_0': (place, 'm'), 'k_1': (k[0], 'W/(m*K)'), 'k_2': (k[1], 'W/(m*K)'), 'd': (3e-4, 'm')}
+    conductivity = '(k_1+(k_2-k_1)*' + step + ')' if k[0] != k[1] else 'k_1'
+    values = named(units, ' '.join((conductivity, start, source or '')))
+    model = Deduction(sizes=sizes, source=source, conductivity=conductivity, transient=True, parameters=[(n, u) for n, (_, u) in values.items()])
+    for side in ('left', 'right', 'bottom', 'top')[:2 * len(sizes)]:
+        model.gradient_on(side)
+    model.start_at(start)
+    return run(model, cells, {'c': SOLID['c'], DENSITY: SOLID[DENSITY], **values}, (seconds, 's', 1, 1e-5))
+
+
+@pytest.mark.parametrize('k, seconds, place, told', [
+    ((0.03, 15.0), 10.0, 0.058, True), ((0.03, 15.0), 100.0, 0.058, True), ((15.0, 0.03), 100.0, 0.081, True), ((15.0, 0.03), 100.0, 0.08, True),
+    ((15.0, 5.0), 60.0, 0.084, False), ((15.0, 0.03), 1000.0, 0.084, False), ((0.03, 15.0), 1000.0, 0.058, False)])
+def test_a_layer_at_a_limit_inside_a_cell_is_told(k, seconds, place, told):
+    """The mean of the cell joins two materials, and both meshes have the same wrong flow through it."""
+    result = one_expression(k, seconds, place)
+    error = float(np.max(np.abs(of(result, 'field:T')[-1] - joined_exactly(k, seconds, limit=(100 * place, 10)))))
+    limit = estimate(result)['maximum'][-1]
+    assert (error > limit) == told == ('limit_layer' in codes(result)), (error, limit)
+
+
+def test_a_limit_inside_a_cell_is_told_in_a_plate():
+    line, plate = (one_expression((0.03, 15.0), 10.0, 0.058, sizes=s, cells=c) for s, c in ((('10',), 10), (('10', '10'), (10, 3))))
+    np.testing.assert_allclose(of(plate, 'field:T')[-1][:, 1], of(line, 'field:T')[-1], rtol=1e-9)
+    assert 'limit_layer' in codes(plate) and 'limit_layer' not in codes(one_expression((15.0, 5.0), 60.0, 0.084, sizes=('10', '10'), cells=(10, 3)))
+
+
+def test_a_steep_slope_inside_a_cell_is_a_limit():
+    """Without an absolute value: the conductivity goes from one value to the other in a tenth of a cell."""
+    assert 'limit_layer' in codes(one_expression((0.03, 15.0), 10.0, 0.058, step='1/(1+exp(-(x-x_0)/d))'))
+
+
+@pytest.mark.parametrize('seconds, place, told', [(1.0, 0.06, True), (10.0, 0.06, True), (100000.0, 0.06, False), (300.0, 0.0637, False)])
+def test_a_source_that_ends_at_a_face_of_one_material(seconds, place, told):
+    """What enters the cold cell is a layer too. Inside a cell the mean of the source spreads it, and the estimate shows that."""
+    k = (1.0, 1.0)
+    result = one_expression(k, seconds, place, start='T_0', source='S_0*' + STEP_IN_PLACE)
+    exact = joined_exactly(k, seconds, start=lambda x: 300 + 0 * x, source=lambda x, t: 2e5 * (x > place), parts=100)
+    error, limit = float(np.max(np.abs(of(result, 'field:T')[-1] - exact))), estimate(result)['maximum'][-1]
+    assert (error > limit) == told == ('limit_layer' in codes(result)), (error, limit)
 
 
 def test_a_layer_that_cannot_be_calculated_again_is_not_taken_for_right(monkeypatch):

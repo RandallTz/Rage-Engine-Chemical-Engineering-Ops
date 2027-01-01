@@ -153,11 +153,11 @@ def limit_notice(problem, field, unit, rows, instants):
     worst, place = max(rows.values(), key=lambda row: row[0])
     if not math.isfinite(worst):
         return {'code': 'limit_layer', 'field': field, 'sides': [], 'message': 'A change of ' + field + ' next to a limit where the data change, near ' + ', '.join(a + ' = ' + format(float(x), '.4g') + ' m' for a, x in zip(problem.axes, place))
-                + ', may be thinner than the cells, and whether the estimated errors cover it could not be settled. Use smaller cells next to the limits.'}
+                + ', may be thinner than the cells, and whether the estimated errors cover it could not be settled. Put an edge of the cells at each limit, and use smaller cells next to it.'}
     when = ('at ' + problem.time + ' = ' + first if first == last else 'at instants from ' + problem.time + ' = ' + first + ' to ' + last)
     return {'code': 'limit_layer', 'field': field, 'sides': [], 'message': 'Next to a limit where the data change, a change of ' + field + ' is thinner than the cells on one side of it or on both, ' + when
             + '. Both meshes give there almost the same flow, so the estimated errors of ' + field + ', of its flows and of its amounts may be too low. With thin cells next to the limits, the mean of the cell at '
-            + ', '.join(a + ' = ' + format(float(x), '.4g') + ' m' for a, x in zip(problem.axes, place)) + ' changes by about ' + format(float(worst), '.2g') + ' ' + unit + '. Use smaller cells next to the limits.'}
+            + ', '.join(a + ' = ' + format(float(x), '.4g') + ' m' for a, x in zip(problem.axes, place)) + ' changes by about ' + format(float(worst), '.2g') + ' ' + unit + '. Put an edge of the cells at each limit, and use smaller cells next to it.'}
 
 
 def _start_jumps(data, mesh, coefficients, i, field, frames, instants):

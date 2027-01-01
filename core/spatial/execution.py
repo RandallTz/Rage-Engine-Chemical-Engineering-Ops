@@ -239,9 +239,9 @@ def _forcing(problem, data, mesh, pick=lambda source, gamma: (source, gamma)):
 
 def _limit_layers(problem, data, grid, mesh, coefficients, frames, views, times, estimate):
     """Notices of the layers at the limits between regions that the estimate does not cover."""
-    def again(line, its, start, pick):
+    def again(line, its, start, whole, pick):
         found = []
-        march(line, its, start, times.instants, times.tolerance * CHECK_TOLERANCE, lambda n, frame: found.append(frame.solution.values), _forcing(problem, data, mesh, pick))
+        march(line, its, start, times.instants, times.tolerance * CHECK_TOLERANCE, lambda n, frame: found.append(frame.solution.values), _forcing(problem, data, whole, pick))
         return found
     first = problem.balances[0].field
     found = unfollowed(data, grid, mesh, coefficients, frames, views, times, {field: row['maximum'] for field, row in estimate['fields'].items()},
