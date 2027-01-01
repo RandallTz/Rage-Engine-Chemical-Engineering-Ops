@@ -96,33 +96,41 @@ def prepare_flowsheet_execution(body: Any = Body(...)):
 
 
 def _flowsheet_request(body, *, solve):
-    from core.compilador.flowsheet_network import prepare, resolve, validate_selection
+    from backend.flowsheet_start import resolve
+    from backend.plant_column import drawn_recycles
+    from core.compilador.flowsheet_network import prepare, validate_selection
     try:
-        if set(body) != {'modelo', 'flowsheetExecution'}:
-            raise ValueError('Expected modelo and flowsheetExecution only.')
+        if set(body) - {'flowsheetStart'} != {'modelo', 'flowsheetExecution'}:
+            raise ValueError('Expected modelo and flowsheetExecution, and flowsheetStart when there is one.')
         model = leer_modelo_comun(body['modelo'])
         if 'flowsheet' not in model:
             raise ValueError('A flowsheet is required.')
         selected = validate_selection(model, body['flowsheetExecution'])
-        return resolve(model, selected) if solve else prepare(model, selected['mode'])[1]
+        return resolve(model, selected, body.get('flowsheetStart')) if solve else prepare(model, selected['mode'])[1]
     except (ErrorModelo, ValueError, KeyError, TypeError, NoSoportado) as error:
         failure = _flowsheet_failure(error)
         if solve and body['modelo']['flowsheet'].get('recycles') and _not_converged(error):
-            failure.detail['message'] = ('The recycle did not converge: no steady state of the connected units was found. Send back a smaller fraction, '
-                                         'or change the conditions of the units inside the recycle. The solver says: ' + failure.detail['message'])
+            # The vapour that rises in a column is also a recycle of the flowsheet, but nobody drew it.
+            ill = _not_converged(error).code == 'nonlinear_ill_conditioned'
+            failure.detail['message'] = (('The start is close to a solution, but the equations of this plant are too sensitive for the precision of the calculation: a small rounding would change the '
+                                          'result too much. This happens with many stages and a product that comes back. Use fewer stages or a smaller reflux ratio in the column.' if ill else
+                                          'The recycle did not converge: no steady state of the connected units was found. Send back a smaller fraction, '
+                                          'or change the conditions of the units inside the recycle.' if drawn_recycles(body['modelo']['flowsheet']) else
+                                          'The column did not converge: no steady state of its stages and the units connected to it was found. Change a little what is asked '
+                                          'of the column, its reflux ratio or the heat duty of the unit before it.') + ' The solver says: ' + failure.detail['message'])
         raise failure from error
 
 
 def _not_converged(error):
-    """Whether the iteration of the solver failed, and not the admission of the model."""
+    """The error of the solver when its iteration failed, or None when it was the admission of the model."""
     from core.solvers.nonlinear import NonlinearError
     seen = []
     while error is not None and error not in seen:
         if isinstance(error, NonlinearError):
-            return True
+            return error
         seen.append(error)
         error = error.__cause__
-    return False
+    return None
 
 
 def _spatial_request(body, *, solve):

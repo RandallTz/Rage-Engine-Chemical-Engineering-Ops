@@ -18,9 +18,9 @@ export type SpatialTime={axis:string;duration:number;tolerance:number;checkToler
 /** How the linear systems of one mesh were solved: one row for each method, with why the direct solution replaced the iteration. */
 export type LinearUse={method:'sparse_lu'|'multigrid_krylov';matrices:number;solutions:number;iterations:number;reasons:string[]};
 export type SpatialEvidence={/** Absent in the results saved before it was published. */linearSystems?:{chosen:LinearUse[];check:LinearUse[]};version:1|2;time?:SpatialTime;sourceSignature:string;recipe:SpatialRecipe;fields:SpatialField[];axes:MeshAxis[];cells:number;checkCells:number;regions:Nested[];
-  sides:{id:string;axis:string;end:'lower'|'upper';conditions:{field:string;kind:SideKind;meshDependent:boolean;/** Only in time: the instants, by number, whose flow says how large the cells are. */unresolved?:number[]}[]}[];errorEstimate:{method:'cells_cut_in_three';factor:number;fields:Record<string,FieldEstimate|HistoryEstimate>};
+  sides:{id:string;axis:string;end:'lower'|'upper';conditions:{field:string;kind:SideKind;meshDependent:boolean;/** Only in time: the instants, by number, whose flow says how large the cells are. */unresolved?:number[]}[]}[];errorEstimate:{/** Of the mean of each cell; `cells_cut_in_three`, in results saved before, of its centre. */method:'cell_means_cut_in_three'|'cells_cut_in_three';factor:number;fields:Record<string,FieldEstimate|HistoryEstimate>};
   notices:{code:string;field:string;sides:string[];message:string}[]};
-const NOTICES=['corner_jump','corner_layer','side_jump','material_point','reaction_layer','uneven_data','negative_values','time_layer','start_jump'],KINDS=['value','flux','closed','exchange'];
+const NOTICES=['corner_jump','corner_layer','side_jump','material_point','reaction_layer','uneven_data','negative_values','time_layer','start_jump','limit_layer'],KINDS=['value','flux','closed','exchange'];
 // Largest tolerance of each check of a solved result, as in core/resultados/spatial.py.
 /** Seconds in the units of time that the interface offers. Python checks the duration in any other. */
 const SECONDS:Record<string,number>={ms:1e-3,s:1,min:60,h:3600,day:86400};
@@ -85,7 +85,7 @@ export function readSpatialEvidence(result:ConjuntoResultados,fail:(path:string,
   if(!Array.isArray(fields)||!fields.length||fields.some(f=>!exact(f,['id','latex','family','unit','fluxUnit','totalUnit',...(timed?['amountUnit']:[])])||!Object.values(f).every(v=>typeof v==='string'))||new Set(fields.map(f=>f.id)).size!==fields.length)return reject('Every field occurs once with its units.');
   if(!Array.isArray(sides)||sides.length!==2*axes.length||new Set(sides.map(s=>s.axis+':'+s.end)).size!==2*axes.length||new Set(sides.map(s=>s.id)).size!==sides.length)return reject('Every side of the domain occurs once.');
   for(const side of sides)if(!exact(side,['id','axis','end','conditions'])||!names.includes(side.axis)||!['lower','upper'].includes(side.end)||!Array.isArray(side.conditions)||!same(side.conditions.map(c=>c.field),fields.map(f=>f.id))||side.conditions.some(c=>!exact(c,['field','kind','meshDependent',...(timed?['unresolved']:[])])||timed&&(!Array.isArray(c.unresolved)||c.unresolved.some((n,i,all)=>!Number.isInteger(n)||n<0||n>=instants.length||i>0&&n<=all[i-1]))||!KINDS.includes(c.kind)||typeof c.meshDependent!=='boolean'))reject('Every side has one condition for each field.');
-  if(!exact(estimate,['method','factor','fields'])||estimate.method!=='cells_cut_in_three'||estimate.factor!==1.5||!object(estimate.fields)||!same(Object.keys(estimate.fields).sort(),fields.map(f=>f.id).sort()))return reject('Invalid error estimate.');
+  if(!exact(estimate,['method','factor','fields'])||!['cell_means_cut_in_three','cells_cut_in_three'].includes(estimate.method as string)||estimate.factor!==1.5||!object(estimate.fields)||!same(Object.keys(estimate.fields).sort(),fields.map(f=>f.id).sort()))return reject('Invalid error estimate.');
   const ids=sides.map(s=>s.id);
   fields.forEach((row,n)=>{
     const whole=new Map<string,number[]>(),stride=new Map<string,number>();

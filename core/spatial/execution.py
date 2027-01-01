@@ -3,7 +3,7 @@
 The recipe holds the mesh, the regions and the data; the equations and the
 conditions are read again from the deduction on every request.
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -14,10 +14,12 @@ from core.resultados import conjunto, eje, leer_resultados, serie
 from . import linear
 from .errors import SpatialError
 from .finite_volume import solve
-from .notices import RELEVANT, notices, time_layers
+from .limits import unfollowed
+from .notices import limit_notice, notices, time_layers
 from .problem import ABSOLUTE, read_problem
 from .recipe import MAX_REGIONS, Data, read_data, read_mesh, read_times
 from .structured import REFINEMENT, largest, to_mesh
+from .thin import told, unseen
 from .transient import Forcing, Frame, march
 
 PREVIEW = 'rage.spatial-discretization'
@@ -157,16 +159,16 @@ def _checks_in_time(problem, record, views, tolerance):
 @dataclass(frozen=True)
 class View:
     """What the two meshes have in common at one instant."""
-    values: np.ndarray      # (fields, cells of the chosen mesh)
+    values: np.ndarray      # (fields, cells of the chosen mesh): the mean of each cell
     totals: np.ndarray      # (fields, sides)
     left: np.ndarray = None     # (fields, sides): since the start
 
 
 def _view(mesh, solution, grid, refined, left=None):
     values = solution.values
-    if refined:
-        centre = (slice(None), *(slice(REFINEMENT // 2, None, REFINEMENT) for _ in grid.shape))
-        values = values.reshape(-1, *(REFINEMENT * n for n in grid.shape))[centre].reshape(len(values), -1).copy()
+    if refined:         # the parts of a cell have the same size, so the mean over its volume is their mean
+        parts = [size for n in grid.shape for size in (n, REFINEMENT)]
+        values = values.reshape(-1, *parts).mean(axis=tuple(range(2, 2 * len(grid.shape) + 1, 2))).reshape(len(values), -1)
     return View(values, np.stack([np.bincount(mesh.part, flow[mesh.inner:], len(mesh.parts)) for flow in solution.flows]), left)
 
 
@@ -182,7 +184,7 @@ def _estimate(problem, mesh, coarse, fine, in_time):
         if in_time:
             left = RICHARDSON * np.abs(np.stack([a.left[n] - b.left[n] for a, b in zip(coarse, fine)]))
             fields[field]['left'] = {side: left[:, s].tolist() for s, side in enumerate(mesh.parts)}
-    return {'method': 'cells_cut_in_three', 'factor': RICHARDSON, 'fields': fields}
+    return {'method': 'cell_means_cut_in_three', 'factor': RICHARDSON, 'fields': fields}
 
 
 def _writable(solution):
@@ -225,10 +227,26 @@ def _march(problem, data, grid, mesh, coefficients, times, chosen=None):
     def half(instant):
         begins, sizes = chosen.path
         return sizes[max(0, np.searchsorted(begins, instant + 1e-12 * times.duration, side='right') - 1)] / 2
-    forcing = Forcing(lambda t, inside: data.at(t, inside).supplies(mesh), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh),
-                      (lambda t, inside: data.at(t, inside).spreads(mesh)) if chosen is None else None) if problem.driven_in_time else None
-    record = march(mesh, coefficients, data.starts(mesh), times.instants, times.tolerance * (1 if chosen is None else CHECK_TOLERANCE), keep, forcing, half if chosen else None, watch if chosen is None else None)
+    record = march(mesh, coefficients, data.starts(mesh), times.instants, times.tolerance * (1 if chosen is None else CHECK_TOLERANCE), keep, _forcing(problem, data, mesh), half if chosen else None, watch if chosen is None else None)
     return frames, views, record, seen
+
+
+def _forcing(problem, data, mesh, pick=lambda source, gamma: (source, gamma)):
+    if not problem.driven_in_time:
+        return None
+    return Forcing(lambda t, inside: pick(*data.at(t, inside).supplies(mesh)), data.stops[1:-1], lambda instants, inside: data.at(instants[0], inside).ahead(mesh, instants), data.allows(mesh), data.peaks(mesh))
+
+
+def _limit_layers(problem, data, grid, mesh, coefficients, frames, views, times, estimate):
+    """Notices of the layers at the limits between regions that the estimate does not cover."""
+    def again(line, its, start, whole, pick):
+        found = []
+        march(line, its, start, times.instants, times.tolerance * CHECK_TOLERANCE, lambda n, frame: found.append(frame.solution.values), _forcing(problem, data, whole, pick))
+        return found
+    first = problem.balances[0].field
+    found = unfollowed(data, grid, mesh, coefficients, frames, views, times, {field: row['maximum'] for field, row in estimate['fields'].items()},
+                       [(c.side, c.axis, c.end) for c in problem.conditions if c.field == first], again)
+    return [limit_notice(problem, field, _unit(problem.symbols[field]['dimension']), rows, times.instants) for field, rows in found.items()]
 
 
 def _same_supply(problem, chosen, finer):
@@ -289,24 +307,23 @@ def resolve(request):
     return _publish(model_id, problem, recipe, grid, data, times, systems, *found)
 
 
-def _uneven_in_time(problem, mesh, record):
-    """The sources and given amounts that changed much inside the cells at some step, as ``Coefficients.uneven``.
-
-    What they gave while they did, inside a cell, must be a part that counts of what they gave to one: the tail of a pulse is not.
-    """
-    made, inside, found = *record.uneven, []
-    for i, field in enumerate(problem.fields):
-        parts = [('source', None, slice(mesh.cells))] + [('condition', c.side, mesh.cells + mesh.on(c.side)) for c in problem.conditions if c.field == field]
-        found += [(field, what, side) for what, side, at in parts if np.max(inside[i, at]) > RELEVANT * np.max(made[i, at])]
-    return tuple(found)
+def _joined(rows):
+    """Each notice once: two texts of the same one are said together."""
+    found = {}
+    for row in rows:
+        before = found.setdefault((row['code'], row['field'], tuple(row['sides'])), row)
+        if before is not row:
+            before['message'] += ' ' + row['message']
+    return list(found.values())
 
 
 def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record):
     """Notices of every instant after the start, once each, and those of the start itself."""
+    thin = told(problem, unseen(data, grid, mesh, coefficients, *(() if times is None else (data.starts(mesh), record.path))))
     if times is None:
-        return notices(problem, data, grid, mesh, coefficients, frames[0].solution)
+        rows, marked = notices(problem, data, grid, mesh, coefficients, frames[0].solution)
+        return _joined(thin + rows), marked
     found, marked = {}, set()
-    uneven = _uneven_in_time(problem, mesh, record)      # of every step
     looks = [(t, n) for n, t in enumerate(times.instants) if n]
     if problem.driven_in_time:      # the sides may differ only between two results
         steps = seen['instants']
@@ -316,12 +333,11 @@ def _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, r
         now, then = data.at(instant), coefficients
         if problem.driven_in_time:
             then = now.coefficients(mesh)
-            then = replace(then, uneven=tuple(dict.fromkeys((*then.uneven, *uneven))))
         rows, sides = notices(problem, now, grid, mesh, then, frames[n].solution)
         marked |= sides
         for row in rows:
             found.setdefault((row['code'], row['field'], tuple(row['sides'])), row)
-    return list(found.values()), marked
+    return _joined(thin + list(found.values())), marked
 
 
 def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, finer):
@@ -329,10 +345,10 @@ def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, fine
     axes, rows, in_time = problem.axes, _field_rows(problem), times is not None
     lead, over = ([problem.time], lambda values: values) if in_time else ([], lambda values: values[0])
     found, marked = _all_notices(problem, data, grid, mesh, coefficients, frames, times, seen, record)
-    early = {}
+    early, estimate = {}, _estimate(problem, mesh, views, finer[3], in_time)
     if in_time:
         early, more = time_layers(problem, data, mesh, coefficients, frames, times.instants)
-        found += more
+        found += more + _limit_layers(problem, data, grid, mesh, coefficients, frames, views, times, estimate)
     series = []
     for n, row in enumerate(rows):
         field, solutions = row['id'], [f.solution for f in frames]
@@ -356,7 +372,13 @@ def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, fine
             publish('side_value:' + side, field + ' on ' + side, row['unit'], names, [s.boundary_values[n, faces].reshape(shape) for s in solutions])
             if in_time:
                 publish('left:' + side, 'Amount of the balance of ' + field + ' that left through ' + side + ' since the start', row['amountUnit'], [], [f.left[n, number] for f in frames])
-        publish('production', 'Production inside, in the balance of ' + field, row['totalUnit'], [], [np.sum(s.production[n]) for s in solutions])
+        made = [np.sum(s.production[n]) for s in solutions]
+        if not in_time:
+            # What is made and what is lost may cancel, as in a closed body: then the sum has only the rounding of both, and what leaves through the sides says it better.
+            leaves, gross = np.sum(views[0].totals[n]), np.sum((np.abs(coefficients.source[n]) + np.sum(np.abs(coefficients.reaction[n] * solutions[0].values), axis=0)) * mesh.volumes)
+            if abs(leaves - made[0]) <= BALANCE_TOLERANCE * gross:
+                made = [leaves]
+        publish('production', 'Production inside, in the balance of ' + field, row['totalUnit'], [], made)
         if in_time:
             publish('storing', 'Rate at which the body stores, in the balance of ' + field, row['totalUnit'], [], [np.sum(f.solution.production[n]) - np.sum(v.totals[n]) for f, v in zip(frames, views)])
             publish('stored', 'Amount stored in the body since the start, in the balance of ' + field, row['amountUnit'], [], [f.made[n] - np.sum(f.left[n]) for f in frames])     # the check accumulated_balance compares it with the change of the field
@@ -365,7 +387,7 @@ def _publish(model_id, problem, recipe, grid, data, times, systems, chosen, fine
               'axes': [_axis_summary(axis, edges) for axis, edges in zip(axes, grid.edges)], 'cells': grid.cells, 'checkCells': grid.cells * REFINEMENT ** len(axes),
               'regions': grid.regions.tolist(), 'sides': _side_rows(problem, lambda c: {'field': c.field, 'kind': c.kind, 'meshDependent': (c.field, c.side) in marked,
                                                                                          **({'unresolved': early.get((c.field, c.side), [])} if in_time else {})}),
-              'errorEstimate': _estimate(problem, mesh, views, finer[3], in_time), 'notices': found, 'linearSystems': {'chosen': systems[0], 'check': systems[1]}}
+              'errorEstimate': estimate, 'notices': found, 'linearSystems': {'chosen': systems[0], 'check': systems[1]}}
     if in_time:
         report['time'] = {'axis': problem.time, 'duration': times.duration, 'tolerance': times.tolerance, 'checkTolerance': times.tolerance * CHECK_TOLERANCE, 'steps': record.steps, 'rejected': record.rejected,
                           'smallest': record.smallest, 'largest': record.largest, 'checkSteps': finer[4].steps}

@@ -61,6 +61,10 @@ class Turns:
             expression = expression.xreplace({name: root})
         return expression
 
+    def move(self, expression):
+        """Whether an expression without absolute values changes with time: by itself, or because one of its signs does."""
+        return any(s.name == self.time or s.name in self.arguments for s in expression.free_symbols)
+
     def signs(self, environment, inside):
         """The value of each sign in the interval that contains the instant ``inside``."""
         found = dict(environment)

@@ -18,6 +18,8 @@ export const QUANTITIES = {
   area: { label: 'Area', magnitudes: ['area'], suggested: ['m2'] },
   heat_transfer: { label: 'Heat transfer', magnitudes: ['conductancia_termica'], suggested: ['W/K', 'kW/K'] },
   time: { label: 'Time', magnitudes: ['tiempo'], suggested: ['h', 'min', 's', 'day'] },
+  number: { label: 'Number', magnitudes: ['adimensional'], suggested: ['1'] },
+  mass_flow: { label: 'Mass flow', magnitudes: ['caudal_masico'], suggested: ['kg/h', 't/day', 'kg/s'] },
 } as const satisfies Record<string, { label: string; magnitudes: readonly string[]; suggested: readonly string[] }>;
 export type QuantityId = keyof typeof QUANTITIES;
 
@@ -36,6 +38,11 @@ export const CONDITIONS = {
   heat_transfer: { label: 'Jacket heat transfer (UA)', quantity: 'heat_transfer' },
   time: { label: 'Time', quantity: 'time' },
   outlet_size: { label: 'Outlet piece size', quantity: 'length' },
+  stages: { label: 'Stages, with the reboiler', quantity: 'number' },
+  feed_stage: { label: 'Feed stage, from the top', quantity: 'number' },
+  reflux_ratio: { label: 'Reflux ratio', quantity: 'number' },
+  distillate_flow: { label: 'Distillate flow rate', quantity: 'mass_flow' },
+  distillate_purity: { label: 'Distillate purity, in moles', quantity: 'fraction' },
 } as const satisfies Record<string, { label: string; quantity: QuantityId }>;
 export type ConditionId = keyof typeof CONDITIONS;
 
@@ -77,7 +84,7 @@ export const EQUIPMENT = {
   fermenter: { label: 'Fermenter', tag: 'F', symbol: 'fermenter', ports: [material('inlet', 'Mash', 'in', 'left'), material('outlet', 'Fermented liquid', 'out', 'right'), material('gas', 'Gas', 'out', 'top'), energy('heat', 'Heat removed', 'out', 'bottom')], conditions: ['temperature', 'pressure', 'duty', 'cross_section', 'volume', 'time'] },
   flash_drum: { label: 'Flash drum', tag: 'D', symbol: 'flash_drum', ports: [material('feed', 'Feed', 'in', 'left'), material('vapour', 'Vapour', 'out', 'top'), material('liquid', 'Liquid', 'out', 'bottom')], conditions: ['temperature', 'pressure', 'duty', 'cross_section'] },
   decanter: { label: 'Decanter', tag: 'D', symbol: 'decanter', ports: [material('feed', 'Feed', 'in', 'left'), material('light', 'Light liquid', 'out', 'right'), material('heavy', 'Heavy liquid', 'out', 'bottom')], conditions: ['temperature', 'time'] },
-  distillation_column: { label: 'Distillation column', tag: 'T', symbol: 'distillation_column', ports: [material('feed', 'Feed', 'in', 'left'), material('distillate', 'Distillate', 'out', 'rightTop'), material('bottoms', 'Bottoms', 'out', 'rightBottom')], conditions: ['pressure', 'duty'] },
+  distillation_column: { label: 'Distillation column', tag: 'T', symbol: 'distillation_column', ports: [material('feed', 'Feed', 'in', 'left'), material('distillate', 'Distillate', 'out', 'rightTop'), material('bottoms', 'Bottoms', 'out', 'rightBottom')], conditions: ['stages', 'feed_stage', 'reflux_ratio', 'distillate_flow', 'distillate_purity', 'duty', 'pressure'] },
   absorber: { label: 'Absorber', tag: 'T', symbol: 'packed_column', ports: [material('gas_in', 'Gas inlet', 'in', 'leftBottom'), material('liquid_in', 'Solvent', 'in', 'leftTop'), material('gas_out', 'Clean gas', 'out', 'rightTop'), material('liquid_out', 'Rich solvent', 'out', 'rightBottom')], conditions: ['temperature', 'pressure'] },
   stripper: { label: 'Stripper', tag: 'T', symbol: 'packed_column', ports: [material('liquid_in', 'Liquid', 'in', 'leftTop'), material('gas_in', 'Stripping gas', 'in', 'leftBottom'), material('gas_out', 'Loaded gas', 'out', 'rightTop'), material('liquid_out', 'Stripped liquid', 'out', 'rightBottom')], conditions: ['temperature', 'pressure'] },
   extractor: { label: 'Extractor', tag: 'T', symbol: 'extractor', ports: [material('feed', 'Feed', 'in', 'leftTop'), material('solvent', 'Solvent', 'in', 'leftBottom'), material('extract', 'Extract', 'out', 'rightTop'), material('raffinate', 'Raffinate', 'out', 'rightBottom')], conditions: ['temperature'] },

@@ -131,6 +131,8 @@ assert.doesNotMatch(box, /NaN|Infinity|undefined|Heat|Temperature/);
 for (const saved of [sample.result, sample.transient.result]) {
   const rows = (r) => r.procedencia.spatial.linearSystems, older = copy(saved); delete older.procedencia.spatial.linearSystems; leerResultados(older);
   const plainPage = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: older })); assert.ok(!plainPage.includes('The equations were solved'));
+  const centre = copy(saved); centre.procedencia.spatial.errorEstimate.method = 'cells_cut_in_three'; leerResultados(centre);      // the estimate was of the centre of each cell
+  for (const [r, yes, no] of [[centre, 'at the centre of each cell', 'of the mean of each cell'], [saved, 'of the mean of each cell', 'at the centre of each cell']]) { const text = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: r })); assert.ok(text.includes(yes) && !text.includes(no)); }
   assert.ok(renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: saved })).includes('a direct method (sparse LU) on both meshes'));
   const mixed = copy(saved); rows(mixed).check = [{ ...rows(mixed).check[0], reasons: ['It stopped.'] }, { method: 'multigrid_krylov', matrices: 1, solutions: 3, iterations: 40, reasons: [] }]; leerResultados(mixed);
   const told = renderToStaticMarkup(createElement(load('app/models/SpatialResults').default, { result: mixed })); assert.ok(told.includes('those of the check mesh with a direct method (sparse LU) and an iterative method')); assert.ok(told.includes('replaced the iterative one: It stopped.'));

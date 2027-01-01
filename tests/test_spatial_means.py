@@ -4,6 +4,8 @@ Findings of the independent review of F7-S1, each with a reference outside the c
 """
 import copy
 import math
+import random
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,11 +15,11 @@ from scipy.integrate import quad, solve_bvp
 
 from core.resultados import ErrorResultados, leer_resultados
 from core.spatial import SpatialError, prepare, resolve
-from core.spatial.digits import kept
+from core.spatial.digits import _sides, exactly, kept
 from core.spatial.expressions import evaluate, gathered, proportion, steps, symbol
-from core.spatial.means import bounds, means, slopes_of
+from core.spatial.means import beyond, bounds, means, slopes_of
 from core.spatial.recipe import Data, _without_tails
-from spatial_models import Deduction, Species, recipe
+from spatial_models import Deduction, Species, cell_means, recipe
 
 RHO, D = 'rho__dominio__None', 'D__dominio__None'
 KG, RATE, DIFF, SPEED = 'kg/m3', '1/s', 'm2/s', 'm/s'
@@ -60,16 +62,16 @@ def test_a_peak_narrower_than_a_cell_is_not_lost(w, x_0):
     result = heated('S_0*exp(-abs(x-x_0)/w)', {'S_0': 1e3 / w, 'x_0': x_0, 'w': w}, 20)
     exact = 1e3 * (2 - math.exp(-x_0 / w) - math.exp(-(0.1 - x_0) / w))
     assert float(of(result, 'production:T')) == pytest.approx(exact, rel=1e-6)
-    x, a = np.array(result['ejes'][0]['valores']), 1e3 * w
+    a, edges = 1e3 * w, np.array(report(result)['axes'][0]['edges'])
 
     def far(y):         # -k T'' = S: a kink of slope 2 a/w, plus the peak itself, zero at both ends
         particular = lambda z: -a * w * math.exp(-abs(z - x_0) / w) - a * abs(z - x_0)
         left, right = particular(0.0), particular(0.1)
         return (particular(y) - left - (right - left) * y / 0.1) / (10 * w)
-    error = np.max(np.abs(of(result, 'field:T') - 300 - [far(y) for y in x]))
-    estimate = report(result)['errorEstimate']['fields']['T']
-    assert error <= 1.15 * estimate['maximum'] + 0.02 or 'uneven_data' in noted(result)
-    assert ('uneven_data' in noted(result)) == (w < 2e-3)
+    means = [quad(far, *pair, points=[x_0] if pair[0] < x_0 < pair[1] else None, limit=200)[0] / (pair[1] - pair[0]) for pair in zip(edges[:-1], edges[1:])]
+    # With the peak between two cells, its means are up to 0.1 % of the field farther than their estimate, and the notice says that this may be.
+    assert np.max(np.abs(of(result, 'field:T') - 300 - means)) <= report(result)['errorEstimate']['fields']['T']['maximum'] + 1e-3 * max(means)
+    assert 'uneven_data' in noted(result)       # the cells are of 5 mm
 
 
 @pytest.mark.parametrize('w', [5e-3, 1e-3, 1e-5])
@@ -98,7 +100,7 @@ def test_a_spot_of_flux_on_a_side(w):
     result = run(model, (20, 20), {'q_a': (1e3 / w, 'W/m2'), 'x_0': (0.0512, 'm'), 'w': (w, 'm'), 'T_w': (300.0, 'K'), 'k': (10.0, 'W/(m*K)')})
     exact = 1e3 * (2 - math.exp(-0.0512 / w) - math.exp(-0.0488 / w))
     assert float(of(result, 'total:T:top')) == pytest.approx(exact, rel=1e-6)
-    assert ('uneven_data' in noted(result)) == (w < 1e-3)
+    assert 'uneven_data' in noted(result)       # a peak with a corner, of two cells, goes beyond what they show too
 
 
 @pytest.mark.parametrize('rate, w, x_0', [(1.0, 5e-3, 0.05), (1e2, 2e-4, 0.05), (1e2, 2e-4, 0.0525)])
@@ -144,7 +146,7 @@ def test_a_high_power_of_a_quotient_with_a_number(scale, w, power):
     """x/(3600 w) to a high power is kept as 3600^(-100) w^(-100) x^100, factors that cannot be written: the amount was lost without a notice."""
     x, y, edges = symbol('x'), symbol('w'), np.linspace(0, scale * w, 11)
     for sign in (1, -1):
-        found, _ = means([sign * 1000000 * (x / (scale * y)) ** power], {'w': w}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+        found = means([sign * 1000000 * (x / (scale * y)) ** power], {'w': w}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
         assert found.sum() / 10 == pytest.approx(sign * 1e6 / (power + 1), rel=1e-6)
 
 
@@ -154,11 +156,11 @@ def test_high_powers_of_two_coordinates_and_exponentials_beside_a_number():
     edges = np.linspace(0, 1e-4, 6)
     low, high = (np.meshgrid(e, e) for e in (edges[:-1], edges[1:]))
     box = ({'x': low[0].ravel(), 'y': low[1].ravel()}, {'x': high[0].ravel(), 'y': high[1].ravel()})
-    found, _ = means([(x / w) ** 100 * (y / w) ** 60, ((x ** 2 + y ** 2) / (2 * w ** 2)) ** 50], {'w': 1e-4}, *box, 'test')
+    found = means([(x / w) ** 100 * (y / w) ** 60, ((x ** 2 + y ** 2) / (2 * w ** 2)) ** 50], {'w': 1e-4}, *box, 'test')
     exact = quad(lambda a: math.cos(a) ** -102.0 / 102, 0, math.pi / 4, epsabs=0, epsrel=1e-11)[0] * 2 / 2 ** 50
     assert found.mean(axis=1) == pytest.approx([1 / (101 * 61), exact], rel=1e-6)
     edges = np.linspace(0, 0.082, 11)
-    found, _ = means([(sp.exp(x / w) / 3600) ** 100], {'w': 0.01}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+    found = means([(sp.exp(x / w) / 3600) ** 100], {'w': 0.01}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
     assert found.mean() == pytest.approx(math.exp(820 - 100 * math.log(3600)) / 820, rel=1e-6)
 
 
@@ -167,7 +169,7 @@ def test_no_step_of_a_product_loses_its_digits(w):
     """A half-integer power beside an integer one, and partial products that are almost zero, gave zero or a wrong amount without a notice."""
     x, y, s = map(symbol, ('x', 'y', 'w'))
     edges = np.linspace(0, w, 11)
-    half, _ = means([((x ** 2 + s ** 2) ** sp.Rational(99, 2)) * s ** -99], {'w': w}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+    half = means([((x ** 2 + s ** 2) ** sp.Rational(99, 2)) * s ** -99], {'w': w}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
     assert half.mean() == pytest.approx(quad(lambda u: (1 + u * u) ** 49.5, 0, 1, epsabs=0, epsrel=1e-11)[0], rel=1e-6)
     for scale, first, second in ((1000, 40, 40), (60, 50, 25)):
         places = np.linspace(0, scale * w, 200)[1:]
@@ -212,14 +214,6 @@ def test_a_source_whose_factors_have_no_square_keeps_its_notice():
         assert 'uneven_data' in [n['code'] for n in result['procedencia']['spatial']['notices']]
 
 
-def test_the_spread_of_a_large_expression_is_that_of_a_plain_one():
-    x, edges = symbol('x'), np.linspace(0, 1, 5)
-    ends = {'x': edges[:-1]}, {'x': edges[1:]}
-    plain, large = (means([size * sp.exp(3 * x)], {}, *ends, 'test')[1][0] for size in (sp.Integer(1), sp.Integer(10) ** 200))
-    assert large == pytest.approx(plain * 1e200, rel=1e-9)
-    assert plain == pytest.approx(np.sqrt([quad(lambda u: math.exp(6 * u), a, b)[0] * 4 - (quad(lambda u: math.exp(3 * u), a, b)[0] * 4) ** 2 for a, b in zip(edges, edges[1:])]), rel=1e-6)
-
-
 def produced(source, values):
     values = {**({'S_0': (1.0, 'W/m3')} if 'S_0' in source else {}), **({'b': (1.0, 'm')} if 'x/b' in source else {}), **values}
     model = Deduction(sizes=('100',), source=source, parameters=[*((n, u) for n, (_, u) in values.items()), ('T_w', 'K')])
@@ -244,7 +238,7 @@ def test_forms_that_the_editor_does_not_write_yet(small):
     at = np.linspace(0.1, 1, 7)
     for form, exact in (((1 + g * x) ** (1 / g), np.exp(np.log1p(small * at) / small)), (2 * (1 - sp.cos(g * x)) / g ** 2, (np.sin(small * at / 2) * 2 / small) ** 2),
                         ((sp.cosh(g * x) - sp.cosh(2 * g * x)) / g ** 2, -2 * np.sinh(1.5 * small * at) * np.sinh(small * at / 2) / small ** 2)):
-        best = kept(form, [{'x': at, 'g': small}])[0]
+        best = kept(form, [{'x': at, 'g': small}], {'g': small}, {'g': small, 'x': (0.0, 1.1)})[0]
         np.testing.assert_allclose(evaluate(best, {'x': at, 'g': small}), exact, rtol=1e-9)
         low, high = bounds(best, {'x': (at - 0.01, at + 0.01), 'g': small})
         assert np.all((low <= exact) & (exact <= high))
@@ -260,14 +254,55 @@ def test_a_window_between_the_centres_is_not_taken_for_lost_digits():
     assert produced(source, {'a': (0.402, 'm'), 'd': (1e-3, 'm'), 'c': (1e-9, 'm')}) == pytest.approx(3e-3, rel=1e-5)
 
 
+STEP = '(1+(x-a)/abs(x-a))/2'
+
+
+@pytest.mark.parametrize('source, values, exact', [
+    ('(x-a+abs(x-a))/(2*b)', {'a': (2.0, 'm')}, 0), (STEP, {'a': (2.0, 'm')}, 0), (STEP, {'a': (-1.0, 'm')}, 1), ('(a-x+abs(a-x))/(2*b)', {'a': (-0.7, 'm')}, 0),
+    ('(' + STEP + '-' + STEP.replace('a)', 'd)') + ')', {'a': (1.3, 'm'), 'd': (1.7, 'm')}, 0), ('(' + STEP + '-' + STEP.replace('a)', 'd)') + ')', {'a': (0.3, 'm'), 'd': (0.45, 'm')}, 0.15),
+    ('(1-1/(1+exp(2*(x-a)/d)))', {'a': (2.0, 'm'), 'd': (0.01, 'm')}, 0)])
+def test_a_zone_moved_out_of_the_body(source, values, exact):
+    """It is zero in the whole body, and was refused as if its digits were lost."""
+    if '*b)' in source:
+        values = {**values, 'b': (1.0, 'm')}
+    assert produced('S_0*' + source, values) == pytest.approx(exact, abs=1e-12)
+
+
+@pytest.mark.parametrize('least', [1e-9, 1e-12])
+def test_a_jump_of_the_conductivity_over_many_decades_keeps_its_digits(least):
+    """1 + (q - 1)(1 + tanh u)/2 is q beyond the jump, and there 1 - 1 is all that the computer sees of it."""
+    x, q = symbol('x'), sp.Rational(repr(least))
+    at = np.linspace(0.025, 0.975, 20)
+    for jump, exact in ((sp.tanh(50 * x - 15), np.tanh(50 * at - 15)), ((x - sp.Rational(3, 10)) / sp.Abs(x - sp.Rational(3, 10)), np.sign(at - 0.3))):
+        best, part, _ = kept(1 + (q - 1) * (1 + jump) / 2, [{'x': at}], {}, {'x': (0.0, 1.0)}, everywhere=True)
+        beyond = 1 / (1 + np.exp(2 * (50 * at - 15))) if jump.has(sp.tanh) else (1 - exact) / 2
+        np.testing.assert_allclose(evaluate(best, {'x': at}), least * (1 - beyond) + beyond, rtol=1e-9)
+        assert part < 1e-9
+
+
+def test_an_error_that_cannot_be_told_is_not_nothing():
+    """(log(1 + exp(a + g x)) - log(1 + exp(a)))/g is x/b for a large a, and was published as zero: exp(a) has no number."""
+    x, a, g = symbol('x'), symbol('a'), symbol('g')
+    at, data = np.linspace(0.025, 0.975, 20), {'a': 1000.0, 'g': 1e-14}
+    form = (sp.log(1 + sp.exp(a + g * x)) - sp.log(1 + sp.exp(a))) / g
+    best, part, _ = kept(form, [{'x': at, **data}], data, {'x': (0.0, 1.0), **data})
+    np.testing.assert_allclose(evaluate(best, {'x': at, **data}), at, rtol=1e-9)
+    assert part < 1e-9
+
+
+def test_an_expression_that_is_right_comes_back_as_it_is():
+    x = symbol('x')
+    for form in (1 + x, sp.exp(-x), sp.tanh(5 * x - 2) + 3, (1 + (x - 2) / sp.Abs(x - 2)) + 5 * x):
+        assert kept(form, [{'x': np.linspace(0.025, 0.975, 20)}], {}, {'x': (0.0, 1.0)})[0] is form
+
+
 def test_terms_that_balance_are_zero():
     """0.1*3 - 0.3 is 5e-17 to the computer."""
     assert abs(produced('S_1*g-S_2', {'S_1': (0.1, 'W/m3'), 'g': (3.0, '1'), 'S_2': (0.3, 'W/m3')})) < 1e-15
 
 
-def test_the_tail_of_a_smooth_function_is_not_uneven():
-    found, spread = _without_tails(np.array([[1e-250, 1e-3, 1e-210]]), np.array([[1e-251, 1e-4, 1e-3]]))
-    assert found.tolist() == [[0.0, 1e-3, 0.0]] and spread.tolist() == [[0.0, 1e-4, 1e-3]]
+def test_the_tail_of_a_smooth_function_is_zero():
+    assert _without_tails(np.array([[1e-250, 1e-3, 1e-210]])).tolist() == [[0.0, 1e-3, 0.0]]
 
 
 def test_a_source_without_a_finite_amount_is_refused():
@@ -285,7 +320,7 @@ def test_bounds_and_means_of_random_expressions():
             low_bound, high_bound = bounds(expression, {**data, 'x': (low, low + width)}, slopes_of(expression, ['x']))
             slack = 1e-9 * (1 + np.max(np.abs(values)))
             assert low_bound - slack <= np.min(values) and np.max(values) <= high_bound + slack, (expression, data, low, width)
-            (found,), _ = means([expression], data, {'x': np.array([low])}, {'x': np.array([low + width])}, 'test')
+            (found,) = means([expression], data, {'x': np.array([low])}, {'x': np.array([low + width])}, 'test')
             points = sorted(p for p in (data['a'], *(data['a'] + s * data['b'] for s in (-3, -1, 1, 3)), *(s * data['b'] for s in (-3, -1, 0, 1, 3))) if low < p < low + width)
             exact = quad(lambda z: float(evaluate(expression, {**data, 'x': z})), low, low + width, points=points or None, limit=500, epsabs=1e-13, epsrel=1e-12)[0] / width
             assert found[0] == pytest.approx(exact, rel=2e-6, abs=1e-6 * float(np.mean(np.abs(values))) + 1e-12), (expression, data, low, width)
@@ -296,7 +331,7 @@ def test_what_one_balance_loses_another_receives_with_position():
     x, w = map(symbol, ('x', 'w'))
     edges = np.linspace(0, 1, 21)
     one, two = sp.exp(-sp.Abs(x - 0.31) / w), 3 / (1 + ((x - sp.Rational(7, 10)) / w) ** 2)
-    found, _ = means([-one - two, one, two], {'w': 1e-3}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
+    found = means([-one - two, one, two], {'w': 1e-3}, {'x': edges[:-1]}, {'x': edges[1:]}, 'test')
     assert np.max(np.abs(found.sum(axis=0)) / np.abs(found[0])) < 1e-13
 
 
@@ -392,7 +427,7 @@ def test_a_proportion_of_opposite_exponentials():
 
 def test_a_narrow_peak_over_a_base_is_seen():
     x = symbol('x')
-    found, _ = means([1 + 2.9 * sp.exp(-((x - 0.137) / 0.02) ** 2)], {}, {'x': np.array([0.0])}, {'x': np.array([1.0])}, 'test')
+    found = means([1 + 2.9 * sp.exp(-((x - 0.137) / 0.02) ** 2)], {}, {'x': np.array([0.0])}, {'x': np.array([1.0])}, 'test')
     assert found[0, 0] == pytest.approx(1 + 2.9 * 0.02 * math.sqrt(math.pi), rel=2e-6)
 
 
@@ -428,11 +463,11 @@ def test_without_a_notice_the_estimate_covers_the_error(cells, ratio):
     told = 0
     for rate in np.logspace(-4, 6, 21):
         result, m = consumed(None, float(rate), cells=cells, ratios={'x': ratio}), math.sqrt(rate / 1e-6)
-        x, estimate = np.array(result['ejes'][0]['valores']), report(result)['errorEstimate']['fields'][RHO]
+        estimate = report(result)['errorEstimate']['fields'][RHO]
         if noted(result):
             told += 1
             continue
-        exact = np.exp(-m * x) * (1 + np.exp(-2 * m * (0.1 - x))) / (1 + math.exp(-0.2 * m))
+        exact = cell_means(result, lambda x: np.exp(-m * x) * (1 + np.exp(-2 * m * (0.1 - x))) / (1 + math.exp(-0.2 * m)))
         assert np.max(np.abs(of(result, 'field:' + RHO) - exact)) <= estimate['maximum'] + 1e-12
         assert abs(float(of(result, 'total:' + RHO + ':left')) + 1e-6 * m * math.tanh(0.1 * m)) <= estimate['sides']['left'] + 1e-18
     assert 0 < told < 21
@@ -486,3 +521,164 @@ def test_bounds_hold_for_numbers_that_cannot_be_written():
                     assert least <= value + slack and value - slack <= most, (form, p, q, at)
                     if 1e-290 < abs(value) < 1e290:
                         assert float(evaluate(form, {'a': p, 'b': q, 'x': np.float64(at)})) == pytest.approx(float(value), rel=1e-9)
+
+
+@pytest.mark.parametrize('ratio', [1e-2, 1e-5, 1e-6, 1e-8])
+@pytest.mark.parametrize('place, cells', [(0.05, 20), (0.05, 40), (0.025, 16), (0.03, 40), (0.052, 20)])
+def test_two_materials_written_as_a_step_of_the_flux_coefficient(place, cells, ratio):
+    """Their resistances add. The place may be a face of the mesh, which is not zero to the last digit there, or be inside a cell."""
+    k, x, x_0, q = (symbol(n) for n in ('k', 'x', 'x_0', 'q'))
+    written = k * (1 + (q - 1) * (1 + (x - x_0) / sp.Abs(x - x_0)) / 2)
+    edges = np.linspace(0, 0.1, cells + 1)
+    found = means([1 / written], {'k': 10.0, 'x_0': place, 'q': ratio}, {'x': edges[:-1]}, {'x': edges[1:]}, 'K', body=False)[0]
+    assert np.mean(found) * 0.1 == pytest.approx((place + (0.1 - place) / ratio) / 10, rel=1e-9)
+
+
+def test_steps_multiplied_out_are_found_again():
+    """Another form is always the same function: with many digits, at places of both sides of every step."""
+    t, x, y, a, b, w = (symbol(n) for n in 'txyabw')
+    for step in (lambda u: (1 + u / sp.Abs(u)) / 2, lambda u: (1 + sp.Abs(u) / u) / 2):
+        in_time, in_x, in_y = step(t - a) - step(t - b), step(x - a) - step(x - b), step(y - a)
+        tent = 1 - sp.Abs(x - a) / w
+        for expression in (in_time * in_x, in_time * in_x * in_y, in_time + in_x, in_time * step(tent) * tent):
+            for written in (expression, sp.expand(expression), sp.together(expression)):
+                found = steps(written)
+                assert not any(p.exp.is_negative and p.base.has(t, x, y) for p in found.atoms(sp.Pow)), found
+                for values in np.random.default_rng(3).uniform(-0.5, 1.5, (20, 3)):
+                    point = {**dict(zip('txy', values)), 'a': 0.3, 'b': 0.7, 'w': 0.25}
+                    assert exactly(found - written, point) in (0, None) or abs(exactly(found, point) - exactly(written, point)) < 1e-30
+
+
+def test_an_exponential_with_long_numbers_is_one_number():
+    """As a power of exp(t/13957), of degree 1000, its factors took minutes."""
+    t, x = symbol('t'), symbol('x')
+    u = sp.Rational(500, 6979) * t - sp.Rational(3182, 997)
+    wave = 1 / (1 + sp.exp(sp.Rational(61002, 13957) - 1000 * t / 13957))
+    written = (sp.Abs(u) + u) / 2 * (1 + x) + wave * (1 + sp.Abs(u) / u)
+    begun = time.perf_counter()
+    found = steps(written)
+    assert time.perf_counter() - begun < 10
+    assert abs(exactly(found, {'t': 60, 'x': 0.05}) - exactly(written, {'t': 60, 'x': 0.05})) < 1e-30
+
+
+def test_a_term_without_limit_says_what_to_change():
+    with pytest.raises(SpatialError, match='a region of the mesh') as error:
+        heated('S_0*x_0/x', {'S_0': 1.0, 'x_0': 0.05}, 20)
+    assert error.value.code == 'not_integrated'
+
+
+@pytest.mark.parametrize('sizes, cells', [(('10',), 20), (('10', '10'), (20, 20))])
+@pytest.mark.parametrize('g, w, told', [(1e3, 1e-4, True), (1.0, 1e-4, True), (1e3, 2e-2, False)])
+def test_a_thin_spot_beside_an_even_source_in_a_steady_plate(sizes, cells, g, w, told):
+    """What is told is the datum, whatever the flux makes of it."""
+    place = '+'.join('((%s-x_0)/w)^2' % a for a in 'xy'[:len(sizes)])
+    model = Deduction(sizes=sizes, source='S_0*(1+g*exp(-(%s)))' % place, parameters=[('S_0', 'W/m3'), ('g', '1'), ('x_0', 'm'), ('w', 'm'), ('T_w', 'K')])
+    for side in ('left', 'right', 'bottom', 'top')[:2 * len(sizes)]:
+        model.temperature_on(side, 'T_w')
+    result = run(model, cells, {'S_0': (1e3, 'W/m3'), 'g': (g, '1'), 'x_0': (0.0525, 'm'), 'w': (w, 'm'), 'T_w': (300.0, 'K'), 'k': (10.0, 'W/(m*K)')})
+    assert ('uneven_data' in noted(result)) == told
+
+
+def told(result):
+    return ' '.join(n['message'] for n in result['procedencia']['spatial']['notices'] if n['code'] == 'uneven_data')
+
+
+SPOT = 'exp(-((x-x_0)/w)^2)'
+
+
+def body(values, produced='S_0', consumed=None, start='0', left=None, sizes=('10',), cells=20, time=(10, 's', 1, 1e-4), diffusion=1e-9):
+    """A species in a closed body, or with what is given on its left side. ``time`` is None for a steady model."""
+    units = {'S_0': 'kg/(m3*s)', 'k_r': RATE, 'r_0': KG, 'g': '1', 'x_0': 'm', 'w': 'm', 'b': 'm', 'c_1': KG, 'N_0': 'kg/(m2*s)'}
+    model = Species(sizes=sizes, produced=produced, consumed=consumed, transient=time is not None, parameters=tuple((n, units[n]) for n in values))
+    for side in ('left', 'right', 'bottom', 'top', 'back', 'front')[:2 * len(sizes)]:
+        if side == 'left' and left is not None:
+            (model.temperature_on if left[0] == 'value' else model.flux_on)(side, left[1])
+        else:
+            model.gradient_on(side)
+    if time is not None:
+        model.start_at(start)
+    spatial = {D: (diffusion, DIFF), **{n: (v, units[n]) for n, v in values.items()}}
+    return run(model, cells, spatial, time=time)
+
+
+PLACE = {'x_0': 0.0325, 'w': 1e-5}
+
+
+@pytest.mark.parametrize('case', [
+    dict(values={'S_0': 1.0, 'g': 1.0, **PLACE}, produced='S_0*(1+g*%s)' % SPOT),
+    dict(values={'S_0': 1.0, 'g': 1.0, 'b': 0.02, **PLACE}, produced='S_0*(1+x/b+g*%s)' % SPOT),                                         # on a slope
+    dict(values={'S_0': 1.0, 'g': 0.3, 'b': 0.02, **PLACE, 'w': 1e-4}, produced='S_0*(1+x/b+g*%s)' % SPOT),      # lower than what the slope changes to the next cell
+    dict(values={'S_0': 0.0, 'r_0': 1.0, 'k_r': 1.0, 'g': 1.0, **PLACE}, consumed='-k_r*rho', start='r_0*(1+g*%s)' % SPOT),              # that grows
+    dict(values={'S_0': 1.0, 'k_r': 1.0, 'g': 1.0, **PLACE}, consumed='-k_r*rho', produced='S_0*(1+g*%s)' % SPOT),
+    dict(values={'S_0': 1.0, 'k_r': 0.1, 'g': 10.0, **PLACE}, consumed='k_r*(1+g*%s)*rho' % SPOT),
+    dict(values={'S_0': 1.0, 'k_r': 0.1, 'g': 10.0, **PLACE}, consumed='k_r*(1+g*%s)*rho' % SPOT, time=None),
+])
+def test_a_spot_thinner_than_a_cell_is_always_told(case):
+    assert 'inside some cells' in told(body(**case))
+
+
+@pytest.mark.parametrize('kind', ['flux', 'value'])
+@pytest.mark.parametrize('g', [0.3, 10.0])
+def test_a_thin_spot_along_a_side_is_told(kind, g):
+    unit, spot = {'flux': 'N_0', 'value': 'c_1'}[kind], 'exp(-((y-x_0)/w)^2)'
+    result = body({'S_0': 0.0, unit: 1.0, 'g': g, 'x_0': 0.0325, 'w': 1e-5}, left=(kind, '%s*(1+g*%s)' % (unit, spot)), sizes=('10', '10'), cells=(6, 20))
+    assert 'what is given on left changes' in told(result) and ('may be wrong too' in told(result)) == (kind == 'value')
+
+
+@pytest.mark.parametrize('sizes, cells', [(('10', '10'), (10, 10)), (('10', '10', '10'), (6, 6, 6))])
+def test_a_thin_spot_on_a_slope_in_two_and_three_dimensions(sizes, cells):
+    """In three dimensions the centre reached 318 where 18.3 was published, and nothing was said."""
+    source = 'S_0*(1+x/b+g*exp(-(%s)/w^2))' % '+'.join('(%s-x_0)^2' % a for a in 'xyz'[:len(sizes)])
+    values = {'S_0': 1.0, 'b': 0.05, 'g': 30.0, 'x_0': 0.0417, 'w': 2e-4}
+    assert 'its source changes' in told(body(values, produced=source, sizes=sizes, cells=cells))
+    assert not told(body({n: values[n] for n in ('S_0', 'b')}, produced='S_0*(1+x/b)', sizes=sizes, cells=cells))
+
+
+def test_smooth_random_models_say_nothing():
+    """Hills from one and a half cells on, over four bases, in the source, the rate and the start."""
+    for seed in range(36):
+        pick = random.Random(seed)
+        cells, steady = pick.choice([10, 20, 40]), seed % 2 == 0
+        where = pick.choice(['source', 'rate'] if steady else ['source', 'rate', 'start'])
+        values = {'S_0': 1.0, 'k_r': 10 ** pick.uniform(-1, 1), 'b': 0.03, 'g': 10 ** pick.uniform(-1, 1), 'x_0': pick.uniform(0.01, 0.09), 'w': 0.1 / cells * pick.uniform(1.5, 8)}
+        hill = '(1+g*%s)*%s' % (SPOT, pick.choice(['(1+x/b)', '1', '1/(1+(x/b)^2)', 'exp(-x/b)']))
+        if where == 'start':
+            values['r_0'] = 1.0
+        values = {n: v for n, v in values.items() if n in ('S_0', 'k_r', 'r_0') or n in hill}
+        result = body(values, 'S_0*' + hill if where == 'source' else 'S_0', 'k_r*rho*' + hill if where == 'rate' else 'k_r*rho', 'r_0*' + hill if where == 'start' else '0',
+                      cells=cells, time=None if steady else (10, 's', 1, 1e-3), diffusion=10 ** pick.uniform(-9, -3))
+        assert not told(result), (seed, where, values, hill)
+
+
+def test_what_is_beyond_some_limits_is_found_or_said_not_to_be_known():
+    x, w = symbol('x'), symbol('w')
+    ends = {'x': np.array([0.0, 1.0])}, {'x': np.array([1.0, 2.0])}
+    found, settled = beyond(1 + sp.exp(-((x - sp.Rational(1, 3)) / w) ** 2), {'w': 1e-9}, *ends, np.full(2, 0.5), np.full(2, 1.5))
+    assert settled.all() and 0 < found[0] <= 0.5 and found[1] == 0
+
+
+@pytest.mark.parametrize('rate', [0.1, 1.0, 10.0])
+@pytest.mark.parametrize('diffusion, cells', [(1.0, 10), (1e-2, 20), (1e-4, 40)])
+def test_a_closed_body_that_loses_what_it_makes(rate, diffusion, cells):
+    """Nothing leaves through the sides, and what is made and what is lost add up to the rounding of both."""
+    result = body({'S_0': 1.0, 'b': 1.0, 'k_r': rate}, 'S_0*(1+x/b)', 'k_r*rho', cells=cells, time=None, diffusion=diffusion)
+    assert abs(float(of(result, 'production:' + RHO))) < 1e-12 and float(np.mean(of(result, 'field:' + RHO))) == pytest.approx(1.05 / rate, rel=1e-9)
+
+
+@pytest.mark.parametrize('sizes, cells', [(('10',), 20), (('10', '10'), (6, 6)), (('10', '10', '10'), (4, 4, 4))])
+@pytest.mark.parametrize('rate, diffusion', [(1.0, 1e-4), (0.1, 1e-2), (1e-3, 1.0)])
+def test_a_closed_body_with_an_even_source_and_a_loss(sizes, cells, rate, diffusion):
+    """Nothing flows, and what is made is lost where it is made: the field is S/k_r everywhere, and the balance has only the rounding of both."""
+    result = body({'S_0': 1.0, 'k_r': rate}, 'S_0', 'k_r*rho', sizes=sizes, cells=cells, time=None, diffusion=diffusion)
+    np.testing.assert_allclose(of(result, 'field:' + RHO), 1 / rate, rtol=1e-12)
+    assert abs(float(of(result, 'production:' + RHO))) < 1e-12 and not report(result)['notices']
+
+
+def test_a_sign_that_is_zero_keeps_both_sides():
+    """With s = -1 the argument of the inner sign is zero, and the two halves of each side added to one half."""
+    s, x, g = symbol('sign of change 1'), symbol('x'), symbol('g')
+    for written in ((-(g * x + 1) * sp.Abs(s / 2 + sp.Rational(1, 2)) + 1 / (sp.exp(x) + 1)) / g, -(x + 1) * sp.Abs(g * x) + (1 + g * x) ** 3):
+        for way in (-1, 1):
+            point = {'x': 0.0 if not written.has(s) else 0.4, 'g': 2.0, s.name: way}
+            exact = exactly(written, point)
+            assert all(abs(exactly(form, point) - exact) < 1e-25 for form in _sides(written, {s.name: None}))

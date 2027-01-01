@@ -49,7 +49,6 @@ class Forcing:
     ahead: object = lambda instants, inside: None   # told all the instants of a step before they are asked for
     allows: object = lambda begins, ends: True      # whether a step may go from one instant to the other
     peaks: tuple = ()           # instants at which each of them is about its largest
-    spreads: object = None      # (instant, inside) -> (2, m, cells and faces): their size, and how large they are inside a cell where they change much
 
 
 @dataclass(frozen=True)
@@ -77,7 +76,6 @@ class Record:
     path: tuple                 # (instants at which the steps begin, their sizes)
     given: tuple = None         # what the sources, and the sides with a given flux, supplied, each (2, m): by the stages, how far a finer look is from it in all the cells, and the sizes added
     highest: np.ndarray = None  # (m, cells and faces): of the sources and given amounts at any step
-    uneven: np.ndarray = None   # (2, m, cells and faces): ``Forcing.spreads`` added over the time
 
 
 def _growth(data):
@@ -112,8 +110,8 @@ class _Walk:
         self.factors, self.each = OrderedDict(), 0.0        # by level, and the MB of the latest
         self.stored, self.made, self.left = np.zeros(self.m), np.zeros(self.m), np.zeros((self.m, len(mesh.parts)))
         self.turned = np.zeros(self.m)      # all that was exchanged, to compare the accumulated balance
-        self.given, self.uneven = np.zeros((3, self.m, self.n + len(self.system.last))), np.zeros((2, self.m, self.n + len(self.system.last)))
-        self.largest = np.zeros_like(self.uneven[0])
+        self.given = np.zeros((3, self.m, self.n + len(self.system.last)))
+        self.largest = np.zeros_like(self.given[0])
         self.most = self.gross.max(axis=1)       # of the flows between cells
         self.balance, self.cell_balance, self.residual = np.zeros(self.m), np.zeros(self.m), 0.0
 
@@ -213,7 +211,7 @@ class _Walk:
         """(error over the tolerance, what the step would leave) for one step."""
         matrix, invert = self._factor(level, step)
         speeds, rows, residual, supply, inside = [], [], 0.0, 0.0, at + step / 2
-        given, uneven, largest = np.zeros_like(self.given), np.zeros_like(self.uneven), self.largest
+        given, largest = np.zeros_like(self.given), self.largest
         if self.forcing is not None:
             self.forcing.ahead([float(at + place * step) for place in (*LOOKS, *PLACES)], inside)
             for place, share in zip(LOOKS, SHARES):
@@ -222,8 +220,6 @@ class _Walk:
                 largest = np.maximum(largest, np.abs(np.concatenate(now, axis=1)))
                 given[1] += step * share * self.pure
                 given[2] += step * share * np.abs(self.pure)
-                if self.forcing.spreads is not None:
-                    uneven += step * share * self.forcing.spreads(at + place * step, inside)
                 supply = supply + share * self._supply()
         for i, place in enumerate(PLACES):
             check()
@@ -246,12 +242,11 @@ class _Walk:
         spans = np.maximum(spans, np.ptp(np.concatenate([values, self.start - self.reference[:, None]], axis=1), axis=1))
         size = np.maximum(np.maximum(spans, self.least), 1e-10 * np.max(np.abs(values + self.reference[:, None]), axis=1))
         ratio = float(np.max(np.max(np.maximum(np.abs(error), missed), axis=1) / np.where(size > 0, size, 1.0))) / tolerance
-        return (ratio if math.isfinite(ratio) else math.inf), (change, flows, made, rows, residual, spans, given, uneven, largest)
+        return (ratio if math.isfinite(ratio) else math.inf), (change, flows, made, rows, residual, spans, given, largest)
 
     def accept(self, step, found):
-        change, flows, made, rows, residual, self.spans, given, uneven, self.largest = found
+        change, flows, made, rows, residual, self.spans, given, self.largest = found
         self.given += given
-        self.uneven += uneven
         self.values = self.values + change
         self.flowing += self.system.flows(change)
         self.reacting = self.reacting + self.system.reacted(change)
@@ -347,4 +342,4 @@ def march(mesh, coefficients, start, instants, tolerance, keep, forcing=None, lo
     turned = np.where(walk.turned > 0, walk.turned, 1.0)
     limits = tuple((float(low), float(high)) if free else None for low, high, free in zip(walk.lowest, walk.highest, walk.free))
     return Record(steps, rejected, min(sizes), max(sizes), float(walk.residual), walk.balance, walk.cell_balance, np.abs(walk.stored + walk.left.sum(axis=1) - walk.made) / turned, limits, walk.spans,
-                  (np.array(places), np.array(sizes)), _supplied(walk.given, walk.n), walk.largest, walk.uneven)
+                  (np.array(places), np.array(sizes)), _supplied(walk.given, walk.n), walk.largest)

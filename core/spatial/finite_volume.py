@@ -18,6 +18,7 @@ from .errors import SpatialError
 CORRECTIONS = 8     # of the direct solution; each one stops the loop when it no longer halves the largest cell imbalance
 
 ROUNDING = 1e-13    # of a sum of reaction terms that cancel
+ROUNDED = 1e-5      # with the 1e-9 that a balance may fail by, 1e-14 of the production and of the loss: their rounding
 
 
 @dataclass(frozen=True)
@@ -31,7 +32,6 @@ class Coefficients:
     gamma: np.ndarray           # (m, b)
     face_diffusion: np.ndarray  # (m, b), as it occurs in the condition
     capacity: np.ndarray = None     # (m, n), positive: what a cell stores per unit of volume and of the field, only in time
-    uneven: tuple = ()          # (field, what, side or None) of the data that change much inside a cell
     along: np.ndarray = None    # (m, n, axes): the coefficient of the flux along each axis, when it changes inside the cells; None is ``diffusion`` along all
     apart: tuple = ()           # per field, how far the two limits of what passes through a cell are from each other; empty is nothing
 
@@ -252,8 +252,12 @@ def solve(mesh, data, names):
     flows[:, inner:] = -system.supplied(reference)
     given = np.abs(flows[:, inner:]).copy()
     net = system.outflow(flows) - made
+
+    def gross(x):
+        """(m,): what is produced and what is lost, before they cancel. In a closed body with an even source nothing else is left to compare with."""
+        return ROUNDED * np.sum((np.abs(data.source) + np.einsum('ijn,jn->in', np.abs(data.reaction), np.abs(x + reference[:, None]))) * mesh.volumes, axis=1)
     for _ in range(CORRECTIONS + 1):
-        scale = np.sum(np.abs(made), axis=1) + np.sum(given, axis=1) + np.sum(np.abs(flows[:, inner:]), axis=1)
+        scale = np.maximum(np.sum(np.abs(made), axis=1) + np.sum(given, axis=1) + np.sum(np.abs(flows[:, inner:]), axis=1), gross(x))
         defect = float(np.max(np.max(np.abs(net), axis=1) / np.where(scale > 0, scale, 1.0)))
         if defect == 0 or defect > worst / 2:
             break
@@ -267,7 +271,7 @@ def solve(mesh, data, names):
     size = (abs(matrix) @ np.abs(x).ravel()).reshape(m, n) + np.abs(made) + np.stack([np.bincount(system.last, g, n) for g in given])
     residual = float(np.max(np.divide(np.abs(net), size, out=np.zeros_like(net), where=size > 0)))
     leaving = flows[:, inner:]
-    exchanged = np.sum(np.abs(leaving), axis=1) + np.sum(np.abs(made), axis=1)
+    exchanged = np.maximum(np.sum(np.abs(leaving), axis=1) + np.sum(np.abs(made), axis=1), gross(x))
     values = x + reference[:, None]
 
     def relative(amount):

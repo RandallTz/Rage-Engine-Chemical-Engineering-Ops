@@ -3,7 +3,9 @@
 A value at the centre says nothing of a peak beside it. Here every cell is cut
 where needed until bounds that hold on each whole piece (interval arithmetic)
 show that the expression has no unseen change there; only then is the piece
-integrated, with four Gauss points along each coordinate.
+integrated, with four Gauss points along each coordinate. A jump or a corner at
+one place of a coordinate is found first: the cell is cut exactly there, and
+each piece belongs to one side of it.
 """
 from functools import lru_cache
 
@@ -28,6 +30,7 @@ AT_ONCE = 60_000            # pieces in one evaluation
 NO_NUMBER = 1e-200          # smaller amounts have few digits, or none, and are nothing beside any other
 TINIEST = 1e-15             # of a cell: a smaller piece holds a jump at a place that differs from the end of the cell by rounding
 MAX_PIECES = 4_000_000      # examined for one mesh
+MAX_LOOKS, MAX_LOOKS_EACH = 100_000, 20     # pieces examined to know whether a datum goes beyond some limits, in all and for each place
 EVERYWHERE = (-np.inf, np.inf)
 WAVES = (sp.sin, sp.cos)
 SMALLEST, LARGEST = 5e-324, 1.7e308
@@ -219,16 +222,17 @@ def slopes_of(expression, names):
 
 
 def _sharp(place):
-    return SpatialError('not_integrated', place, place + ': the data make this term change so sharply, or grow without limit at a point of the body, that its amount in a cell cannot be calculated.')
+    return SpatialError('not_integrated', place, place + ': the data make this term change so sharply, or grow without limit at a point of the body, that its amount in a cell cannot be calculated. '
+                        'For a jump, give each part its own value in a region of the mesh, or write the step with abs(x - a)/(x - a), one coordinate at a time. For a term that grows without limit, give it a largest value.')
 
 
 def _gauss(expressions, data, low, high, rule):
-    """(expressions, pieces): the means, the roots of the mean squares, and what the values differ."""
+    """(expressions, pieces): the means and what the values differ."""
     pieces = len(low[next(iter(low))])
     if pieces > AT_ONCE:
         rows = [slice(a, a + AT_ONCE) for a in range(0, pieces, AT_ONCE)]
         found = [_gauss(expressions, {k: v[r] if np.ndim(v) else v for k, v in data.items()}, {n: v[r] for n, v in low.items()}, {n: v[r] for n, v in high.items()}, rule) for r in rows]
-        return tuple(np.concatenate(f, axis=1) for f in zip(*found))
+        return tuple(np.concatenate(f, axis=-1) for f in zip(*found))
     offsets, weights = rule
     names = list(low)
     grid = np.meshgrid(*[np.arange(len(offsets))] * len(names), indexing='ij')
@@ -239,26 +243,111 @@ def _gauss(expressions, data, low, high, rule):
     environment = {**{k: v[:, None] if np.ndim(v) else v for k, v in data.items()}, **places}
     shape = (len(low[names[0]]), len(weight))
     values = np.stack([np.broadcast_to(np.asarray(evaluate(e, environment), dtype=float), shape) for e in expressions])
-    size = np.max(np.abs(values), axis=2)
-    size = np.where((size > 0) & np.isfinite(size), size, 1.0)       # the square of 1e160 cannot be written
-    return values @ weight, size * np.sqrt((values / size[..., None]) ** 2 @ weight), np.max(values, axis=2) - np.min(values, axis=2)
+    return values @ weight, np.max(values, axis=2) - np.min(values, axis=2)
 
 
 @lru_cache(maxsize=256)
 def _prepared(expression, names):
-    joined = gathered(steps(expression))
-    return joined, slopes_of(joined, names)
+    joined, cuts = _cuts(gathered(steps(expression)), names)
+    return joined, slopes_of(joined, names), cuts
+
+
+def _cuts(expression, names):
+    """(the expression with a name for each sign of an argument that is a straight line along one coordinate, [(name, argument, coordinate, slope)]).
+
+    The name is 1 on one side of the place where the argument is zero and -1 on the other. An argument may contain the names before it.
+    """
+    places, cuts, left = {symbol(n) for n in names}, [], set()
+    while True:
+        inner = [a for a in expression.atoms(sp.Abs, sp.sign) if a not in left and places & a.free_symbols]
+        inner = [a for a in inner if not any(places & b.free_symbols for b in a.args[0].atoms(sp.Abs, sp.sign))]
+        if not inner:
+            return expression, tuple(cuts)
+        part = min(inner, key=str)
+        argument, along = part.args[0], places & part.args[0].free_symbols
+        slope = sp.expand(sp.diff(argument, next(iter(along)))) if len(along) == 1 else None
+        if slope is None or slope == 0 or places & slope.free_symbols or slope.has(sp.Derivative):
+            left.add(part)
+            continue
+        name = 'side of ' + str(argument)
+        if name not in [c[0] for c in cuts]:
+            cuts.append((name, argument, next(iter(along)).name, slope))
+        expression = expression.xreplace({part: symbol(name) * (1 if part.func is sp.sign else argument)})
+
+
+def _cut(cuts, environment, low, high):
+    """(cell, part of it, lower ends, upper ends, {name: 1 or -1}) of the pieces that the places of the cuts make of each cell."""
+    count = len(next(iter(low.values())))
+    cell, part, first, last, sides = np.arange(count), np.ones(count), dict(low), dict(high), {}
+    for name, argument, axis, slope in cuts:
+        def value(expression):
+            data = {**{k: v[cell] if np.ndim(v) else v for k, v in environment.items()}, **sides, axis: (first[axis] + last[axis]) / 2}
+            return np.broadcast_to(np.asarray(evaluate(expression, data), dtype=float), cell.shape)
+        middle, size = (first[axis] + last[axis]) / 2, last[axis] - first[axis]
+        rate = value(slope)
+        away = value(argument) / rate
+        place = middle - away
+        # A place that differs from the end of a piece by the rounding of both is that end.
+        near = np.maximum(TINIEST * (high[axis] - low[axis])[cell], 16 * np.finfo(float).eps * (np.abs(middle) + np.abs(place) + size))
+        inside = (place > first[axis] + near) & (place < last[axis] - near)
+        if np.any(inside):
+            share = (place - first[axis])[inside] / size[inside]
+            part = np.concatenate([np.where(inside, part * np.where(inside, (place - first[axis]) / size, 1.0), part), part[inside] * (1 - share)])
+            cell, sides = np.concatenate([cell, cell[inside]]), {n: np.concatenate([v, v[inside]]) for n, v in sides.items()}
+            begins = {n: np.concatenate([v, place[inside] if n == axis else v[inside]]) for n, v in first.items()}
+            last = {n: np.concatenate([np.where(inside, place, v) if n == axis else v, v[inside]]) for n, v in last.items()}
+            first = begins
+        sides[name] = np.sign(value(argument))
+    return cell, part, first, last, sides
+
+
+def turns_inside(expression, environment, low, high):
+    """[(coordinate, places)] inside the cells where an absolute value or a sign turns, when its argument is a straight line along one coordinate."""
+    found, (_, _, cuts) = [], _prepared(expression, tuple(low))
+    if cuts:
+        with np.errstate(all='ignore'):
+            cell, _, first, _, _ = _cut(cuts, environment, low, high)
+        for name in low:
+            inside = first[name] > low[name][cell]
+            if np.any(inside):
+                found.append((name, np.unique(first[name][inside])))
+    return found
+
+
+def _halves(expressions, slopes, data, left, urgency, cell, part, first, last, marks, whole):
+    """The pieces that are ``left``, each cut in two along the coordinate by which its most urgent expression changes most. ``whole``: the size of the places."""
+    choice, moving = np.zeros(int(np.sum(left)), dtype=int), list(first)
+    if len(moving) > 1:
+        rows = {k: v[left] if np.ndim(v) else v for k, v in data.items()}
+        worst = np.argmax(urgency[:, left], axis=0)
+        reach = []
+        for n in moving:
+            alone = {**rows, **{o: (first[o][left], last[o][left]) if o == n else ((first[o][left] + last[o][left]) / 2,) * 2 for o in moving}}
+            found = [bounds(e, alone, s) for e, s in zip(expressions, slopes)]
+            found = np.stack([np.broadcast_to(h - l, choice.shape) for l, h in found])[worst, np.arange(len(choice))]
+            sides = (last[n][left] - first[n][left]) / np.where(whole[n] > 0, whole[n], 1.0)[cell[left]]
+            reach.append(np.where(np.isnan(found), np.inf, found) + 0.0)
+            reach[-1] = np.where(np.isinf(reach[-1]), 1e300 * sides, reach[-1])
+            reach[-1] = np.where(sides > 0, reach[-1], -1.0)
+        choice = np.argmax(reach, axis=0)
+    begins, ends = {}, {}
+    for number, n in enumerate(moving):
+        a, b = first[n][left], last[n][left]
+        middle = np.where(choice == number, (a + b) / 2, np.nan)
+        begins[n] = np.concatenate([a, np.where(np.isnan(middle), a, middle)])
+        ends[n] = np.concatenate([np.where(np.isnan(middle), b, middle), b])
+    return np.tile(cell[left], 2), np.tile(part[left] / 2, 2), begins, ends, {n: np.tile(v[left], 2) for n, v in marks.items()}
 
 
 def means(expressions, environment, low, high, place, body=True):
-    """(means, spreads), each (expressions, places). The spread is the standard deviation inside the place.
+    """(expressions, places): the mean of each expression in each place.
 
     ``environment`` holds a value per place or one for all; ``low`` and ``high`` map each coordinate to its ends (one per
     place). The expressions share their pieces, so terms that cancel at each point also cancel in the means. With
     ``body`` a place may be left with an error that is nothing beside the mean of all of them.
     """
     count = len(next(iter(low.values())))
-    result, squares = np.empty((len(expressions), count)), None
+    result = np.empty((len(expressions), count))
     moving = [n for n in low if any(symbol(n) in e.free_symbols for e in expressions) and np.any(high[n] > low[n])]
     environment = {**environment, **{n: (low[n] + high[n]) / 2 for n in low}}
     changing = [i for i, e in enumerate(expressions) if any(symbol(n) in e.free_symbols for n in moving)]
@@ -266,31 +355,28 @@ def means(expressions, environment, low, high, place, body=True):
         if i not in changing:
             with np.errstate(all='ignore'):
                 result[i] = evaluate(expression, environment)
-    spreads = np.zeros_like(result)
     if not changing:
-        return result, spreads
-    joined, slopes = zip(*(_prepared(expressions[i], tuple(moving)) for i in changing))
-    doubt, unit = np.zeros(len(joined)), None
-    total, squares, sure = (np.zeros((len(joined), count)) for _ in range(3))      # ``sure``: the mean of |f| is at least this
-    cell, part = np.arange(count), np.ones(count)
-    first, last, looks = {n: low[n] for n in moving}, {n: high[n] for n in moving}, 0
+        return result
+    joined, slopes, cuts = zip(*(_prepared(expressions[i], tuple(moving)) for i in changing))
+    doubt = np.zeros(len(joined))
+    total, sure = (np.zeros((len(joined), count)) for _ in range(2))      # ``sure``: the mean of |f| is at least this
+    looks = 0
     with np.errstate(all='ignore'):
+        cell, part, first, last, marks = _cut(tuple(dict.fromkeys(c for row in cuts for c in row)), environment, {n: low[n] for n in moving}, {n: high[n] for n in moving})
         while len(cell):
             check()
             looks += len(cell)
             if looks > max(MAX_PIECES, 20 * count):
                 raise _sharp(place)
             data = {k: v[cell] if np.ndim(v) else v for k, v in environment.items() if k not in moving}
+            data.update(marks)
             ranges = {**data, **{n: (first[n], last[n]) for n in moving}}
             limits = [bounds(e, ranges, s) for e, s in zip(joined, slopes)]
             lowest, highest = (np.stack([np.broadcast_to(l[k], cell.shape) for l in limits]) for k in (0, 1))
             width, largest = highest - lowest, np.maximum(np.abs(lowest), np.abs(highest))
             least = np.maximum(np.maximum(lowest, -highest), 0.0)
             known = sure + np.stack([np.bincount(cell, row * part, count) for row in least])
-            finer, square, seen = _gauss(joined, data, first, last, FOUR)
-            if unit is None:        # of each expression, so that its squares can be written
-                unit = np.max(np.where(np.isfinite(square), square, 0.0), axis=1)
-                unit = np.where(unit > 0, unit, 1.0)
+            finer, seen = _gauss(joined, data, first, last, FOUR)
             apart = np.maximum(*(np.abs(finer - _gauss(joined, data, first, last, rule)[0]) for rule in (THREE, ENDS)))
             precision = PRECISION * 100.0 ** min(looks // max(PATIENCE, 10 * count), 2)
             allowed = precision * known
@@ -307,36 +393,45 @@ def means(expressions, environment, low, high, place, body=True):
                 raise _sharp(place)
             for k in range(len(joined)):
                 total[k] += np.bincount(cell[done], (finer[k] * part)[done], count)
-                squares[k] += np.bincount(cell[done], ((square[k] / unit[k]) ** 2 * part)[done], count)
                 sure[k] += np.bincount(cell[done], (least[k] * part)[done], count)
             left = ~done
             if not np.any(left):
                 break
-            choice = np.zeros(int(np.sum(left)), dtype=int)
-            if len(moving) > 1:
-                rows = {k: v[left] if np.ndim(v) else v for k, v in data.items()}
-                worst = np.argmax(np.where(np.isfinite(width), width / np.where(known[:, cell] > 0, known[:, cell], 1e-300), np.inf)[:, left], axis=0)
-                reach = []
-                for n in moving:         # the coordinate along which it changes most
-                    alone = {**rows, **{o: (first[o][left], last[o][left]) if o == n else ((first[o][left] + last[o][left]) / 2,) * 2 for o in moving}}
-                    found = [bounds(e, alone, s) for e, s in zip(joined, slopes)]
-                    found = np.stack([np.broadcast_to(h - l, choice.shape) for l, h in found])[worst, np.arange(len(choice))]
-                    sides = (last[n][left] - first[n][left]) / np.where(high[n] > low[n], high[n] - low[n], 1.0)[cell[left]]
-                    reach.append(np.where(np.isnan(found), np.inf, found) + 0.0)
-                    reach[-1] = np.where(np.isinf(reach[-1]), 1e300 * sides, reach[-1])
-                    reach[-1] = np.where(sides > 0, reach[-1], -1.0)
-                choice = np.argmax(reach, axis=0)
-            cell, part = np.tile(cell[left], 2), np.tile(part[left] / 2, 2)
-            begins, ends = {}, {}
-            for number, n in enumerate(moving):
-                a, b = first[n][left], last[n][left]
-                middle = np.where(choice == number, (a + b) / 2, np.nan)
-                begins[n] = np.concatenate([a, np.where(np.isnan(middle), a, middle)])
-                ends[n] = np.concatenate([np.where(np.isnan(middle), b, middle), b])
-            first, last = begins, ends
+            urgency = np.where(np.isfinite(width), width / np.where(known[:, cell] > 0, known[:, cell], 1e-300), np.inf)
+            cell, part, first, last, marks = _halves(joined, slopes, data, left, urgency, cell, part, first, last, marks, {n: high[n] - low[n] for n in moving})
         result[changing] = total
-        spreads[changing] = unit[:, None] * np.sqrt(np.maximum(squares - (total / unit[:, None]) ** 2, 0.0))
-    return result, spreads
+    return result
+
+
+def beyond(expression, environment, low, high, least, most):
+    """(how far, settled), each (places,): by how much a value of the expression found inside a place is under ``least`` or over ``most``, and
+    whether nothing else can be: the bounds of every piece say so, or such a value was found. A spot cannot be too thin to be found."""
+    count = len(least)
+    found, settled = np.zeros(count), np.ones(count, dtype=bool)
+    moving = [n for n in low if symbol(n) in expression.free_symbols and np.any(high[n] > low[n])]
+    environment = {**environment, **{n: (low[n] + high[n]) / 2 for n in low}}
+    if not moving:
+        return found, settled
+    joined, slopes, cuts = _prepared(expression, tuple(moving))
+    looks = 0
+    with np.errstate(all='ignore'):
+        cell, part, first, last, marks = _cut(cuts, environment, {n: low[n] for n in moving}, {n: high[n] for n in moving})
+        while len(cell):
+            check()
+            data = {k: v[cell] if np.ndim(v) else v for k, v in environment.items() if k not in moving}
+            data.update(marks)
+            under, over = (np.broadcast_to(l, cell.shape) for l in bounds(joined, {**data, **{n: (first[n], last[n]) for n in moving}}, slopes))
+            middle = np.broadcast_to(np.asarray(evaluate(joined, {**data, **{n: (first[n] + last[n]) / 2 for n in moving}}), dtype=float), cell.shape)
+            away = np.nan_to_num(np.maximum(least[cell] - middle, middle - most[cell]), nan=0.0)
+            np.maximum.at(found, cell, away)
+            room = np.maximum(least[cell] - under, over - most[cell])
+            left = ~(room <= ROOM * np.maximum(np.abs(least), np.abs(most))[cell]) & (part > TINIEST) & (found[cell] <= 0)
+            looks += len(cell)
+            if looks > max(MAX_LOOKS, MAX_LOOKS_EACH * count):
+                settled[cell[left]] = False
+                break
+            cell, part, first, last, marks = _halves((joined,), (slopes,), data, left, room[None], cell, part, first, last, marks, {n: high[n] - low[n] for n in moving})
+    return np.maximum(found, 0.0), settled
 
 
 def nested(expression, environment, ends, inside):

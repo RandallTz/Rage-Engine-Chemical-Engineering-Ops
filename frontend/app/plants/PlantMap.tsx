@@ -22,7 +22,7 @@ export default function PlantMap({ plant, level, engine, units, onLevel, onPick 
     const s = m ? plant.streams.find((x) => 'material' in x.to && x.to.material === id) : null, root = m ? s && rootStream(plant, s).id : id; return result?.materials.mass.find((c) => c.id === root) ?? null;
   }, !!result, result && {
     stream: (id) => { const s = result.streams.find((x) => x.id === id); return s && [...(tables.on ? [] : [`${brief(units.show('massFlow', s.massFlow))} ${units.unit('massFlow')}`]), ...(s.temperature === null ? [] : [`${brief(units.show('temperature', s.temperature))} ${units.unit('temperature')}`])]; },
-    equipment: (id) => { const e = result.equipment.find((x) => x.block === id); return e ? `${brief(units.show('heat', e.heat))} ${units.unit('heat')}${e.temperature === null ? '' : `, ${brief(units.show('temperature', e.temperature))} ${units.unit('temperature')}`}` : null; },
+    equipment: (id) => { const e = result.equipment.find((x) => x.block === id); return e ? `${brief(units.show('heat', e.heat))} ${units.unit('heat')}${e.column ? ' net' : ''}${e.temperature === null ? '' : `, ${brief(units.show('temperature', e.temperature))} ${units.unit('temperature')}`}` : null; },
   }), [plant, level, result, given, units, tables.on]);
   // Wider and taller than in Plant, so the values of a stream fit between two elements.
   const nodes = useMemo(() => drawing.nodes.map((n) => ({ ...n, position: [n.position[0] * 1.5, n.position[1] * 1.3] as [number, number] })), [drawing]), { edges } = drawing;

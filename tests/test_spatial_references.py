@@ -11,7 +11,7 @@ import pytest
 from core.spatial import finite_volume, prepare, resolve
 from core.spatial.finite_volume import Coefficients
 from core.spatial.structured import Grid, spaced_edges, to_mesh
-from spatial_models import Deduction, recipe
+from spatial_models import Deduction, cell_means, recipe
 
 K, W3, W2, H = 'K', 'W/m3', 'W/m2', 'W/(m2*K)'
 KAPPA = 'W/(m*K)'
@@ -71,11 +71,28 @@ def test_one_dimensional_generation_with_convection_is_second_order():
     errors = []
     for cells in (8, 16, 32):
         result = run(d, cells, values={'k': (2.0, KAPPA), 'S_0': (5e3, W3), 'T_inf': (290.0, K), 'h': (25.0, H)})
-        x = np.array(result['ejes'][0]['valores'])
-        errors.append(np.max(np.abs(field(result) - (290 + 5e3 * 0.1 / 25 + 5e3 * (0.01 - x ** 2) / 4))))
+        exact = lambda x: 290 + 5e3 * 0.1 / 25 + 5e3 * (0.01 - x ** 2) / 4
+        errors.append(np.max(np.abs(field(result) - cell_means(result, exact))))
+        # The centre is apart from the mean by h^2 |T''|/24, which the estimate does not say.
+        np.testing.assert_allclose(exact(centres(result)[0]) - cell_means(result, exact), (0.1 / cells) ** 2 * 2500 / 24, rtol=1e-6)
         assert heats(result)['right'] == pytest.approx(500, rel=1e-11)       # all the generation leaves there
         assert report(result)['errorEstimate']['fields']['T']['maximum'] >= errors[-1]
     assert np.log2(errors[0] / errors[1]) == pytest.approx(2, abs=0.05) and np.log2(errors[1] / errors[2]) == pytest.approx(2, abs=0.05)
+
+
+@pytest.mark.parametrize('cells, ratio', [(6, '1'), (20, '1'), (10, '10'), (20, '0.1')])
+@pytest.mark.parametrize('shape', ['x/l', '(x/l)^3', 'exp(3*x/l)', 'exp(-9*x/l)', '1/(1+2*x/l)'])
+def test_the_estimate_covers_the_error_of_the_mean(shape, cells, ratio):
+    """T = T_0 + A f(x/l), given on both sides. The estimate covers the error of every mean, and is not more than twice as large."""
+    second = {'x/l': '0', '(x/l)^3': '6*x/l', 'exp(3*x/l)': '9*exp(3*x/l)', 'exp(-9*x/l)': '81*exp(-9*x/l)', '1/(1+2*x/l)': '8/(1+2*x/l)^3'}[shape]
+    d = Deduction(sizes=('10',), source='-k_s*A*(%s)/l^2' % second, parameters=[('T_w', K), ('T_e', K), ('A', K), ('k_s', KAPPA), ('l', 'm')])
+    d.temperature_on('left', 'T_w')
+    d.temperature_on('right', 'T_e')
+    f = {'x/l': lambda s: s, '(x/l)^3': lambda s: s ** 3, 'exp(3*x/l)': lambda s: np.exp(3 * s), 'exp(-9*x/l)': lambda s: np.exp(-9 * s), '1/(1+2*x/l)': lambda s: 1 / (1 + 2 * s)}[shape]
+    data = {'k': (2.0, KAPPA), 'k_s': (2.0, KAPPA), 'l': (0.1, 'm'), 'A': (50.0, K), 'T_w': (300 + 50 * f(0.0), K), 'T_e': (300 + 50 * f(1.0), K)}
+    result = run(d, cells, values={n: v for n, v in data.items() if shape != 'x/l' or n not in ('k_s', 'l', 'A')}, ratios={'x': ratio})
+    error, estimate = np.max(np.abs(field(result) - cell_means(result, lambda x: 300 + 50 * f(x / 0.1)))), report(result)['errorEstimate']['fields']['T']['maximum']
+    assert error <= estimate + 1e-9 and estimate <= 2 * error + 1e-9
 
 
 # --- two coordinates ----------------------------------------------------------------------------------------------
@@ -95,8 +112,7 @@ def test_manufactured_solution_with_varying_conductivity_is_second_order():
     exact_right = -k0 * (1 + b) * a * p * math.exp(p) * (math.exp(r) - 1) / r
     for cells in (10, 20, 40):
         result = run(d, cells, values=data, ratios={'x': '2', 'y': '0.5'})
-        x, y = centres(result)
-        errors.append(np.max(np.abs(field(result) - (300 + a * np.exp(p * x + r * y)))))
+        errors.append(np.max(np.abs(field(result) - cell_means(result, lambda x, y: 300 + a * np.exp(p * x + r * y)))))
         heat_errors.append(abs(heats(result)['right'] - exact_right))
         assert check(result, 'balance:T') < 1e-11
         assert report(result)['errorEstimate']['fields']['T']['maximum'] >= errors[-1]
