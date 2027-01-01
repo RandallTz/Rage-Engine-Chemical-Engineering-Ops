@@ -156,19 +156,20 @@ def unseen(data, grid, mesh, coefficients, start=None, steps=None):
 
     ``start``: (fields, cells), the means when the time begins. ``steps``: (begins, sizes) of those of the calculation.
     """
-    problem, axes, found = data.problem, {symbol(a) for a in data.problem.axes}, {}
+    problem, axes, found = data.problem, [symbol(a) for a in data.problem.axes], {}
     if mesh.cell_sizes is None:
         return found
     order, count = {b.field: i for i, b in enumerate(problem.balances)}, len(grid.shape)
 
     def look(now, key, expression, means, side=None, zero=None, path='spatial'):
-        if not expression.free_symbols & axes:
+        normal = None if side is None else next(c.axis for c in problem.conditions if c.side == side)
+        if not expression.free_symbols & {a for n, a in enumerate(axes) if n != normal}:     # along a side its own coordinate does not change
             return
         cells, walls = now._places(mesh)
         if side is None:
             places, along = (cells, mesh.centres, mesh.cell_sizes), list(range(count))
         else:
-            rows, normal = mesh.on(side), next(c.axis for c in problem.conditions if c.side == side)
+            rows = mesh.on(side)
             places, along = ({k: v[rows] if np.ndim(v) else v for k, v in walls.items()}, mesh.face_centres[mesh.inner:][rows], mesh.face_sizes[rows]), [n for n in range(count) if n != normal]
         try:
             far = _further(now, expression, *places, [grid.widths[n] for n in along], along, means, zero, path)
@@ -189,7 +190,7 @@ def unseen(data, grid, mesh, coefficients, start=None, steps=None):
         look(data, (b.field, 'source', None), b.source, coefficients.source[i], path=place + '.source')
         for other, rate in b.reaction.items():
             look(data, (b.field, 'reaction rate', None), rate, coefficients.reaction[i, order[other]], path=place + '.source')
-        if b.diffusion.free_symbols & axes:       # what passes a cell is not its mean: a film that lets little through holds the whole cell back
+        if b.diffusion.free_symbols & set(axes):       # what passes a cell is not its mean: a film that lets little through holds the whole cell back
             look(data, (b.field, 'flux coefficient', None), b.diffusion, data.means([b.diffusion], data._places(mesh)[0], mesh.centres, mesh.cell_sizes, place + '.diffusion')[0], path=place + '.diffusion')
         if problem.time is not None:
             look(data, (b.field, 'coefficient of the rate', None), b.capacity, coefficients.capacity[i], path=place + '.capacity')

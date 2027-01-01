@@ -13,6 +13,7 @@ verify_multicomponent_diagrams.mjs     # requires a Python runtime and service f
 verify_demo02_walkthrough.mjs # Requires isolated frontend and Python backend, Playwright Chromium and prepared flowsheet fixture.
 motores/resultados/verificar_run_timeline.mjs # needs a cases JSON argument (argv[2]); run by tests/test_run_timeline_results.py, which is in the slow tier
 app/plants/verify_plants_calculation.mjs  # browser: one plant calculated, refusals and focus; same needs as verify_plants_screen.mjs, with certified units; 55 s
+app/plants/verify_plants_column.mjs    # browser: a column calculated and its stages shown in order; same needs as verify_plants_calculation.mjs; 60 s
 app/plants/verify_plants_recycle.mjs   # browser: splitter fraction, heat or outlet temperature and a plant with recycle; same needs as verify_plants_calculation.mjs
 app/plants/verify_plants_recovery.mjs  # browser: failed saving, other windows, narrow widths; same needs as verify_plants_screen.mjs; 30 s
 app/plants/verify_plants_studies.mjs   # browser: mixture diagram, units, kept result, study and versions; same needs as verify_plants_calculation.mjs; 30 s
