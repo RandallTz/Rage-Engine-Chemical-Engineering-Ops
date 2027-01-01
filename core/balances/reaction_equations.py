@@ -63,6 +63,32 @@ def declarations(model, owner):
         r = quantity('rate_'+rid, 'mol/(m3*s)', dynamic=True); rates[rid] = r
         expression = k*sp.prod(concentrations[c]**power for c, power in reaction['orders'].items())
         predicates = [sp.Ge(k, 0), sp.Eq(mass_residual, 0, evaluate=False)]
+        assumptions = ['Forward volumetric molar rate; reverse laws are separate reactions']
+        factor_ids = []
+        for factor in reaction.get('factors', ()):
+            # Version 3: dimensionless declared factors of one concentration each.
+            # The deduction of the saturation form from a catalytic site balance is
+            # recorded in core.balances.saturation_rate_equations.
+            c = factor['componentId']; concentration = concentrations[c]
+            suffix = '_'+rid+'_'+c
+            if factor['kind'] == 'saturation':
+                K = quantity('half_saturation'+suffix, 'mol/m3', factor['halfSaturationDataId'])
+                denominator = K+concentration
+                predicates.extend((sp.Gt(K, 0), sp.Ge(concentration, 0)))
+                if 'substrateInhibitionDataId' in factor:
+                    Ki = quantity('substrate_inhibition'+suffix, 'mol/m3', factor['substrateInhibitionDataId'])
+                    denominator = denominator+concentration**2/Ki
+                    predicates.append(sp.Gt(Ki, 0))
+                    assumptions.append('Saturation in '+c+' with an inhibited second-substrate complex; the rate falls again above sqrt(K Ki)')
+                else:
+                    assumptions.append('Saturation in '+c+': quasi-steady catalytic complex on a constant total site concentration')
+                expression *= concentration/denominator
+            else:
+                Cm = quantity('inhibition_maximum'+suffix, 'mol/m3', factor['maximumDataId'])
+                expression *= 1-concentration/Cm
+                predicates.extend((sp.Gt(Cm, 0), sp.Ge(concentration, 0), sp.Lt(concentration, Cm)))
+                assumptions.append('Declared empirical linear inhibition by '+c+'; valid only below the declared maximum concentration, where the rate reaches zero')
+            factor_ids.append(prefix+'concentration.'+c)
         if 'arrhenius' in reaction:
             a = reaction['arrhenius']
             E = quantity('activation_energy_'+rid, 'J/mol', a['energyDataId'])
@@ -70,9 +96,9 @@ def declarations(model, owner):
             R = sp.Rational('8.31446261815324')*unit_basis(interpretar('J/(mol*K)')['dimension'])
             expression *= sp.exp(-E/R*(1/T-1/Tref))
             predicates.extend((sp.Gt(T, 0), sp.Gt(Tref, 0)))
+        inputs = tuple(element_ids)+tuple(dict.fromkeys([prefix+'concentration.'+c for c in reaction['orders']]+factor_ids))
         graph.add(prefix+'kinetics.'+rid, r, expression, 'Declare concentration-based kinetic law', 'constitutive_relation',
-                  inputs=tuple(element_ids)+tuple(prefix+'concentration.'+c for c in reaction['orders']),
-                  assumptions=('Forward volumetric molar rate; reverse laws are separate reactions',),
+                  inputs=inputs, assumptions=tuple(assumptions),
                   family='matter', kind='constitutive', predicates=tuple(predicates))
     for c in amounts:
         for name, sign, stem in [('generation', 1, 'g'), ('consumption', -1, 'c')]:

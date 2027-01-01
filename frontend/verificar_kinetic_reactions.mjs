@@ -38,10 +38,37 @@ for(const mutate of [
   r=>r.volumes.cell.volumeDataId='reactingVolume',
   r=>r.volumes.cell.volumeSource.kind='invented',
   r=>r.volumes.cell.volumeSource.extra=true,
-  r=>r.version=3,
+  r=>r.version=4,
 ]){
   const bad=structuredClone(moving.motores.kineticReactions);mutate(bad);
   assert.throws(()=>readKineticReactions(bad,moving));
+}
+// Version 3: the same dynamic entry plus optional declared rate factors.
+const factored=structuredClone(moving);
+factored.datos.halfSaturation={magnitud:'halfSaturation',funcion:'parametro',declaracion:{texto:'2600',unidad:'mol/m3'},origen:{propietarioId:'cell',ruta:'halfSaturation'}};
+factored.datos.substrateInhibition={...factored.datos.halfSaturation,magnitud:'substrateInhibition',declaracion:{texto:'1130000',unidad:'mol/m3'},origen:{propietarioId:'cell',ruta:'substrateInhibition'}};
+factored.datos.inhibitionMaximum={...factored.datos.halfSaturation,magnitud:'inhibitionMaximum',declaracion:{texto:'4000',unidad:'mol/m3'},origen:{propietarioId:'cell',ruta:'inhibitionMaximum'}};
+factored.motores.kineticReactions.version=3;
+factored.motores.kineticReactions.volumes.cell.reactions[0].factors=[
+  {kind:'saturation',componentId:'1',halfSaturationDataId:'halfSaturation',substrateInhibitionDataId:'substrateInhibition'},
+  {kind:'product_inhibition',componentId:'2',maximumDataId:'inhibitionMaximum'}];
+assert.equal(readKineticReactions(factored.motores.kineticReactions,factored).version,3);
+const withoutFactors=structuredClone(factored);
+delete withoutFactors.motores.kineticReactions.volumes.cell.reactions[0].factors;
+assert.equal(readKineticReactions(withoutFactors.motores.kineticReactions,withoutFactors).version,3);
+for(const mutate of [
+  r=>r.version=2,                                              // versions 1 and 2 reject the key
+  r=>r.volumes.cell.reactions[0].factors[0].kind='invented',
+  r=>r.volumes.cell.reactions[0].factors[0].componentId='9',
+  r=>r.volumes.cell.reactions[0].factors.push(structuredClone(r.volumes.cell.reactions[0].factors[0])),
+  r=>r.volumes.cell.reactions[0].factors[0].extra='halfSaturation',
+  r=>delete r.volumes.cell.reactions[0].factors[0].halfSaturationDataId,
+  r=>r.volumes.cell.reactions[0].factors[1].maximumDataId='missing',
+  r=>r.volumes.cell.reactions[0].factors=[],
+  r=>r.volumes.cell.reactions[0].factors={kind:'saturation'},
+]){
+  const bad=structuredClone(factored.motores.kineticReactions);mutate(bad);
+  assert.throws(()=>readKineticReactions(bad,factored));
 }
 const zeroRate=structuredClone(moving);
 zeroRate.motores.derivedExecution.version=5;

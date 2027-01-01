@@ -51,6 +51,11 @@ def check_pair(entry, forward, reverse):
     nu = {c: coefficient(v) for c, v in f['stoichiometry'].items()}
     if any(coefficient(r['stoichiometry'][c]) != -v for c, v in nu.items()):
         raise ReverseRateError('not_the_reverse', f'The stoichiometry of {reverse} is not the exact reverse of {forward}.')
+    for row in (f, r):
+        if row.get('factors'):
+            raise ReverseRateError('rate_factors_present',
+                'Reaction '+row['id']+' declares rate factors. Detailed balance then fixes the ratio of the two laws including those factors, '
+                'so kf/kr is not the equilibrium quotient and this deduction does not hold. Declare the reverse law on its own.')
     difference = {c: r['orders'].get(c, 0)-f['orders'].get(c, 0) for c in nu}
     if any(difference[c] != nu[c] for c in nu):
         raise ReverseRateError('orders_not_mass_action',

@@ -7,6 +7,15 @@ from core.unidades import exact_conversion, ErrorUnidad
 
 FORMAT = 'rage.kinetic-reactions'
 
+# Version 3 rate factors. Each factor is a dimensionless function of one
+# component concentration, so it never changes the unit of the rate constant.
+# 'saturation': c/(K + c + c^2/Ki), the quasi-steady catalytic site balance with
+# an optional substrate-inhibited complex (core.balances.saturation_rate_equations).
+# 'product_inhibition': 1 - c/Cm, a declared empirical closure valid only for c < Cm.
+FACTORS = {'saturation': (('componentId', 'halfSaturationDataId'), ('substrateInhibitionDataId',)),
+           'product_inhibition': (('componentId', 'maximumDataId'), ())}
+FACTOR_DATA = ('halfSaturationDataId', 'substrateInhibitionDataId', 'maximumDataId')
+
 
 def coefficient(value):
     if not isinstance(value, str) or not re.fullmatch(r'-?\d{1,8}(?:/\d{1,8})?', value):
@@ -40,7 +49,7 @@ def datum(model, key, unit):
 
 def read_definition(value, model):
     keys(value, ['format', 'version', 'volumes'])
-    if value['format'] != FORMAT or type(value['version']) is not int or value['version'] not in (1, 2):
+    if value['format'] != FORMAT or type(value['version']) is not int or value['version'] not in (1, 2, 3):
         raise ValueError('Unsupported kinetic reaction format/version.')
     volumes = value['volumes']
     if not isinstance(volumes, dict) or len(volumes) > 160:
@@ -84,7 +93,8 @@ def read_definition(value, model):
             raise ValueError('Declare between one and 100 kinetic reactions.')
         ids = set()
         for reaction in reactions:
-            keys(reaction, ['id', 'stoichiometry', 'orders', 'rateConstantDataId'], ['arrhenius'])
+            keys(reaction, ['id', 'stoichiometry', 'orders', 'rateConstantDataId'],
+                 ['arrhenius'] + (['factors'] if value['version'] == 3 else []))
             rid = reaction['id']
             if not isinstance(rid, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,39}', rid) or rid in ids:
                 raise ValueError('Reaction identities must be unique stable identifiers.')
@@ -112,4 +122,25 @@ def read_definition(value, model):
                 datum(model, activation['energyDataId'], 'J/mol')
                 if datum(model, activation['temperatureDataId'], 'K') <= 0:
                     raise ValueError('The Arrhenius reference temperature must be positive.')
+            # Declared rate factors (version 3). Dimensionless by construction:
+            # the rate-constant unit above stays the mass-action unit of the orders.
+            factors = reaction.get('factors')
+            if factors is not None:
+                if not isinstance(factors, list) or not 1 <= len(factors) <= 4:
+                    raise ValueError('Declare between one and four rate factors: '+rid)
+                taken = set()
+                for factor in factors:
+                    if not isinstance(factor, dict) or factor.get('kind') not in FACTORS:
+                        raise ValueError('A rate factor declares one supported kind: '+rid)
+                    required, optional = FACTORS[factor['kind']]
+                    keys(factor, ['kind', *required], optional)
+                    component = factor['componentId']
+                    if component not in components:
+                        raise ValueError('A rate factor names a component of its own volume: '+rid)
+                    if (factor['kind'], component) in taken:
+                        raise ValueError('Declare at most one factor of each kind per component: '+rid)
+                    taken.add((factor['kind'], component))
+                    for field in FACTOR_DATA:
+                        if field in factor and datum(model, factor[field], 'mol/m3') <= 0:
+                            raise ValueError('Rate-factor concentrations must be positive: '+rid)
     return value
