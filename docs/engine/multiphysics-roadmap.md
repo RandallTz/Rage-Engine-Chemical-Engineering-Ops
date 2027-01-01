@@ -1568,22 +1568,38 @@ CO2 is deliberately **not** added to `GASES`, the set that admits a species to `
 temperature, 304.13 K, is inside the fermenter's own 303-308 K window, so it is not a permanent gas and that
 published package keeps its stated premise. It is in the wider `SOLUTES` mapping this package uses.
 
-**The assumption about ethanol, and its measured size.** The Henry constant is measured in pure water, and the
-package uses it for the whole solvent mixture as if the ethanol did not change it. That is an underestimate. The
-recommended mole-fraction solubility of CO2 in pure ethanol at 101.3 kPa is 0.007251 at 298.15 K (IUPAC-NIST
-Solubility Data Series vol. 50, Fogg 1992, critical evaluation of carbon dioxide in alcohols: table 1, and its
-equation `ln x = -22.278 + 2027.1/T + 1.8521 ln T` over 277.9-333.4 K, sd 1.56e-5), which is **11.85 times** the
-6.117e-4 of pure water. At the 10 % w/w ethanol of a finished mash (x_ethanol = 0.0416) a solvent-averaged
-estimate therefore holds **11 %** more dissolved CO2 (logarithmic mixing of the two constants) to **45 %** more
-(linear mixing of the two solubilities) than the package predicts. No mixed constant is fitted: the package
-reports the pure-water value and the unit must declare this gap.
+**The assumption about ethanol, and its measured size** (rewritten 1 January 2027, repairs H1, M4 and L3 of
+the review below; the first version of this paragraph estimated the size from two mixing rules, "11 % to 45 %",
+and neither reproduces the measurement). The Henry constant is measured in pure water and the package uses it
+for the whole solvent mixture as if the ethanol did not change it. Against **Dalmolin, Skovroinski, Biasi,
+Corazza, Dariva and Oliveira, "Solubility of carbon dioxide in binary and ternary mixtures with ethanol and
+water", Fluid Phase Equilibria 245 (2006) 193-200, doi 10.1016/j.fluid.2006.04.017** (the data as NIST
+ThermoML), with the solvent's own bubble pressure removed from each measured total pressure, the ratio
+measured/package of dissolved CO2 is
 
-**The limit of the linear law.** The point checked against published data is 101.3 kPa. The fermenter runs to
-2 bar, where 303 K gives x = 1.04e-3, about 1.7 times the checked partial pressure, so the package carries a
-declared limit of 2e-3 in mole fraction for the (CO2, water) pair, about 4 bar of CO2, and refuses the liquid
-above it with its reason. **Declared, not verified:** no measurement of the curvature of the CO2-water line
-above 101.3 kPa was read here, so everything above that pressure is an extrapolation of the linear law. The
-permanent gases keep the module's own 1e-3.
+| x' of ethanol (solute-free) | 0 | 0.1 | 0.25 | 0.5 | 0.75 | 0.9 | 1.0 |
+|---|---|---|---|---|---|---|---|
+| 298 K | 1.00-1.02 | 1.04-1.09 | 1.57-1.72 | 3.66-3.75 | 5.61 | 8.06 | 11.12 |
+| 308 K | 1.01-1.06 | 1.15-1.17 | | | | | |
+
+So the package is **4 to 9 % low at 298 K and 15 to 17 % low at 308 K** at a solvent of mole fraction 0.1
+ethanol, and the error grows fast above that. The pure-ethanol column, 11.12, agrees within 7 % with the 11.85
+that the IUPAC-NIST Solubility Data Series vol. 50 (Fogg 1992, critical evaluation of carbon dioxide in
+alcohols: table 1 and its equation `ln x = -22.278 + 2027.1/T + 1.8521 ln T` over 277.9-333.4 K, sd 1.56e-5)
+gives against this package, so the two sources, measured 14 years apart, are consistent. **The limit is now
+enforced, not only declared:** `core/mezclas.py` refuses a liquid whose solvents other than water exceed a mole
+fraction of 0.1 on the solute-free basis, and refuses outright a liquid with no water in it, each with its own
+located reason and the citation in the message. A finished mash at 10 % w/w ethanol is x' = 0.0416, well
+inside. No mixed constant is fitted.
+
+**The limit of the linear law** (rewritten 1 January 2027, repair L3). The same Dalmolin data check the
+pure-water record itself up to 465.994 kPa at 298 K and 473.390 kPa at 308 K, that is up to a measured
+x_CO2 of 2.84e-3: the linear Henry law of this package holds there **within 2 % at 298 K and within 6 % at
+308 K**. The declared cap of 2e-3 in mole fraction for the (CO2, water) pair, about 4 bar of CO2, is therefore
+**inside** measured territory at both ends and is no longer an extrapolation, as the first version of this
+paragraph said it was; the fermenter at 2 bar and 303 K sits at x = 1.04e-3, a factor of two below it. The
+liquid is refused above the cap with its reason, and the permanent gases keep the module's own 1e-3. What is
+still unmeasured is the curvature ABOVE 466 kPa, which the cap does not reach.
 
 **The formation reference of both solutes.** CO2 keeps the ideal-gas table (`chemicals`: -393.474 kJ/mol,
 213.8 J/(mol K)), which is right because its package potential already runs ideal gas -> Henry. D-glucose has no
@@ -1636,22 +1652,79 @@ existed, now measured through the package.
 | Above the declared dilution limit | a located refusal (`limite_dilucion`) at twice the limit, a certified liquid at half of it |
 | Heat of fermentation | -79.5 and -86.9 kJ/mol as above, the second 14 % below the published -101.28 |
 | Element balance of the reaction | `C6H12O6 -> 2 C2H5OH + 2 CO2` closes exactly |
+| CO2 in ethanol-water solvents (repairs H1, M4, L3) | 17 points of Dalmolin et al. 2006 at 298 and 308 K from 93 to 474 kPa: the measured/package ratios of the table above, each reproduced to within the test's own tolerance |
+| The solvent ceiling (H1) | a located refusal (`solvente_no_acuoso`) at x' = 0.25 and 0.8 of ethanol, a located refusal (`sin_agua`) with no water, and a certified mash at x' = 0.0416 |
+| The aqueous anchor outside an ideal solute (M1) | `AQUEOUS_SOLUTE_NOT_IDEAL` for both UNIFAC packages; `unifac-dortmund-solutes` and `mezcla-ideal` agree on the anchored potential of the sugar to 1e-12 relative |
+| The four closures with the sugar in the liquid (M2) | PH, UP, TV, UV and the seeded TP, PH and UV all return 305 K and 1 bar to 1e-6 on a two-phase mash; UV also answers for `mezcla-ideal` with the sugar |
+| The limits outside the flash (M3) | `mu`, `fase`, `PackagePhase.mu` and `solve_extents` all refuse at x_CO2 = 0.3 and at 320 K; `ideal-gas-henry` still answers at 0.1 of nitrogen, unchanged |
+| The sugar's own limit (L2) | 1.54 mol/kg refused with its source; 15 % and 20 % w/w mashes inside (1.041 and 1.480 mol/kg), 25 % outside (1.982) |
+| The molar-mass ratio (L1) | 19.183 g/mol, 1.0648, 0.1592 kJ/mol at 305 K |
+| The published packages after the repairs | the reviewer's own 347 recorded quantities, zero differences; and four literal sha256 data fingerprints recorded in the test instead of recomputed |
 
-**Declared limits of the package.** The Henry constant of the (solute, water) pair is used for the whole solvent
-mixture (size measured above); a solute of this package needs water among the solvents and a liquid with no
-solvent at all is refused; the linear law above 101.3 kPa is an extrapolation; the temperature range is
-293.15-313.15 K, set by the sugar's literature band, which covers the fermenter and nothing much beyond it; a
-liquid-only system with a dissolved solute is refused; more than one liquid beside the non-volatile species is
-still refused (the limit of gap 2); the UV trace start of `ideal-gas-henry`, which assumes a single solvent, is
-not used by this package, so a UV specification takes the general route; and the package is reachable in `core`
-only, not in the published catalog or the `/modelo` routes.
+**Declared limits of the package** (the composition and temperature ones are ENFORCED wherever a liquid
+potential or property is computed since 1 January 2027, repair M3, not only in the flash). The Henry constant
+of the (solute, water) pair is used for the whole solvent mixture, with the size measured above and a ceiling
+of 0.1 in mole fraction of non-aqueous solvent on the solute-free basis; a liquid with no water, and a liquid
+with no solvent at all, are refused; the dissolved gas is capped at 2e-3 in mole fraction for the (CO2, water)
+pair; an ideal solute of a literature record is capped at the highest molality its own source measured, 1.54
+mol/kg of solvent water for D-glucose (repair L2), which narrows the declared 15-25 % w/w band of a mash to
+15-20.6 % w/w beside 5 % w/w of ethanol; the temperature range is 293.15-313.15 K, set by the sugar's
+literature band, which covers the fermenter and nothing much beyond it; a liquid-only system with a dissolved
+solute is refused; more than one liquid beside the non-volatile species is still refused (the limit of gap 2);
+the UV trace start of `ideal-gas-henry`, which assumes a single solvent, is not used by this package, so a UV
+specification takes the general route; with a single liquid phase a TV or UV specification has no determined
+pressure, because the liquid is incompressible, and is refused with that reason; an AQUEOUS formation record is
+refused in any package that does not give the species an activity coefficient of exactly one (repair M1); and
+the package is reachable in `core` only, not in the published catalog or the `/modelo` routes.
 
 **Where the two new sources are, and what was taken from them.** IAPWS G7-04 (2004) is the guideline the package already used for N2 and O2, published by the International Association for the Properties of Water and Steam and freely downloadable from iapws.org; three coefficients, a temperature range and one check value were taken from it. The IUPAC-NIST Solubility Data Series volume 50 (Fogg 1992) is distributed by NIST at srdata.nist.gov/solubility; one correlation, its range, its standard deviation and one table value were taken from it, and they are used only to measure the size of an assumption, never as a parameter of the package. Both are numerical constants with their citations written beside them in the code and in the test; no text of either is reproduced.
 
-**Not checked here.** The curvature of the CO2-water line above 101.3 kPa; the Henry constant in a solvent that
-holds ethanol (its error is measured, not corrected); the ideal solute outside the 15 to 25 % w/w band; any
+**Not checked here** (revised 1 January 2027). The curvature of the CO2-water line above the 466-473 kPa
+Dalmolin reaches; the Henry constant in a solvent that holds ethanol (its error is measured and the liquid is
+refused above mole fraction 0.1 of non-aqueous solvent, not corrected); the **effect of the dissolved sugar on
+the solubility of CO2**, which this package ignores entirely - the Henry constant depends on temperature alone,
+so a 20 % w/w mash and pure water dissolve the same CO2 at the same partial pressure, and no source read here
+measures the size of that omission, because Dalmolin's ternary system carries no sugar; the ideal solute above
+the 1.54 mol/kg its record was measured over, where the package now refuses instead of extrapolating; any
 kinetics (gap 4); and `tools/templates/publish.py`, which was not run, so the nine published units are still
 outdated by the `core` changes of gaps 1, 2 and 3 together.
+
+###### The independent review of 31 December 2026, and its repairs (1 January 2027)
+
+An independent review of `72c8f997` returned **accept with repairs**: the form of the excess Gibbs energy, the
+derivative identities and the exact reductions were confirmed, and the nine published packages were confirmed
+bit-identical by its own probe - 347 recorded quantities (data fingerprints, TP flashes, chemical potentials,
+PH/UV/TV closures, every pure-species datum of the whole catalogue) with **zero differences**, re-run after
+these repairs with zero differences again. Eight findings were repaired; each is a behaviour that existed in
+`72c8f997` and does not exist now.
+
+| # | What the package did at `72c8f997` | What it does now |
+|---|---|---|
+| H1 | Used the pure-water Henry constant at ANY ethanol content, and certified a flash of ethanol and CO2 with no water in it at all (x_CO2 = 4.5e-4 where the real value is about 15 times that) | Refuses above mole fraction 0.1 of non-aqueous solvent on the solute-free basis, and refuses a liquid with no water, each with its place and the Dalmolin citation in the message |
+| M1 | In `unifac-dortmund-public` D-glucose silently took its AQUEOUS formation record, valid at infinite dilution, where its `ln gamma` tends to 5.47: the anchored potential came out 9.5 kJ/mol away from this package's, with no flag | `PackagePhase` refuses the combination (`AQUEOUS_SOLUTE_NOT_IDEAL`) unless the package gives the species an activity coefficient of exactly one; `Sistema.soluto_ideal` is the test. `unifac-dortmund-solutes` and `mezcla-ideal` then agree on that potential to the last digit |
+| M2 | `equilibrio_UV` escaped with a raw `SinFaseVapor` from its hot bracket, which asked every species for an ideal-gas enthalpy; the seeded PH and UV raised `FaltaParametro` instead of falling back to the certified route; `equilibrio_TV` failed on the four-species mash at 1 bar because its bracket insisted on evaluating the state at P_MIN = 100 Pa | All four closures and both seeded flashes answer at 305 K and 1 bar, to 1e-6. The hot UV bracket keeps the non-volatile species in its liquid; the seeded Newton, which cannot pin a phase amount at an exact zero, hands a non-volatile system to the certified route; the TV search walks in from P_MIN to the lowest evaluable pressure. The same repair answers UV for `mezcla-ideal` with the sugar, which failed the same way |
+| M3 | The dilution cap was checked only in `_empaquetar`. `mu`, `fase`, `PackagePhase` and `solve_extents` answered far outside it (x_CO2 = 0.04 with `certified: true`) and at 320 K with the domain ending at 313.15 K | `_limites_liquido` is one checker and `mu`, `fase` and `_empaquetar` all call it, so every caller that arrives from outside is bounded. A flash's own trial compositions are exempt by an explicit guard, `_sin_limites`, and what it returns is checked |
+| M4 | The size of the ethanol assumption came from two mixing estimates, 11 % and 45 % | The measured Dalmolin table above, with the test reading the same rows |
+| L1 | The provenance said the mean molar mass of a 10 % w/w ethanol solvent is 1.15 times water's and the standard-state shift 0.35 kJ/mol | 19.183 g/mol, **1.0648** times water's 18.01528, shift **0.1592 kJ/mol** at 305 K, computed from the two molar masses |
+| L2 | No limit at all on the sugar: a liquid of 95 mol % glucose was computed from a record measured at infinite dilution | Capped at 1.54 mol/kg of solvent water, the only measured concentration range in the record (Tewari, Goldberg and Kishore 1993), with a located refusal above it |
+| L3 | The linear law above 101.3 kPa was "declared, not verified" | Verified against Dalmolin to 466-473 kPa and x_CO2 = 2.84e-3, above the declared cap |
+
+Two further points of the review were deliberately NOT repaired, and are recorded here instead.
+
+- **`ideal-gas-henry` keeps the M3 hole for nitrogen and oxygen.** Closing it would change what a published
+  package answers for compositions it answers today, and nine published units rest on it. `_limites_liquido`
+  returns immediately for every package but this one, which is why the 347 recorded quantities did not move.
+  Closing it is a separate change with its own re-certification.
+- **The `FloatingPointError` from `log(0)`** when a caller puts a zero-amount species in the index of `mu` is
+  generic to every package of this engine, not to this one, and is left as it is for the same reason. Where a
+  declared limit is violated at the same time, the located refusal now comes first.
+
+The review's own probes are at `C:\Users\randa\AppData\Local\Temp\claude\s\184310310952\scratchpad\rev-glucose`
+(`p1.py` to `p7.py`) and were re-run unchanged. One note for whoever re-runs them: `p1.py` tests the derivative
+identities on a mash of 1.665 mol/kg of glucose, which repair L2 now refuses, so it stops at its first call.
+Re-run with 1.25 mol of glucose instead of 1.5 and every identity holds: Gibbs-Helmholtz to 1.5e-9 relative,
+the chemical potentials as derivatives of the total Gibbs energy to 3.2e-9, Euler's relation to 1.1e-16,
+Gibbs-Duhem to 5.1e-9 and the Hessian symmetry to 1.5e-11.
 
 #### Ordered base work
 
