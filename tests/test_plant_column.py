@@ -250,6 +250,68 @@ def test_one_cause_has_one_message():
     assert [row['code'] for row in rows] == ['out_of_range'] and 'temperature of the reflux' in rows[0]['message'], rows
 
 
+LONG = dict(z=.1, stages=20, feed_stage=12, reflux=4., flow=.5, T=330.)
+
+
+def test_an_almost_pure_bottoms_is_solved():
+    """8e-9 of ethanol in moles leaves below, and the package alone gives the vapour of one stage as two phases. 80 and 82 % failed."""
+    made, seen, _ = column_plant.solve(column_plant.column(**LONG, distillate_purity=(80, 'percent')))
+    top = next(row['massFlow'] for row in seen['streams'] if row['id'] == 'top')
+    found = column_plant.compare(seen, **LONG, distillate=top)
+    assert column_plant.agrees(found) and abs(found['reference']['distillatePurity'] - .8) < 1e-7, found
+    below = next(row['column']['stages'][-1]['liquid']['substances'] for row in seen['equipment'] if row['block'] == 'T')
+    own = next(row['moleFraction'] for row in below if row['substance'] == 'ethanol')
+    assert 0 < own < 1e-7 and abs(own / found['reference']['bottomsPurity'] - 1) < 1e-3, (own, found['reference'])
+    lowest = [row['data'] for row in made['model']['flowsheet']['instances'] if row['id'].endswith('stage-20')]
+    assert lowest[0]['solve.A']['texto'] == '2.0'         # the large vessel
+
+
+def test_a_bottoms_too_pure_is_refused_with_what_can_be_asked():
+    asked = lambda **given: column_plant.column(**LONG, **given)
+    text = refused(asked(distillate_purity=(60, 'percent')), 'bottoms_too_pure', 'conditions.distillate_purity')
+    purity, flow = re.search(r'Ask for ([0-9.]+) %.* at most ([0-9.]+) kg/s', text).groups()
+    assert not column_plant.refusals(asked(distillate_purity=(float(purity), 'percent')))
+    assert not column_plant.refusals(asked(distillate_flow=(float(flow), 'kg/s')))
+    assert refused(asked(distillate_purity=(float(purity) - .5, 'percent')), 'bottoms_too_pure', 'conditions.distillate_purity')
+    text = refused(asked(distillate_flow=(1.02 * float(flow), 'kg/s')), 'bottoms_too_pure', 'conditions.distillate_flow')
+    assert f'at most {flow}' in text
+
+
+def test_bottoms_back_to_a_long_column():
+    """With the default vapour in each stage the equations of this plant were too sensitive, although the start was already a solution."""
+    case = .1, 12, 7, 2., 'bottoms', .5
+    _, seen, _ = column_plant.solve(column_plant.recycled(*case, distillate_flow=(.1, 'kg/s')))
+    other = column_plant.closed_reference(*case, distillate=.1)
+    own = next(row for row in seen['equipment'] if row['block'] == 'T')['column']
+    assert abs(own['reboilerHeat'] / other['reboiler'] - 1) < 1e-6
+
+
+def two_columns(link, first, second):
+    """A mixer, T-101 and T-102. 'inside': T-102 takes the distillate of T-101 and returns its bottoms. 'after': half of that distillate returns and T-102 takes the rest."""
+    drawing = column_plant.fed(.08).equipment('M', 'mixer', 'M-101').equipment('T', 'distillation_column', 'T-101', reflux_ratio=(2. if link == 'inside' else 1.5, '1'),
+                                                                              **dict(zip(('stages', 'feed_stage'), ((6, '1'), (3, '1')) if link == 'inside' else ((4, '1'), (2, '1')))), **first) \
+        .equipment('U', 'distillation_column', 'T-102', stages=(5, '1'), feed_stage=(3, '1'), reflux_ratio=(2, '1'), **second) \
+        .stream('feed', 'raw', ('M', 'inlet1')).stream('mix', ('M', 'outlet'), ('T', 'feed')).stream('b1', ('T', 'bottoms'), 'residue').stream('top2', ('U', 'distillate'), 'spirit')
+    if link == 'inside':
+        return drawing.stream('top', ('T', 'distillate'), ('U', 'feed')).stream('back', ('U', 'bottoms'), ('M', 'inlet2')).units()
+    return (drawing.equipment('X', 'splitter', 'X-101', split_fraction=(.5, '1')).stream('top', ('T', 'distillate'), ('X', 'inlet')).stream('back', ('X', 'outlet2'), ('M', 'inlet2'))
+            .stream('on', ('X', 'outlet1'), ('U', 'feed')).stream('b2', ('U', 'bottoms'), 'weak')).units()
+
+
+def test_a_purity_that_rises_as_far_as_the_units_go():
+    """Two columns in one recycle: 70.4 % was refused, although 0.14 kg/s of distillate give it."""
+    _, seen, _ = column_plant.solve(two_columns('inside', {'distillate_purity': (70.4, 'percent')}, {'distillate_flow': (.06, 'kg/s')}))
+    top = next(row for row in seen['streams'] if row['id'] == 'top')
+    assert abs(next(s['moleFraction'] for s in top['substances'] if s['substance'] == 'ethanol') - .704) < 1e-7 and .13 < top['massFlow'] < .15
+
+
+def test_what_leaves_a_recycle_is_not_followed_in_its_search(monkeypatch):
+    solved, design = [], plant_column.design
+    monkeypatch.setattr(plant_column, 'design', lambda unit, data, *a: solved.append(data.get('column.stages')) or design(unit, data, *a))
+    assert not column_plant.refusals(two_columns('after', {'distillate_purity': (61, 'percent')}, {'distillate_flow': (.06, 'kg/s')}))
+    assert solved.count(5.) == 1 < solved.count(4.), solved
+
+
 def test_a_failure_is_told_as_the_plant_is_drawn(monkeypatch):
     from fastapi.testclient import TestClient
     from backend import main
@@ -264,3 +326,9 @@ def test_a_failure_is_told_as_the_plant_is_drawn(monkeypatch):
     text = said()
     assert text.startswith('The column did not converge') and 'recycle' not in text and 'Newton iteration limit' in text
     assert plant_column.drawn_recycles({**made['model']['flowsheet'], 'recycles': [*made['model']['flowsheet']['recycles'], 'back']}) == ['back']
+    # Equations that are too sensitive are not a recycle that is too large.
+    ill = ValueError('cond')
+    ill.__cause__ = NonlinearError('nonlinear_ill_conditioned', 'cond')
+    monkeypatch.setattr(flowsheet_start, 'resolve', lambda *_: (_ for _ in ()).throw(ill))
+    text = said()
+    assert 'too sensitive' in text and 'smaller fraction' not in text and 'fewer stages' in text

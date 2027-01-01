@@ -111,7 +111,10 @@ def _flowsheet_request(body, *, solve):
         failure = _flowsheet_failure(error)
         if solve and body['modelo']['flowsheet'].get('recycles') and _not_converged(error):
             # The vapour that rises in a column is also a recycle of the flowsheet, but nobody drew it.
-            failure.detail['message'] = (('The recycle did not converge: no steady state of the connected units was found. Send back a smaller fraction, '
+            ill = _not_converged(error).code == 'nonlinear_ill_conditioned'
+            failure.detail['message'] = (('The start is close to a solution, but the equations of this plant are too sensitive for the precision of the calculation: a small rounding would change the '
+                                          'result too much. This happens with many stages and a product that comes back. Use fewer stages or a smaller reflux ratio in the column.' if ill else
+                                          'The recycle did not converge: no steady state of the connected units was found. Send back a smaller fraction, '
                                           'or change the conditions of the units inside the recycle.' if drawn_recycles(body['modelo']['flowsheet']) else
                                           'The column did not converge: no steady state of its stages and the units connected to it was found. Change a little what is asked '
                                           'of the column, its reflux ratio or the heat duty of the unit before it.') + ' The solver says: ' + failure.detail['message'])
@@ -119,15 +122,15 @@ def _flowsheet_request(body, *, solve):
 
 
 def _not_converged(error):
-    """Whether the iteration of the solver failed, and not the admission of the model."""
+    """The error of the solver when its iteration failed, or None when it was the admission of the model."""
     from core.solvers.nonlinear import NonlinearError
     seen = []
     while error is not None and error not in seen:
         if isinstance(error, NonlinearError):
-            return True
+            return error
         seen.append(error)
         error = error.__cause__
-    return False
+    return None
 
 
 def _spatial_request(body, *, solve):

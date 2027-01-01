@@ -10,6 +10,7 @@ and one of the second. Stages are counted from the top; the last one is the rebo
 
 No result of a plant comes from here: the Engine solves the published units.
 """
+from collections import OrderedDict
 from functools import lru_cache
 import math
 import re
@@ -26,6 +27,14 @@ FED, STAGES, FEED_STAGE, PRESSURE = 'solve.F', 'column.stages', 'column.feedStag
 REFLUX, DUTY, DISTILLATE, PURITY = 'column.refluxRatio', 'column.duty', 'column.distillate', 'column.purity'
 GIVEN = (DUTY, DISTILLATE, PURITY)      # one of them, besides the reflux ratio
 LIGHT = 0               # the component whose purity is given: the first of the assembly
+
+# The size of a stage and the vapour inside it change no stream of a steady state, only what the stage holds. So they are chosen, inside the
+# published ranges, for the Engine to be able to solve: little vapour makes the equations of a long column badly conditioned (with 0.1 it is
+# ten times better than with the default 1), and a small vessel holds too little of a substance that has almost disappeared.
+WITHDRAWAL = 0.1        # 1/s
+LARGE = {'solve.A': 2., 'solve.pipeArea': 2e-3, 'solve.K': 30.}
+LITTLE, LEAST_HELD = 1e-4, 1.5e-6     # kg of a substance in a stage. The Engine stops at 1e-8 of its scale, which is at most 100 kg in the published stage.
+                        # With less than LITTLE the vessel is the large one; with less than LEAST_HELD in it, the column is refused.
 
 
 class NoColumn(ValueError):
@@ -96,14 +105,24 @@ def _solve(package, species, pressure, stages, feed_stage, reflux, moles, enthal
     return stage_column.with_distillate(column, properties, value, bridge.molar_masses(package, species, True), near)
 
 
-def distillate_in_recycle(unit, data, light, rich):
+def distillate_in_recycle(unit, data, light, rich, profile):
     """`stage_column.distillate_for` of a column whose feed depends on its products, in kg/s. `light`: mol/s of the light substance that enter the plant;
-    `rich(kg/s)`: the purity once the recycle is closed. None when a purity that no column passes is asked, which `design` explains."""
+    `rich(kg/s)`: the purity once the recycle is closed, and `profile(kg/s)` that column or None. None when a purity that no column passes is asked, which `design` explains."""
     species, package, purity = tuple(c['cas'] for c in unit['components']), unit['packages'][0]['id'], data[PURITY]
     limit = azeotrope(package, species, data[PRESSURE])
     if limit is not None and purity >= limit or not light > 0:
         return None
-    return stage_column.distillate_for(purity, rich, 0.7 * light / purity * _molar(package, species, purity), parameter(unit, DISTILLATE)['minimum'])
+    return stage_column.distillate_for(purity, rich, 0.7 * light / purity * _molar(package, species, purity), parameter(unit, DISTILLATE)['minimum'],
+                                       lambda amount: (found := profile(amount)) is not None and _largest(unit, found))
+
+
+def _largest(unit, profile):
+    """Whether its flows or its heat duty are at the maximum of the published units or above it: a larger distillate has more of them."""
+    weights = np.array(bridge.molar_masses(unit['packages'][0]['id'], tuple(c['cas'] for c in unit['components']), True))
+    stage, vapour = unit['units']['stage'], profile.vapour @ weights
+    return any(value >= parameter(piece, key)['maximum'] for piece, key, value in (
+        (stage, 'solve.F0', max(profile.liquid @ weights)), (stage, 'solve.vapourInletRate', max(vapour)), (unit['units']['condenser'], 'solve.F', vapour[0]),
+        (stage, 'solve.Q', profile.reboiler_heat)))
 
 
 def design(unit, data, moles, enthalpy, names, near=None):
@@ -191,6 +210,62 @@ def outside(unit, data, profile, names):
     return [row[1:] for row in others or sorted(flows, key=lambda row: -row[0])[:1]]
 
 
+def _held(unit, data, profile, j):
+    """({datum: value} of the size of stage j, its rows for the start) with enough of each substance, or None when no published size holds it."""
+    stage, weights = unit['units']['stage'], np.array(bridge.molar_masses(unit['packages'][0]['id'], tuple(c['cas'] for c in unit['components']), True))
+    P, last = data[PRESSURE], j == len(profile.T) - 1
+    given = {'stage.pressure': P, 'solve.Pout': data.get(discharge('liquid'), P) if last else P}
+    for size in ({}, LARGE):
+        values = {**given, **size, 'solve.kV': WITHDRAWAL}
+        row = _inside(stage, values, float(profile.liquid[j] @ weights), profile.liquid[j], float(profile.T[j]), profile.vapour[j])
+        if min(row[0]['masses'].values()) >= (LEAST_HELD if size else LITTLE):
+            return size, row
+    return None
+
+
+_PUREST = OrderedDict()     # the limits found, by what was asked
+
+
+def too_pure(unit, data, moles, enthalpy, profile, names, alone):
+    """(field, message) when a stage would hold less of a substance than the Engine can follow; None when all hold enough. `alone`: its feed is known,
+    so the limit is found and said; the feed of a column inside a recycle changes with its distillate."""
+    holds = lambda found: all(_held(unit, data, found, j) for j in range(len(found.T)))
+    if holds(profile):
+        return None
+    kind, light = next(key for key in GIVEN if key in data), names[LIGHT]
+    text = lambda found: f'{found.x[-1, LIGHT]:.1e}'
+    message = f'Its bottoms would be almost free of {light}: {text(profile)} in moles, less than the calculation can follow with its stages.'
+    key = unit['certificate']['fingerprint'], tuple(sorted(data.items())), tuple(moles.values()), enthalpy
+    if alone and key not in _PUREST:
+        species, package = tuple(moles), unit['packages'][0]['id']
+        weights = np.array(bridge.molar_masses(package, species, True))
+        properties = Properties(package, species, data[PRESSURE])
+        column = stage_column.Column(int(data[STAGES]), int(data[FEED_STAGE]), np.array(tuple(moles.values())), enthalpy, data[REFLUX], SUBCOOLING)
+        low, high, best, near = parameter(unit, DISTILLATE)['minimum'], float(profile.distillate @ weights), None, profile
+        try:
+            for _ in range(40):         # less distillate leaves more of the light substance below
+                middle = high / 1.05 if best is None else 0.5 * (low + high)
+                if middle <= low or best is not None and high - low < 2e-3 * high:
+                    break
+                near = stage_column.with_distillate(column, properties, middle, weights, near)
+                low, high, best = (middle, high, near) if holds(near) else (low, middle, best)
+        except stage_column.ColumnError:
+            pass
+        _PUREST[key] = best
+        while len(_PUREST) > 64:
+            _PUREST.popitem(last=False)
+    best = _PUREST[key] if alone else None
+    if best is None:
+        return kind, message + ' Take less distillate, or use fewer stages or a smaller reflux ratio.'
+    weights = np.array(bridge.molar_masses(unit['packages'][0]['id'], tuple(moles), True))
+    amount, purity, heat = float(best.distillate @ weights), float(best.y[0, LIGHT]), best.reboiler_heat
+    down = lambda v: float(f'{v * (1 - 5e-4):.4g}')
+    left = f' ({text(best)} then remains below)'
+    advice = {DISTILLATE: f'Take at most {down(amount):.4g} kg/s of distillate{left}', DUTY: f'Give at most {show(down(heat), "W")}{left}',
+              PURITY: f'Ask for {math.ceil(1e3 * purity + 0.05) / 10:.1f} % in moles of {light} or more, or for at most {down(amount):.4g} kg/s of distillate{left}'}[kind]
+    return kind, f'{message} {advice}, or use fewer stages.'
+
+
 # --- the flowsheet -----------------------------------------------------------------------------------------
 
 def name(number, piece):
@@ -232,7 +307,8 @@ def _values(unit, data, profile):
     P = data[PRESSURE]
     condenser = {'solve.TR': _short(profile.reflux_temperature), 'solve.split': _short(1. / (1. + data[REFLUX])), 'drum.pressure': P,
                  'solve.Pout2': data.get(discharge('second'), P)}
-    stages = [{'solve.F': 0., 'stage.pressure': P} for _ in range(int(data[STAGES]))]
+    fits = [_held(unit, data, profile, j) for j in range(int(data[STAGES]))]
+    stages = [{'solve.F': 0., 'stage.pressure': P, **(fit[0] if fit else LARGE), 'solve.kV': WITHDRAWAL} for fit in fits]
     fed = stages[int(data[FEED_STAGE]) - 1]
     fed.update({key: data[key] for key in (FED, 'feed.T', 'feed.P') if key in data})
     fed.pop('solve.F') if FED not in data else None         # it comes through a connection

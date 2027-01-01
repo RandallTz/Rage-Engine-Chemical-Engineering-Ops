@@ -334,11 +334,12 @@ def azeotrope(properties, light=0):
     return float(brentq(difference, low, high, xtol=1e-12)) if difference(low) > 0 > difference(high) else None
 
 
-def distillate_for(purity, rich, begin, least):
+def distillate_for(purity, rich, begin, least, enough=lambda distillate: False):
     """(the largest distillate with that purity or None, the highest purity when it is lower and was found between two others, or None).
 
     `rich(distillate)` is the purity of any column whose feed may depend on its own products, or None without a steady state. As in
-    `with_purity`, the purity rises with the distillate and then falls. `begin` is where to look first and `least` the smallest distillate."""
+    `with_purity`, the purity rises with the distillate and then falls. `begin` is where to look first and `least` the smallest distillate.
+    `enough(distillate)` tells that a larger one is of no interest: then the fall may not be seen, and the distillate is the largest one found on the way up."""
     from scipy.optimize import brentq, minimize_scalar
     known, step = {}, 1.3
 
@@ -357,7 +358,7 @@ def distillate_for(purity, rich, begin, least):
         return None, None
     # Up while the purity is enough or still rises; down only when it is not enough there.
     last, amount = begin, begin * step
-    while at(amount) >= 0. and (at(amount) >= purity or at(amount) > at(last)):
+    while not enough(last) and at(amount) >= 0. and (at(amount) >= purity or at(amount) > at(last)):
         last, amount = amount, amount * step
     last, amount = begin, begin / step
     while max(map(at, list(known))) < purity and last > least and at(amount) > at(last):
@@ -381,7 +382,7 @@ def distillate_for(purity, rich, begin, least):
         top = max(known, key=at)
         if at(top) < purity:
             return None, at(top)
-    low = max(a for a in known if at(a) >= purity)
+    top = low = max(a for a in known if at(a) >= purity)
     high = min((a for a in known if a > low), default=None)
     for _ in range(8):
         if high is None or at(high) >= 0.:
@@ -389,7 +390,15 @@ def distillate_for(purity, rich, begin, least):
         middle = 0.5 * (low + high)         # no steady state there: look for one with less distillate
         low, high = (middle, high) if at(middle) >= purity else (low, middle)
     if high is None or at(high) < 0.:
-        return None, None
+        # No fall was seen: the purity is met once on the way up, between two columns that are known.
+        high = top
+        while at(high) >= purity and high > least:
+            low = max((a for a in known if a < high), default=max(high / step, least))
+            if at(low) < purity:
+                break
+            high = low
+        if not 0. <= at(low) < purity:
+            return None, None
 
     def gap(amount):
         if at(amount) < 0.:

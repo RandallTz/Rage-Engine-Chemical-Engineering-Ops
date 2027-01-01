@@ -103,6 +103,7 @@ class _Walk:
         self.instead, self.near, self.searching = {}, {}, False     # the distillate that stands for a purity inside a recycle
         self.order = self._order()
         self.around = {b for b in self.chosen if self._returns(b)} if recycles else set()
+        self.before = self._before() if recycles else set()
 
     def _returns(self, identity):
         """Whether something that leaves a block comes back to it."""
@@ -116,6 +117,17 @@ class _Walk:
                     seen.add(row['to']['block'])
                     ahead.append(row['to']['block'])
         return False
+
+    def _before(self):
+        """The blocks that decide what comes back: those of the recycles and all that feeds them."""
+        seen = {row['to']['block'] for row in self.plant.connections if row['id'] in self.recycles}
+        ahead = list(seen)
+        while ahead:
+            for row in self.plant.upstream.get(ahead.pop(), []):
+                if row['from'].get('block') not in seen | {None}:
+                    seen.add(row['from']['block'])
+                    ahead.append(row['from']['block'])
+        return seen
 
     def _order(self):
         """The blocks from the raw materials down, with the recycles cut."""
@@ -240,7 +252,7 @@ class _Walk:
         self.columns.pop(identity, None)
         asked = data if identity not in self.instead else {**{k: v for k, v in data.items() if k != plant_column.PURITY}, plant_column.DISTILLATE: self.instead[identity]}
         try:
-            profile = plant_column.design(unit, asked, liquid.moles, liquid.enthalpy, names, self.near.get(identity))
+            profile = plant_column.design(unit, asked, liquid.moles, liquid.enthalpy, names, self.near.get(identity) if self.searching or identity in self.instead else None)
         except plant_column.NoColumn as error:
             code, key, text = error.code, error.field, str(error)
             if identity in self.around and plant_column.PURITY in data and key in plant_column.GIVEN and code != 'azeotrope':
@@ -250,12 +262,17 @@ class _Walk:
             raise _NoState(text) from error
         if profile is None:
             return {}
-        if identity in self.instead:
+        if self.searching or identity in self.instead:
             self.near[identity] = profile
         # Inside a recycle the ranges are judged with the feed of the closed one, not with that of a round.
         beyond = [] if identity in self.around and isinstance(findings, _Draft) else plant_column.outside(unit, data, profile, names)
         for key, text in beyond:
             findings.of_block(block, 'wrong', 'out_of_range', place(key), text)
+        if not beyond and not isinstance(findings, _Draft):
+            pure = plant_column.too_pure(unit, data, liquid.moles, liquid.enthalpy, profile, names, identity not in self.around)
+            beyond = [pure] if pure else []
+            for key, text in beyond:
+                findings.of_block(block, 'wrong', 'bottoms_too_pure', place(key), text)
         if beyond:
             raise _NoState(beyond[0][1])
         species, package, pressure = tuple(liquid.moles), unit['packages'][0]['id'], data[plant_column.PRESSURE]
@@ -406,6 +423,8 @@ class _Walk:
         """One pass from the raw materials to the products, with the given liquids in the recycles."""
         self.streams = dict(back or {})
         for identity in self.order:
+            if isinstance(findings, _Draft) and identity not in self.before:
+                continue            # what leaves the recycles does not change them
             self.streams.update(self._out(identity, self.leaving(identity, findings), back))
 
     def _out(self, identity, out, back):
@@ -492,7 +511,7 @@ class _Walk:
         else:
             self.searching = True
             try:
-                result = plant_column.distillate_in_recycle(unit, self.values[identity], light, rich)
+                result = plant_column.distillate_in_recycle(unit, self.values[identity], light, rich, lambda amount: solved[amount][1] if amount in solved else None)
             finally:
                 self.searching = False
                 self.memory.clear()

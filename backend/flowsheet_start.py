@@ -65,6 +65,38 @@ def place(system, start):
     if rows:
         raise ValueError('The start names an instance that the flowsheet does not have: ' + ', '.join(sorted(rows)) + '.')
     system.seed = np.clip(seed, system.bounds[:, 0], system.bounds[:, 1])
+    _prepare_closures(system, start)
+
+
+NEAR = (1e-6, -1e-6, 1e-5, -1e-5, 1e-4, -1e-4, 1e-3)        # relative changes of the enthalpy
+
+
+def _prepare_closures(system, start):
+    """Let the phase equilibrium of each instance begin beside its start.
+
+    When a liquid is almost pure, the package called without a previous state refuses a few states, here and there, and for a few others it
+    gives the vapour as two equal phases, of which the Engine reads one. From a state beside them it finds the equilibrium and certifies it
+    with the same tests, and that is how the Engine goes from one iteration to the next. Only the first evaluation has no state before it."""
+    from core.solvers import Detencion
+    dynamic, whole = system.dynamic, system.state(system.seed)
+    for j, (row, stage) in enumerate(zip(dynamic.expansion['stages'], dynamic.stages)):
+        local = whole[dynamic.offsets[j]:dynamic.offsets[j + 1]]
+        energy = [i for i, name in enumerate(map(str, stage.states)) if name.startswith('H__')]
+        if row['instanceId'] not in start['instances'] or len(energy) != 1:
+            continue
+        for closure in (c for c in stage.closures if not c.single):
+            for change in NEAR:
+                beside = np.array(local)
+                beside[energy] *= 1. + change
+                closure.seed = None
+                closure.cache.clear()
+                try:
+                    for state in (beside, local):
+                        kinds = [phase.kind for phase in closure.evaluate(0., state, 'runtime')[1]['state'].phases]
+                    if len(kinds) == len(set(kinds)):
+                        break
+                except Detencion:
+                    continue
 
 
 def resolve(model, selected, start=None):

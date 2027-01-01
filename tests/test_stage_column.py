@@ -92,6 +92,18 @@ def test_a_distillate_close_to_the_feed():
     assert abs(found.y[0, 0] * found.distillate.sum() - .08 * F) < 1e-5 * F and found.reflux_temperature > 359.
 
 
+def test_a_purity_that_only_rises():
+    """Inside a recycle the purity can rise with the distillate as far as the published units go: no fall is needed to find it."""
+    seen = []
+
+    def rich(amount):
+        seen.append(amount)
+        return .65 + .1 * amount if amount < .7 else None
+    found, best = columns.distillate_for(.69, rich, .1, .005, lambda amount: amount > .5)
+    assert abs(found - .4) < 1e-9 and best is None and max(seen) < .5 * 1.3 ** 2
+    assert columns.distillate_for(.74, rich, .1, .005, lambda amount: amount > .5) == (None, None)        # only beyond them: no maximum is claimed
+
+
 class Constant:
     """Constant relative volatility and equal molar heats of vaporization: the assumptions of McCabe and Thiele."""
     def __init__(self, alpha): self.alpha = alpha

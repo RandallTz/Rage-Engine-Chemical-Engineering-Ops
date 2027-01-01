@@ -1467,6 +1467,18 @@ Found while building: the declared mass scale of the drum was 1 kg for a content
 
 Two limits of this search. When the purity still rises at the smallest distillate, or the recycle does not close beside the best one, no maximum is stated and the distillate flow rate is advised. With two columns with a purity in the same recycle each one is judged with the feed of a round, as before; a refusal then says only that none was found.
 
+*Third look at 01ae286b (1 January 2027).* Changes in `backend/` and tests only; no change in `core`, in the units or in the assembly.
+
+| Finding | Cause | After |
+|---|---|---|
+| P1. 20 stages, 10 % feed, reflux 4: 70 to 83 % were declared ready and failed at the lower bound of a mass | The Engine bounds a mass at 1e-8 of its scale, 9.4e-7 kg; the last stage held 2e-7 to 5e-7 kg of ethanol. The bound is a numerical default, and what a stage holds depends on its size, which changes no stream | The vessel of such a stage is the largest published one, so 65 to 84 % are solved and agree with the independent column within 1e-9 K. Below about 4e-9 of ethanol in the bottoms it is refused before the run, with the purity and the distillate that can be calculated |
+| P1, in a recycle. "The declared seed is outside the admitted domain" | The property package, without a previous state, refuses some states of an almost pure liquid, and gives the vapour of others as two equal phases, of which `core/compilador/derived_closure.py` reads one | The first evaluation of each stage begins from a state beside it (`flowsheet_start._prepare_closures`); 20 stages at 84.6 % and 10 stages at 70 % are solved |
+| M1. Two columns in one recycle: 69.5 and 70.4 % refused | The search needed to see the purity fall again | It stops at the published ranges and takes the distillate that gives the purity on the way up: 69.5, 70.4 and 71 % are accepted, in 30 s instead of 140 to 170 s |
+| M2. A second column after the recycle was solved in every round | | Only the recycle and what feeds it are followed: 11 s instead of 125 s |
+| P2. Bottoms returned to 10 to 20 stages: too sensitive, and the message blamed the fraction returned | The default vapour withdrawal coefficient, 1 1/s | With 0.1 1/s the condition number is ten times lower and the five cases are solved, also half of the bottoms returned to 20 stages with reflux 4 and 8 (at most 9.6e6; the limit is 4.5e7). Beyond it the message says that the equations are too sensitive |
+
+Finding for `core`, not repaired here: a closed state with two vapour phases should be joined or refused. `derived_closure` refuses two liquids only. Example: a stage of the 82 % column at 373.160 K with 12.9 and 148.8 mol of vapour.
+
 Limits: ethanol and water only, one liquid feed, one pressure, equilibrium stages without tray efficiency, no diameter or flooding, no coolant or steam, steady state only. Tests: `tests/test_stage_column.py`, `tests/test_plant_column.py`, `frontend/app/plants/verify_plants_column.mjs`; `python tools/templates/publish_assembly.py --check` reads the certificate.
 
 #### Ordered base work
