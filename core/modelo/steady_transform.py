@@ -11,9 +11,8 @@ from core.compilador.steady import SteadySystem, signature
 from core.modelo.derived_execution import read_definition
 from core import unidades
 from core.mathematics.constants import si_magnitude
+from core.mathematics.validity import vanishes
 
-# Above this many operations a rate is not put over a common denominator to test it for an exact zero.
-CANCEL_OPERATIONS = 400
 
 
 # Editable placeholder meaning "no bound" (the v5 data must be finite), in SI units of
@@ -193,11 +192,10 @@ def steady_transform(model, dynamic=None):
         rate = si_magnitude(dynamic.rates[sp.Derivative(q, dynamic.time)]).subs(dynamic.parameter_values)
         # Only exact individually conserved states can be bound by v5. Coupled
         # conserved totals still receive the canonical structural rejection.
-        # `cancel` puts the whole rate over one denominator: with a saturation factor beside a reversible law
-        # that product of rational laws exhausted the memory of the machine (review of 2056f3a4, H3). A rate this
-        # large is not an exact zero anyway, so it is not expanded: the state is treated as not conserved, which
-        # is the conservative answer (a missed invariant only loses a binding, it never admits a wrong value).
-        if (sp.count_ops(rate) <= CANCEL_OPERATIONS or rate.is_zero) and sp.cancel(rate) == 0:
+        # Whether this state is exactly conserved is decided at sample points first: putting a saturated rate
+        # over one common denominator exhausted the memory of the machine, and the number of operations was no
+        # measure of it (review of 2056f3a4 H3, of 59836739 N3). `vanishes` still proves the zero exactly.
+        if vanishes(rate):
             selected['invariants'][qid] = seed_id
             continue
         equation = dynamic._equation(row['equationId']).equation

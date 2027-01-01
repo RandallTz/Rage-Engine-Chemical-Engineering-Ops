@@ -11,7 +11,7 @@ export type SteadySelection = Omit<TemporalDerivedExecution,'version'|'initialVa
 };
 export type SteadyClosure={volumeId:string;package:string;mode:'single_phase'|'equilibrium';specification:'PH'|'UV';anchor:'gas'|'liquid'|null;liquidOnly:boolean;outputs:{id:string;unit:string}[];constants:{id:string;value:number;unit:string}[]};
 export type SteadyReport={
-  kineticDiagnostics?:{version:1;volumeIds:string[]};
+  kineticDiagnostics?:{version:1|2;volumeIds:string[];seedDependent?:boolean};
   thermodynamicClosures?:SteadyClosure[];
   format:'rage.compilation';version:2;study:'steady';sourceModelId:string;signature:string;
   sourceSignature:string;formulationSignature:string;dataSignature:string;settingsSignature:string;method:'damped_newton';
@@ -104,7 +104,10 @@ export function readSteadyReport(value:unknown):SteadyReport{
   const inverse=!!value&&typeof value==='object'&&'inverseSpecification' in value;
   const closures=!!value&&typeof value==='object'&&'thermodynamicClosures' in value;
   const r=object(value,['format','version','study','sourceModelId','signature','sourceSignature','formulationSignature','dataSignature','settingsSignature','method','selection','variables','rows','residualRows','invariants','parameters','proofConditions','runtimeConditions','scope',...(inverse?['specificationSignature','inverseSpecification']:[]),...(closures?['thermodynamicClosures']:[]),...('kineticDiagnostics' in object(value)?['kineticDiagnostics']:[])]) as unknown as SteadyReport;
-  if('kineticDiagnostics' in r){const block=object(r.kineticDiagnostics,['version','volumeIds']),ids=array(block.volumeIds),owners=(r.thermodynamicClosures??[]).filter(c=>c.anchor!==null).map(c=>c.volumeId);if(block.version!==1||!ids.length||new Set(ids).size!==ids.length||ids.some(id=>!identity(id)||!owners.includes(id as string)))fail('Invalid kinetic diagnostic identities.');}
+  if('kineticDiagnostics' in r){const version=(object(r.kineticDiagnostics) as {version?:unknown}).version;
+    // Version 2 adds seedDependent: with substrate inhibition the steady state is the root the seed reached (N5).
+    const block=object(r.kineticDiagnostics,version===2?['version','volumeIds','seedDependent']:['version','volumeIds']),ids=array(block.volumeIds),owners=(r.thermodynamicClosures??[]).filter(c=>c.anchor!==null).map(c=>c.volumeId);
+    if(version!==1&&version!==2||version===2&&typeof block.seedDependent!=='boolean'||!ids.length||new Set(ids).size!==ids.length||ids.some(id=>!identity(id)||!owners.includes(id as string)))fail('Invalid kinetic diagnostic identities.');}
   if(closures)readSteadyClosures(r.thermodynamicClosures);
   const s=readSteadySelection(r.selection);if(r.format!=='rage.compilation'||r.version!==2||r.study!=='steady'||r.method!=='damped_newton'||!identity(r.sourceModelId)||typeof r.scope!=='string')fail('Invalid steady compilation.');
   for(const k of ['signature','sourceSignature','formulationSignature','dataSignature','settingsSignature'] as const)if(typeof r[k]!=='string'||!/^[a-f0-9]{64}$/.test(r[k]))fail('Invalid steady fingerprint.');
@@ -209,8 +212,12 @@ export function readSteadyResult(result:ConjuntoResultados):void{
   const closureTolerances=Object.fromEntries((r.thermodynamicClosures??[]).map(row=>['thermodynamics.closure.'+row.volumeId,row.mode==='equilibrium'?1:1e-9]));
   const ids=[...Object.keys(closureTolerances),'steady.scaled_residual',...s.checks.map(v=>'conservation.'+v.equationId),...Object.keys(s.invariants).map(k=>'invariant.'+k)];
   const diagnosticIds=(r.kineticDiagnostics?.volumeIds??[]).map(id=>'reactions.equilibrium_limit.'+id);ids.push(...diagnosticIds);
+  const seedRow=r.kineticDiagnostics?.seedDependent?'steady.root_depends_on_the_seed':null;if(seedRow)ids.push(seedRow);
   if(!same(result.verificaciones.map(v=>v.id).sort(),ids.sort())||maximum>c.residualTolerance||result.verificaciones.find(v=>v.id==='steady.scaled_residual')?.valor!==maximum)fail('Steady verification mismatch.');
-  for(const v of result.verificaciones){if(diagnosticIds.includes(v.id)){if(v.valor!==null&&(!finite(v.valor)||v.valor<0)||v.tolerancia!==1e-3)fail('Invalid kinetic equilibrium-limit diagnostic.');continue;}const tol=v.id==='steady.scaled_residual'?c.residualTolerance:(closureTolerances[v.id]??1e-6);if(!finite(v.valor)||v.valor<0||v.valor>tol||v.tolerancia!==tol)fail('Steady verification failed.');}
+  for(const v of result.verificaciones){
+    // It states that uniqueness was not proved; it measures nothing, so it carries no value.
+    if(v.id===seedRow){if(v.valor!==null||v.tolerancia!==0)fail('Invalid steady seed-dependence row.');continue;}
+    if(diagnosticIds.includes(v.id)){if(v.valor!==null&&(!finite(v.valor)||v.valor<0)||v.tolerancia!==1e-3)fail('Invalid kinetic equilibrium-limit diagnostic.');continue;}const tol=v.id==='steady.scaled_residual'?c.residualTolerance:(closureTolerances[v.id]??1e-6);if(!finite(v.valor)||v.valor<0||v.valor>tol||v.tolerancia!==tol)fail('Steady verification failed.');}
 }
 
 export function steadyCSV(result:ConjuntoResultados):string{

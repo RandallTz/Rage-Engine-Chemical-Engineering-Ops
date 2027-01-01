@@ -41,7 +41,7 @@ export function readKineticReactions(value:unknown,model:ModeloComun):KineticRea
       if(!name.trim()||!same(Object.keys(row),components)||Object.values(row).some(n=>typeof n!=='number'||!Number.isInteger(n)||Math.abs(n)>100000||name!=='charge'&&n<0))throw new Error('Invalid elemental/charge composition.');
     }
     if(!Array.isArray(entry.reactions)||!entry.reactions.length||entry.reactions.length>100)throw new Error('Declare between one and 100 reactions.');
-    const ids=new Set<string>();
+    const ids=new Set<string>(),rows:KineticReaction[]=[];
     for(const item of entry.reactions){
       const r=object(item,['id','stoichiometry','orders','rateConstantDataId'],root.version===3?['arrhenius','factors']:['arrhenius']);
       if(typeof r.id!=='string'||!(/^[A-Za-z][A-Za-z0-9_]{0,39}$/).test(r.id)||ids.has(r.id))throw new Error('Reaction identities must be distinct stable identifiers.');
@@ -49,6 +49,7 @@ export function readKineticReactions(value:unknown,model:ModeloComun):KineticRea
       if(!same(Object.keys(nu),components)||Object.values(nu).some(n=>typeof n!=='string'||!(/^-?\d{1,8}(?:\/\d{1,8})?$/).test(n)||/\/0+$/.test(n)))throw new Error('Invalid rational stoichiometry.');
       if(Object.entries(orders).some(([c,n])=>!components.includes(c)||typeof n!=='number'||!Number.isInteger(n)||n<0||n>6))throw new Error('Invalid concentration orders.');
       if(r.arrhenius!==undefined){const a=object(r.arrhenius,['energyDataId','temperatureDataId']);datum(a.energyDataId);datum(a.temperatureDataId);}
+      rows.push(r as unknown as KineticReaction);
       if(r.factors!==undefined){
         if(!Array.isArray(r.factors)||!r.factors.length||r.factors.length>4)throw new Error('Declare between one and four rate factors.');
         const taken=new Set<string>();
@@ -69,6 +70,24 @@ export function readKineticReactions(value:unknown,model:ModeloComun):KineticRea
         }
       }
     }
+    // A reaction whose stoichiometry is a negative multiple of a factored one is its reverse law: the same
+    // change read backwards with another extent, and the zero of that pair is not the chemical equilibrium of
+    // the declared mechanism. Twice it, or half of it, is the same law, so the test is up to a factor.
+    const value_=(text:string)=>{const [n,d]=text.split('/');return [Number(n),d===undefined?1:Number(d)] as const;};
+    const reverse=(a:Record<string,string>,b:Record<string,string>)=>{
+      let num=0,den=0;
+      for(const component of new Set([...Object.keys(a),...Object.keys(b)])){
+        const [hn,hd]=value_(a[component]??'0'),[tn,td]=value_(b[component]??'0');
+        if(hn===0&&tn===0)continue;
+        if(hn===0||tn===0)return false;
+        if(den===0){num=tn*hd;den=td*hn;}                       // the ratio there/here as a fraction
+        else if(tn*hd*den!==num*td*hn)return false;
+      }
+      return den!==0&&num/den<0;
+    };
+    for(const forward of rows)if(forward.factors?.length)for(const other of rows)
+      if(other!==forward&&reverse(forward.stoichiometry,other.stoichiometry))
+        throw new Error('The reverse stoichiometry of a reaction that declares rate factors is not admitted: the zero of that pair is not the chemical equilibrium of the declared mechanism.');
   }
   return value as KineticReactions;
 }

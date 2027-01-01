@@ -120,3 +120,64 @@ def _check(predicate, domains, sets, singleton):
         if relational.has(sp.Contains):return
         if parameter in sets and _unsatisfiable(sp.And(sets[parameter].as_relational(parameter), relational), parameter) is True:
             raise MathematicsError('The validity condition contradicts the recorded interval.')
+
+
+# Distinct small primes: sample points that are admissible for every quantity of a recorded law (positive,
+# neither 0 nor 1, so no declared denominator vanishes at them by construction).
+_SAMPLE_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53)
+_SAMPLE_POINTS = 8
+
+
+def _sampled(expression, atoms, round_):
+    values = {}
+    for position, atom in enumerate(atoms):
+        over = _SAMPLE_PRIMES[(position + 7*round_) % len(_SAMPLE_PRIMES)]
+        under = _SAMPLE_PRIMES[(position + 11*round_ + 3) % len(_SAMPLE_PRIMES)]
+        values[atom] = sp.Rational(over, under if under != over else under + 2)
+    return values
+
+
+def vanishes(expression):
+    """Whether `expression` is the exact zero, decided at a few admissible points before the exact test.
+
+    Putting a rate over one common denominator is what `cancel` does, and for a saturation factor beside a
+    second rational law that product exhausted the memory of the machine (review of 2056f3a4 H3, of 59836739
+    N3). The number of operations is no measure of that cost. Evaluating the expression at a few positive
+    rational points is cheap and decides every expression that is *not* zero: one point where it does not
+    vanish is a proof, and `cancel` is then never called. Only when every sample vanishes -- which a nonzero
+    rational function does not do at eight independent points -- is the exact test worth its cost, and it
+    still has the last word, so nothing is ever called zero without proof.
+    """
+    expression = si_magnitude(sp.sympify(expression))
+    if expression.is_zero:
+        return True
+    if expression.is_number:
+        return bool(sp.simplify(expression) == 0)
+    atoms = sorted(expression.atoms(sp.Symbol) | expression.atoms(sp.core.function.AppliedUndef), key=sp.srepr)
+    terms = expression.as_ordered_terms() if expression.is_Add else [expression]
+    for round_ in range(_SAMPLE_POINTS):
+        values = _sampled(expression, atoms, round_)
+        try:
+            total = expression.xreplace(values).evalf(40)
+            sizes = [abs(term.xreplace(values).evalf(40)) for term in terms]
+        except (ArithmeticError, ValueError, TypeError):
+            continue
+        if not (total.is_number and total.is_real and total.is_finite) or any(
+                not (size.is_number and size.is_real and size.is_finite) for size in sizes):
+            continue
+        scale = max([float(size) for size in sizes] + [1.0])
+        if abs(float(total)) > 1e-30*scale:
+            return False                      # a point where it does not vanish: proved not zero
+    # Every sample vanished, or none could be evaluated: the exact test decides, and it is reached only here.
+    return bool(sp.cancel(expression) == 0)
+
+
+def sample_rounds(atoms):
+    """The sample dictionaries `vanishes` uses, for a caller that must sample several expressions alike.
+
+    The sampled value of an atom depends on its place in the sorted order, so a caller comparing expressions
+    with one another must build the dictionaries once over the union of their atoms, not expression by
+    expression, or two equal expressions could be sampled differently.
+    """
+    atoms = sorted(atoms, key=sp.srepr)
+    return [_sampled(None, atoms, round_) for round_ in range(_SAMPLE_POINTS)]

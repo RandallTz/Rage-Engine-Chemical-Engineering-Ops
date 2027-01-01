@@ -274,3 +274,39 @@ def test_the_transient_run_follows_an_independent_integration_of_the_same_balanc
     sugar = one_series(rows, r'amount_3__volume_.*')
     ethanol = one_series(rows, r'amount_1__volume_.*')
     assert sugar[-1] < sugar[0] and ethanol[-1] > ethanol[0]
+
+
+def test_a_mash_with_no_sugar_at_all_is_an_admitted_state():
+    """Review N2: no step of the recorded mechanism needs a nonzero sugar, so an empty fermenter lowers.
+
+    The document is authored afresh with the sugar emptied, which is the state the old chain refused through
+    its recorded condition c != 0. Every runtime guard must hold there, and the rate must be exactly zero.
+    """
+    from core.compilador.derived import DerivedSystem
+    from core.mathematics.constants import si_magnitude
+    data = dict(unit.FERMENTER)
+    data['m0'] = (data['m0'][0], data['m0'][1], 0.0, data['m0'][3])
+    model, _ = unit.author_fermenter(data)
+    system = DerivedSystem(model)
+    state = system.initial_state
+    for function, strict, *_ in system.runtime_guards:
+        value = float(function(0.0, state))
+        assert value > 0 if strict else value >= 0, (value, strict)
+    # And the run can start there: the right-hand side of every state is finite at that state.
+    derivatives = np.asarray(system.rhs(0.0, state), dtype=float)
+    assert derivatives.shape == np.shape(state) and np.all(np.isfinite(derivatives))
+
+
+def test_the_steady_result_says_what_it_does_not_prove(steady):
+    """Reviews N5 and N6: the unit reports the root its seed reached, and a check it did not make.
+
+    With substrate inhibition these balances can have more than one steady state, and this volume holds a
+    vapour, so the equilibrium-limit diagnostic does not cover it. Both facts must be in the result.
+    """
+    checks = {row['id']: row for row in steady['verificaciones']}
+    seed = checks['steady.root_depends_on_the_seed']
+    assert seed['valor'] is None and 'not proved unique' in seed['descripcion'].lower()
+    limits = [row for row in steady['verificaciones'] if row['id'].startswith('reactions.equilibrium_limit.')]
+    assert len(limits) == 1, [row['id'] for row in limits]
+    assert limits[0]['valor'] is None and limits[0]['descripcion'].startswith('Not measured.')
+    assert all(row['valor'] is not None or row['id'] in (seed['id'], limits[0]['id']) for row in steady['verificaciones'])

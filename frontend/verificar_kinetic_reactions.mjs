@@ -71,6 +71,13 @@ for(const mutate of [
   r=>r.volumes.cell.reactions[0].factors=null,                 // null is not "no factors" (review, M1)
   r=>r.volumes.cell.reactions[0].orders['1']=1,                // an order where the saturation already acts (H1)
   r=>r.volumes.cell.reactions[0].factors.push({kind:'saturation',componentId:'2',halfSaturationDataId:'halfSaturation'}),
+  // A second reaction that is the same change backwards, with any extent, is the reverse law of a factored one (N4)
+  r=>r.volumes.cell.reactions.push({...structuredClone(r.volumes.cell.reactions[0]),id:'back',factors:undefined,
+    stoichiometry:Object.fromEntries(Object.entries(r.volumes.cell.reactions[0].stoichiometry).map(([c,v])=>[c,String(-Number(v))]))}),
+  r=>r.volumes.cell.reactions.push({...structuredClone(r.volumes.cell.reactions[0]),id:'back2',factors:undefined,
+    stoichiometry:Object.fromEntries(Object.entries(r.volumes.cell.reactions[0].stoichiometry).map(([c,v])=>[c,String(-2*Number(v))]))}),
+  r=>r.volumes.cell.reactions.push({...structuredClone(r.volumes.cell.reactions[0]),id:'backhalf',factors:undefined,
+    stoichiometry:Object.fromEntries(Object.entries(r.volumes.cell.reactions[0].stoichiometry).map(([c,v])=>[c,String(-Number(v))+'/2']))}),
 ]){
   const bad=structuredClone(factored.motores.kineticReactions);mutate(bad);
   assert.throws(()=>readKineticReactions(bad,factored));

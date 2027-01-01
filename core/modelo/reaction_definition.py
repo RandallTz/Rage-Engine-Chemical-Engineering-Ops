@@ -158,18 +158,41 @@ def read_definition(value, model):
                     for field in FACTOR_DATA:
                         if field in factor and datum(model, factor[field], 'mol/m3') <= 0:
                             raise ValueError('Rate-factor concentrations must be positive: '+rid)
-        # A second reaction with the exactly reversed stoichiometry is the reverse law of the first. Beside a
-        # factored forward law the pair has a zero, but that zero is not the chemical equilibrium of the declared
-        # mechanism: detailed balance fixes the ratio of the two laws including the factors (review, M2).
+        # A second reaction whose stoichiometry is a negative multiple of the first is its reverse law: the same
+        # chemical change read backwards, written with another extent. Beside a factored forward law the pair has
+        # a zero, but that zero is not the chemical equilibrium of the declared mechanism, because detailed
+        # balance fixes the ratio of the two laws including the factors (review of 2056f3a4 M2). The exact
+        # negation is only one of those multiples: twice it, or half of it, is the same law (review of 59836739,
+        # N4), so the comparison is made up to a negative factor.
         factored = [r for r in entry['reactions'] if r.get('factors')]
         for forward in factored:
             for other in entry['reactions']:
                 if other is forward:
                     continue
-                keys_both = set(forward['stoichiometry']) | set(other['stoichiometry'])
-                if all(coefficient(other['stoichiometry'].get(c, '0')) == -coefficient(forward['stoichiometry'].get(c, '0'))
-                       for c in keys_both):
+                if negative_multiple(forward['stoichiometry'], other['stoichiometry']):
                     raise ValueError('Reaction '+other['id']+' is the reverse stoichiometry of '+forward['id']+', which '
                                      'declares rate factors: the zero of the pair is not the chemical equilibrium of the '
                                      'declared mechanism, so the reverse law of a factored reaction is not admitted.')
     return value
+
+
+def negative_multiple(forward, other):
+    """Whether `other` is `forward` read backwards: the same ratios with a negative factor.
+
+    Every component of the two declarations is compared, absent ones as zero. A component that one of them
+    consumes or produces and the other leaves alone breaks the proportion, so the two are then different
+    chemical changes and not a reverse pair.
+    """
+    ratio = None
+    for component in set(forward) | set(other):
+        here = coefficient(forward.get(component, '0'))
+        there = coefficient(other.get(component, '0'))
+        if here == 0 and there == 0:
+            continue
+        if here == 0 or there == 0:
+            return False
+        if ratio is None:
+            ratio = there/here
+        elif there/here != ratio:
+            return False
+    return ratio is not None and ratio < 0

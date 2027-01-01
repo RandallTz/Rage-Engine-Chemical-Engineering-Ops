@@ -222,6 +222,13 @@ FERMENTER_LIMITS = [
     'finding is recorded in the roadmap; until it is fixed, use the unit knowing that a run may stop with that message.',
     'The liquid outlet carries the leftover sugar and the dissolved carbon dioxide, so it can only feed units published for these same four species, this same '
     'package and this same formation reference; never the two-species ethanol-water units.',
+    'The steady state is not unique. The substrate-inhibition factor makes the rate fall again at high sugar, so these balances '
+    'can have more than one root and the solver returns the one its seed reaches: the independent review of 1 January 2027 found '
+    'three, at 10.54, 308.09 and 2041.48 kg of sugar, for K_I 100 mol/m3, C_m 1e5 mol/m3, r_max 0.045 mol/(m3 s) and a duty of '
+    '-2.0e4 W, by changing only the seed. Every steady result of a model with that factor carries the check '
+    'steady.root_depends_on_the_seed saying so. Read a steady state as one root, not as the operating point.',
+    'Steady data far from the published ones stop the Newton in its line search rather than converging: a maximum rate at a tenth '
+    'of the published value, or near zero, is refused that way. The dynamic run reaches those states; the steady solve does not.',
     'A batch fermenter with a time programme is not this unit.',
     RANGE_LIMIT,
 ]

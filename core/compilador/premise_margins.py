@@ -33,7 +33,7 @@ def describe(system, bounds, key, condition, strict):
         condition = math_latex(sp.Ne(quantity, bound, evaluate=False), system.graph.names) if upper is None else condition
     return {'equationId': key, 'condition': condition, 'quantity': math_latex(quantity, system.graph.names),
             'side': 'excluded' if upper is None else 'upper' if upper else 'lower', 'strict': bool(strict),
-            'unit': system._unit(measured), **({'boundSI': float(bound)} if bound.is_number else {})}
+            'unit': system._unit(measured), **({'boundSI': float(si_magnitude(bound))} if si_magnitude(bound).is_number else {})}
 
 
 def _row(record, values, times, run):

@@ -258,10 +258,25 @@ def data_flows(system, closure, stream, laws):
 
 
 def bound_data(system):
-    """{data symbol: bound value}; the steady route keeps the numbers with the other replacements."""
+    """{data symbol: bound value}; the steady route keeps the numbers with the other replacements.
+
+    The steady route binds a datum as `value*UnitBasis(...)`, so that the recorded guards keep their
+    dimensions (review of 2056f3a4, B1). A bound value is a number in its own units: the magnitude is taken
+    here, before the test, or every datum of the route would be dropped and no consumer of this map -- the
+    feed-direction check above all -- would see its value (review of 59836739, N1).
+    """
     data = getattr(system, 'parameter_values', None)
-    return data if data is not None else {
-        q: system.replacements[q] for q in system.parameter_symbols if getattr(system.replacements.get(q), 'is_number', False)}
+    if data is not None:
+        return data
+    found = {}
+    for q in system.parameter_symbols:
+        value = system.replacements.get(q)
+        if value is None:
+            continue
+        magnitude = si_magnitude(sp.sympify(value))
+        if magnitude.is_number:
+            found[q] = magnitude
+    return found
 
 
 def branch_conditions(system, probe, laws):

@@ -245,7 +245,7 @@ def assess_model(model: dict, *, initialize: bool = True) -> Assessment:
     return result
 
 
-DIAGNOSTIC_PREFIXES = ('reactions.equilibrium_limit.',)
+DIAGNOSTIC_PREFIXES = ('reactions.equilibrium_limit.', 'steady.root_depends_on_the_seed')
 
 
 def is_diagnostic(check):

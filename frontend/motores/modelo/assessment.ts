@@ -30,7 +30,7 @@ function finiteJSON(value:unknown):boolean {
   return value===null||['string','boolean'].includes(typeof value);
 }
 
-export const isDiagnosticCheck=(id:string)=>id.startsWith('reactions.equilibrium_limit.');
+export const isDiagnosticCheck=(id:string)=>id.startsWith('reactions.equilibrium_limit.')||id==='steady.root_depends_on_the_seed';
 const citesDiagnostic=(d:Diagnostic,result:ConjuntoResultados)=>{
   const m=/^verificaciones\[(\d+)\]$/.exec(d.path),check=m?result.verificaciones[Number(m[1])]:undefined;
   return !!check&&isDiagnosticCheck(check.id);

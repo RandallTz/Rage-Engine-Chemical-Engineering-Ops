@@ -188,12 +188,12 @@ class DerivedSystem(DerivedGraph):
                 raise LoweringError('unsupported_parameter', 'A numerical datum binds a scalar or prescribed time-only boundary quantity: ' + qid)
             parameter = sp.Symbol('datum_' + hashlib.sha256(data_id.encode()).hexdigest()[:12], real=True)
             self.parameter_symbols[q] = parameter
-            # The datum stands for a physical quantity, so it is registered with that quantity's unit: every
-            # expression the binding reaches keeps a readable dimension, and a guard or a premise written on it
-            # can still be checked. Without this a half-saturation constant folded into a coefficient leaves the
-            # terms of `K + c + c^2/K_I` looking like a pure number, a concentration and its square, and the
-            # lowering refused the whole document (review of 2056f3a4, B1).
-            self.replayed.units[parameter] = self._unit(q)
+            # The datum stands for a physical quantity, and `_dim` below reads its unit from that quantity, so
+            # every expression the binding reaches keeps a readable dimension. It is NOT written into the
+            # replayed workbench: those declarations are the replayed mathematics, they are pinned by
+            # `source_signature` and published as the quantity list, and `build` may hand the same workbench to
+            # the next run, so writing a binding there made a cached replay publish a different document from a
+            # cold one (review of 59836739, found while repairing it).
             self.parameter_values[parameter] = self._datum(data_id, self._dim(q))
             self.ids[parameter] = str(parameter)
             self.parameter_records.append({'id': qid, 'dataId': data_id,
@@ -1872,13 +1872,14 @@ def _closure_publication(system, times, values):
     system.reaction_limits = []
     kinetic = (system.model['motores'].get('kineticReactions') or {}).get('volumes', {})
     if times:
-        from .derived_closure import reaction_limit
+        from .derived_closure import not_measured, reaction_limit
         for closure in system.closures:
             if closure.owner in kinetic:
                 row, detail = reaction_limit(system, closure, times, values)
-                # A volume the check does not cover has no row; its detail says so (see `reaction_limit`).
-                if row is not None:
-                    verifications.append(row)
+                # A volume the check does not cover has no row: the result publishes that it was not
+                # measured, with the reason, instead of leaving the check out (review of 59836739, N6).
+                verifications.append(row if row is not None else
+                                     not_measured(detail, 'reactions.equilibrium_limit.' + closure.owner))
                 system.reaction_limits.append(detail)
     return series, verifications
 

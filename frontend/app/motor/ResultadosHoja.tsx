@@ -16,7 +16,7 @@ import {useHojasMotor} from './useHojasMotor';
 import {guardarHoja} from './hojasMotor';
 import {leerResultadoMotor,loadRejectedAttempt,type RejectedAttempt} from './resultadosMotor';
 import AssessmentText from '../models/AssessmentText';
-import {ModelDiagnosticError} from '../../motores/modelo/assessment';
+import {ModelDiagnosticError,isDiagnosticCheck} from '../../motores/modelo/assessment';
 import {firmaHoja,formulacionHoja} from './modeloHojaMotor';
 import type {ResultadoMotor} from './modeloNumerico';
 import {datosGraficasMotor} from './datosGraficasMotor';
@@ -34,8 +34,8 @@ import {validarResultadoV2} from './resultadoEnsamblajeV2';
 const num=formatearNumeroMotor;
 type PublishedCheck={id:string; descripcion:string; valor:number|null; tolerancia:number};
 export function PublishedChecks({checks}:{checks:PublishedCheck[]}){
-  const diagnostics=checks.filter(row=>row.id.startsWith('reactions.equilibrium_limit.'));
-  const certificates=checks.filter(row=>!row.id.startsWith('reactions.equilibrium_limit.'));
+  const diagnostics=checks.filter(row=>isDiagnosticCheck(row.id));
+  const certificates=checks.filter(row=>!isDiagnosticCheck(row.id));
   return <><h2>Verification checks</h2>{certificates.map(row=><p key={row.id}>{row.id} · {row.descripcion}: {row.valor} / tolerance {row.tolerancia} · {row.valor!==null&&row.valor<=row.tolerancia?'Passed':'Failed'}</p>)}{diagnostics.length>0&&<><h2>Equilibrium-limit diagnostics</h2><p>These values describe the distance from the equilibrium limit; exceeding the reference tolerance does not fail the solution.</p>{diagnostics.map(row=><p key={row.id}>{row.id} · {row.descripcion}{row.valor===null?' · Not available':<>: {row.valor} / reference tolerance {row.tolerancia} · Diagnostic</>}</p>)}</>}</>;
 }
 export default function ResultadosHoja({id}:{id:string}){

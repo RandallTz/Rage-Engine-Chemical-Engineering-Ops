@@ -58,11 +58,14 @@ def test_steady_equilibrium_limit_is_explicit_versioned_diagnostic():
     from core.compilador.steady import SteadySystem,read_result,steady_result_signature
     result=SteadySystem(prepare_steady_transform(continuous())['model']).solve()
     read_result(result)
-    assert result['procedencia']['compilation']['kineticDiagnostics']=={'version':1,'volumeIds':['cell']}
+    # Version 2 adds seedDependent: this reactor declares no substrate inhibition, so its state is not
+    # seed-dependent in that sense and it carries no such row (review of 59836739, N5).
+    assert result['procedencia']['compilation']['kineticDiagnostics']=={'version':2,'volumeIds':['cell'],'seedDependent':False}
+    assert not [r for r in result['verificaciones'] if r['id']=='steady.root_depends_on_the_seed']
     row=next(r for r in result['verificaciones'] if r['id']=='reactions.equilibrium_limit.cell')
     assert row['valor']>row['tolerancia']
     Path('.tmp/cstr-kinetic-steady-publication.json').write_text(json.dumps(result),encoding='utf-8')
-    for corruption in ('missing','duplicate','negative','tolerance','unknown_owner','version','unknown_field'):
+    for corruption in ('missing','duplicate','negative','tolerance','unknown_owner','version','unknown_field','seed_row','seed_flag'):
         changed=deepcopy(result)
         rows=changed['verificaciones'];item=next(r for r in rows if r['id']=='reactions.equilibrium_limit.cell')
         block=changed['procedencia']['compilation']['kineticDiagnostics']
@@ -71,7 +74,9 @@ def test_steady_equilibrium_limit_is_explicit_versioned_diagnostic():
         elif corruption=='negative':item['valor']=-1
         elif corruption=='tolerance':item['tolerancia']=1.
         elif corruption=='unknown_owner':block['volumeIds']=['missing']
-        elif corruption=='version':block['version']=2
+        elif corruption=='version':block['version']=3
+        elif corruption=='seed_row':rows.append({'id':'steady.root_depends_on_the_seed','valor':None,'tolerancia':0.,'descripcion':'x'})
+        elif corruption=='seed_flag':block['seedDependent']=True      # the row the flag requires is missing
         else:block['extra']=True
         changed['procedencia']['steadyDiagnostics']['resultSignature']=steady_result_signature(changed)
         with pytest.raises(ValueError):read_result(changed)

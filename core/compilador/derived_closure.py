@@ -811,6 +811,40 @@ def numeric_value(system, expression, initial):
     return float(value) if value.is_number is True else None
 
 
+def seed_dependence(models):
+    """The row saying a steady state of these models is the root its seed reached, or None if it is not one.
+
+    A declared substrate-inhibition factor makes the rate fall again at high concentration, so these balances
+    can have more than one steady state and the solver returns whichever its seed reaches. Nothing else in the
+    result would show it, and the reviewer of 1 January 2027 reached three states of one unit by changing only
+    the seed (review of 59836739, N5). Both steady routes publish this row.
+    """
+    for model in models:
+        for entry in (model['motores'].get('kineticReactions') or {}).get('volumes', {}).values():
+            for reaction in entry['reactions']:
+                for factor in reaction.get('factors', ()):
+                    if factor['kind'] == 'saturation' and factor.get('substrateInhibitionDataId'):
+                        return {'id': 'steady.root_depends_on_the_seed', 'valor': None, 'tolerancia': 0.0,
+                                'descripcion': 'Not proved unique. A declared substrate-inhibition factor makes the rate '
+                                               'fall again at high concentration, so these balances can have more than one '
+                                               'steady state: the one reported is the root that the declared seed reaches. '
+                                               'Solve again from other seeds to look for the others, and read this state as '
+                                               'one of them.'}
+    return None
+
+
+def not_measured(detail, key):
+    """The published row of a check that was not made: no value, with the reason it was not.
+
+    `reaction_limit` returns no row for a volume it does not cover, and every caller used to drop it, so the
+    result said nothing at all about the check (review of 59836739, N6). A row with `valor: null` is in the
+    results contract and reads as "not measured", which is what happened, while a number would read as a
+    measured distance to equilibrium.
+    """
+    return {'id': key, 'valor': None, 'tolerancia': 1e-3,
+            'descripcion': 'Not measured. ' + detail.get('reason', 'This check does not cover this volume.')}
+
+
 def reaction_limit(system, closure, times, values):
     """F5-C3: the final kinetic state against the certified chemical equilibrium at the same T, P and inventory.
 

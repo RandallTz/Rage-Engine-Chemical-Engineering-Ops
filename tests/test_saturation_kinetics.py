@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import numpy as np
 import sympy as sp
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -421,7 +422,7 @@ def test_a_factor_cannot_be_added_behind_a_published_document():
 HALF_CONTINUOUS = 2.6e3        # mol/m3, the half-saturation of the declared factor in the CSTR fixture
 
 
-def authored_with_saturation(half=HALF_CONTINUOUS, inhibition=None):
+def authored_with_saturation(half=HALF_CONTINUOUS, inhibition=None, amounts=None, parallel=None):
     """The Demo 0.2 reactor authored afresh with one declared saturation factor in the acid.
 
     The saturating component loses its mass-action order, because the deduced factor already holds its
@@ -430,6 +431,8 @@ def authored_with_saturation(half=HALF_CONTINUOUS, inhibition=None):
     """
     import demo02_cstr as cstr
     data = cstr.demo_data()
+    if amounts is not None:
+        data = {**data, 'n0': list(amounts)}
     original = cstr.continuous_source
 
     def source(values):
@@ -442,7 +445,12 @@ def authored_with_saturation(half=HALF_CONTINUOUS, inhibition=None):
         config = model['motores']['kineticReactions']
         config['version'] = 3
         entry = config['volumes'][cstr.OWNER]
-        entry['reactions'] = entry['reactions'][:1]
+        entry['reactions'] = entry['reactions'][:1] if parallel is None else entry['reactions'][:2]
+        if parallel is not None:
+            # The second law is not a reverse pair: the same chemical change again, with its own mass action.
+            other = entry['reactions'][1]
+            other['stoichiometry'] = {c: str(-int(v)) for c, v in other['stoichiometry'].items()}
+            other['orders'] = dict(parallel)
         reaction = entry['reactions'][0]
         reaction['orders'].pop(CONTINUOUS_SUBSTRATE, None)
         factor = {'kind': 'saturation', 'componentId': CONTINUOUS_SUBSTRATE, 'halfSaturationDataId': 'halfSaturation'}
@@ -524,3 +532,83 @@ def test_a_tampered_mechanism_step_makes_the_replay_of_a_published_document_fail
                         tampered_record(productive=lambda rhs: rhs.subs(bound, free)))
     with pytest.raises(LoweringError):
         DerivedSystem(model)
+
+
+def zero_amounts(index):
+    """The demo inventory with one component emptied; the index is 1-based, as the declarations are."""
+    import demo02_cstr as cstr
+    amounts = list(cstr.demo_data()['n0'])
+    amounts[index - 1] = 0.0
+    return amounts
+
+
+def test_an_empty_reactor_is_inside_the_recorded_domain_of_a_saturated_law():
+    """Review N2: no step of the mechanism needs a nonzero substrate, so c = 0 is an admitted state."""
+    from core.compilador.derived import DerivedSystem
+    model = authored_with_saturation(amounts=zero_amounts(int(CONTINUOUS_SUBSTRATE)))
+    system = DerivedSystem(model)                      # the lowering itself used to refuse this document
+    state = system.initial_state
+    for function, strict, *_ in system.runtime_guards:
+        value = float(function(0.0, state))
+        assert value > 0 if strict else value >= 0, (value, strict)
+    derivatives = np.asarray(system.rhs(0.0, state), dtype=float)   # and the run can start there
+    assert derivatives.shape == np.shape(state) and np.all(np.isfinite(derivatives))
+
+
+def test_an_empty_reactor_is_admitted_by_the_steady_route_too():
+    """Review N2, the other route: the seed of the steady system starts from that same empty state."""
+    from core.compilador.steady import SteadySystem
+    from core.modelo.steady_transform import prepare_steady_transform
+    model = authored_with_saturation(amounts=zero_amounts(int(CONTINUOUS_SUBSTRATE)))
+    SteadySystem(prepare_steady_transform(model)['model'])      # admission: the domains are checked here
+
+
+def test_a_saturated_law_beside_a_second_rational_law_is_never_put_over_one_denominator(monkeypatch):
+    """Review H3 and N3: that common denominator exhausted the memory; the zero test decides at points.
+
+    The guard is both the time the whole admission takes and the size of every expression that reaches
+    `cancel`: the expansion that ran out of memory came from an input of 52 operations, so an input bounded at
+    150 operations cannot reach it.
+    """
+    import time
+    import sympy
+    from core.mathematics import validity
+    from core.modelo.steady_transform import prepare_steady_transform
+    seen = []
+
+    def cancel(expression, *arguments, **named):
+        seen.append(int(sympy.count_ops(expression)))
+        assert seen[-1] <= 150, 'cancel reached an expression of %d operations' % seen[-1]
+        return sympy.cancel(expression, *arguments, **named)
+
+    class Proxy:                                       # only this module's own `sp.cancel` is replaced
+        def __getattr__(self, name):
+            return cancel if name == 'cancel' else getattr(sympy, name)
+
+    monkeypatch.setattr(validity, 'sp', Proxy())
+    model = authored_with_saturation(parallel={'1': 1, '2': 1})
+    start = time.monotonic()
+    prepare_steady_transform(model)
+    assert time.monotonic() - start < 600
+
+
+@pytest.mark.parametrize('scale', ['1', '2', '1/2'])
+def test_a_reverse_law_beside_a_factored_one_is_refused_whatever_its_extent(base, scale):
+    """Review M2 and N4: twice the reverse stoichiometry, or half of it, is the same reverse law."""
+    model = copy.deepcopy(base)
+    config, owner, entry = with_factors(model, reverse=True)
+    factor = sp.Rational(scale)
+    reverse = entry['reactions'][1]
+    reverse['stoichiometry'] = {c: str(sp.Rational(v)*factor) for c, v in reverse['stoichiometry'].items()}
+    with pytest.raises(ValueError) as caught:
+        read_definition(config, model)
+    assert 'reverse stoichiometry' in str(caught.value)
+
+
+def test_a_second_law_of_the_same_change_is_not_a_reverse_pair(base):
+    """The guard is a negative multiple: the same change declared twice is admitted, and must stay admitted."""
+    model = copy.deepcopy(base)
+    config, owner, entry = with_factors(model, reverse=True)
+    same = entry['reactions'][1]
+    same['stoichiometry'] = {c: str(-sp.Rational(v)) for c, v in same['stoichiometry'].items()}
+    read_definition(config, model)

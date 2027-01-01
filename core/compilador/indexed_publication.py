@@ -54,6 +54,10 @@ def steady_result(system):
         raise failure from error
     result = _publish(system.dynamic, [0.], [system.state(root)], 'steady',
                       evidence={'solver':evidence,'balances':system.verifications})
+    from .derived_closure import seed_dependence    # the same row the single-model steady route publishes (N5)
+    uniqueness = seed_dependence([stage.model for stage in system.dynamic.stages])
+    if uniqueness is not None:
+        result['verificaciones'].append(uniqueness)
     if evidence.get('stability',{}).get('verdict') in ('unstable','undecided'):
         result['procedencia']['mensaje'] = 'Notice: '+evidence['stability']['message']
     return result
@@ -116,11 +120,15 @@ def _publish(system, times, samples, mode, *, events=(), status='resuelto', evid
                 add('closure.'+source_volumes[closure.owner]+'.'+source_quantities[stage.ids[quantity]],str(quantity),stage._unit(quantity),
                     [float(p[0][k]) for p in publications],True)
             if closure.owner in (stage.model['motores'].get('kineticReactions') or {}).get('volumes',{}):
-                from .derived_closure import reaction_limit
-                diagnostic,_ = reaction_limit(stage,closure,times,local)
-                if diagnostic is not None:   # a volume the check does not cover has no row (see `reaction_limit`)
-                    diagnostic['id'] = 'reactions.equilibrium_limit.'+volume
+                from .derived_closure import not_measured, reaction_limit
+                diagnostic,detail = reaction_limit(stage,closure,times,local)
+                key = 'reactions.equilibrium_limit.'+volume
+                # A volume the check does not cover has no row; the result says so instead of being silent (N6).
+                if diagnostic is not None:
+                    diagnostic['id'] = key
                     checks.append(diagnostic)
+                else:
+                    checks.append(not_measured(detail,key))
         if dynamic:
             for k,(selection,inventory,_,scale) in enumerate(stage.checks):
                 values = evaluate(j,inventory)

@@ -9,8 +9,11 @@ operations (substitute, isolate) from four recorded roots,
     inhibited complex             K_I ESS = ES S          (rapid equilibrium, dead end)
     productive step               r = k_cat ES (remaining orders, other factors, Arrhenius)
 
-and the rate constant of the declaration, k = k_cat E_tot. What `S/(K_S + S + S^2/K_I)` is, is whatever
-the last substitution returns. Without the inhibited complex the same rows give `S/(K_S + S)`.
+and the rate constant of the declaration, k = k_cat E_tot. The balance is written in the free site and
+solved for it, so every step divides by a declared positive constant and an empty reactor (S = 0) stays
+inside the recorded domain; the productive complex follows from the free site. What
+`S/(K_S + S + S^2/K_I)` is, is whatever the last substitution returns. Without the inhibited complex the
+same rows give `S/(K_S + S)`.
 
 `record` writes those rows into the kinetic graph itself and returns the key of the row that *is* the
 kinetic law of the declaration, so `core.balances.reaction_equations.declarations` never writes a
@@ -115,16 +118,26 @@ def record(graph, units, owner, rid, component, quantities, target, sources):
                       quantities.get('assumptions', ()) +
                       ('Declared mechanism: only the substrate complex turns over, and the step is irreversible',),
                       (sp.Gt(turnover, 0),)+tuple(quantities.get('predicates', ())), inputs=sources)
-    relations = [(complex_equilibrium, free)]
-    if Ki is not None:
-        relations.append((root('inhibited-complex', Ki*dead, bound*S,
-                               'Rapid equilibrium of the dead-end complex; K_I is its dissociation concentration',
-                               'declared_law', 'constraint',
-                               ('Declared mechanism: the second substrate binds the complex and does not turn over',),
-                               (sp.Gt(Ki, 0), sp.Ge(S, 0))), dead))
-    in_complex = substitute('site-balance-in-complex', balance, relations,
-                            'Replace the free and dead-end sites by what their equilibria say about them')
-    graph.isolate(prefix+'complex', in_complex, bound, 'Isolate the productive complex')
+    # The balance is written in the FREE site and solved for it, never for the complex: every step here
+    # divides by a declared positive constant, so no row needs the substrate concentration to be nonzero and
+    # an empty reactor (c = 0) stays inside the recorded domain (review of 59836739, N2). Solving instead for
+    # the free site out of `K_S ES = E S` would divide by S and exclude that state from the whole chain.
+    dead_row = None if Ki is None else root('inhibited-complex', Ki*dead, bound*S,
+                                            'Rapid equilibrium of the dead-end complex; K_I is its dissociation concentration',
+                                            'declared_law', 'constraint',
+                                            ('Declared mechanism: the second substrate binds the complex and does not turn over',),
+                                            (sp.Gt(Ki, 0), sp.Ge(S, 0)))
+    source = balance
+    if dead_row is not None:
+        source = substitute('site-balance-in-complex', source, [(dead_row, dead)],
+                            'Replace the dead-end complex by what its equilibrium says about it')
+    in_free = substitute('site-balance-in-free', source, [(complex_equilibrium, bound)],
+                         'Replace the substrate complex by what its equilibrium says about it')
+    graph.isolate(prefix+'free-site', in_free, free, 'Isolate the free site')
+    graph.nodes[prefix+'free-site'].dependent = True
+    in_free_complex = substitute('complex-in-free', complex_equilibrium, [(prefix+'free-site', free)],
+                                 'Write the substrate complex with the free site the balance gives')
+    graph.isolate(prefix+'complex', in_free_complex, bound, 'Isolate the productive complex')
     graph.nodes[prefix+'complex'].dependent = True
     in_substrate = substitute('rate-in-substrate', productive, [(prefix+'complex', bound)],
                               'Substitute the productive complex into the rate')

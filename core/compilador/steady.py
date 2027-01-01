@@ -12,7 +12,7 @@ from core.mathematics.constants import si_magnitude, unit_basis
 from core.mathematics.dimensions import catalog, parse_expression
 from core.mathematics import magnitudes
 from core.mathematics.graph import math_latex, solve_unique
-from core.mathematics.validity import HoldsForState, HoldsOnInterval
+from core.mathematics.validity import HoldsForState, HoldsOnInterval, sample_rounds, vanishes
 from core.modelo import leer_modelo_comun
 from core.modelo.derived_execution import read_steady_definition
 from core.modelo.equation_workbench import build
@@ -274,17 +274,23 @@ class SteadySystem(DerivedGraph):
             derivative = sp.Derivative(q, self.time)
             if residual.atoms(sp.Derivative) != {derivative}:
                 self.fail('steady_unsupported_structure', 'Each state row must isolate one first time derivative; IDA is a future option for general implicit systems.', key)
-            coefficient = sp.diff(residual, derivative)
+            # The bound data carry their unit basis, so the coefficient of the derivative is a number in its
+            # own units: its magnitude answers whether it is a nonzero constant (review of 59836739, N1). The
+            # dimensions of the row are checked separately, by `_dim` below.
+            coefficient = si_magnitude(sp.diff(residual, derivative))
             if not coefficient.is_number or coefficient.is_zero is not False or coefficient.is_finite is not True or sp.diff(residual, derivative, 2) != 0:
                 self.fail('steady_unsupported_structure', 'The derivative coefficient must be a nonzero constant scalar.', key)
-            remainder = sp.cancel(residual.xreplace({derivative: 0}))
+            # The same cheap decision as the Transform: the common denominator of a saturated rate is what
+            # exhausted the memory of the machine (review of 59836739, N3).
+            remainder = residual.xreplace({derivative: 0})
+            vanishing = vanishes(remainder)
             if qid in self.selection['invariants']:
-                if remainder != 0:
+                if not vanishing:
                     self.fail('steady_constraint_conflict', 'Only an individually invariant state can be bound.', key)
                 data = self.selection['invariants'][qid]; value = self._datum(data, self._dim(q))
                 self.replacements[q] = value
                 self.invariant_records.append({'quantityId': qid, 'equationId': key, 'dataId': data, 'value': float(value), 'unit': self._unit(q)})
-            elif remainder == 0:
+            elif vanishing:
                 self.fail('steady_unbound_invariant', 'Bind this individual invariant explicitly; temporal initial values and seeds are not constraints.', key)
         from .rotor_admission import check_steady, rigid_rotors
         self.rotors = rigid_rotors(self)
@@ -311,10 +317,31 @@ class SteadySystem(DerivedGraph):
             _, _, _, _, columns = self.structure()
             if self.identities: message += ' Rows that became identities determine nothing: '+', '.join(self.identities)+'.'
             self.fail_subset('steady_structure_mismatch', message+' Undetermined unknowns are named.', [], columns)
-        canonical = [sp.srepr(sp.cancel(row[1])) for row in self.rows]
-        if len(set(canonical)) != len(self.rows):
+        # Two rows are duplicates when their difference is the exact zero. Canonicalizing every row with
+        # `cancel` to compare strings put each rate over one common denominator, which exhausted the memory of
+        # the machine on a saturated law beside a second rational one (review of 59836739, N3). The rows are
+        # sampled at shared admissible points instead, and only rows that agree at every one of them are then
+        # compared exactly, through `vanishes` of their difference.
+        atoms = set()
+        for _, expression, _ in self.rows:
+            atoms |= expression.atoms(sp.Symbol) | expression.atoms(sp.core.function.AppliedUndef)
+        rounds = sample_rounds(atoms)
+        groups = {}
+        for index, (_, expression, _) in enumerate(self.rows):
+            try:
+                key = tuple(float(expression.xreplace(values).evalf(40)) for values in rounds)
+            except (ArithmeticError, ValueError, TypeError):
+                key = None              # a row no sample can evaluate is compared exactly against its group
+            groups.setdefault(key, []).append(index)
+        duplicates = set()
+        for indices in groups.values():
+            for position, left in enumerate(indices):
+                for right in indices[position+1:]:
+                    if vanishes(self.rows[left][1] - self.rows[right][1]):
+                        duplicates |= {left, right}
+        if duplicates:
             self.fail_subset('steady_structure_mismatch', 'Duplicate nonidentity rows cannot be silently removed.',
-                             [i for i, value in enumerate(canonical) if canonical.count(value) > 1], [])
+                             sorted(duplicates), [])
         self.config = self.selection['nonlinear']
         self.seed = []; self.bounds = []; self.scales = []
         for qid, q in zip(self.selection['unknowns'], self.unknowns):
@@ -791,7 +818,9 @@ class SteadySystem(DerivedGraph):
         return True
 
     def compilation_report(self):
+        from .derived_closure import seed_dependence
         selected = self.selection
+        seed_dependent = seed_dependence([self.model]) is not None
         rows = []
         for row in [*selected['states'], *selected['algebraic']]:
             equation = self._equation(row['equationId']).equation
@@ -811,8 +840,8 @@ class SteadySystem(DerivedGraph):
                 'proofConditions': self.proof_conditions, 'runtimeConditions': [{'equationId': key, 'kind': kind, 'latex': label} for _, kind, _, key, label in self.conditions],
                 'scope': 'Autonomous '+('exponential-rational' if any(row[1].has(sp.exp) for row in self.rows) and not self._kinetic() else 'rational')+' steady specialization; structural matching is not a rank or uniqueness proof; finite root probes do not prove global uniqueness. Linear algebra policy: '+json.dumps(self.linear_policy, sort_keys=True)+self.flow_notices,
                 **({'thermodynamicClosures': self.closures.report(self._unit, {value: key for key, value in self.quantities.items()})} if self.closures else {}),
-                **({'kineticDiagnostics':{'version':1,'volumeIds':[c.owner for c in self.closures.closures
-                    if c.owner in self.model['motores']['kineticReactions']['volumes']]}}
+                **({'kineticDiagnostics':{'version':2,'volumeIds':[c.owner for c in self.closures.closures
+                    if c.owner in self.model['motores']['kineticReactions']['volumes']],'seedDependent':seed_dependent}}
                    if self.closures and self.model['motores'].get('kineticReactions',{}).get('volumes') else {})}
 
     def _stability(self, jacobian):
@@ -914,16 +943,23 @@ class SteadySystem(DerivedGraph):
                 output += [serie('closure.'+qid, name, unit, [], value) for qid, name, unit, value in rows]
                 checks += closure_checks
                 evidence['thermodynamicClosures'] = closure_details
-                from .derived_closure import reaction_limit
+                from .derived_closure import not_measured, reaction_limit
                 kinetic = (self.model['motores'].get('kineticReactions') or {}).get('volumes', {})
                 self.reaction_limits = []
                 for closure in self.closures.closures:
                     if closure.owner in kinetic:
                         diagnostic, detail = reaction_limit(self, closure, [0.], [root])
-                        checks.append(diagnostic)
+                        # A volume the check does not cover has no row: the result says that it was not
+                        # measured, and never carries `None` in its place (review of 59836739, N6).
+                        checks.append(diagnostic if diagnostic is not None else
+                                      not_measured(detail, 'reactions.equilibrium_limit.'+closure.owner))
                         self.reaction_limits.append(detail)
             checks.append({'id': 'steady.scaled_residual', 'valor': max(abs(v)/s for v, s in zip(residuals, self.residual_scales)),
                            'tolerancia': self.config['residualTolerance'], 'descripcion': 'Maximum original scaled residual'})
+            from .derived_closure import seed_dependence       # the same row in both steady routes (N5)
+            uniqueness = seed_dependence([self.model])
+            if uniqueness is not None:
+                checks.append(uniqueness)
             from .result_notices import boiling, document
             notices = document(boiling(self.closures.closures if self.closures else (), [0.], [root], dynamic=False))
             result = conjunto(self.model['id'], self.model['nombre'], 'resuelto',
@@ -1106,9 +1142,13 @@ def read_report(report, *, numbers=True):
     if closures:
         _read_closures(report['thermodynamicClosures'])
     if 'kineticDiagnostics' in report:
-        block=report['kineticDiagnostics'];keys(block,['version','volumeIds'])
+        block=report['kineticDiagnostics']
+        # Version 2 adds `seedDependent`: the steady state of a law with substrate inhibition is the root its
+        # seed reached, and the result must say so (review of 59836739, N5). Version 1 documents still read.
+        keys(block,['version','volumeIds']+(['seedDependent'] if block.get('version')==2 else []))
         owners=block['volumeIds'];available={r['volumeId'] for r in report.get('thermodynamicClosures',[]) if r['anchor'] is not None}
-        if (type(block['version']) is not int or block['version']!=1 or not isinstance(owners,list) or not owners
+        if (type(block['version']) is not int or block['version'] not in (1,2) or not isinstance(owners,list) or not owners
+                or block.get('version')==2 and type(block['seedDependent']) is not bool
                 or any(not isinstance(v,str) or v not in available for v in owners) or len(set(owners))!=len(owners)):
             raise ValueError('Invalid kinetic equilibrium-limit diagnostic identities.')
     if report['format'] != 'rage.compilation' or type(report['version']) is not int or report['version'] != 2 or report['study'] != 'steady' or report['method'] != 'damped_newton':
@@ -1269,9 +1309,17 @@ def read_result(result):
     required |= set(closure_tolerance)
     diagnostic_ids={'reactions.equilibrium_limit.'+owner for owner in report.get('kineticDiagnostics',{}).get('volumeIds',[])}
     required |= diagnostic_ids
+    seed_row = 'steady.root_depends_on_the_seed' if report.get('kineticDiagnostics',{}).get('seedDependent') else None
+    if seed_row is not None:
+        required |= {seed_row}
     if len(checks) != len(result['verificaciones']) or set(checks) != required or maximum > config['residualTolerance'] or checks['steady.scaled_residual']['valor'] != maximum:
         raise ValueError('Steady verification disagrees with original residuals.')
     for key, row in checks.items():
+        if key == seed_row:
+            # It states that uniqueness was not proved; it measures nothing, so it carries no value.
+            if row['valor'] is not None or row['tolerancia'] != 0.0:
+                raise ValueError('Invalid steady seed-dependence row.')
+            continue
         if key in diagnostic_ids:
             unavailable = row['valor'] is None
             if row['tolerancia']!=1e-3 or not unavailable and (type(row['valor']) not in (int,float) or not math.isfinite(row['valor']) or row['valor']<0):
