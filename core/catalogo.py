@@ -158,12 +158,15 @@ _REGISTROS_LITERATURA = (
                 coeficientes=(-1262.194e3,), unidad="J/mol", T=(298.15, 298.15),
                 fuente=f"{_GOLDBERG}, table 15: standard formation enthalpy of D-glucose(ao), "
                        "-1262.194 +- 0.88 kJ/mol at 298.15 K",
-                nota="Not used by the phase model. For the reaction anchor of core/reactions, which also needs a "
-                     "package that mixes an activity model with a dissolved gas (roadmap F8b, gap 3).")),
+                nota="Not used by the phase model: it is the reaction anchor of core/reactions, which reads it "
+                     "through catalogo.formacion_acuosa. Tabulated on the aqueous (ao) standard state of "
+                     "ESTADO_REFERENCIA_ACUOSO, converted there to the mole-fraction standard state of the "
+                     "packages (roadmap F8c).")),
             ("entropia_estandar", DatoLiteratura(
                 coeficientes=(271.525,), unidad="J/(mol K)", T=(298.15, 298.15),
                 fuente=f"{_GOLDBERG}, table 15: S0 of D-glucose(ao), 271.525 +- 5.6 J/(mol K) at 298.15 K",
-                nota="Not used by the phase model; see entalpia_formacion.")),
+                nota="Not used by the phase model; see entalpia_formacion. The conversion to the mole-fraction "
+                     "standard state changes this entropy and not that enthalpy.")),
         )),
 )
 REGISTRO_LITERATURA = MappingProxyType({r.cas: r for r in _REGISTROS_LITERATURA})
@@ -182,6 +185,64 @@ def no_volatil(cas):
     """The declared reason species `cas` has no vapour pressure, or None if it has one."""
     r = REGISTRO_LITERATURA.get(cas)
     return r.no_volatil if r is not None else None
+
+
+# F8c (31 December 2026) - FORMATION REFERENCE OF AN AQUEOUS SOLUTE.
+#
+# The formation data of an aqueous species are tabulated on the standard state `(ao)`: the hypothetical solution
+# of molality m0 = 1 mol/kg of SOLVENT WATER in which the solute behaves as at infinite dilution. The packages of
+# this engine write every potential on mole fractions, mu_i = mu_i^0(T, P) + R T ln(x_i gamma_i), so a tabulated
+# (ao) datum cannot be used as it stands: the two standard states differ by the conversion between molality and
+# mole fraction. At infinite dilution in water, x = m M_w / (1 + m M_w) -> m M_w, so
+#
+#     mu^0_x = mu^0_m - R T ln(M_w m0),   M_w m0 = 0.01801528,   ln(M_w m0) = -4.0165350
+#
+# which is a pure Gibbs-energy shift of +R T * 4.0165350: the ENTHALPY is unchanged and the ENTROPY drops by
+# R * 4.0165350 = 33.39533 J/(mol K). That is the whole content of `referencia_molal_a_fraccion` below.
+#
+# DECLARED LIMIT. m0 is a molality in kilograms of WATER, while the mole fraction of the package is over the whole
+# liquid, water and ethanol together. The conversion above is therefore exact for the solute at infinite dilution
+# in pure water and approximate for a solvent that also holds ethanol: at the 10 % w/w ethanol of a finished mash
+# the mean molar mass of the solvent is 1.15 times that of water, so the shift is in error by R T ln(1.15) = 0.14
+# R T, about 0.35 kJ/mol at 305 K. The roadmap (F8c) records this with the reaction it affects.
+ESTADO_REFERENCIA_ACUOSO = (
+    "Tabulated on the aqueous standard state (ao): m0 = 1 mol/kg of solvent water, solute behaving as at infinite "
+    "dilution. Converted to the mole-fraction standard state of this engine by mu^0_x = mu^0_m - R T ln(M_w m0), "
+    "which keeps the formation enthalpy and lowers the standard entropy by R ln(1/(M_w m0)) = 33.39533 J/(mol K). "
+    "Exact for pure water; at 10 % w/w ethanol the solvent's mean molar mass is 1.15 times water's, so the shift "
+    "is about 0.35 kJ/mol out at 305 K (roadmap F8c).")
+MOLALIDAD_REFERENCIA = 1.0          # mol/kg of solvent water, the (ao) standard state
+M_AGUA_REFERENCIA = 18.01528e-3     # kg/mol (chemicals.identifiers.MW), the solvent of that standard state
+
+
+def referencia_molal_a_fraccion(Hf, S0):
+    """(Hf, S0) of an aqueous (ao) datum on the mole-fraction standard state of the mixture packages.
+
+    The enthalpy is unchanged; the entropy loses R ln(1/(M_w m0)). See ESTADO_REFERENCIA_ACUOSO."""
+    import math
+    from core.mezclas_datos import R
+    return float(Hf), float(S0) + R * math.log(M_AGUA_REFERENCIA * MOLALIDAD_REFERENCIA)
+
+
+def formacion_acuosa(cas):
+    """(Hf [J/mol], S0 [J/(mol K)], provenance) of a literature-record species on the MOLE-FRACTION standard
+    state, or None when the record carries no formation data. The tabulated (ao) values and their sources are in
+    the provenance, beside the conversion that was applied."""
+    r = REGISTRO_LITERATURA.get(cas)
+    if r is None:
+        return None
+    otros = dict(r.otros_datos)
+    if "entalpia_formacion" not in otros or "entropia_estandar" not in otros:
+        return None
+    h, s = otros["entalpia_formacion"], otros["entropia_estandar"]
+    Hf, S0 = referencia_molal_a_fraccion(h.valor(T0_REFERENCIA), s.valor(T0_REFERENCIA))
+    return Hf, S0, {"Hf": h.fuente, "S0": s.fuente, "state": ESTADO_REFERENCIA_ACUOSO,
+                    "tabulated": {"Hf": h.valor(T0_REFERENCIA), "S0": s.valor(T0_REFERENCIA),
+                                  "m0": MOLALIDAD_REFERENCIA, "solvent": "water"},
+                    "anchor": "aqueous-solute"}
+
+
+T0_REFERENCIA = 298.15          # K, the temperature the formation data above are tabulated at
 
 
 # Datos puros que necesita un paquete de mezcla, por especie (id, magnitud, unidad SI)
@@ -226,6 +287,15 @@ def faltantes(liquido, cas, paquete_id=None, solo_liquido=False):
         from core.termodinamica.permanent_gases import GASES
         if cas in GASES:
             return []           # not a catalog species: its record is complete per (gas, solvent) pair
+    if liquido == "solvent_solute":
+        # F8c: solvents by an activity model, solutes by their own route. A species is a SOLUTE when it has a
+        # Henry record (the dissolved gases) or a literature record (the non-volatile solutes); it is a SOLVENT
+        # otherwise, and then it must meet the solvent model's own requirements, here UNIFAC Dortmund. The
+        # ideal solute uses no group assignment, so it is admitted by the ideal-liquid requirements.
+        from core.termodinamica.permanent_gases import SOLUTES
+        if cas in SOLUTES:
+            return []           # its record is complete per (solute, solvent) pair
+        liquido = "ideal" if cas in REGISTRO_LITERATURA else "unifac_dortmund"
     if cas in REGISTRO_SOLO_LIQUIDO and not solo_liquido:
         return [_falta(cas, "fase_vapor", "ESPECIE_SOLO_LIQUIDO",
                        f"{cas} is admitted only in liquid-only systems of package {nombre}: "
@@ -261,6 +331,12 @@ def requisitos(liquido):
     par, grupo = [], []
     if liquido == "henry":
         par = ["henry_constant", "partial_molar_volume_infinite_dilution"]
+    elif liquido == "solvent_solute":
+        # the union of both routes: a solvent needs its UNIFAC assignment, a dissolved gas its Henry pair, and a
+        # non-volatile solute the literature record of DATOS_PUROS_LITERATURA
+        especie = especie + ["asignacion_grupos_dortmund", "anclaje_liquido", "no_volatilidad"]
+        par = ["henry_constant", "partial_molar_volume_infinite_dilution"]
+        grupo = ["interaccion_grupos_principales"]
     elif liquido == "nrtl":
         par = ["nrtl_bij_alphaij"]
     elif liquido == "nrtl_lle":
