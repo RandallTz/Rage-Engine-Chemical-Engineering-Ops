@@ -851,6 +851,107 @@ class RepairsOfTheIndependentReview(unittest.TestCase):
         self.assertNotIn('1.15 times', catalogo.ESTADO_REFERENCIA_ACUOSO)
 
 
+class TheSeededNewtonWithANonVolatileSpecies(unittest.TestCase):
+    """F8d: each phase carries its own index, so the seeded path solves what the publication path solves.
+
+    The defect the fermenter session found: `Sistema.fase` asks `mu('vapor', ..., idx)` and `_exigir_volatil`
+    refuses a vapour evaluated over an index that holds D-glucose, whatever the amount. The publication path
+    already reduced the vapour (`_empaquetar`, `_residuo_mu`, `_lv_no_volatil`); the solving path did not, so
+    `_semilla_de`, the residual of `_newton` and the by-phase-amounts fallback all refused. That is why the
+    fermenter unit could not be published. Every test here drives the SEEDED path and compares it with the
+    unseeded route, which was never in doubt."""
+
+    def setUp(self):
+        self.system = mz.Sistema(PACKAGE, SPECIES)
+        self.n = amounts(5.0, 18.0, 2e-3)
+        self.state = self.system.equilibrio_TP(305.0, 1e5, self.n)
+        self.assertEqual(len(self.state.fases), 2)          # the defect needs a vapour to be there at all
+
+    def test_the_seed_is_built_with_the_vapour_over_the_volatile_species(self):
+        """`_semilla_de` used to ask for the vapour potential of a species that has none."""
+        idx = [i for i, v in enumerate(self.n) if v > 0]
+        phases = [(f.tipo, f.n * f.x[idx]) for f in self.state.fases]
+        seed = self.system._semilla_de(305.0, 1e5, self.n, idx, phases)
+        vapour = next(f for f in seed.fases if f.tipo == 'vapor')
+        self.assertEqual(vapour.x[2], 0.0)
+        self.assertTrue(math.isfinite(vapour.h) and math.isfinite(vapour.g))
+        self.assertTrue(math.isnan(vapour.mu[2]))           # no potential is invented for it
+
+    def test_the_newton_itself_converges_from_a_perturbed_seed(self):
+        """Not the fallback to the certified route: the Newton, with the equal-potential residual on the
+        common support and the sugar's vapour amount an exact zero."""
+        away = self.system.equilibrio_TP(306.0, 1.1e5, self.n)
+        for spec, args in (('TP', (305.0, 1e5)), ('PH', (1e5, self.state.H)),
+                           ('UP', (1e5, self.state.U)), ('UV', (self.state.U, self.state.V))):
+            got = self.system._newton(spec, *args, self.n, away)
+            self.assertAlmostEqual(got.T, 305.0, delta=1e-7, msg=spec)
+            self.assertAlmostEqual(got.P / 1e5, 1.0, delta=1e-7, msg=spec)
+            self.assertLess(got.verificaciones['equilibrio'][0], 1e-12, msg=spec)
+            vapour = next(f for f in got.fases if f.tipo == 'vapor')
+            self.assertEqual(vapour.x[2], 0.0, msg=spec)
+            self.assertEqual(float(got.n[2] * got.fases[0].x[2] * 0.0), 0.0)
+
+    def test_every_seeded_closure_agrees_with_the_unseeded_route(self):
+        for spec, args, reference in (
+                ('TP', (305.0, 1e5), lambda: self.system.equilibrio_TP(305.0, 1e5, self.n)),
+                ('PH', (1e5, self.state.H), lambda: self.system.equilibrio_PH(1e5, self.state.H, self.n)),
+                ('UP', (1e5, self.state.U), lambda: self.system.equilibrio_UP(1e5, self.state.U, self.n)),
+                ('UV', (self.state.U, self.state.V),
+                 lambda: self.system.equilibrio_UV(self.state.U, self.state.V, self.n))):
+            seeded = self.system.flash_rapido(spec, *args, self.n, self.state)
+            unseeded = reference()
+            self.assertAlmostEqual(seeded.T, unseeded.T, delta=1e-6, msg=spec)
+            self.assertAlmostEqual(seeded.P / unseeded.P, 1.0, delta=1e-9, msg=spec)
+            self.assertEqual([f.tipo for f in seeded.fases], [f.tipo for f in unseeded.fases], spec)
+            for a, b in zip(seeded.fases, unseeded.fases):
+                self.assertAlmostEqual(a.n / b.n, 1.0, delta=1e-6, msg=spec)
+                for k in range(len(SPECIES)):
+                    self.assertAlmostEqual(a.x[k], b.x[k], delta=1e-8, msg=f'{spec} x{k}')
+
+    def test_the_by_phase_amounts_fallback_solves_instead_of_refusing(self):
+        """Its fallback seed was built eagerly, so its refusal escaped even with a usable seed at hand."""
+        low = self.system.equilibrio_TP(305.0, 1e5, self.n)
+        high = self.system.equilibrio_TP(305.0005, 1e5, self.n)
+        target = 0.5 * (low.H + high.H)
+        got = self.system._isobaric_by_phase_amounts(1e5, self.n, 'h', target, 'PH',
+                                                     {305.0: low, 305.0005: high})
+        self.assertIsNotNone(got)
+        reference = self.system.equilibrio_PH(1e5, target, self.n)
+        self.assertAlmostEqual(got.T, reference.T, delta=1e-7)
+        self.assertEqual(next(f for f in got.fases if f.tipo == 'vapor').x[2], 0.0)
+        self.assertLess(got.verificaciones['equilibrio'][0], 1e-12)
+
+    def test_the_seeded_path_keeps_the_declared_three_phase_limit(self):
+        """`_minimizar_G` refuses more than one liquid beside a vapour and a non-volatile species. The Newton
+        now refuses the same set with _Completo, so the seeded path cannot publish what the other refuses."""
+        idx = [i for i, v in enumerate(self.n) if v > 0]
+        liquid = next(f for f in self.state.fases if f.tipo == 'liquido')
+        vapour = next(f for f in self.state.fases if f.tipo == 'vapor')
+        three = [('vapor', vapour.n * vapour.x[idx]),
+                 ('liquido', 0.5 * liquid.n * liquid.x[idx]),
+                 ('liquido', 0.5 * liquid.n * liquid.x[idx])]
+        seed = self.system._semilla_de(305.0, 1e5, self.n, idx, three)
+        with self.assertRaises(mz._Completo):
+            self.system._newton('TP', 305.0, 1e5, self.n, seed)
+
+    def test_a_partial_trial_reduces_to_the_whole_one_when_no_index_is_reduced(self):
+        """The new decoder is only used where a phase holds fewer species; over full columns it agrees with
+        the decoder every other package uses, amount for amount."""
+        totals = np.array([2.0, 50.0, 1.25, 0.1])
+        logs = np.log(np.array([0.5, 10.0, 0.25, 0.02]))
+        whole = mz._trial_phase_amounts(logs, totals)
+        partial = mz._trial_phase_amounts_parciales(logs, totals, [list(range(4))])
+        self.assertEqual(len(whole), len(partial))
+        for a, b in zip(whole, partial):
+            self.assertTrue(np.array_equal(a, b))
+        # and a reduced column leaves an exact zero that the remainder carries in full
+        reduced = mz._trial_phase_amounts_parciales(np.log(np.array([0.5, 10.0, 0.02])), totals,
+                                                    [[0, 1, 3]])
+        self.assertEqual(reduced[0][2], 0.0)
+        self.assertEqual(reduced[1][2], totals[2])
+        self.assertIsNone(mz._trial_phase_amounts_parciales(np.log(np.array([3.0])), totals, [[0]]))
+
+
 class FormationReferencesOfBothSolutes(unittest.TestCase):
     """The reaction anchor of each solute, and the heat of fermentation it gives."""
 
