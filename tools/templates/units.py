@@ -215,11 +215,17 @@ FERMENTER_LIMITS = [
     'gas is the species whose amount is least certain in this unit.',
     'Dissolved glucose is an ideal solute in mole fraction: that misses the published water activity by 0.03 % at 10 % w/w, 0.16 % at 20 % and 0.53 % at 30 %.',
     'The published kinetic constants hold at 303 to 308 K and the literature record of D-glucose at 293.15 to 313.15 K; the rate carries no temperature factor, '
-    'so outside that band the unit is not valid even where it solves.',
+    'so outside that band the unit is not valid even where it solves. Ten of the range ends do leave it, and the result is still computed there, so they are '
+    'named with the vessel temperature they reach: outlet cross-section maximum 295.24 K, maximum rate minimum 298.84 K, outlet loss coefficient minimum '
+    '298.98 K, vessel cross-section minimum 299.61 K, mash flow minimum 299.90 K, vessel pressure maximum 300.48 K, mash temperature minimum 301.85 K, both '
+    'ends of the sugar range 301.6 and 302.9 K, and mash flow maximum 310.28 K. Read a result at one of those ends as a solved balance with a rate outside its '
+    'measured band, not as a prediction. The ranges are kept because they are what the publisher exercises; the Engine does not yet put a notice beside a '
+    'result whose temperature leaves a recorded kinetic band, and that is written as pending in the roadmap.',
     'The concentrations of the rate are the amounts of the region over the volume of the region, which holds the withdrawn vapour as well as the liquid; a '
     'reacting volume resolved by phase is a pending extension of the kinetic contract. At the default the vapour is 0.22 % of that volume, which moves the '
     'ethanol, the water and the outlet flow by less than 0.3 % and the temperature by less than 0.05 K, but the leftover sugar by 1.7 %, because it is the '
-    'small difference between what is fed and what reacts.',
+    'small difference between what is fed and what reacts. Those percentages are the DEFAULT ones: the vapour share grows towards the ends of the ranges, to '
+    '1.1 % of the volume at the smallest withdrawal coefficient, and the error grows with it.',
     'A run that starts BELOW saturation has to make the first bubble of carbon dioxide appear, and right at that bubble point the vapour the package '
     'asks for weighs about 1e-12 of the mixture, under a millionth of a mole in 865 000. Two of the 46 range ends (the most water, 20 000 kg, and the least '
     'dissolved carbon dioxide, 5 kg) were stopped there until the package was repaired on 1 January 2027: it now solves for the amount of such a vapour '
@@ -341,7 +347,10 @@ UNITS = {
                                                        'declared domain of the rate, not an operating choice.')},
         'limits': FERMENTER_LIMITS,
         'dynamicStops': (),
-        'review': 'Independent review pending.'},
+        'review': 'Independently reviewed four times (31 December 2026 and 1 January 2027), last at 9e37aa4b, where the steady and the dynamic solutions were '
+                  'reproduced from the reviewer own equations and the deduction, the kinetic layer and the incipient-vapour repair were accepted; the repairs '
+                  'asked for at each round, the last three included (a liquid trial outside the band, the converged vapour composition of a trace gas, and '
+                  'these limits), are in the commits that follow it.'},
     'mixer-ethanol-water-process': liquid_unit('mixer', 'process', ('ethanol', 'water'), None),
     'mixer-esterification': liquid_unit('mixer', 'small', ESTERIFICATION, None),
     'splitter-ethanol-water-process': liquid_unit('splitter', 'process', ('ethanol', 'water'), (0.05, 0.05)),

@@ -1658,6 +1658,38 @@ since the F8f repair below, and the unit is published):
   now -- every call starts the composition from the liquid's own trial -- and the sign of the bracket is checked
   before the root solver is called; it is how the 46 ends were obtained.
 
+**The fifth independent look, at `9e37aa4b` (1 January 2027): accepted with three repairs.** V1a is closed, and the
+steady and the dynamic solutions were reproduced from the reviewer's own equations. The three, all repaired the same
+day:
+
+- **R1 (it blocked the unit): a second liquid is not an absent vapour.** The rule that keeps the single liquid where
+  the vapour it would raise is below `N_AUSENTE` asked only that the WORST trial be a vapour. A LIQUID trial can be
+  outside the band at the same time, and that is a second liquid of its own size, which the rule says nothing about:
+  water, 1-butanol, glucose and nitrogen, n = [0.9661159612936813, 0.028884028706318714, 0.005, 1e-8] at 300 K and
+  4272.319421273536 Pa was certified as one liquid with a butanol-rich liquid trial at tm = -1.16e-9 (-1.16e-8 by the
+  reviewer's own minimization), where `f721c97c` refused it. Every liquid trial must now be inside the band, and the
+  published description of the stability check says that instead of speaking only of the vapour. The state is a test.
+- **R2: the composition of the vapour of a trace gas was not converged.** The fixed point stopped on an absolute
+  change of 1e-15 in the fractions. A gas at 1e-13 of the mixture leads a vapour at y ~ 1e-9, where that is a million
+  parts out, and the split came back missing the equality of potentials by **2.5e-8**, 250 times `TOL_MU`: 16 of the
+  reviewer's 600 states were refused for it. One shared fixed point (`_punto_fijo`) now serves both the amount and
+  the split, and stops on the change of each fraction relative to itself. Measured on the reviewer's own state (water
+  0.98, glucose 0.02, carbon dioxide 1e-13 at 3000 Pa, bubble point 297.579092280015 K): the residual at +1e-9 K goes
+  from 2.475e-8 to 0, and at +1e-7 K from 6.224e-8 to 7.4e-16. Both are tests.
+- **R3: what the unit says about its temperature band.** The limits declared the 303 to 308 K band of the kinetic
+  constants but not that ten range ends leave it, so each is now named with the vessel temperature it reaches
+  (295.24, 298.84, 298.98, 299.61, 299.90, 300.48, 301.85, 301.6, 302.9 and 310.28 K). The ranges are kept, because
+  they are what the publisher exercises. The 0.22 % vapour share of the reacting volume is now marked as the default
+  one, against 1.1 % at the smallest withdrawal coefficient. The review field carries the verdict instead of
+  `pending`.
+- **Pending in the Engine, from R3, not built here: a result notice for a recorded validity band.**
+  `core/compilador/result_notices.py` reads published values after a run and puts a notice beside the result without
+  touching any equation, but its kinds are `liquid_above_bubble_point` and `connection_outside_published_range`:
+  neither can be fed by a temperature band recorded with a unit, because one tests a bubble point and the other
+  compares declared data of connected instances. A third kind would let the result warn by itself wherever a unit
+  records a validity band in temperature (the kinetic band here, and the 293.15 to 313.15 K of the sugar record). It
+  is new machinery in `core/compilador`, which every certificate pins, so it belongs to a round of its own.
+
 **A hand check of the published ports, matter and energy (1 January 2027).** The default steady solution was read
 back from the ports of the publication plant and checked outside the engine, with the package's own molar masses
 (ethanol 0.04606844, water 0.01801528, glucose 0.18015588, CO2 0.0440095 kg/mol, whose `2·M1 + 2·M4 - M3` is exactly
