@@ -364,8 +364,19 @@ class PackageClosure:
             state = self._call(bridge.close_state, self.package, self.species, n, self.spec, a, b,
                                anchor=self.anchor, liquid_only=self.liquid_only, stage=stage)
         liquids = [p for p in state.phases if p.kind == 'liquid']
+        vapours = [p for p in state.phases if p.kind == 'vapor']
         if len(liquids) > 1:
             message = 'Volume ' + self.owner + ': the package state has two liquid phases; per-phase quantities of derived execution cover one vapour and one liquid.'
+            if stage == 'runtime':
+                raise Detencion('unsupported_phase_set', message)
+            raise LoweringError('unsupported_phase_set', message)
+        if len(vapours) > 1 and not _one_phase_twice(vapours):
+            # Two vapours that differ are two phases, exactly as two liquids are, and the per-phase quantities
+            # of derived execution hold one of each kind. They were admitted silently before, and the loop
+            # below kept only the last of them, so an amount of the volume was simply lost (review of
+            # 02cdd892, V1).
+            message = ('Volume ' + self.owner + ': the package state has two different vapour phases; per-phase quantities '
+                       'of derived execution cover one vapour and one liquid.')
             if stage == 'runtime':
                 raise Detencion('unsupported_phase_set', message)
             raise LoweringError('unsupported_phase_set', message)
@@ -373,9 +384,15 @@ class PackageClosure:
         self.fingerprint = state.fingerprint
         N = float(sum(n))
         phases = {}
-        for p in state.phases:
-            phases['V' if p.kind == 'vapor' else 'L'] = {'amount': p.amount, 'h': p.h, 'u': p.u, 'v': p.v, 'M': p.M,
-                                                         'present': 1., 'x': list(p.x)}
+        for label, group in (('V', vapours), ('L', liquids)):
+            if not group:
+                continue
+            # Equal vapours are one phase the package returned in two pieces: their amounts are added, and the
+            # molar properties, which they share, are read from the largest piece. Everything downstream --
+            # holdups, outlets, the integration in time -- then sees the whole amount.
+            p = max(group, key=lambda phase: float(phase.amount))
+            phases[label] = {'amount': sum(phase.amount for phase in group), 'h': p.h, 'u': p.u, 'v': p.v, 'M': p.M,
+                             'present': 1., 'x': list(p.x)}
         checks = state.certificate['checks']
         ratio = max([c['residual'] / c['tolerance'] for c in checks.values() if c['tolerance'] > 0] or [0.])
         values = {'T': state.T, 'P': state.P, 'V': state.V, 'phases': phases, 'liquid_volume': state.liquid_volume,
@@ -831,6 +848,24 @@ def seed_dependence(models):
                                                'Solve again from other seeds to look for the others, and read this state as '
                                                'one of them.'}
     return None
+
+
+def _one_phase_twice(group, tolerance=1e-9):
+    """Whether every phase of `group` is the same phase: the same composition and the same molar properties.
+
+    A package can return one phase split in two pieces (a near-pure stage of the column gave two vapours of
+    one composition, 12.9 and 148.8 mol). That is not two phases, and the two pieces are added together
+    instead of being refused; anything else between them is a real phase split (review of 02cdd892, V1).
+    """
+    first = group[0]
+    for other in group[1:]:
+        if len(other.x) != len(first.x) or any(abs(float(a) - float(b)) > tolerance for a, b in zip(first.x, other.x)):
+            return False
+        for name in ('h', 'u', 'v', 'M'):
+            here, there = float(getattr(first, name)), float(getattr(other, name))
+            if abs(here - there) > tolerance*max(abs(here), abs(there), 1.):
+                return False
+    return True
 
 
 def not_measured(detail, key):

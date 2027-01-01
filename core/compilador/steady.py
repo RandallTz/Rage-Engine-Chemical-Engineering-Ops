@@ -12,7 +12,7 @@ from core.mathematics.constants import si_magnitude, unit_basis
 from core.mathematics.dimensions import catalog, parse_expression
 from core.mathematics import magnitudes
 from core.mathematics.graph import math_latex, solve_unique
-from core.mathematics.validity import HoldsForState, HoldsOnInterval, sample_rounds, vanishes
+from core.mathematics.validity import HoldsForState, HoldsOnInterval, sample_rounds, sampled_number, vanishes
 from core.modelo import leer_modelo_comun
 from core.modelo.derived_execution import read_steady_definition
 from core.modelo.equation_workbench import build
@@ -82,6 +82,19 @@ def locate(model, error, stage='admission'):
     for row in error.diagnostics:
         for key, value in defaults.items(): row.setdefault(key, value)
         row.setdefault('terminationReason', row['code'])
+
+
+# Two fingerprints this close are worth an exact comparison. A float coefficient makes two forms of one row
+# differ in the last digit of every sample, so equal keys missed them, and a tolerance here only decides which
+# pairs `vanishes` looks at: that exact test alone says whether two rows are the same (review of 02cdd892, R2).
+_SAMPLE_AGREEMENT = 1e-9
+
+
+def _near(left, right):
+    """Whether two sampled fingerprints agree closely enough for the exact comparison to be worth its cost."""
+    if left is None or right is None:
+        return True                    # a row without a fingerprint is compared against every other row
+    return all(abs(a - b) <= _SAMPLE_AGREEMENT*max(abs(a), abs(b), 1) for a, b in zip(left, right))
 
 
 class SteadySystem(DerivedGraph):
@@ -326,19 +339,19 @@ class SteadySystem(DerivedGraph):
         for _, expression, _ in self.rows:
             atoms |= expression.atoms(sp.Symbol) | expression.atoms(sp.core.function.AppliedUndef)
         rounds = sample_rounds(atoms)
-        groups = {}
-        for index, (_, expression, _) in enumerate(self.rows):
-            try:
-                key = tuple(float(expression.xreplace(values).evalf(40)) for values in rounds)
-            except (ArithmeticError, ValueError, TypeError):
-                key = None              # a row no sample can evaluate is compared exactly against its group
-            groups.setdefault(key, []).append(index)
+        prints = []
+        for _, expression, _ in self.rows:
+            sampled = [sampled_number(expression, point) for point in rounds]
+            # A row that no sample could evaluate -- a denominator that vanishes at a point, a root of a
+            # negative number -- has no fingerprint, and is then compared against every other row. Grouping
+            # those by equal keys put the unevaluable rows in a group of their own, where a duplicate of an
+            # ordinary row could not be seen at all (review of 02cdd892, R2).
+            prints.append(None if any(value is None for value in sampled) else sampled)
         duplicates = set()
-        for indices in groups.values():
-            for position, left in enumerate(indices):
-                for right in indices[position+1:]:
-                    if vanishes(self.rows[left][1] - self.rows[right][1]):
-                        duplicates |= {left, right}
+        for left in range(len(self.rows)):
+            for right in range(left+1, len(self.rows)):
+                if _near(prints[left], prints[right]) and vanishes(self.rows[left][1] - self.rows[right][1]):
+                    duplicates |= {left, right}
         if duplicates:
             self.fail_subset('steady_structure_mismatch', 'Duplicate nonidentity rows cannot be silently removed.',
                              sorted(duplicates), [])

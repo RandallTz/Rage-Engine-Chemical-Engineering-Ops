@@ -365,6 +365,34 @@ class GenericSteadyTests(unittest.TestCase):
         self.rejection('steady_constraint_conflict', polynomial_case(('u-v', 'u-v-1')))
         self.rejection('steady_unsupported_structure', polynomial_case(('u^(1/2)',), ('u',), (1,), ((.1, 4),)))
 
+    def test_a_duplicate_row_is_refused_in_every_form_it_is_written(self):
+        """Review R2: a duplicate row must be seen whatever the sample points say about the two forms.
+
+        The rows are found by sampling and then compared exactly. Two traps: a float coefficient makes the two
+        forms differ in the last digit of every sample, and a denominator that vanishes at a sample leaves the
+        row without a value at all. Both made a duplicate invisible, and one needs more than sixteen unknowns,
+        which is when the sample values used to repeat themselves.
+        """
+        for rows in (('(u^2-v^2)/(u+v)', 'u-v'), ('0.1*u*v+0.2*v', 'v*(0.1*u+0.2)'),
+                     ('(u-v)^2*(u+1)/(u-v)', '(u-v)*(u+1)')):
+            self.rejection('steady_structure_mismatch', polynomial_case(rows, seed=(1.3, .7)))
+        names = tuple('a%02d' % i for i in range(18))
+        tail = '+'.join(names[1:])
+        rows = ('(a00^2-a17^2)/(a00-a17)+' + tail, 'a00+a17+' + tail) + tuple('%s-%d-a00' % (names[i], i) for i in range(2, 18))
+        case = polynomial_case(rows, names, tuple(1+.1*i for i in range(18)), ((-100, 100),)*18)
+        self.rejection('steady_structure_mismatch', case)
+        # And two rows that are not the same row are still two rows, however close their samples are: the
+        # tolerance only decides which pairs are compared exactly, and that exact test alone says they are one.
+        from core.compilador.steady import _near
+        from core.mathematics.validity import sample_rounds, sampled_number, vanishes
+        u, v = sp.symbols('u v', positive=True)
+        left, right = u - v, u - v + sp.Float('1e-11')*u
+        points = sample_rounds({u, v})
+        self.assertTrue(_near([sampled_number(left, point) for point in points],
+                              [sampled_number(right, point) for point in points]))
+        self.assertFalse(vanishes(left - right))
+        SteadySystem(polynomial_case(('u-v', '2*u-2*v')))
+
     def test_derivative_class_and_unaccounted_constraint(self):
         for order in (1, 2):
             self.rejection('steady_unsupported_structure', polynomial_case(('u^2-1',), ('u',), (1,), ((.1, 4),), derivative_order=order))

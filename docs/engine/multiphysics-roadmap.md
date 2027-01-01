@@ -1477,6 +1477,45 @@ with S the glucose and P the ethanol concentration. `Ks` = 0.48 kg/m³ and `Ki` 
    - **N7, the editor showed a datum that version 3 does not use.** The "Reacting volume" selector was hidden for version 2 only; version 3 uses the same dynamic control volume, and now shows the same note.
    - **N8, the steady limits of the unit.** Data far from the published ones stop the Newton in its line search rather than converging (a maximum rate at a tenth of the published value, or near zero). The dynamic run reaches those states; the steady solve does not, and the catalog entry says so.
 
+**The third round, on commit `02cdd892` (1 January 2027).** The reviewer accepted N1 to N8 and found three
+repairs of them incomplete, plus one defect of the Engine that the column's session had met:
+
+   - **R1, the zero test still sent a nonzero rate to the exact `cancel`.** The sample points are ratios of
+     small primes, so the sampled temperature is a few kelvin and every `exp(-E/RT)` of an Arrhenius rate is
+     around 1e-9000. `float()` underflows that to 0.0, and the floor `max(sizes + [1.0])` compared it against
+     one, so every sample of a perfectly nonzero rate looked like a zero and the exact test was reached, where
+     a 47-operation rate did not finish in 240 s. The comparison is now against the largest term of the sum,
+     with no floor, in SymPy numbers throughout (`sampled_number`), and the same numbers are the fingerprint of
+     a residual row. The reviewer's own blow-up document and the pure Arrhenius rate of a closed reacting
+     volume are both refused at the first point, with `cancel` forbidden by the test.
+   - **R2, a duplicate row could be missed.** Two traps, each its own regression: the table of sixteen primes
+     repeated itself, so atoms 0 and 16 of a system with more than sixteen unknowns were sampled alike and a
+     denominator that cancels between them left the row with no value at all; and a float coefficient makes two
+     forms of one row differ in the last digit of every sample. Grouping by equal keys missed both. Every atom
+     of a round now gets its own pair of primes, a row without a value is compared against every other row, and
+     the rows are paired by a tolerance and then decided by the exact `vanishes` of their difference, which
+     alone says that two rows are one. An exact duplicate is refused with `steady_structure_mismatch` as
+     before, and two rows that merely sample closely stay two rows.
+   - **R4, the published order of the flow-law notices followed the hash seed.** The notices are found by
+     walking the inputs of a quantity, which are a set, so the splitter's dynamic report listed them in a
+     different order under `PYTHONHASHSEED=2`. The walk is ordered and the published list is sorted by owner,
+     row, code and message. No published unit stores that list -- it is computed when the template is loaded --
+     so no stored document changes; the order inside the report does change, and it is stable now under every
+     seed tried.
+   - **V1, two vapour phases lost an amount.** `PackageClosure._equilibrium` refused two liquid phases but
+     admitted two vapours, and then wrote them into the same per-phase slot, keeping only the last: the column
+     found a near-pure stage at 373.16 K where the package returned two vapours of one composition, 12.9 and
+     148.8 mol. Two vapours that agree in composition and in their molar properties are one phase the package
+     returned in two pieces, and their amounts are added, so the holdups, the outlets and the integration in
+     time all see the whole amount; two that really differ are refused exactly as two liquids are. A test in
+     `tests/test_demo01_flash.py` splits a real vapour in two halves and requires the published vector to be
+     unchanged, then perturbs one half and requires the refusal.
+
+`tests/test_published_templates.py` stays red until the fermenter is published, and `verificar_demo02_app_flow.mjs`
+needs a backend that is not running in this worktree. `verificar_inverse_steady.mjs` (108 checks) and
+`verificar_model_assessment.mjs` both pass here, so their failures in the reviewer's archive copy were missing
+generated files.
+
 **The unit itself, authored and solved (31 December 2026, branch `claude/fermenter-unit-542887`).** With the four gaps closed, the fermenter is the two-phase package volume of Demo 0.2 with a reaction in its liquid, authored through the same shared operations (`tests/fermenter_unit.py`, which is the deduction, the frozen document and the independent reference; `tests/test_fermenter_unit.py`, the checks; the catalog entry `fermenter-glucose-ethanol` in `tools/templates/units.py`). One reaction `C6H12O6 -> 2 C2H5OH + 2 CO2` of order zero in mass action, with the two declared factors of kinetic version 3: the saturation factor on the sugar, with substrate inhibition, and the linear product factor on the ethanol. Water is a component of the volume with a zero stoichiometric coefficient.
 
 At the published default (0.5 kg/s of a 15 % w/w mash at 303.15 K, 101.325 kPa, a cooling duty of −26 kW, a vapour withdrawal of 0.5 s⁻¹ and a 20 m² vessel) the steady state of the real service is: 304.8 K, a holdup of 1166.7 kg of ethanol, 15 128.6 kg of water, 373.8 kg of sugar and 18.7 kg of dissolved carbon dioxide, a beer outlet of 0.4679 kg/s at 6.99 % w/w ethanol, and 86 % of the sugar converted. The independent SciPy solution of the same balances, written in the same file outside the graph, agrees to the tolerances of `test_the_steady_state_agrees_with_an_independent_scipy_solution`; its own residual is below 1e-9. The vapour holds 1.46 mol, 0.22 % of the volume of the region.

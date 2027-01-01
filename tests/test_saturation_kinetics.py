@@ -612,3 +612,57 @@ def test_a_second_law_of_the_same_change_is_not_a_reverse_pair(base):
     same = entry['reactions'][1]
     same['stoichiometry'] = {c: str(-sp.Rational(v)) for c, v in same['stoichiometry'].items()}
     read_definition(config, model)
+
+
+def no_exact_test(monkeypatch):
+    """Forbid the exact `cancel` inside `vanishes`, and report what reached it."""
+    import sympy
+    from core.mathematics import validity
+
+    def cancel(expression, *arguments, **named):
+        raise AssertionError('the exact test was reached on %d operations' % int(sympy.count_ops(expression)))
+
+    class Proxy:
+        def __getattr__(self, name):
+            return cancel if name == 'cancel' else getattr(sympy, name)
+
+    monkeypatch.setattr(validity, 'sp', Proxy())
+
+
+def net_rate(system):
+    """The sum of the lowered rates of a system, with its data in place, as the solver would see them."""
+    from core.mathematics.constants import si_magnitude
+    rates = [si_magnitude(system._expand(q)).subs(system.parameter_values)
+             for q in system.quantities.values() if str(q).startswith('rate_') and q in system.replacements]
+    assert rates
+    return sum(rates)
+
+
+def test_a_pure_arrhenius_rate_of_a_closed_volume_is_not_the_zero(monkeypatch):
+    """Review R1: such a rate is around 1e-9000 at the sample points, and `float` underflowed it to zero.
+
+    Every term of the sum collapses together, so a floor of one under the comparison called the whole rate a
+    zero and sent it to the exact test. The comparison is against the largest term, with no floor, in SymPy
+    numbers: the rate is refused at the first point and `cancel` is never reached.
+    """
+    from core.compilador.derived import DerivedSystem
+    from core.mathematics.validity import vanishes
+    system = DerivedSystem(frozen_model())
+    rate = net_rate(system)
+    assert rate.has(sp.exp)
+    no_exact_test(monkeypatch)
+    assert vanishes(rate) is False
+
+
+def test_the_net_rate_of_a_saturated_law_beside_a_second_one_is_refused_at_the_samples(monkeypatch):
+    """Reviews H3, N3 and R1 together: the input that exhausted the memory, now decided without the exact test."""
+    import time
+    from core.compilador.derived import DerivedSystem
+    from core.mathematics.validity import vanishes
+    system = DerivedSystem(authored_with_saturation(parallel={'1': 1, '2': 1}))
+    rate = net_rate(system)
+    assert int(sp.count_ops(rate)) >= 40 and rate.has(sp.exp)      # the shape that did not finish in 240 s
+    no_exact_test(monkeypatch)
+    start = time.monotonic()
+    assert vanishes(rate) is False
+    assert time.monotonic() - start < 60

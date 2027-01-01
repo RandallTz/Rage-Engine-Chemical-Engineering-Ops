@@ -122,19 +122,41 @@ def _check(predicate, domains, sets, singleton):
             raise MathematicsError('The validity condition contradicts the recorded interval.')
 
 
-# Distinct small primes: sample points that are admissible for every quantity of a recorded law (positive,
-# neither 0 nor 1, so no declared denominator vanishes at them by construction).
-_SAMPLE_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53)
+# Sample points that are admissible for every quantity of a recorded law: a ratio of two distinct primes, so
+# each one is positive and is neither 0 nor 1, and no declared denominator vanishes at them by construction.
+# Every atom of a round gets its OWN pair of primes: a table of 16 primes repeated itself every 16 atoms, so
+# two atoms of a system with more than 16 of them were sampled alike and a denominator that cancels between
+# them vanished, which made a duplicate row invisible (review of 02cdd892, R2).
 _SAMPLE_POINTS = 8
+_SAMPLE_PRECISION = 40
+# A float coefficient is not the decimal it is written as, so a sum that cancels exactly in the decimals
+# leaves about 1e-17 of the largest term behind. Below this ratio the samples decide nothing and the exact
+# test has the word; above it the expression is not the zero (review of 02cdd892, R1).
+_SAMPLE_FLOOR = sp.Float('1e-14', _SAMPLE_PRECISION)
 
 
 def _sampled(expression, atoms, round_):
     values = {}
     for position, atom in enumerate(atoms):
-        over = _SAMPLE_PRIMES[(position + 7*round_) % len(_SAMPLE_PRIMES)]
-        under = _SAMPLE_PRIMES[(position + 11*round_ + 3) % len(_SAMPLE_PRIMES)]
-        values[atom] = sp.Rational(over, under if under != over else under + 2)
+        values[atom] = sp.Rational(sp.prime(2 + 2*position + round_), sp.prime(3 + 2*position + 3*round_))
     return values
+
+
+def sampled_number(expression, values):
+    """`expression` at one sample point as a SymPy number, or None where it has none there.
+
+    Never through `float`: an Arrhenius rate at a sampled temperature of a few kelvin is around 1e-9000, which
+    underflows to 0.0 and made every sample of a perfectly nonzero rate look like a zero (review of 02cdd892,
+    R1). A point the expression has no value at -- a pole, a negative root -- returns None, and a caller that
+    compares expressions with one another must treat that as "unknown", never as a value of its own.
+    """
+    try:
+        value = expression.xreplace(values).evalf(_SAMPLE_PRECISION)
+    except (ArithmeticError, ValueError, TypeError):
+        return None
+    if not (value.is_number and value.is_real and value.is_finite):
+        return None
+    return value
 
 
 def vanishes(expression):
@@ -157,16 +179,15 @@ def vanishes(expression):
     terms = expression.as_ordered_terms() if expression.is_Add else [expression]
     for round_ in range(_SAMPLE_POINTS):
         values = _sampled(expression, atoms, round_)
-        try:
-            total = expression.xreplace(values).evalf(40)
-            sizes = [abs(term.xreplace(values).evalf(40)) for term in terms]
-        except (ArithmeticError, ValueError, TypeError):
+        total = sampled_number(expression, values)
+        sizes = [sampled_number(abs(term), values) for term in terms]
+        if total is None or any(size is None for size in sizes):
             continue
-        if not (total.is_number and total.is_real and total.is_finite) or any(
-                not (size.is_number and size.is_real and size.is_finite) for size in sizes):
-            continue
-        scale = max([float(size) for size in sizes] + [1.0])
-        if abs(float(total)) > 1e-30*scale:
+        # Against the largest term of the sum, and with no floor under it: the terms of an Arrhenius rate are
+        # all around 1e-9000 at a sampled temperature of a few kelvin, and a floor of one called every such
+        # rate a zero and sent it to the exact test, where it did not finish (review of 02cdd892, R1).
+        largest = max(sizes)
+        if abs(total) > _SAMPLE_FLOOR*largest:
             return False                      # a point where it does not vanish: proved not zero
     # Every sample vanished, or none could be evaluated: the exact test decides, and it is reached only here.
     return bool(sp.cancel(expression) == 0)

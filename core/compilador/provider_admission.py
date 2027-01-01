@@ -343,7 +343,7 @@ class Path:
             if q not in self.flows and inputs & self.flows:
                 recorded = [p for p in (q, *sorted(inputs, key=str)) if (p == q or p in self.flows or laws.follows(p)) and any(premise.quantity == p for premise in self.system.graph.domains.values())]
                 self._notice('range' if recorded else 'law', laws.row(q) or self.balance, [term, *(recorded[:1])])
-            pending.extend(p for p in inputs if p not in self.flows)
+            pending.extend(sorted((p for p in inputs if p not in self.flows), key=str, reverse=True))
 
     def _notice(self, kind, row, quantities):
         entry = {'code': 'flow_law_range', 'kind': kind, 'ownerId': self.path, 'equationId': row, 'quantities': list(dict.fromkeys(str(q) for q in quantities))}
@@ -370,6 +370,10 @@ def notices(system):
         names = names if entry['kind'] == 'range' else sorted(names)
         text = NOTICES[entry['kind']].format(path=entry['ownerId'], row=entry['equationId'], q=names[0] if entry['kind'] == 'range' else ', '.join(names), on=names[-1])
         found.append({'code': entry['code'], 'ownerId': entry['ownerId'], 'equationId': entry['equationId'], 'message': text})
+    # The notices of one path are found by walking the inputs of its quantities, and the published order must
+    # not depend on the order that walk happens to take: it followed the hash seed of the process, so the same
+    # document published two different reports in two runs (review of 02cdd892, R4).
+    found.sort(key=lambda row: (row['ownerId'], row['equationId'] or '', row['code'], row['message']))
     for stream, owner in getattr(system, 'unverified_streams', ()):
         found.append({'code': 'stream_state_unverified', 'ownerId': owner, 'equationId': None, 'message':
                       f'Stream {stream} of volume {owner} has no declared exterior state and no donor with a thermodynamic package. '
