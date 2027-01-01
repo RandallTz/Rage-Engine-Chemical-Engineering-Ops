@@ -128,6 +128,25 @@ class PackagePhase:
         # that record, converted to the mole-fraction standard state of the packages (core.catalogo), because it
         # has no ideal-gas state for `formation_reference` to read. Every other species keeps its route unchanged.
         acuosos = {c: r for c in self.cas if (r := formacion_acuosa(c)) is not None}
+        # F8c repair M1 (1 January 2027). The aqueous record is tabulated at INFINITE DILUTION: it is the
+        # standard state of this package only where the package gives the species an activity coefficient of
+        # exactly one at every composition, so that mu = mu^0 + RT ln x with mu^0 the converted record. The
+        # first version applied it to every package, and the review measured the damage: in
+        # `unifac-dortmund-public` D-glucose has ln gamma -> 5.47 at infinite dilution in water, so the
+        # potential came out 9.5 kJ/mol away from the solutes package, silently, with no flag and no refusal.
+        # A package that does not treat the species as an ideal solute is refused here instead. `mezcla-ideal`
+        # and `ideal-gas-henry` do (g^E = 0), and so does the solute side of `unifac-dortmund-solutes`; the
+        # UNIFAC packages do not, even though `catalogo.faltantes` admits the species into them.
+        no_ideales = [c for i, c in enumerate(self.cas)
+                      if c in acuosos and not sistema.soluto_ideal(i)]
+        if no_ideales:
+            raise ChemicalEquilibriumError(
+                "AQUEOUS_SOLUTE_NOT_IDEAL",
+                f"{', '.join(no_ideales)} is anchored on an aqueous formation record, which is defined at "
+                f"infinite dilution, but package {sistema.paquete.id} gives it an activity coefficient that is "
+                "not one: the record is not its standard state there. Use a package that treats it as an ideal "
+                "solute, such as 'unifac-dortmund-solutes' or 'mezcla-ideal'.",
+                cas=no_ideales, anchor=anchor)
         refs = [acuosos[c] if c in acuosos else formation_reference(c, source) for c in self.cas]
         self.Hf = np.array([r[0] for r in refs])
         self.S0 = np.array([r[1] for r in refs])
