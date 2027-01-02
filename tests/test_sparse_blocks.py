@@ -142,6 +142,13 @@ def test_a_probe_that_crosses_a_phase_boundary_is_shortened():
     assert at[0] == pytest.approx((1/5.6e3 + 1/5.6e5)/2)
 
 
+def test_rounding_that_looks_like_a_bend_does_not_erase_the_slope():
+    """(1e9 + x) - 1e9 rounds to steps of 1.2e-7: at a tenth of the probe its change is exactly zero, which is smooth."""
+    from core.solvers.centered import centered
+    evaluate = lambda z: np.array([(1e9+z[0])-1e9])
+    assert centered(evaluate, np.array([.3]), 0, 1e-6, evaluate([.3]), np.ones(1))[0] == pytest.approx(1., rel=.05)
+
+
 def test_the_three_steady_jacobians_read_the_slope_of_the_phase_that_is_there():
     """Sparse closure blocks, a connected system and a single volume take their probes from the same function."""
     x, c, t = sp.Symbol('x'), sp.Symbol('c'), sp.Symbol('t')
