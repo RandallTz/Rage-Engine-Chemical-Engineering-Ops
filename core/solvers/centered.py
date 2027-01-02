@@ -2,10 +2,16 @@
 
 A probe may cross a phase boundary of a package closure. The total condenser of a column keeps its liquid 0.1 K below
 the boiling point, so a probe of its enthalpy of 1e-6 times a large declared scale boils it, and the centered
-difference then averages the slope of the liquid with that of the boiling mixture. Newton still reaches the root with
-such a Jacobian, because the root is where the residual is zero, but the regularity test of `nonlinear` compares the
-Jacobian with the residual and may reject a regular root (found on 1 January 2027: a certified column of three stages
-was refused, and others passed by chance).
+difference then averages the slope of the liquid with that of the boiling mixture. The regularity test of `nonlinear`
+compares the Jacobian with the residual and may then reject a regular root (found on 1 January 2027: a certified column
+of three stages was refused, and others passed by chance).
+
+Only the verdicts on a root read the slope of its own phase (`centered`). The Newton search keeps the average
+(`averaged`): an iterate that stops beside the boundary crosses it with the average, and stays there with the slope of
+one side (three range ends of the flash drum stopped converging when the search also read `centered`).
+
+Limit: where two phases give slopes of opposite sign there are two roots, one on each side of the boundary. Each is regular
+in its own phase, so one of them is accepted as a local root, and the search seldom finds the other when it is very near.
 """
 import numpy as np
 
@@ -17,6 +23,14 @@ def bends(here, above, below, size):
     cent of the larger one, and by more than rounding (1e-13 of `size`, the scale of each row, and of the value)."""
     change = np.maximum(np.abs(above-here), np.abs(here-below))
     return bool(np.any(np.abs(above-2*here+below) > .01*change + 1e-13*(size+np.abs(here))))
+
+
+def averaged(evaluate, point, index, step):
+    """The central difference with the given probe, whatever it crosses."""
+    up, down = np.array(point, dtype=float), np.array(point, dtype=float)
+    up[index] += step
+    down[index] -= step
+    return (np.asarray(evaluate(up))-np.asarray(evaluate(down)))/(2*step)
 
 
 def centered(evaluate, point, index, step, here, size=0.):

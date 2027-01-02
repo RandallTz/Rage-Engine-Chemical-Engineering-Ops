@@ -311,7 +311,9 @@ def row_errors(evaluate, z, segment, rows, jacobian, floor):
 
 def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
           residual_tolerance=1e-10, step_tolerance=1e-12, max_iterations=30,
-          max_backtracks=20, admissible=None, linear_solver='dense'):
+          max_backtracks=20, admissible=None, linear_solver='dense', root_jacobian=None):
+    # ``root_jacobian`` judges the regularity of the accepted root; the search reads ``jacobian`` (see ``centered``).
+    root_jacobian = root_jacobian or jacobian
     seed = np.asarray(seed, dtype=float)
     bounds = np.asarray(bounds, dtype=float)
     xs = np.asarray(variable_scales, dtype=float)
@@ -472,7 +474,7 @@ def solve(residual, jacobian, seed, bounds, variable_scales, residual_scales, *,
             return value if value.shape == (n,) and np.all(np.isfinite(value)) else None
 
         def scaled_jacobian(point):
-            matrix = jacobian(point)
+            matrix = root_jacobian(point)
             matrix = matrix.toarray() if hasattr(matrix, 'toarray') else np.asarray(matrix, dtype=float)
             matrix = matrix * xs[None, :] / rs[:, None]
             if not np.all(np.isfinite(matrix)):

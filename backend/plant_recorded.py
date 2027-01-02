@@ -130,7 +130,8 @@ class Reactor:
             try:
                 root = solve(lambda y: system.residual(y) + change, system.jacobian, seed, system.bounds, system.scales, system.residual_scales,
                              admissible=system.admissible, residual_tolerance=settings['residualTolerance'], step_tolerance=settings['stepTolerance'],
-                             max_iterations=settings['maxIterations'], max_backtracks=settings['maxBacktracks'], linear_solver=system.linear_policy['selected'])[0]
+                             max_iterations=settings['maxIterations'], max_backtracks=settings['maxBacktracks'], linear_solver=system.linear_policy['selected'],
+                             root_jacobian=system.phase_jacobian)[0]
                 break
             except (NonlinearError, ValueError, ArithmeticError):
                 continue

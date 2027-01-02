@@ -9,7 +9,7 @@ import sympy as sp
 
 from core.modelo.steady_transform import prepare_steady_transform
 from core.solvers import Detencion
-from core.solvers.centered import centered
+from core.solvers.centered import averaged, centered
 from core.solvers.nonlinear import solve, NonlinearError
 from .indexed_network import IndexedDerivedSystem, _failure
 from .rotor_admission import rigid_rotors
@@ -83,22 +83,27 @@ class IndexedSteadySystem:
             # A failed probe is not a replacement for the primary seed solve.
             raise ValueError(str(error)) from error
 
-    def jacobian(self, values, *, columns=None):
+    def phase_jacobian(self, values, columns=None):
+        """The Jacobian that judges a root: each slope is taken inside the phase that is there."""
+        return self.jacobian(values, columns=columns, within_phase=True)
+
+    def jacobian(self, values, *, columns=None, within_phase=False):
         count = len(self.scales) if columns is None else columns
         if self.linear_policy['selected'] == 'sparse':
             try:
-                return self.dynamic.block_jacobian(0., self.state(values))[self.indices, :][:, self.indices[:count]]
+                return self.dynamic.block_jacobian(0., self.state(values), within_phase)[self.indices, :][:, self.indices[:count]]
             except Detencion as error:
                 raise ValueError(str(error)) from error
         # Independent dense reference: perturb the global residual, preserving
         # the established finite-difference step and physical variable scales.
         columns = []
-        base = self.residual(values)
+        base = self.residual(values) if within_phase else None
         for j, scale in enumerate(self.scales[:count]):
             step = 1e-6 * max(abs(values[j]), scale)
             lower, upper = self.bounds[j]
             if values[j]-step >= lower and values[j]+step <= upper:
-                column = centered(self.residual, values, j, step, base, self.residual_scales)
+                column = (centered(self.residual, values, j, step, base, self.residual_scales) if within_phase
+                          else averaged(self.residual, values, j, step))
             else:
                 up, down = np.asarray(values).copy(), np.asarray(values).copy()
                 # Second-order inward stencil at a declared bound. Never
@@ -108,6 +113,8 @@ class IndexedSteadySystem:
                 step = min(step, room/2)
                 if step <= 0 or values[j]+direction*step == values[j]:
                     raise ValueError('No representable Jacobian perturbation inside the declared bounds.')
+                if base is None:
+                    base = self.residual(values)
                 up[j] += direction*step
                 down[j] += direction*2*step
                 column = direction*(-3*base + 4*self.residual(up) - self.residual(down))/(2*step)
@@ -186,7 +193,8 @@ class IndexedSteadySystem:
             max_backtracks=settings['maxBacktracks'], linear_solver=self.linear_policy['selected'])
         try:
             root, evidence = solve(self.residual, self.jacobian, self.seed, self.bounds,
-                self.scales, self.residual_scales, admissible=self.admissible, **options)
+                self.scales, self.residual_scales, admissible=self.admissible,
+                root_jacobian=self.phase_jacobian, **options)
         except NonlinearError as initial_failure:
             eligible = ('nonlinear_domain', 'nonlinear_line_search', 'nonlinear_iteration_limit',
                         'nonlinear_stagnation', 'nonlinear_nonfinite')
@@ -229,7 +237,8 @@ class IndexedSteadySystem:
                     partial, detail = solve(lambda values:self.residual(complete(values))[:size],
                         lambda values:self.jacobian(complete(values), columns=size)[:size, :],
                         current[:size], self.bounds[:size], self.scales[:size], self.residual_scales[:size],
-                        admissible=lambda values:self.admissible(complete(values)), **options)
+                        admissible=lambda values:self.admissible(complete(values)),
+                        root_jacobian=lambda values:self.phase_jacobian(complete(values), columns=size)[:size, :], **options)
                 except NonlinearError as error:
                     error.diagnostic['continuation'] = {'version':1, 'method':'increasing_stage_count',
                         'failedCount':count, 'completedCounts':[s['count'] for s in steps],
@@ -267,7 +276,7 @@ class IndexedSteadySystem:
                     raise _failure('index_network_certificate', 'The stationary stage closure did not pass its certificate.',
                                    'indexSet.stages.'+str(j+1)+'.'+closure.owner)
         if self.rotors:
-            evidence = {**evidence, 'stability': assess(self.jacobian(root), self.scales, self._names())}
+            evidence = {**evidence, 'stability': assess(self.phase_jacobian(root), self.scales, self._names())}
         if self.invariant_records:
             evidence = {**evidence, 'connectedInvariants': [dict(row) for row in self.invariant_records]}
         return root, {**evidence, 'networkJacobian': {

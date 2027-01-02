@@ -4,7 +4,7 @@ from functools import cached_property
 import numpy as np
 import sympy as sp
 from core.mathematics.numeric_lowering import lambdify_numeric
-from core.solvers.centered import centered
+from core.solvers.centered import averaged, centered
 from scipy.sparse import csc_matrix, issparse
 from scipy.sparse.linalg import splu, LinearOperator, svds
 
@@ -71,7 +71,8 @@ class ExpressionJacobian:
         return lambdify_numeric(list(self._pending[:3]),
             [e for _, _, e in self.direct+self.indirect], modules='numpy', cse=True)
 
-    def __call__(self, time, state):
+    def __call__(self, time, state, within_phase=False):
+        """The Jacobian; `within_phase` takes each closure slope inside the phase of `state` (see `centered`)."""
         state = np.asarray(state, dtype=float)
         values = []
         blocks = []
@@ -86,7 +87,7 @@ class ExpressionJacobian:
             self.closure_blocks += 1
             for column in sorted(columns):
                 step = 1e-6 * max(abs(state[column]), self.scales[column])
-                derivative = centered(probe, state, column, step, here)
+                derivative = centered(probe, state, column, step, here) if within_phase else averaged(probe, state, column, step)
                 if derivative.shape != (len(outputs),) or not np.all(np.isfinite(derivative)):
                     raise ValueError('Nonfinite closure Jacobian block or incompatible shape.')
                 blocks.extend((offset+k, column, value) for k, value in enumerate(derivative) if value != 0)

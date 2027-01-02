@@ -153,18 +153,23 @@ def test_the_three_steady_jacobians_read_the_slope_of_the_phase_that_is_there():
     """Sparse closure blocks, a connected system and a single volume take their probes from the same function."""
     x, c, t = sp.Symbol('x'), sp.Symbol('c'), sp.Symbol('t')
     jac = ExpressionJacobian([c], [x], t, [1e9], [([c], {0}, lambda time, state: np.array([_boiling(state[0])]))], requested='sparse')
-    assert jac(0, np.zeros(1)).toarray()[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)
+    assert jac(0, np.zeros(1), True).toarray()[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)
     assert jac.closure_probes == 4
+    average = (_boiling(1e3)-_boiling(-1e3))/2e3  # the search keeps the average, which crosses the boundary
+    assert jac(0, np.zeros(1)).toarray()[0, 0] == average
 
     from types import SimpleNamespace
     from core.compilador.indexed_steady import IndexedSteadySystem
     residual = lambda values: np.array([_boiling(values[0])])
     connected = SimpleNamespace(linear_policy={'selected': 'dense'}, scales=np.array([1e9]), residual_scales=np.ones(1),
                                 bounds=np.array([[-1e12, 1e12]]), residual=residual)
-    assert IndexedSteadySystem.jacobian(connected, np.zeros(1))[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)
+    assert IndexedSteadySystem.jacobian(connected, np.zeros(1), within_phase=True)[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)
+
+    assert IndexedSteadySystem.jacobian(connected, np.zeros(1))[0, 0] == average
 
     from core.compilador.steady import SteadySystem
     single = SimpleNamespace(closures=SimpleNamespace(symbols=[c], vector=lambda values: residual(values)), symbols=[x],
                              scales=[1e9], residual_scales=[1.], bounds=[(-1e12, 1e12)])
     _, jacobian = SteadySystem._closure_residual(single, [c])
-    assert jacobian([0.])[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)
+    assert jacobian([0.], True)[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)
+    assert jacobian([0.])[0, 0] == average

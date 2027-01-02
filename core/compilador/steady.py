@@ -18,7 +18,7 @@ from core.modelo.derived_execution import read_steady_definition
 from core.modelo.equation_workbench import build
 from core.resultados import conjunto, serie
 from core.solvers import nonlinear
-from core.solvers.centered import centered
+from core.solvers.centered import averaged, centered
 from .constraint_diagnostics import annotate, conflicting_rows, explain_singular, structural_blocks
 from .derived_graph import DerivedGraph, LoweringError, source_signature
 
@@ -437,19 +437,21 @@ class SteadySystem(DerivedGraph):
         function = lambdify_numeric([self.symbols, closures.symbols], expressions, modules='numpy', cse=True)
         def residual(values):
             return np.asarray(function(np.asarray(values, dtype=float), closures.vector(values)), dtype=float)
-        def jacobian(values):
+        def jacobian(values, within_phase=False):
             values = np.asarray(values, dtype=float); columns = []
-            base = residual(values)
+            base = residual(values) if within_phase else None
             def column_for(j, step):
+                nonlocal base
                 lower, upper = self.bounds[j]
                 if values[j]-step >= lower and values[j]+step <= upper:
-                    return centered(residual, values, j, step, base, self.residual_scales)
+                    return centered(residual, values, j, step, base, self.residual_scales) if within_phase else averaged(residual, values, j, step)
                 up, down = values.copy(), values.copy()
                 direction = 1 if upper-values[j] >= values[j]-lower else -1
                 room = upper-values[j] if direction == 1 else values[j]-lower
                 step = min(step,room/2)
                 if step<=0 or values[j]+direction*step==values[j]:
                     raise ValueError('No representable Jacobian perturbation inside the declared bounds.')
+                if base is None: base = residual(values)
                 up[j] += direction*step;down[j] += direction*2*step
                 return direction*(-3*base+4*residual(up)-residual(down))/(2*step)
             for j, scale in enumerate(self.scales):
@@ -917,12 +919,19 @@ class SteadySystem(DerivedGraph):
                 run_report['scope'] += ' Explicit verification override: '+linear_solver+'.'
             jacobian = (self.jacobian if linear_solver is None else self.dense_jacobian) if selected_solver == 'dense' else lambda values: self.block_jacobian(0., values)
             self.block_jacobian.policy['selected'] = selected_solver
+            # The verdicts on the root read each package slope inside the phase that is there; the search does not (`centered`).
+            at_root = jacobian
+            if selected_solver == 'sparse':
+                at_root = lambda values: self.block_jacobian(0., values, True)
+            elif self.closures and jacobian is self.dense_jacobian:
+                at_root = lambda values: self.dense_jacobian(values, True)
             root, detail = nonlinear.solve(self.residual, jacobian, self.seed, self.bounds, self.scales,
                 self.residual_scales, residual_tolerance=self.config['residualTolerance'], step_tolerance=self.config['stepTolerance'],
-                max_iterations=self.config['maxIterations'], max_backtracks=self.config['maxBacktracks'], admissible=self.admissible, linear_solver=selected_solver)
+                max_iterations=self.config['maxIterations'], max_backtracks=self.config['maxBacktracks'], admissible=self.admissible, linear_solver=selected_solver,
+                root_jacobian=at_root)
             residuals, checks, substitutions = self.final_check(root)
             from core.solvers.sparse_blocks import factor_step
-            _, _, smallest = factor_step(jacobian(root), np.zeros(len(root)), np.asarray(self.scales), np.asarray(self.residual_scales), selected_solver)
+            _, _, smallest = factor_step(at_root(root), np.zeros(len(root)), np.asarray(self.scales), np.asarray(self.residual_scales), selected_solver)
             evidence = {'version': 1, 'verdict': 'local_regular_root', 'globalUniqueness': 'not_proved',
                 'method': 'damped_newton', 'sourceSignature': self.report['sourceSignature'],
                 'formulationSignature': self.report['formulationSignature'], 'dataSignature': self.report['dataSignature'],
@@ -935,7 +944,7 @@ class SteadySystem(DerivedGraph):
                 'initialResidualNorm': float(np.max(np.abs(self.residual(self.seed))/self.residual_scales)),
                 'scope': 'Iteration/backtrack counters describe the primary solve; evaluations include attempted probes. completedProbes counts converged probes only; failed probes prove nothing. No dynamic stability or physical certificate.'}
             if self.rotors:
-                message = self._stability(jacobian(root))['message']
+                message = self._stability(at_root(root))['message']
                 evidence['scope'] = evidence['scope'].replace('No dynamic stability or physical certificate.', message+' No physical certificate.')
                 run_report['scope'] += ' '+message
             output = [serie('steady.'+qid, str(q), self._unit(q), [], float(value)) for qid, q, value in zip(self.selection['unknowns'], self.unknowns, root)]
