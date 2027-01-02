@@ -5,7 +5,7 @@
   "review": {
    "publication": "pending"
   },
-  "signature": "2c1b63c90f70541e36df152782e00475ac3b4943442416425f1b047ceec3f92d",
+  "signature": "9700027ec640b0def12c88319d0dec3edf6dcfa130f6d7cb3d1a772301128178",
   "tests": [
    {
     "cases": [
@@ -34,7 +34,7 @@
        "bottomsPurity": 0.0177738,
        "distillatePurity": 0.78792
       },
-      "seconds": 81.4
+      "seconds": 83.3
      },
      {
       "balance": {
@@ -61,7 +61,7 @@
        "bottomsPurity": 0.00719127,
        "distillatePurity": 0.664454
       },
-      "seconds": 53.2
+      "seconds": 58.0
      },
      {
       "balance": {
@@ -88,7 +88,7 @@
        "bottomsPurity": 0.0258602,
        "distillatePurity": 0.858929
       },
-      "seconds": 159.7
+      "seconds": 146.4
      },
      {
       "balance": {
@@ -115,7 +115,7 @@
        "bottomsPurity": 0.501524,
        "distillatePurity": 0.85841
       },
-      "seconds": 112.9
+      "seconds": 115.8
      },
      {
       "balance": {
@@ -142,7 +142,7 @@
        "bottomsPurity": 0.222926,
        "distillatePurity": 0.643681
       },
-      "seconds": 37.1
+      "seconds": 39.1
      },
      {
       "balance": {
@@ -169,7 +169,7 @@
        "bottomsPurity": 0.0379002,
        "distillatePurity": 0.680404
       },
-      "seconds": 49.4
+      "seconds": 48.4
      }
     ],
     "description": "Whole columns solved by the Engine from a drawn plant, against an independent solution of the stage equations: the largest differences of temperature [K], mole fractions, flows (of the feed) and heat duties (relative).",

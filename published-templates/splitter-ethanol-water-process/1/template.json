@@ -587,11 +587,11 @@
   }
  ],
  "certificate": {
-  "date": "2027-01-01",
+  "date": "2027-01-02",
   "deductionSignature": "4f59841db067d3c67d7d5dcbb48487dffbdbfeb25f211b9db7fe5efc6aded0cf",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "6077900c2b0d3311fd1d0887cb7dd6d3937879b62a49a1a038c308ff8913766f",
+   "codeVersion": "3533f468b74b63281c3725d3c98ca91eac7a041b6cc2c01631d763f470cb369e",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -612,9 +612,9 @@
   "fingerprint": "1d4ae4c6192d7afdbc20b8df60831e89170c9796b0718a5317fadae219907281",
   "review": {
    "deduction": "Independent agent review, 30 December 2026: operations, premises and final state equations read for both ethanol-water units; the outlet momentum and valve equations evaluated against a separate formula for all four units. Stirrer power is covered by the premise 'Negligible viscous work'. The valve law is a declared control law, not a balance. Dynamic form not solved separately by the reviewer.",
-   "publication": "Independent agent review, 30 December 2026: operations, premises and final state equations read for both ethanol-water units; the outlet momentum and valve equations evaluated against a separate formula for all four units. Stirrer power is covered by the premise 'Negligible viscous work'. The valve law is a declared control law, not a balance. Dynamic form not solved separately by the reviewer.; certified again with the core of ccfe3770, same content"
+   "publication": "Independent agent review, 30 December 2026: operations, premises and final state equations read for both ethanol-water units; the outlet momentum and valve equations evaluated against a separate formula for all four units. Stirrer power is covered by the premise 'Negligible viscous work'. The valve law is a declared control law, not a balance. Dynamic form not solved separately by the reviewer.; certified again with the core of ccfe3770, same content; certified again with the core of 683d9429, same content"
   },
-  "signature": "5c578875347eeee937795455a2cf40ffff010626f80e73fc3c9121227a75f2c4",
+  "signature": "d8391e924b9d1a02ee61594d664881fc2ac706c85239876a1bddbb709bbb3cd6",
   "tests": [
    {
     "compared": [

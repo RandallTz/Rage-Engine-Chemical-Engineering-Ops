@@ -3,6 +3,7 @@
 The two units are published here without their range tests, because a certificate names the exact code that made it.
 """
 import copy
+import dataclasses
 from pathlib import Path
 import re
 import sys
@@ -252,7 +253,8 @@ def test_one_cause_has_one_message():
 
 @pytest.fixture
 def forgetful(monkeypatch):
-    """The Engine as it is, except that the states from which the package continues are lost after a solution: the first `times` ones."""
+    """The Engine as it is, except that the states from which the package continues are lost after a solution: the first `times` ones.
+    `lose.lost` is true from a loss to the next solution."""
     from core.compilador.indexed_steady import IndexedSteadySystem
     solve = IndexedSteadySystem.solve
 
@@ -260,28 +262,53 @@ def forgetful(monkeypatch):
         left = [times]
 
         def solved(self, **options):
+            lose.lost = False
             answer = solve(self, **options)
             if left[0] > 0:
                 left[0] -= 1
+                lose.lost = True
                 for closure in (c for stage in self.dynamic.stages for c in stage.closures if not c.single):
                     closure.seed = None
                     closure.cache.clear()
             return answer
         monkeypatch.setattr(IndexedSteadySystem, 'solve', solved)
         return left
+    lose.lost = False
     return lose
 
 
-def test_a_vapour_read_in_two_parts_is_not_published(forgetful):
-    """The real package divides the vapour of stage 17 in two equal phases when it is called without a previous state, and the Engine reads the last one:
-    0.2239 kg/s were published instead of 0.2913, without a notice. Review of 07725367."""
+def test_a_vapour_read_in_two_parts_is_not_published(forgetful, monkeypatch):
+    """The package divided the vapour of stage 17 in two equal phases when it was called without a previous state, and the Engine read the last one:
+    0.2239 kg/s were published instead of 0.2913, without a notice. Review of 07725367. The package answers one vapour now, with the same amount, and
+    the Engine joins two equal ones (51f58525), so the division is made here to keep both defences under test."""
+    from core.compilador import derived_closure
     from core.modelo.flowsheet import FlowsheetError
     plant = column_plant.column(**LONG, distillate_purity=(82, 'percent'))
+
+    def right():
+        _, seen, _ = column_plant.solve(plant)
+        top = next(row['massFlow'] for row in seen['streams'] if row['id'] == 'top')
+        assert column_plant.agrees(column_plant.compare(seen, **LONG, distillate=top))
+    close, divided = derived_closure.bridge.close_state, []
+
+    def dividing(*given, seed=None, **options):
+        state = close(*given, seed=seed, **options)
+        vapour = next((p for p in state.phases if p.kind == 'vapor'), None)
+        if not forgetful.lost or seed is not None or vapour is None or not 3e-5 < vapour.x[0] < 1e-4:       # only the vapour of stage 17
+            return state
+        divided.append(vapour.amount)
+        parts = [dataclasses.replace(vapour, id=vapour.id + mark, amount=share * vapour.amount, beta=share * vapour.beta) for mark, share in (('', .23), ('-2', .77))]
+        return dataclasses.replace(state, phases=(*parts, *(p for p in state.phases if p is not vapour)))
+    monkeypatch.setattr(derived_closure.bridge, 'close_state', dividing)
+    forgetful(9)                    # lost always: the parts are joined, and the result is right
+    right()
+    assert divided
+    # The reading of before: both parts stay in the state and only the last one counts. A second solution and the balances are the other defences.
+    monkeypatch.setattr(derived_closure, '_one_piece', lambda state, pieces: dataclasses.replace(
+        state, phases=tuple(dataclasses.replace(p, amount=0., beta=0.) if p in pieces[:-1] else p for p in state.phases)))
     left = forgetful(1)             # lost once: it is solved again from the solution, and published right
-    _, seen, _ = column_plant.solve(plant)
+    right()
     assert left == [0]
-    top = next(row['massFlow'] for row in seen['streams'] if row['id'] == 'top')
-    assert column_plant.agrees(column_plant.compare(seen, **LONG, distillate=top))
     forgetful(9)                    # lost always: refused, with its stage
     with pytest.raises(FlowsheetError, match='balance of .* so the result is not shown') as caught:
         column_plant.solve(plant)

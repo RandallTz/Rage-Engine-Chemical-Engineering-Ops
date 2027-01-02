@@ -1733,6 +1733,15 @@ on the two sides of a phase boundary, closer than about 1e-6 scaled, can be answ
 slope refused it as ill conditioned; and the one-sided stencil at a bound has no protection against a phase boundary inside
 the probe, so such a root can still be refused by chance.
 
+**Units of bound data (2 January 2027, found by the complete run before publishing).** Since the fermenter work a steady
+datum is bound with its unit. Two readers took it for a plain number and refused valid models: the stability verdict of a
+rotor whose inertia is a datum (`_stability`), and the power proof of a rotor whose power is solved by a row with data as
+factors (`rotor_connected.py`). The reverse was older: a steady invariant was bound without its unit, so a denominator
+that adds it to a datum was refused. The three are repaired, each with a test; no result was wrong. The first repair was
+independently accepted, and the other two are those its reviewer proposed and tried. The twelve units and the column were
+certified again with that core. The same run showed that the package no longer divides the vapour of stage 17 of the long
+column: a cold call gives one vapour with the same amount, so the test now makes that division itself.
+
 **The earlier attempt, before the merge (31 December 2026), and the seed defect it found.** `tools/templates/publish.py fermenter-glucose-ethanol` deduces, replays and lowers the unit in 20 s, the loaded unit and the same unit deduced again are identical in every compared row, and **44 of the 46 range ends solve in both the steady and the dynamic form**. No end is inactive, none is unexpectedly stopped. Four ends were refused, two of them for a reason inside the unit and two for a reason inside the engine:
 
 - **Two ends are the unit's own, and its published ranges were narrowed to exclude them.** Below 0.4 kg/s of mash the steady Newton finds no admissible sufficient-decrease step (the residence time lets the ethanol approach the concentration at which the rate stops, and the steady state is very stiff there), and below 8e-4 m² of outlet cross-section the level needed to drive the outlet grows beyond what the Newton reaches from the published initial state. Both bounds are declared with their reason in the catalog entry. They are honest publication bounds, not repairs.
