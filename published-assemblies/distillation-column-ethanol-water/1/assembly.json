@@ -1,18 +1,18 @@
 {
  "certificate": {
-  "date": "2026-12-31",
+  "date": "2027-01-02",
   "fingerprint": "cc87bd4f8ea87195e337566ab415dd1726e827768ec1a29e286e6e3c430b6cd7",
   "review": {
    "publication": "pending"
   },
-  "signature": "fc3fd808da551e9e93b37a4bba92327caff05d48b686e13bec85530379533874",
+  "signature": "2c1b63c90f70541e36df152782e00475ac3b4943442416425f1b047ceec3f92d",
   "tests": [
    {
     "cases": [
      {
       "balance": {
-       "energy": 1.45e-11,
-       "mass": 5.55e-17
+       "energy": 1.67e-14,
+       "mass": 1.11e-16
       },
       "case": {
        "T": 330.0,
@@ -27,19 +27,19 @@
        "flows": 1.04e-11,
        "heat": 3.11e-11,
        "liquid": 1.99e-12,
-       "temperature": 4.92e-11,
+       "temperature": 4.91e-11,
        "vapour": 1.66e-12
       },
       "reference": {
        "bottomsPurity": 0.0177738,
        "distillatePurity": 0.78792
       },
-      "seconds": 80.2
+      "seconds": 81.4
      },
      {
       "balance": {
-       "energy": 8.85e-11,
-       "mass": 1.11e-16
+       "energy": 8.7e-11,
+       "mass": 0.0
       },
       "case": {
        "T": 330.0,
@@ -51,8 +51,8 @@
        "z": 0.05
       },
       "differences": {
-       "flows": 3.15e-11,
-       "heat": 1.44e-11,
+       "flows": 1.54e-11,
+       "heat": 1.37e-11,
        "liquid": 1.13e-11,
        "temperature": 8.96e-10,
        "vapour": 2.99e-11
@@ -61,12 +61,12 @@
        "bottomsPurity": 0.00719127,
        "distillatePurity": 0.664454
       },
-      "seconds": 54.2
+      "seconds": 53.2
      },
      {
       "balance": {
-       "energy": 1.42e-13,
-       "mass": 4.72e-16
+       "energy": 1.42e-14,
+       "mass": 9.16e-16
       },
       "case": {
        "T": 330.0,
@@ -81,19 +81,19 @@
        "flows": 1.63e-11,
        "heat": 3.53e-11,
        "liquid": 4e-12,
-       "temperature": 7.01e-11,
+       "temperature": 6.96e-11,
        "vapour": 3.5e-12
       },
       "reference": {
        "bottomsPurity": 0.0258602,
        "distillatePurity": 0.858929
       },
-      "seconds": 145.7
+      "seconds": 159.7
      },
      {
       "balance": {
-       "energy": 2.84e-13,
-       "mass": 3.24e-16
+       "energy": 4.03e-14,
+       "mass": 1.48e-15
       },
       "case": {
        "T": 340.0,
@@ -107,20 +107,20 @@
       "differences": {
        "flows": 2.25e-11,
        "heat": 2.21e-11,
-       "liquid": 9.09e-13,
-       "temperature": 4.77e-12,
-       "vapour": 4.96e-13
+       "liquid": 9.1e-13,
+       "temperature": 4.72e-12,
+       "vapour": 4.97e-13
       },
       "reference": {
        "bottomsPurity": 0.501524,
        "distillatePurity": 0.85841
       },
-      "seconds": 107.8
+      "seconds": 112.9
      },
      {
       "balance": {
-       "energy": 1.01e-09,
-       "mass": 3.99e-12
+       "energy": 1.97e-10,
+       "mass": 5.05e-12
       },
       "case": {
        "T": 345.0,
@@ -132,22 +132,22 @@
        "z": 0.3
       },
       "differences": {
-       "flows": 1.46e-11,
-       "heat": 8.69e-11,
-       "liquid": 2.69e-12,
-       "temperature": 4.54e-11,
-       "vapour": 1.4e-12
+       "flows": 8.88e-12,
+       "heat": 2.31e-11,
+       "liquid": 3.02e-12,
+       "temperature": 5.11e-11,
+       "vapour": 1.57e-12
       },
       "reference": {
        "bottomsPurity": 0.222926,
        "distillatePurity": 0.643681
       },
-      "seconds": 46.9
+      "seconds": 37.1
      },
      {
       "balance": {
-       "energy": 1.43e-09,
-       "mass": 5.27e-16
+       "energy": 1.35e-09,
+       "mass": 4.16e-16
       },
       "case": {
        "T": 360.7,
@@ -159,17 +159,17 @@
        "z": 0.08
       },
       "differences": {
-       "flows": 1.94e-11,
-       "heat": 6.33e-11,
-       "liquid": 3.27e-12,
-       "temperature": 9.17e-11,
+       "flows": 8.46e-12,
+       "heat": 6.07e-11,
+       "liquid": 3.39e-12,
+       "temperature": 9.21e-11,
        "vapour": 2.55e-12
       },
       "reference": {
        "bottomsPurity": 0.0379002,
        "distillatePurity": 0.680404
       },
-      "seconds": 44.3
+      "seconds": 49.4
      }
     ],
     "description": "Whole columns solved by the Engine from a drawn plant, against an independent solution of the stage equations: the largest differences of temperature [K], mole fractions, flows (of the feed) and heat duties (relative).",

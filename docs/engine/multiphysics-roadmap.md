@@ -1709,6 +1709,30 @@ The duty is 72.64 kJ per mole of sugar, below the 86.9 kJ that this package's re
 leaves 1.68 K above the mash and the vent carries its own enthalpy; the balance above closes with both of those in it.
 The vent is 96.6 % carbon dioxide by mass and carries 1.5 % ethanol, which is what a scrubber would recover.
 
+**Independent acceptance (1 January 2027, `96cad6bd`).** The reviewer accepted the unit with no blocking finding and
+no further change to `core`. The eleven older units were certified again with that core. Notes that stay open, none of
+them blocking: within 1e-8 K of the bubble point the amount of vapour may differ by up to 2.3e-11 of the mixture (the
+earlier Newton solution); the certificate records a stability residual of 0.0 where the text and `tm_min` carry the true
+value; and a result outside the temperature band of the kinetic constants is named in the limits but does not warn by
+itself yet (`core/compilador/result_notices.py`).
+
+**A derivative that crossed the boiling point (1 January 2027, found while certifying the column again).** The steady
+Jacobians probe each unknown by 1e-6 of its declared scale. The total condenser keeps its liquid 0.1 K below the boiling
+point, so the probe of its enthalpy boiled it and the central difference averaged the slopes of two phase sets. Newton
+still reached the root, but the regularity test compared that Jacobian with the residual and accepted or refused the
+root by chance: the three-stage column of the certificate (z = 0.30), solved on 31 December, was refused, also by the
+published 87f7a1c2. `core/solvers/centered.py` now shortens the probe, up to 1000 times, while its two sides disagree,
+and accepts the shorter slope only between the two one-sided slopes of the first probe; the single, the connected and
+the sparse Jacobians share it. Only the verdicts on an accepted root read that slope (`root_jacobian` of
+`core/solvers/nonlinear.py`). The first version, accepted by its review at the default values, also gave it to the Newton
+search, and the certification then refused three range ends of the flash drum: an iterate beside the boiling point stays
+there with the slope of one phase and crosses it with the average. The search is again, bit for bit, the one before this
+change, and the six certified columns agree with the independent column within 1e-9 in every compared profile.
+Independently reviewed and accepted the same day: no smooth double root is accepted that was refused before. Limits: two roots
+on the two sides of a phase boundary, closer than about 1e-6 scaled, can be answered with one local root where the average
+slope refused it as ill conditioned; and the one-sided stencil at a bound has no protection against a phase boundary inside
+the probe, so such a root can still be refused by chance.
+
 **The earlier attempt, before the merge (31 December 2026), and the seed defect it found.** `tools/templates/publish.py fermenter-glucose-ethanol` deduces, replays and lowers the unit in 20 s, the loaded unit and the same unit deduced again are identical in every compared row, and **44 of the 46 range ends solve in both the steady and the dynamic form**. No end is inactive, none is unexpectedly stopped. Four ends were refused, two of them for a reason inside the unit and two for a reason inside the engine:
 
 - **Two ends are the unit's own, and its published ranges were narrowed to exclude them.** Below 0.4 kg/s of mash the steady Newton finds no admissible sufficient-decrease step (the residence time lets the ethanol approach the concentration at which the rate stops, and the steady state is very stiff there), and below 8e-4 m² of outlet cross-section the level needed to drive the outlet grows beyond what the Newton reaches from the published initial state. Both bounds are declared with their reason in the catalog entry. They are honest publication bounds, not repairs.

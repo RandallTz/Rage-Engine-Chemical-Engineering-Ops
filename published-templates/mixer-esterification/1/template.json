@@ -402,11 +402,11 @@
   }
  ],
  "certificate": {
-  "date": "2026-12-31",
+  "date": "2027-01-01",
   "deductionSignature": "6b9534c1e55c279ae7fdefff62c01c22683650b91035fe4af7dbbe81cf6d7cfc",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "b62b43086126b22e5b19bc8f2a5eb940203d19cbb5a543d7ed280284143a1cda",
+   "codeVersion": "6077900c2b0d3311fd1d0887cb7dd6d3937879b62a49a1a038c308ff8913766f",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -427,9 +427,9 @@
   "fingerprint": "ef82021d36fc01736bd39b70e17f32f577d84b9dd649d79e37fada0a1497b282",
   "review": {
    "deduction": "Independent agent review, 30 December 2026: operations, premises and final state equations read for both ethanol-water units; the outlet momentum and valve equations evaluated against a separate formula for all four units. Stirrer power is covered by the premise 'Negligible viscous work'. The valve law is a declared control law, not a balance. Dynamic form not solved separately by the reviewer.",
-   "publication": "steady plants with these units, about 40 with recycle, compared with a separate simulator by the independent review of 638c978 (30 December 2026), which found no wrong value; certified again with the core of 493b695e, same content; certified again with the core of ad65a9fa, same content; certified again with the core of 356eb412, same content"
+   "publication": "Independent agent review, 30 December 2026: operations, premises and final state equations read for both ethanol-water units; the outlet momentum and valve equations evaluated against a separate formula for all four units. Stirrer power is covered by the premise 'Negligible viscous work'. The valve law is a declared control law, not a balance. Dynamic form not solved separately by the reviewer.; certified again with the core of ccfe3770, same content"
   },
-  "signature": "33654096dceb1373ec9864936b0baa86be37d06b4af81ad2272c2d42afa860b8",
+  "signature": "6305c665c5ff04f18202bdf5588bfecc292b605e0974e186849ed43d3849345c",
   "tests": [
    {
     "compared": [

@@ -417,11 +417,11 @@
   }
  ],
  "certificate": {
-  "date": "2026-12-31",
+  "date": "2027-01-01",
   "deductionSignature": "29a29350db6e800c4d9fae49ccd72713f5bcac252cbe4beaa62e052417cabd2d",
   "environment": {
    "chemicals": "1.5.2",
-   "codeVersion": "b62b43086126b22e5b19bc8f2a5eb940203d19cbb5a543d7ed280284143a1cda",
+   "codeVersion": "6077900c2b0d3311fd1d0887cb7dd6d3937879b62a49a1a038c308ff8913766f",
    "fluids": "1.3.1",
    "mpmath": "1.3.0",
    "numpy": "1.26.4",
@@ -442,9 +442,9 @@
   "fingerprint": "179cfd3e38177be7f5e50431fd3a5f06f9ed1b84d70234356086aa51ed3b4bea",
   "review": {
    "deduction": "Pending. The stage repeats the operations of the accepted column of Demo 0.2; the condenser repeats those of the accepted splitter.",
-   "publication": "Independent review agent, 1 January 2027, at 7f4b1a4d: accepted with the limits recorded in the roadmap (Distillation column)"
+   "publication": "Pending. The stage repeats the operations of the accepted column of Demo 0.2; the condenser repeats those of the accepted splitter.; certified again with the core of ccfe3770, same content"
   },
-  "signature": "bcc4286099ca85ec9934a117b7e0bcd2175183b8ef931d360ca5e782593f25ce",
+  "signature": "46e741137d9327c3e1fee841cc7e70128feff186aab0990d6ca71015365a1b1d",
   "tests": [
    {
     "compared": [
