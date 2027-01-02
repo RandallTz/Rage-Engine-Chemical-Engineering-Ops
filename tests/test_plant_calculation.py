@@ -660,6 +660,8 @@ def test_the_routes_answer_with_located_errors(solved):
 
 def test_the_table_names_ports_and_parameters_that_the_units_publish():
     published = [library.load(identity, '1') for identity in UNITS]
+    # The fermenter takes no part in the plants of this file: its table is read against the file that the program offers.
+    published.append(json.loads((ROOT / 'published-templates' / 'fermenter-glucose-ethanol' / '1' / 'template.json').read_text(encoding='utf-8')))
     for kind, row in EQUIPMENT.items():
         units = [u for u in published if u['unit'] == row['unit']]
         if kind in ('mixer', 'splitter', 'distillation_column'):       # tests/test_plant_recycle.py and tests/test_plant_column.py

@@ -864,7 +864,7 @@ class SteadySystem(DerivedGraph):
         for row, q in zip(self.selection['states'], self.states):
             if row['equationId'] in rows:
                 equation = self._equation(row['equationId']).equation
-                unknown[row['equationId']] = q, sp.diff(self._expand(equation.lhs-equation.rhs).doit(), sp.Derivative(q, self.time))
+                unknown[row['equationId']] = q, si_magnitude(sp.diff(self._expand(equation.lhs-equation.rhs).doit(), sp.Derivative(q, self.time)))
         first = [i for i, key in enumerate(rows) if key in unknown]
         columns = [self.unknowns.index(unknown[rows[i]][0]) for i in first]
         matrix = np.asarray(jacobian.toarray() if hasattr(jacobian, 'toarray') else jacobian, dtype=float)
