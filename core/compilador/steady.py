@@ -302,7 +302,7 @@ class SteadySystem(DerivedGraph):
                 if not vanishing:
                     self.fail('steady_constraint_conflict', 'Only an individually invariant state can be bound.', key)
                 data = self.selection['invariants'][qid]; value = self._datum(data, self._dim(q))
-                self.replacements[q] = value
+                self.replacements[q] = value*unit_basis(self._dim(q))
                 self.invariant_records.append({'quantityId': qid, 'equationId': key, 'dataId': data, 'value': float(value), 'unit': self._unit(q)})
             elif vanishing:
                 self.fail('steady_unbound_invariant', 'Bind this individual invariant explicitly; temporal initial values and seeds are not constraints.', key)

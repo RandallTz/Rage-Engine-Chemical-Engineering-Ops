@@ -27,7 +27,7 @@ class SteadyView(DerivedGraph):
         self.parameter_symbols, self.parameter_values = {}, {}
         for index, row in enumerate(system.parameter_records):
             q, symbol = system._quantity(row['id']), sp.Symbol('datum_' + str(index), real=True)
-            self.parameter_symbols[q], self.parameter_values[symbol] = symbol, system.replacements[q]
+            self.parameter_symbols[q], self.parameter_values[symbol] = symbol, si_magnitude(system.replacements[q])
         self.replacements = {**{q: value for q, value in system.replacements.items() if q not in self.states}, **self.parameter_symbols}
         self.algebraic_quantities, self.algebraic_rows = system.algebraic_quantities, system.selection['algebraic']
         self.closure_quantities = system.closures.outputs if system.closures else []

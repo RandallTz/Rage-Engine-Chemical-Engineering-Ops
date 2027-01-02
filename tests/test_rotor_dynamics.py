@@ -679,21 +679,52 @@ def test_a_steady_run_without_a_torque_balance_has_no_solution(clutch):
         SteadySystem(model)
 
 
-def solved(clutch, power):
+def test_the_steady_proof_reads_the_data_of_a_power_solved_by_its_own_row(clutch):
+    """The factor ca - cb of the row is 2 N*m*s. Read with its unit it was no number, and the correct power was refused."""
+    from core.compilador.steady import SteadySystem
+    model = solved(clutch, CLUTCH_POWER, factor=(3., 1.))
+    DerivedSystem(model)
+    old = model['motores']['derivedExecution']
+    speeds = {q for name, q in clutch[1].items() if name.startswith('omega__')}
+    data = lambda key, value, u: _datum(model, 'steady.' + key, value, u)
+    nonlinear = copy.deepcopy(old['nonlinear'])
+    for i, row in enumerate(old['states']):
+        speed = row['quantityId'] in speeds
+        nonlinear['variables'][row['quantityId']] = {k: data(f'{i}.{k}', v, '1/s' if speed else 'J')
+                                                     for k, v in (('seedDataId', 1.), ('lowerDataId', -1e5), ('upperDataId', 1e5), ('scaleDataId', 1.))}
+        nonlinear['residualScales'][row['equationId']] = data(f'r{i}', 1., 'N*m' if speed else 'W')
+    model['motores']['derivedExecution'] = {
+        **{k: old[k] for k in ('format', 'sourceSignature', 'timeId', 'states', 'parameters', 'reconstructions', 'algebraic')}, 'version': 5,
+        'unknowns': [row['quantityId'] for row in (*old['states'], *old['algebraic'])], 'invariants': {}, 'checks': [], 'nonlinear': nonlinear}
+    model['estudio'] = {'tipo': 'steady', 'version': 1, 'metodoSolicitado': 'damped_newton'}
+    with pytest.raises(LoweringError) as caught:    # the proof passes; nothing opposes the motor, so this clutch has no steady speed
+        SteadySystem(model)
+    assert code(caught) == 'steady_constraint_conflict', caught.value
+
+
+def solved(clutch, power, factor=None):
     """The film receives slipPower, a nonlinear algebraic unknown with its own row."""
     model, q, ids = clutch
     model = copy.deepcopy(model)
     declared(model, ('No slip', ''))['right'] = 'slipPower'
-    prepend(model, {'kind': 'declare_function', 'family': 'energy', 'name': 'slipPower', 'unit': 'W', 'dependencies': [q['t']]}, relation('slipPower', power.format(**ids)))
+    law, symbols = power.format(**ids), []
+    if factor:      # both sides multiplied by the difference of two data
+        symbols = [{'kind': 'declare_symbol', 'family': 'energy', 'name': name, 'unit': 'N*m*s'} for name in ('ca', 'cb')]
+    row = 'operation.%d' % (2 + len(symbols))
+    prepend(model, {'kind': 'declare_function', 'family': 'energy', 'name': 'slipPower', 'unit': 'W', 'dependencies': [q['t']]}, *symbols,
+            relation('(ca-cb)*slipPower', f'(ca-cb)*({law})') if factor else relation('slipPower', law))
     for operation in model['motores']['equationWorkbench']['operations']:
         operation.pop('sourceSignatures', None)
     bare = copy.deepcopy(model)
     del bare['motores']['derivedExecution']
-    unknown = next(k for k, value in build(leer_modelo_comun(bare)).introduced.items() if str(value) == 'slipPower(t)')
-    datum = lambda key, value: _datum(model, 'slipPower.' + key, value, 'W')
-    model['motores']['derivedExecution'].update(version=3, algebraic=[{'quantityId': unknown, 'equationId': 'operation.2'}], nonlinear={
+    names_ = {str(value): k for k, value in build(leer_modelo_comun(bare)).introduced.items()}
+    unknown = names_['slipPower(t)']
+    datum = lambda key, value, unit='W': _datum(model, 'slipPower.' + key, value, unit)
+    for name, value in zip(('ca', 'cb'), factor or ()):
+        model['motores']['derivedExecution']['parameters'][names_[name]] = datum(name, value, 'N*m*s')
+    model['motores']['derivedExecution'].update(version=3, algebraic=[{'quantityId': unknown, 'equationId': row}], nonlinear={
         'variables': {unknown: {'seedDataId': datum('seed', 1.), 'lowerDataId': datum('lower', -1e5), 'upperDataId': datum('upper', 1e5), 'scaleDataId': datum('scale', 30.)}},
-        'residualScales': {'operation.2': datum('residual', 30.)}, 'residualTolerance': 1e-10, 'stepTolerance': 1e-12, 'maxIterations': 30, 'maxBacktracks': 20})
+        'residualScales': {row: datum('residual', 30., 'N*m*s*W' if factor else 'W')}, 'residualTolerance': 1e-10, 'stepTolerance': 1e-12, 'maxIterations': 30, 'maxBacktracks': 20})
     return sign(model)
 
 

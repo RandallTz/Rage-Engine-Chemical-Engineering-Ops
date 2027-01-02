@@ -52,7 +52,8 @@ def polynomial_case(expressions=('u^2+v-6', 'u-v'), names=('u', 'v'), seed=(1, 1
     return model
 
 
-def thermal_case(owners=('region_one', 'region_two'), sink_positive=True):
+def thermal_case(owners=('region_one', 'region_two'), sink_positive=True, weighted=False):
+    """`weighted` puts the sink law behind a named quantity whose denominator adds a datum and a bound invariant mass."""
     model = thermal_source(owners)
     model.update(id='internal-steady-thermal', nombre='Internal steady thermal acceptance')
     for owner in owners:
@@ -67,6 +68,7 @@ def thermal_case(owners=('region_one', 'region_two'), sink_positive=True):
     parameters = [('firstConductance', 12, 'W/K'), ('secondConductance', 12, 'W/K'),
                   ('nonlinearResistance', '1/57600', 'W^-2'), ('sinkConductance', 6, 'W/K'),
                   ('heatInput', 120, 'W'), ('reservoirTemperature', 300, 'K')]
+    if weighted: parameters.append(('halfMass', 1000, 'kg'))
     for name, _, unit in parameters:
         add('declare_symbol', name=name, unit=unit)
     temperatures = [sp.Function('T__'+owner)(t) for owner in owners]
@@ -75,7 +77,14 @@ def thermal_case(owners=('region_one', 'region_two'), sink_positive=True):
     second = add('declare_relation', left='contactHeat+nonlinearResistance*contactHeat^3',
                  right=f'secondConductance*(contactTemperature-{q(temperatures[1])})',
                  relationKind='constitutive', reason='Declared nonlinear contact law, not a conservation consequence')
-    sink = add('declare_relation', left='sinkHeat', right=f'sinkConductance*({q(temperatures[1])}-reservoirTemperature)',
+    law = f'sinkConductance*({q(temperatures[1])}-reservoirTemperature)'
+    if weighted:
+        add('declare_function', name='coolingRate', unit='W', dependencies=[q(t)])
+        mass = q(sp.Function('m__'+owners[1]+'__1')(t))
+        add('declare_relation', left='coolingRate', right=f'{law}*halfMass/(halfMass+{mass}*{q(temperatures[1])}/reservoirTemperature)',
+            relationKind='constitutive', reason='Heat transfer reduced by the mass that it crosses')
+        law, sink_positive = 'coolingRate', False
+    sink = add('declare_relation', left='sinkHeat', right=law,
                relationKind='constitutive', reason='Declared heat transfer to an imposed reservoir')
     for name, row in [('firstConductance', first), ('secondConductance', second), ('sinkConductance', sink)]:
         if name == 'sinkConductance' and not sink_positive: continue
@@ -163,6 +172,16 @@ class SteadyAcceptance(unittest.TestCase):
         cls.model = thermal_case()
         output = ROOT/'.tmp/f3-steady'; output.mkdir(parents=True, exist_ok=True)
         (output/'model.json').write_text(json.dumps(cls.model, indent=2), encoding='utf-8')
+
+    def test_a_bound_invariant_keeps_its_unit_in_a_denominator(self):
+        """A mass bound as a plain number made `halfMass + m T/T_r` a sum of a mass and a pure number, and the model was refused."""
+        model = thermal_case(weighted=True)
+        result = SteadySystem(model).solve()
+        found = {row['nombre']: np.ravel(row['valores'])[0] for row in result['series']}
+        mass = float(model['datos']['region_two.mass']['declaracion']['texto'])
+        # 120 W = 6 W/K (T - 300 K) 1000 kg/(1000 kg + m T/300 K), solved by hand for T
+        self.assertAlmostEqual(found['T__region_two(t)'], 320/(1-20*mass/(300*1000)), places=6)
+        self.assertAlmostEqual(found['sinkHeat(t)'], 120, places=6)
 
     def test_common_solve_law_derived_reference(self):
         expected = analytic_reference(self.model)
