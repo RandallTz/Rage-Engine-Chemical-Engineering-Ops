@@ -9,6 +9,7 @@ import sympy as sp
 
 from core.modelo.steady_transform import prepare_steady_transform
 from core.solvers import Detencion
+from core.solvers.centered import centered
 from core.solvers.nonlinear import solve, NonlinearError
 from .indexed_network import IndexedDerivedSystem, _failure
 from .rotor_admission import rigid_rotors
@@ -92,16 +93,14 @@ class IndexedSteadySystem:
         # Independent dense reference: perturb the global residual, preserving
         # the established finite-difference step and physical variable scales.
         columns = []
-        base = None
+        base = self.residual(values)
         for j, scale in enumerate(self.scales[:count]):
             step = 1e-6 * max(abs(values[j]), scale)
-            up, down = np.asarray(values).copy(), np.asarray(values).copy()
             lower, upper = self.bounds[j]
             if values[j]-step >= lower and values[j]+step <= upper:
-                up[j] += step
-                down[j] -= step
-                column = (self.residual(up) - self.residual(down)) / (2*step)
+                column = centered(self.residual, values, j, step, base, self.residual_scales)
             else:
+                up, down = np.asarray(values).copy(), np.asarray(values).copy()
                 # Second-order inward stencil at a declared bound. Never
                 # evaluate negative inventories or clip the Newton iterate.
                 direction = 1 if upper-values[j] >= values[j]-lower else -1
@@ -109,8 +108,6 @@ class IndexedSteadySystem:
                 step = min(step, room/2)
                 if step <= 0 or values[j]+direction*step == values[j]:
                     raise ValueError('No representable Jacobian perturbation inside the declared bounds.')
-                if base is None:
-                    base = self.residual(values)
                 up[j] += direction*step
                 down[j] += direction*2*step
                 column = direction*(-3*base + 4*self.residual(up) - self.residual(down))/(2*step)

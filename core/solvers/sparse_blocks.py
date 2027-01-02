@@ -4,6 +4,7 @@ from functools import cached_property
 import numpy as np
 import sympy as sp
 from core.mathematics.numeric_lowering import lambdify_numeric
+from core.solvers.centered import centered
 from scipy.sparse import csc_matrix, issparse
 from scipy.sparse.linalg import splu, LinearOperator, svds
 
@@ -76,15 +77,16 @@ class ExpressionJacobian:
         blocks = []
         offset = 0
         for outputs, columns, evaluate in self.closures:
-            values.extend(evaluate(time, state))
+            here = list(evaluate(time, state))
+            values.extend(here)
+
+            def probe(point, evaluate=evaluate):
+                self.closure_probes += 1
+                return evaluate(time, point)
             self.closure_blocks += 1
             for column in sorted(columns):
                 step = 1e-6 * max(abs(state[column]), self.scales[column])
-                up, down = state.copy(), state.copy()
-                up[column] += step
-                down[column] -= step
-                derivative = (np.asarray(evaluate(time, up))-np.asarray(evaluate(time, down)))/(2*step)
-                self.closure_probes += 2
+                derivative = centered(probe, state, column, step, here)
                 if derivative.shape != (len(outputs),) or not np.all(np.isfinite(derivative)):
                     raise ValueError('Nonfinite closure Jacobian block or incompatible shape.')
                 blocks.extend((offset+k, column, value) for k, value in enumerate(derivative) if value != 0)

@@ -116,3 +116,48 @@ def test_package_steady_dense_sparse_and_local_closure_block():
     sparse = system.solve(linear_solver='sparse')
     assert system.block_jacobian.closure_blocks > before
     compare(dense, sparse, 1e-7)
+
+
+# A liquid 0.1 K below its boiling point: T = H/5.6e3 until it boils at H = 560 J, and much flatter after that.
+def _boiling(H, edge=560.):
+    return min(H, edge)/5.6e3 + max(H-edge, 0.)/5.6e5
+
+
+def test_a_probe_that_crosses_a_phase_boundary_is_shortened():
+    from core.solvers.centered import centered
+    calls = []
+    def evaluate(z):
+        calls.append(float(z[0]))
+        return np.array([_boiling(z[0]), 3*z[0]])
+    here = evaluate([0.])
+    slope = centered(evaluate, np.zeros(1), 0, 1e3, here, np.ones(2))
+    np.testing.assert_allclose(slope, [1/5.6e3, 3.], rtol=1e-12)
+    assert calls == [0., 1e3, -1e3, 100., -100.]
+    # A smooth row costs two probes and is the plain central difference, bit for bit.
+    calls.clear()
+    smooth = centered(lambda z: np.exp([z[0]]), np.ones(1), 0, 1e-6, np.exp([1.]), np.ones(1))
+    assert smooth[0] == (np.exp(1+1e-6)-np.exp(1-1e-6))/2e-6
+    # At the boundary itself no length serves, and the first central difference is kept.
+    at = centered(evaluate, np.array([560.]), 0, 1e3, evaluate([560.]), np.ones(2))
+    assert at[0] == pytest.approx((1/5.6e3 + 1/5.6e5)/2)
+
+
+def test_the_three_steady_jacobians_read_the_slope_of_the_phase_that_is_there():
+    """Sparse closure blocks, a connected system and a single volume take their probes from the same function."""
+    x, c, t = sp.Symbol('x'), sp.Symbol('c'), sp.Symbol('t')
+    jac = ExpressionJacobian([c], [x], t, [1e9], [([c], {0}, lambda time, state: np.array([_boiling(state[0])]))], requested='sparse')
+    assert jac(0, np.zeros(1)).toarray()[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)
+    assert jac.closure_probes == 4
+
+    from types import SimpleNamespace
+    from core.compilador.indexed_steady import IndexedSteadySystem
+    residual = lambda values: np.array([_boiling(values[0])])
+    connected = SimpleNamespace(linear_policy={'selected': 'dense'}, scales=np.array([1e9]), residual_scales=np.ones(1),
+                                bounds=np.array([[-1e12, 1e12]]), residual=residual)
+    assert IndexedSteadySystem.jacobian(connected, np.zeros(1))[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)
+
+    from core.compilador.steady import SteadySystem
+    single = SimpleNamespace(closures=SimpleNamespace(symbols=[c], vector=lambda values: residual(values)), symbols=[x],
+                             scales=[1e9], residual_scales=[1.], bounds=[(-1e12, 1e12)])
+    _, jacobian = SteadySystem._closure_residual(single, [c])
+    assert jacobian([0.])[0, 0] == pytest.approx(1/5.6e3, rel=1e-9)

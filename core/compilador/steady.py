@@ -18,6 +18,7 @@ from core.modelo.derived_execution import read_steady_definition
 from core.modelo.equation_workbench import build
 from core.resultados import conjunto, serie
 from core.solvers import nonlinear
+from core.solvers.centered import centered
 from .constraint_diagnostics import annotate, conflicting_rows, explain_singular, structural_blocks
 from .derived_graph import DerivedGraph, LoweringError, source_signature
 
@@ -438,20 +439,17 @@ class SteadySystem(DerivedGraph):
             return np.asarray(function(np.asarray(values, dtype=float), closures.vector(values)), dtype=float)
         def jacobian(values):
             values = np.asarray(values, dtype=float); columns = []
-            base = None
+            base = residual(values)
             def column_for(j, step):
-                nonlocal base
-                up, down = values.copy(), values.copy()
                 lower, upper = self.bounds[j]
                 if values[j]-step >= lower and values[j]+step <= upper:
-                    up[j] += step; down[j] -= step
-                    return (residual(up)-residual(down))/(2*step)
+                    return centered(residual, values, j, step, base, self.residual_scales)
+                up, down = values.copy(), values.copy()
                 direction = 1 if upper-values[j] >= values[j]-lower else -1
                 room = upper-values[j] if direction == 1 else values[j]-lower
                 step = min(step,room/2)
                 if step<=0 or values[j]+direction*step==values[j]:
                     raise ValueError('No representable Jacobian perturbation inside the declared bounds.')
-                if base is None:base=residual(values)
                 up[j] += direction*step;down[j] += direction*2*step
                 return direction*(-3*base+4*residual(up)-residual(down))/(2*step)
             for j, scale in enumerate(self.scales):
